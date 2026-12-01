@@ -11,9 +11,14 @@ namespace {
 std::atomic<int> gTestPlayAhead{-1};  // tests: every new Engine's sync play-ahead (setPlayAheadForTest)
 std::atomic<bool> gTestAheadLead{false};  // ... with a lead first (setPlayAheadLeadForTest)
 std::atomic<double> gTestAheadDepth{0.0};  // tools: every new Engine's ring depth in seconds (0: kAheadDepthSeconds)
-constexpr double kAheadQuietSeconds = 3.0;  // a track goes ahead this long after the last edit or note aimed at it
+// A track goes ahead this long after the last edit or note aimed at it, Play or a jump: a callback or two (owner,
+// 2026-12-01: every restart goes ahead at once with a small ring that grows; holds still keep a track live).
+constexpr double kAheadQuietSeconds = 0.01;
+// The lead the callback builds before the thread takes a track over: two callbacks, an underrun's margin and a chunk,
+// within 20..50 ms; the thread grows the ring to its depth from there.
+constexpr double kAheadLeadLeast = 0.02, kAheadLeadMost = 0.05;
 constexpr double kAheadFadeSeconds = 0.005; // an underrun's fade out, and the fade back in live
-constexpr int64_t kAheadLead = 4096;        // frames the callback renders ahead itself before the thread takes over (at most a quarter of the depth)
+constexpr int64_t kAheadLead = 4096;        // the most lead (kAheadLeadMost caps it lower), and the thread's batch basis (at most a quarter of the depth)
 // Each ring: 300 ms, so an edit parked for an ahead track lands within 0.3 s (docs/decisions.md, 2026-11-28; the
 // Medusa runs in docs/engine-performance.md A10 had no underrun at it).
 constexpr double kAheadDepthSeconds = 0.3;
@@ -378,6 +383,11 @@ void Engine::aheadBegin(int frames) noexcept {
     // The lead's extra frames this callback (planAhead): at most a quarter of the callback, so a lead is spread over
     // several callbacks instead of doubling a track's cost in one.
     aheadLeadBudget_ = std::max(kBlock / 4, frames / 4);
+    {
+        const int64_t fade = std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_));
+        aheadLeadFrames_ = std::min<int64_t>(a->lead(), std::clamp<int64_t>(2 * frames + fade + kBlock, std::llround(kAheadLeadLeast * sr_),
+                                                                           std::llround(kAheadLeadMost * sr_)));
+    }
     if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || countInLeft_ > 0 || stopFade_ > 0 || chunkProfile_ ||
         previewing_)
         return;
@@ -481,7 +491,7 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
         // callback's lead budget (aheadBegin).
         // The lead grows by at most a chunk at a time, and by no more than the callback's budget in all.
         const int64_t grow = std::min<int64_t>(aheadLeadBudget_, kBlock);
-        const int64_t want = m + std::min<int64_t>(a.lead(), fill + grow);
+        const int64_t want = m + std::min<int64_t>(aheadLeadFrames_, fill + grow);
         aheadLeadBudget_ -= grow;
         while (fill < want) {
             const int n = aheadRender(this, t, static_cast<int>(std::min<int64_t>(kBlock, want - fill)));
@@ -489,7 +499,7 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
             fill += n;
         }
         if (fill < m) m = static_cast<int>(std::max<int64_t>(1, fill));  // [Assumption] a full ring never starts short
-        if (fill - m >= a.lead()) t.state.store(AheadTrack::Worker, std::memory_order_release);
+        if (fill - m >= aheadLeadFrames_) t.state.store(AheadTrack::Worker, std::memory_order_release);
     } else if (!t.underrun) {
         // Short of this chunk plus a fade's worth (a test's ring holds only what it was filled past the chunk).
         int64_t fadeFrames = std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_));

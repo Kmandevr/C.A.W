@@ -29,6 +29,10 @@ const bool kHookSet = (cawtest::playAheadHook = [](int extra) { Engine::setPlayA
 
 bool ok(const std::string& result) { return result.find("\"ok\":true") != std::string::npos; }
 
+// Threaded tests' callbacks come at twice real time: faster, the callback empties a ring the thread has only begun
+// (a new track's lead is 20..50 ms) quicker than any device would, and underruns no device would see.
+std::chrono::microseconds pace(int block) { return std::chrono::microseconds(block * 1000000LL / 48000 / 2); }
+
 // Sets the test play-ahead for the Engines made in its scope, and puts back what the run had.
 struct AheadScope {
     int was;
@@ -331,7 +335,7 @@ TEST(play_ahead_thread_drop_fades_instead_of_cutting) {
         for (int i = 0; i < calls; ++i) {
             e.process(l.data(), r.data(), 256);
             out.insert(out.end(), l.begin(), l.end());
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            std::this_thread::sleep_for(pace(256));
         }
     };
     play(48000 * 4 / 256);  // 3 s untouched, then the lead
@@ -547,7 +551,7 @@ struct ThreadedRun {
         for (int i = 0; i < n; ++i) {
             e.process(l.data(), r.data(), block);
             out.insert(out.end(), l.begin(), l.end());
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            std::this_thread::sleep_for(pace(block));
         }
     }
     bool untilAhead(int most) {
@@ -666,7 +670,7 @@ TEST(play_ahead_c_api_app_sequence_plays_every_project) {
         for (int i = 0; i < n; ++i) {
             caw_engine_process(e, l.data(), r.data(), 256);
             for (int k = 0; k < 256; ++k) peak = std::max({peak, std::fabs(l[static_cast<size_t>(k)]), std::fabs(r[static_cast<size_t>(k)])});
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            std::this_thread::sleep_for(pace(256));
         }
     };
     auto aheadTracks = [&] {
@@ -787,7 +791,7 @@ TEST(play_ahead_c_api_project_switch_at_every_ahead_state) {
                     caw_engine_process(e, l.data(), r.data(), block);
                     for (int k = 0; k < block; ++k)
                         peak = std::max({peak, std::fabs(l[static_cast<size_t>(k)]), std::fabs(r[static_cast<size_t>(k)])});
-                    std::this_thread::sleep_for(std::chrono::microseconds(300));
+                    std::this_thread::sleep_for(pace(block));
                 }
             };
             auto ahead = [&] {
@@ -931,7 +935,7 @@ TEST(play_ahead_c_api_pause_and_resume) {
                 caw_engine_process(e, l.data(), r.data(), block);
                 for (int k = 0; k < block; ++k)
                     peak = std::max({peak, std::fabs(l[static_cast<size_t>(k)]), std::fabs(r[static_cast<size_t>(k)])});
-                std::this_thread::sleep_for(std::chrono::microseconds(300));
+                std::this_thread::sleep_for(pace(block));
             }
         };
         auto ahead = [&] {

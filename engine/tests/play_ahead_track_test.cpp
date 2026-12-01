@@ -1,9 +1,11 @@
 // Play-ahead per track (engine_ahead.cpp): the counters say why each track went back live, and an edit, a project
 // update or a mix move re-renders only the tracks it changes; every kept ring still has the live render's bits.
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "engine.h"
@@ -232,4 +234,58 @@ TEST(play_ahead_loop_length_keeps_rings_that_still_play) {
         }
         CHECK_EQ(cause(e.aheadStats(), Engine::kAheadTempo), uint64_t{3});
     }
+}
+
+// Every restart (Play, a jump, after an edit) goes ahead within a callback or two, with a lead of 20..50 ms the
+// callback builds a little at a time, which the thread then grows to the ring's depth: no 3 s live first.
+TEST(play_ahead_thread_restarts_go_ahead_at_once) {
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setPlayAhead(true);
+    ProjectSpec p = cawtest::testSignalProject({}, 120, 4);
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n4 D2 1 0.8\n8 C2 1 1\n12 D2 1 0.8\n"});
+    for (const char* id : {"a", "b", "c"})
+        p.layers.push_back(cawtest::testSignalNotesLayer(id, cawtest::Shape::Saw, "beat", {{"level", 0.2}}));
+    CHECK(ok(e.setProject(p)));
+    std::vector<float> l(256), r(256);
+    auto call = [&] {
+        e.process(l.data(), r.data(), 256);
+        std::this_thread::sleep_for(std::chrono::microseconds(2667));  // twice real time
+    };
+    // Callbacks until the first track is ahead, then until all three are.
+    auto restart = [&](const char* what) {
+        int first = -1, all = -1;
+        // A jump first takes every ahead track back (a callback or two): count from when none is ahead.
+        for (int i = 0; i < 10 && e.aheadStats().tracks > 0; ++i) call();
+        CHECK_EQ(e.aheadStats().tracks, 0);
+        for (int i = 0; i < 400 && all < 0; ++i) {
+            call();
+            const int n = e.aheadStats().tracks;
+            if (n > 0 && first < 0) first = i + 1;
+            if (n == 3) all = i + 1;
+        }
+        std::printf("     %s: first ahead after %d callbacks, all three after %d\n", what, first, all);
+        CHECK(first >= 1 && first <= 3);
+        CHECK(all > 0 && all <= 3 * 24);  // a lead each, one at a time (about 40 ms each at 256 frames)
+    };
+    e.play();
+    restart("Play");
+    for (int i = 0; i < 40; ++i) call();
+    CHECK(e.play(8));  // a jump
+    restart("jump");
+    for (int i = 0; i < 40; ++i) call();
+    CHECK(e.setComponentParam("b", Engine::kInstrumentIndex, "level", 0.25));
+    int back = -1;
+    bool wentLive = false;
+    for (int i = 0; i < 200 && back < 0; ++i) {
+        call();
+        if (e.aheadStats().tracks < 3) wentLive = true;
+        if (wentLive && e.aheadStats().tracks == 3) back = i + 1;
+    }
+    std::printf("     edit: ahead again %d callbacks after it (the ring plays out first: 300 ms)\n", back);
+    CHECK(wentLive && back > 0);
+    const Engine::AheadStats st = e.aheadStats();
+    printCauses(st);
+    CHECK_EQ(st.underruns, uint64_t{0});
+    CHECK(st.leads >= 7);
 }
