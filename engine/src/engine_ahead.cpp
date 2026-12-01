@@ -25,6 +25,7 @@ constexpr int64_t kAheadLead = 4096;        // the most lead (kAheadLeadMost cap
 // Each ring: 300 ms, so an edit parked for an ahead track lands within 0.3 s (docs/decisions.md, 2026-11-28; the
 // Medusa runs in docs/engine-performance.md A10 had no underrun at it).
 constexpr double kAheadDepthSeconds = 0.3;
+constexpr double kAheadStartBanSeconds = 1.0;  // live after an underrun before the ring first grew (no strike)
 constexpr double kAheadBanSeconds = 30.0;   // live after an underrun (doubled after a second)
 constexpr float kAheadBusyMost = 0.7f;      // no new track goes ahead while the thread is this busy
 constexpr int kAheadDropWaitsMost = 32;     // a drop's tries (about one a callback) before it stops waiting for a fade
@@ -595,12 +596,19 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
         // Short of this chunk plus a fade's worth (a test's ring holds only what it was filled past the chunk).
         int64_t fadeFrames = std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_));
         if (!a.threaded()) fadeFrames = std::min<int64_t>(fadeFrames, std::max(0, aheadSyncExtra_));
+        if (fill >= t.size / 4) t.grown = true;
         if (fill < m + fadeFrames) {
             // An underrun: the producer fell behind. What is left fades out, and the track plays live from then on.
             aheadUnderruns_.fetch_add(1, std::memory_order_relaxed);
-            // Live for a while (30 s, then 60 s), for good after the third (until the slot is installed again).
-            ++s.aheadStrikes;
-            s.aheadBanLeft = s.aheadStrikes >= 3 ? INT64_MAX : static_cast<int64_t>(kAheadBanSeconds * s.aheadStrikes * sr_);
+            if (t.grown) {
+                // Live for a while (30 s, then 60 s), for good after the third (until the slot is installed again).
+                ++s.aheadStrikes;
+                s.aheadBanLeft = s.aheadStrikes >= 3 ? INT64_MAX : static_cast<int64_t>(kAheadBanSeconds * s.aheadStrikes * sr_);
+            } else {
+                // Before its ring first grew to a quarter of its depth (a 20 ms start on a slow core): no strike, a
+                // second live.
+                s.aheadBanLeft = std::max<int64_t>(s.aheadBanLeft, static_cast<int64_t>(kAheadStartBanSeconds * sr_));
+            }
             aheadRequestDrain(t, true, kAheadUnderrun);
         }
     }

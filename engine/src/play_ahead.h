@@ -176,6 +176,7 @@ struct AheadTrack {
         return !loopConflict.load(std::memory_order_relaxed);
     }
     bool causeCounted = false;  // why it goes back live is counted (Engine::aheadCauses_), once
+    bool grown = false;         // its ring has held a quarter of its depth: an underrun from then on is a strike
 
     void allocate(int64_t frames) {
         size = frames;
@@ -196,7 +197,7 @@ struct AheadTrack {
         costFrames.store(0, std::memory_order_relaxed);
         landAt = -1;
         pos = 0;
-        underrun = dropped = dropCounted = silentBack = stopBack = causeCounted = false;
+        underrun = dropped = dropCounted = silentBack = stopBack = causeCounted = grown = false;
         fadeLeft = fadeLen = dropWaits = 0;
         dropPos = -1;
         loopSeq.store(0, std::memory_order_relaxed);

@@ -437,3 +437,26 @@ TEST(play_ahead_thread_keys_keep_the_track_live_between_phrases) {
     calls(48000 * 3 / 256);
     CHECK_EQ(e.aheadStats().tracks, 2);  // ahead again 3 s after the last phrase
 }
+
+// An underrun before a ring first grows to a quarter of its depth (a short start on a slow core) is no strike: the
+// track is live for a second, then goes ahead again, instead of 30 s.
+TEST(play_ahead_underrun_while_starting_is_no_strike) {
+    AheadScope scope(0);  // the ring holds only each chunk: it never grows
+    Engine e(48000);
+    CHECK(ok(e.setProject(threeTracks())));
+    e.play();
+    std::vector<float> l(1000), r(1000);
+    for (int i = 0; i < 5; ++i) e.process(l.data(), r.data(), 1000);
+    CHECK_EQ(e.aheadStats().tracks, 3);
+    e.stallPlayAheadForTest(true);
+    e.process(l.data(), r.data(), 1000);
+    e.stallPlayAheadForTest(false);
+    CHECK(e.aheadStats().underruns >= 1);
+    int back = -1;
+    for (int i = 0; i < 200 && back < 0; ++i) {
+        e.process(l.data(), r.data(), 1000);
+        if (i > 2 && e.aheadStats().tracks == 3) back = i + 1;
+    }
+    std::printf("     ahead again %d callbacks (1000 frames) after the underrun\n", back);
+    CHECK(back > 0 && back <= 60);
+}

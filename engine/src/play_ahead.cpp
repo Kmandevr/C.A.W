@@ -119,7 +119,12 @@ void PlayAhead::run() noexcept {
                     next = &t;
                 }
             }
-            if (!next || !service(*next, depth_, minBatch, batch)) break;
+            // A ring still short of about 80 ms (a track just handed over) gets small batches, so every such ring is
+            // topped up often and none waits behind a long batch of another.
+            if (!next) break;
+            const bool shortRing = next->fill() < depth_ * 4 / 15;
+            const int64_t small = shortRing ? std::min<int64_t>(batch, 4 * AheadTrack::kBlock) : batch;
+            if (!service(*next, depth_, shortRing ? std::min(minBatch, small) : minBatch, small)) break;
             did = true;
         }
         const auto now = steady_clock::now();
