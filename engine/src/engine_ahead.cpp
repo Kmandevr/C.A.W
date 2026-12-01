@@ -55,11 +55,21 @@ Engine::AheadStats Engine::aheadStats() const noexcept {
     st.tracks = aheadTracks_.load(std::memory_order_relaxed);
     st.underruns = aheadUnderruns_.load(std::memory_order_relaxed);
     st.drops = aheadDrops_.load(std::memory_order_relaxed);
+    for (int k = 0; k < kAheadCauses; ++k) st.causes[k] = aheadCauses_[k].load(std::memory_order_relaxed);
+    st.leads = aheadLeads_.load(std::memory_order_relaxed);
+    st.discardedFrames = aheadDiscarded_.load(std::memory_order_relaxed);
+    st.handBacks = aheadHandBacks_.load(std::memory_order_relaxed);
     if (const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) {
         st.workNs = a->workNs.load(std::memory_order_relaxed);
         st.workFrames = a->workFrames.load(std::memory_order_relaxed);
     }
     return st;
+}
+
+const char* Engine::aheadCauseName(int cause) noexcept {
+    static const char* const names[kAheadCauses] = {"seek", "loop", "tempo", "project", "stop", "mute", "underrun",
+                                                    "inbox_full", "hold", "edit", "preview", "touches", "other"};
+    return cause >= 0 && cause < kAheadCauses ? names[cause] : "other";
 }
 
 // The producer's next chunk for track t (the ahead thread, or the callback building the lead or in tests): the
@@ -100,13 +110,36 @@ bool Engine::aheadKeep(const Slot& s) noexcept {
     return slotTarget(s) > 0.0;
 }
 
-void Engine::aheadRequestDrain(AheadTrack& t, bool fast) noexcept {
+// Why aheadKeep turned the slot down (the counted cause of its drain).
+int Engine::aheadWhy(const Slot& s) noexcept {
+    if (s.previewing) return kAheadPreview;
+    if (s.removing || mixGraph_->inCount[s.index] > 0 || (s.sends && s.sends->keys)) return kAheadProject;
+    if (s.overloaded || slotTarget(s) <= 0.0) return kAheadMute;
+    return kAheadOther;
+}
+
+// Callback: the ring's frames from its read position to `to` will never be heard (counted).
+void Engine::aheadDiscard(AheadTrack& t, int64_t to) noexcept {
+    const int64_t n = to - t.read.load(std::memory_order_relaxed);
+    if (n > 0) aheadDiscarded_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
+}
+
+void Engine::aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept {
+    if (!t.causeCounted) {  // the first reason it goes back live
+        t.causeCounted = true;
+        aheadCount(cause);
+    }
     t.drain.store(true, std::memory_order_release);
     if (fast && !t.underrun) {  // back now: what the ring holds fades out over 5 ms
         t.underrun = true;
         t.fadeLen = t.fadeLeft = static_cast<int>(std::min<int64_t>(
             t.fill(), std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_))));
     }
+}
+
+// The counted cause of a command parked for an ahead track.
+int Engine::aheadCauseOf(const Cmd& c) noexcept {
+    return c.type == Cmd::Preview ? kAheadPreview : c.type == Cmd::SetValue ? kAheadEdit : kAheadProject;
 }
 
 // Before a command runs: where it goes while some track is ahead.
@@ -116,10 +149,13 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
         // A Stop applies at once: ahead tracks play their rings under its 10 ms fade (the live bits) and come back
         // once it has ended (aheadStopped).
         case Cmd::Play:
+            return aheadDropAll(kAheadSeek) ? AheadRoute::Apply : AheadRoute::Wait;
         case Cmd::Transport:
+            return aheadDropAll(kAheadProject) ? AheadRoute::Apply : AheadRoute::Wait;
         case Cmd::SetSong:
+            return aheadDropAll(kAheadTempo) ? AheadRoute::Apply : AheadRoute::Wait;
         case Cmd::ReleaseTouches:
-            return aheadDropAll() ? AheadRoute::Apply : AheadRoute::Wait;
+            return aheadDropAll(kAheadTouches) ? AheadRoute::Apply : AheadRoute::Wait;
         case Cmd::Preview:
             if (c.previewOp == 3) return AheadRoute::Apply;  // previewCommand passes over ahead tracks (none preview)
             break;
@@ -159,7 +195,7 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
         case Cmd::SetAutomation:
         case Cmd::SetRouting:
             if (t.parked == 0) {
-                if (c.type == Cmd::Remove || c.type == Cmd::SetSends) aheadRequestDrain(t, false);
+                if (c.type == Cmd::Remove || c.type == Cmd::SetSends) aheadRequestDrain(t, false, kAheadProject);
                 return AheadRoute::Apply;
             }
             return AheadRoute::Park;
@@ -177,13 +213,13 @@ bool Engine::aheadStopped() noexcept {
         AheadTrack& t = ahead_->track(i);
         if (t.state.load(std::memory_order_acquire) != AheadTrack::Free) t.stopBack = true;
     }
-    return aheadDropAll();
+    return aheadDropAll(kAheadStop);
 }
 
 // A seek, loop, tempo or project change: nothing more from any ring is heard, and every track comes back live now.
 // False while some producer has not let go yet (the ahead thread lets go at its next chunk) or, playing, while a ring
 // still fades out (5 ms); the command waits a callback or a few, never longer: stopped, nothing waits on a fade.
-bool Engine::aheadDropAll() noexcept {
+bool Engine::aheadDropAll(int cause) noexcept {
     bool all = true;
     PlayAhead& a = *ahead_;
     // Whether this callback's chunks play the rings (planAhead, aheadPull): playing, past any count-in.
@@ -194,6 +230,10 @@ bool Engine::aheadDropAll() noexcept {
         if (st == AheadTrack::Free) continue;
         if (!t.dropCounted) {
             t.dropCounted = true;
+            if (!t.causeCounted) {
+                t.causeCounted = true;
+                aheadCount(cause);
+            }
             aheadDrops_.fetch_add(1, std::memory_order_relaxed);
             slotAt(t.slot).aheadQuiet = 0;  // it goes ahead again only after a quiet stretch
         }
@@ -221,11 +261,12 @@ bool Engine::aheadDropAll() noexcept {
         } else if (st == AheadTrack::Lead || st != AheadTrack::Released || (t.fill() > 0 && !(t.underrun && t.fadeLeft == 0))) {
             // Playing: what the ring holds fades out over 5 ms (planAhead), the rest is dropped once the producer has
             // let go, and the command waits for that (a few callbacks): never a cut to silence.
-            aheadRequestDrain(t, true);
+            aheadRequestDrain(t, true, cause);
             all = false;
             continue;
         }
         const int64_t w = t.written.load(std::memory_order_acquire);
+        aheadDiscard(t, w);
         t.read.store(w, std::memory_order_relaxed);  // the rest is dropped
         t.metaRead.store(std::max<int64_t>(0, t.metaWritten.load(std::memory_order_relaxed) - 1), std::memory_order_relaxed);
         if (!aheadHandBack(slotAt(t.slot), t)) all = false;
@@ -260,6 +301,7 @@ bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
     t.slot = -1;
     t.slotRef = nullptr;
     aheadTracks_.fetch_sub(1, std::memory_order_relaxed);
+    aheadHandBacks_.fetch_add(1, std::memory_order_relaxed);
     for (int k = 0; k < parked; ++k) {
         Cmd& c = aheadInbox_[base + static_cast<size_t>(k)];
         applyCommand(c);
@@ -286,10 +328,14 @@ void Engine::aheadBegin(int frames) noexcept {
         Slot& s = slotAt(live_[k]);
         const uint32_t touch = s.aheadTouch.load(std::memory_order_relaxed);
         // The app's held intent (a finger down, a device page open) keeps it live: a touch every callback.
-        if (touch != s.aheadTouchSeen || s.aheadHeld.load(std::memory_order_relaxed)) {
+        const bool held = s.aheadHeld.load(std::memory_order_relaxed);
+        if (touch != s.aheadTouchSeen || held) {
+            const uint32_t project = s.aheadProjectTouch.load(std::memory_order_relaxed);
+            const int cause = held ? kAheadHold : project != s.aheadProjectSeen ? kAheadProject : kAheadEdit;
+            s.aheadProjectSeen = project;
             s.aheadTouchSeen = touch;
             s.aheadQuiet = 0;
-            if (s.ahead >= 0) aheadRequestDrain(a->track(s.ahead), false);  // an edit is intent
+            if (s.ahead >= 0) aheadRequestDrain(a->track(s.ahead), false, cause);  // an edit is intent
         } else {
             s.aheadQuiet += frames;
         }
@@ -345,6 +391,7 @@ void Engine::aheadBegin(int frames) noexcept {
         s.ahead = free;
         aheadTracks_.fetch_add(1, std::memory_order_relaxed);
         const bool lead = a->threaded() || aheadLeadForTest_;
+        if (lead) aheadLeads_.fetch_add(1, std::memory_order_relaxed);
         t.state.store(lead ? AheadTrack::Lead : AheadTrack::Worker, std::memory_order_release);
         if (lead) break;  // one track a callback, one lead at a time
     }
@@ -356,7 +403,7 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
     PlayAhead& a = *ahead_;
     AheadTrack& t = a.track(s.ahead);
     s.target = slotTarget(s);
-    if (!t.drain.load(std::memory_order_relaxed) && !aheadKeep(s)) aheadRequestDrain(t, false);
+    if (!t.drain.load(std::memory_order_relaxed) && !aheadKeep(s)) aheadRequestDrain(t, false, aheadWhy(s));
     // Muted (or soloed out, shed, removed) and faded to silence: the live path goes Silent here (its instrument idles,
     // and an unmute starts it afresh and chases), so the track comes back now with what is left unheard.
     if (s.target == 0.0 && s.gain == 0.0 && !(s.sends && s.sends->keys)) t.silentBack = true;
@@ -376,6 +423,7 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
         // Dropped, or faded out (an underrun, a full inbox): the rest is never heard, so it is dropped now and the
         // track comes back at the playhead (aheadHandBack lines its notes up), not a ring's depth later.
         if (t.dropped || t.silentBack || (t.underrun && t.fadeLeft == 0)) {
+            aheadDiscard(t, t.written.load(std::memory_order_relaxed));
             t.read.store(t.written.load(std::memory_order_relaxed), std::memory_order_relaxed);
             fill = 0;
         }
@@ -414,7 +462,7 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
             // Live for a while (30 s, then 60 s), for good after the third (until the slot is installed again).
             ++s.aheadStrikes;
             s.aheadBanLeft = s.aheadStrikes >= 3 ? INT64_MAX : static_cast<int64_t>(kAheadBanSeconds * s.aheadStrikes * sr_);
-            aheadRequestDrain(t, true);
+            aheadRequestDrain(t, true, kAheadUnderrun);
         }
     }
     s.mode = Slot::Mode::Ahead;
@@ -447,11 +495,13 @@ void Engine::aheadPull(Slot& s, int m, int64_t& n0Last, double& layerLen) noexce
             s.insL[i] *= w;
             s.insR[i] *= w;
         }
+        if (take > i) aheadDiscarded_.fetch_add(static_cast<uint64_t>(take - i), std::memory_order_relaxed);
         std::fill(s.insL + i, s.insL + m, 0.0f);
         std::fill(s.insR + i, s.insR + m, 0.0f);
     } else if (heard < m) {
         std::fill(s.insL + heard, s.insL + m, 0.0f);
         std::fill(s.insR + heard, s.insR + m, 0.0f);
+        if (take > heard) aheadDiscarded_.fetch_add(static_cast<uint64_t>(take - heard), std::memory_order_relaxed);
     }
     t.pos += m;
 }

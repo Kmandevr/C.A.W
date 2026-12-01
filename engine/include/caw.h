@@ -1207,6 +1207,9 @@ typedef struct CawStressRequest {
    "requested_frames", "warmup_s", "first_callback_us", "slope_pct_per_min", "core_start", "core_end",
    "core_khz_start", "core_khz_end", "core_max_khz", "mix_workers", "mix_active_workers", "ahead_tracks", "ahead_underruns", "ahead_load" (play-ahead, API 49: tracks
    ahead at the end, underruns while timed, the ahead thread's microseconds per second of audio played),
+   "ahead_causes" {"seek", "loop", "tempo", "project", "stop", "mute", "underrun", "inbox_full", "hold", "edit",
+   "preview", "touches", "other"}, "ahead_leads", "ahead_discarded_frames", "ahead_hand_backs" (while timed: why
+   tracks went back live, leads started on the callback, frames rendered ahead and never heard, tracks back live),
    "mix_pooled_pct" (the timed callbacks that
    ran a mix level on the pool, %), "warmup_xruns",
    "device_sizes", "budget_basis", "costs": [{"id", "ns", "pct", "ran_pct", "instances", "modulator"}]}. After Play an untimed

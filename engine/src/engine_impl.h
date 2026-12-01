@@ -194,6 +194,9 @@ struct Engine::Slot {
     // and then reads aheadTouch (both sequentially consistent), so an edit either sees the track ahead (and goes to
     // its inbox) or stops it going ahead.
     std::atomic<uint32_t> aheadTouch{0};
+    // Of aheadTouch's bumps, those a project update made (its counted cause; Engine::aheadTouchCtl).
+    std::atomic<uint32_t> aheadProjectTouch{0};
+    uint32_t aheadProjectSeen = 0;
     std::atomic<bool> aheadOwned{false};
     // The app's held intent (Engine::playAheadIntent): while set, the slot stays live and its quiet time stays 0.
     // Written on the control thread (its layer's hold count, under ctl_), read by the audio thread.

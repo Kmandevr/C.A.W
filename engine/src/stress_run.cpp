@@ -475,7 +475,13 @@ RunResult run(const RunRequest& r, Progress& progress, LoadHistory* history, con
 
 AheadMark aheadMark(const Engine& e) noexcept {
     const Engine::AheadStats st = e.aheadStats();
-    return {st.underruns, st.workNs, st.workFrames};
+    static_assert(Engine::kAheadCauses == kAheadCauseCount, "the stress result's causes are the Engine's");
+    AheadMark m{st.underruns, st.workNs, st.workFrames};
+    std::copy(st.causes, st.causes + kAheadCauseCount, m.causes);
+    m.leads = st.leads;
+    m.discarded = st.discardedFrames;
+    m.handBacks = st.handBacks;
+    return m;
 }
 
 void aheadDelta(const Engine& e, const AheadMark& from, RunResult& out, double playedSeconds) noexcept {
@@ -483,6 +489,10 @@ void aheadDelta(const Engine& e, const AheadMark& from, RunResult& out, double p
     out.aheadTracks = st.tracks;
     out.aheadUnderruns = st.underruns - from.underruns;
     out.aheadLoadUs = playedSeconds > 0 ? (static_cast<double>(st.workNs - from.workNs) / 1000.0) / playedSeconds : 0.0;
+    for (int k = 0; k < Engine::kAheadCauses; ++k) out.aheadCauses[k] = st.causes[k] - from.causes[k];
+    out.aheadLeads = st.leads - from.leads;
+    out.aheadDiscarded = st.discardedFrames - from.discarded;
+    out.aheadHandBacks = st.handBacks - from.handBacks;
 }
 
 }  // namespace caw::stress

@@ -94,6 +94,7 @@ struct AheadTrack {
     int64_t lastN0 = 0;     // the last frame heard's place in the layer's loop, and the loop's length
     double lastLayerLen = 1;
     int parked = 0;         // commands waiting for the ring's end (Engine::aheadInbox_)
+    bool causeCounted = false;  // why it goes back live is counted (Engine::aheadCauses_), once
 
     void allocate(int64_t frames) {
         size = frames;
@@ -110,7 +111,7 @@ struct AheadTrack {
         metaRead.store(0, std::memory_order_relaxed);
         drain.store(false, std::memory_order_relaxed);
         pos = 0;
-        underrun = dropped = dropCounted = silentBack = stopBack = false;
+        underrun = dropped = dropCounted = silentBack = stopBack = causeCounted = false;
         fadeLeft = fadeLen = dropWaits = 0;
     }
     int64_t fill() const noexcept {

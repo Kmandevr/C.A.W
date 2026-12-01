@@ -529,13 +529,13 @@ void Engine::applyCommands() noexcept {
             if (route == AheadRoute::Park) {
                 AheadTrack& t = ahead_->track(slotAt(c.slot).ahead);
                 if (t.parked == kAheadInbox) {  // full: the track comes back now, with a 5 ms fade
-                    aheadRequestDrain(t, true);
+                    aheadRequestDrain(t, true, kAheadInboxFull);
                     break;
                 }
                 if (!cmds_->pop(c)) break;
                 aheadInbox_[static_cast<size_t>(slotAt(c.slot).ahead) * kAheadInbox + static_cast<size_t>(t.parked++)] = c;
                 // A preview (an on-screen key or pad) is a note aimed at the track: back fast, as a device note.
-                aheadRequestDrain(t, c.type == Cmd::Preview);
+                aheadRequestDrain(t, c.type == Cmd::Preview, aheadCauseOf(c));
                 continue;
             }
         }
@@ -1154,7 +1154,7 @@ void Engine::takeDeviceMidi(int frames) noexcept {
             // Play-ahead: a note aimed at an ahead track is intent: what its ring holds fades out over 5 ms and it
             // comes back live at the playhead, where the note (kept until then) plays.
             s.aheadQuiet = 0;
-            aheadRequestDrain(ahead_->track(s.ahead), true);
+            aheadRequestDrain(ahead_->track(s.ahead), true, kAheadPreview);
             continue;
         }
         s.aheadQuiet = 0;
