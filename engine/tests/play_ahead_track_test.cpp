@@ -125,8 +125,8 @@ ProjectSpec renamedMovedAdded() {
 }  // namespace
 
 // A project update re-renders only the tracks it changes: a rename, a mixer move and a new track keep every ring
-// (bits equal the live render's), a new value re-renders only its track, a send A -> B only B, a deletion only the
-// deleted track.
+// (bits equal the live render's), a new value re-renders only its track, a send A -> B B (and A, ahead alone, comes
+// back once to go ahead with B as a group), a deletion only the deleted track.
 TEST(play_ahead_project_update_keeps_the_other_rings) {
     const ProjectSpec p = threeTracks(), q = renamedMovedAdded();
     ProjectSpec edited = q;
@@ -170,10 +170,12 @@ TEST(play_ahead_project_update_keeps_the_other_rings) {
     CHECK_EQ(cause(at[1], Engine::kAheadProject), uint64_t{1});  // the pad alone
     CHECK_EQ(at[1].handBacks, uint64_t{1});
     CHECK_EQ(at[1].tracks, 4);  // and ahead again
-    CHECK_EQ(cause(at[2], Engine::kAheadProject), uint64_t{2});  // drums (the receiver), not sig
-    CHECK_EQ(at[2].tracks, 3);  // drums stays live while it receives
-    CHECK_EQ(cause(at[3], Engine::kAheadProject), uint64_t{3});  // the deleted track
-    CHECK_EQ(at[3].tracks, 2);  // pad and sig
+    // The send re-renders drums (the receiver); sig, ahead alone, comes back once (staggered, with its bits) so the
+    // two go ahead again as a group (routed tracks ahead, 2026-12-01).
+    CHECK_EQ(cause(at[2], Engine::kAheadProject), uint64_t{3});
+    CHECK_EQ(at[2].tracks, 4);  // pad, the new track, and sig with drums as a group
+    CHECK_EQ(cause(at[3], Engine::kAheadProject), uint64_t{4});  // the deleted track
+    CHECK_EQ(at[3].tracks, 3);  // pad, and sig with drums
     CHECK_EQ(at[4].causes[Engine::kAheadSeek] + at[4].causes[Engine::kAheadLoop] + at[4].causes[Engine::kAheadTempo], uint64_t{0});
 }
 

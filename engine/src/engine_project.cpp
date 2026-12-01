@@ -1456,6 +1456,9 @@ bool Engine::updateCompensation(std::map<std::string, std::vector<std::string>>&
         auto* d = new DelayLine();
         d->l.assign(static_cast<size_t>(frames), 0.0f);
         d->r.assign(static_cast<size_t>(frames), 0.0f);
+        d->twin = std::make_unique<DelayLine>();  // play-ahead's copy (a group's producer)
+        d->twin->l.assign(static_cast<size_t>(frames), 0.0f);
+        d->twin->r.assign(static_cast<size_t>(frames), 0.0f);
         return d;
     };
     for (int x : order) {

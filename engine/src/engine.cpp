@@ -1960,6 +1960,7 @@ int Engine::processChunk(float* l, float* r, int maxFrames) noexcept {
     previewTaken_.store(false, std::memory_order_relaxed);  // a track node that plays the sample preview sets it
     syncClock();
     const int m = planChunk(maxFrames);
+    if (ahead_) aheadPreGraph(m);  // play-ahead groups: what each member's node takes from its ring
     if (!timeConstant_) {  // the song step at each of the chunk's frames, for per-sample lanes (songStep)
         song_->tempo.stepsAt(g_, m, chunkSteps_);
         chunkStepsAt_ = g_;
@@ -2018,6 +2019,7 @@ int Engine::processChunk(float* l, float* r, int maxFrames) noexcept {
     }
     if (mixGraph_->executor.parallelLevelsRun() != 0) poolUsed_ = true;
     routeFrame_ += m;  // the route clock: feedback sends' rings move on by the frames just run
+    if (ahead_) aheadPostGraph(m);  // ... and the groups' rings move on
     flushRetires();  // what the nodes handed back, now that nothing in the graph reads it
     // MIDI-out layers' bytes (API 47), in slot order, now that no node writes them.
     for (int k = 0; k < liveCount_; ++k)
@@ -2121,6 +2123,8 @@ void Engine::updateRouting() noexcept {
     g.position[master] = UINT32_MAX;
     for (int k = 0; k < count; ++k) g.position[g.slotOrder[k]] = static_cast<uint32_t>(k);
     g.position[master] = static_cast<uint32_t>(count);
+    g.orderCount = count;
+    ++routingSeq_;  // play-ahead groups check their routing (aheadGroupCheck)
     for (int j = 0; j < liveCount_; ++j) {
         const int i = live_[j];
         Slot& s = slotAt(i);
@@ -2497,9 +2501,15 @@ bool Engine::pullRoutes(Slot& d, int m) noexcept {
 // each on sent, with the on's id and key: a note that slides on sends none (the slide carries it), and a slide's end
 // sends its first note's. At one frame an off comes before the ons, so a ratchet's next repeat is not let go.
 uint32_t Engine::keyNotes(const Slot& s, int m, Event* out, uint32_t max) const noexcept {
-    if (s.mode != Slot::Mode::Play || previewChunk_ || !s.pat) return 0;
+    if (s.mode != Slot::Mode::Play || previewChunk_) return 0;
+    return keyNotesAt(s, m, out, max, clock_);
+}
+
+// keyNotes on a clock (a play-ahead group's producer: its member plays, on the group's clock).
+uint32_t Engine::keyNotesAt(const Slot& s, int m, Event* out, uint32_t max, const TrackClock& c) const noexcept {
+    if (!s.pat) return 0;
     const Pattern& pat = *s.pat;
-    auto sampleOf = [this, &s](double step) { return passFrame(s, step, clock_); };
+    auto sampleOf = [this, &s, &c](double step) { return passFrame(s, step, c); };
     // The note whose on the key path sent for note k's sound (a slide's chain back to its first note), or -1 when
     // none was sent; bounded by the pattern's notes.
     auto voiceOf = [&](size_t k) noexcept -> int64_t {
@@ -2725,7 +2735,8 @@ void Engine::runTrackNode(int slot, float* outL, float* outR, int m) noexcept {
 void Engine::runBusNode(int slot, const float* inL, const float* inR, float* outL, float* outR, int m) noexcept {
     const NodeMark node(parts());  // the Benchmark's parts: the graph's work after this node is the next node's
     Slot& s = slotAt(slot);
-    if (s.mode != Slot::Mode::Bus) {
+    const bool ahead = s.mode == Slot::Mode::Ahead;  // a play-ahead group's member: its pre-fader half ran ahead
+    if (s.mode != Slot::Mode::Bus && !ahead) {
         std::fill_n(outL, m, 0.0f);
         std::fill_n(outR, m, 0.0f);
         return;
@@ -2733,9 +2744,17 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
     // A folder bus (engine_parts.h), with its children's sum into its input; its effects, sends and meters apart.
     const PartScope routing(parts(), Part::Routing, true);
     const double target = slotTarget(s);
-    const bool received = pullRoutes(s, m);  // sends into its input, keys into its inserts
+    const bool received = !ahead && pullRoutes(s, m);  // sends into its input, keys into its inserts
     const bool inserts = s.inserts || s.insertsFadeLeft > 0;
-    if (received || inserts) {
+    if (ahead) {
+        int64_t n0Last = 0;
+        double layerLen = 1;
+        aheadPull(s, m, n0Last, layerLen);  // its children, sends and inserts ran ahead (engine_ahead_group.cpp)
+        for (int j = 0; j < m; ++j) {
+            s.outL[j] = s.insL[j];
+            s.outR[j] = s.insR[j];
+        }
+    } else if (received || inserts) {
         for (int j = 0; j < m; ++j) {
             s.insL[j] = received ? routeSample(static_cast<double>(inL[j]) + s.recvL[j]) : inL[j];
             s.insR[j] = received ? routeSample(static_cast<double>(inR[j]) + s.recvR[j]) : inR[j];
@@ -2752,7 +2771,7 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
         }
     }
     const bool routes = s.sends && s.sends->count > 0;
-    if (routes && !received && !inserts) {  // the pre tap, when it isn't in insL already
+    if (routes && !received && !inserts && !ahead) {  // the pre tap, when it isn't in insL already
         std::copy_n(inL, m, s.insL);
         std::copy_n(inR, m, s.insR);
     }
@@ -2812,7 +2831,8 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
     }
     if (modulation_->listens(slot)) {  // a modulator hears this bus (#161)
         const PartScope automation(parts(), Part::Automation);
-        modulation_->tapAudio(slot, received || inserts || routes ? s.insL : inL, received || inserts || routes ? s.insR : inR,
+        const bool inIns = ahead || received || inserts || routes;
+        modulation_->tapAudio(slot, inIns ? s.insL : inL, inIns ? s.insR : inR,
                               outL, outR, static_cast<uint32_t>(m));
     }
     {
@@ -2825,7 +2845,7 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
     if (routes) runRoutes(s, s.insL, s.insR, outL, outR, m, !(target > 0.0), true);
     if (s.delay || s.delayFadeLeft > 0) runDelay(s, outL, outR, m);  // in time where it meets the others
     if (s.tapL) {  // an offline stem: the bus's output, as it meets the others (or after its effects, pre-fader)
-        const bool inIns = received || inserts || routes;
+        const bool inIns = ahead || received || inserts || routes;
         std::copy_n(!s.tapPre ? outL : inIns ? s.insL : inL, m, s.tapL + tapAt_);
         std::copy_n(!s.tapPre ? outR : inIns ? s.insR : inR, m, s.tapR + tapAt_);
     }

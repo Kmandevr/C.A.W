@@ -6,6 +6,16 @@ updated: 2026-12-01
 
 # Decisions
 
+## 2026-12-01: Play-ahead for routed tracks: the choices left open (Claude, building the owner's 2026-12-01 request)
+
+The owner (2026-12-01): "make sure that those also get render ahead. The routed ones as well as the ones that are automated so on", with render-ahead sounding and behaving exactly like live; built as in [engine](engine.md#play-ahead-api-49-50) (Groups). Chosen here, each easy to change:
+
+- **The sender's tail is worked out on the producer too, not a ring of summed sends.** A receiver's input is only known once its senders' faders, pans, delays and routes have run, so the producer runs them for what feeds a member (from the same pre-fader signal its own ring holds, with the same code paths' arithmetic and a twin of each delay line), while every member's own tail stays live: its direct sound and meters take a mix move at once, and the identity tests compare every bit. A ring of the live tail's summed sends could not be ahead of the live tail that makes it.
+- **A mix move on a member feeding another lands at the rings' end** (the group comes back, staggered, as for an edit), not at once: the rendered input of the bus or receiver already holds the old mix, and rendering it again would need its effects' state from the move's time. The app's holds (a finger on the track's controls) bring the group back first, so in the app the move has the live bits.
+- **A send A→B re-renders A once as well as B:** a track ahead alone cannot feed another track's producer, so A comes back and the two go ahead as a group (only when the rings would fit).
+- **Groups are whole connected sets** (folders, sends, keys between slots that may go ahead), one producer each, in the mix graph's order; a set needs a free ring per member, and `PlayAhead::kTracks` went from 8 to 32 (3.7 MB of rings at 48 kHz) so a song's group fits.
+- **Not in this slice:** modulated tracks (the modulator copy and the chunk-dependent block timing, [engine](engine.md#play-ahead-api-49-50)), third-party plug-ins (they need the owner's light safety check), MIDI out, per-device stages, the Performance page.
+
 ## 2026-12-01: Play-ahead per track: the choices left open (Claude, building the owner's 2026-12-01 decisions)
 
 Re-render only what needs it, restarts ahead at once, staggered hand-backs and the counters are the owner's (Hub `docs/caw/decisions.md`, 2026-12-01); built as in [engine](engine.md#play-ahead-api-49-50). Chosen here, each easy to change:

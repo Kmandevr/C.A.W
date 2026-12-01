@@ -188,6 +188,7 @@ struct Engine::Slot {
     // Play-ahead (play_ahead.h). Audio thread: the AheadTrack rendering it (-1: live); live for good after an
     // underrun (until installed again); the frames of a fade back in; frames since the last edit or note aimed at it.
     int ahead = -1;
+    int aheadMember = 0;      // its place in its group (the AheadTrack `ahead` leads; 0 for a single track)
     int aheadStrikes = 0;     // underruns since installed (play-ahead): each keeps it live for a while
     int64_t aheadBanLeft = 0; // frames it stays live after an underrun (INT64_MAX: for good, after the third)
     int aheadFadeIn = 0, aheadFadeLen = 0;
@@ -221,6 +222,19 @@ constexpr double kRebindGlideSeconds = 0.005;
 struct Engine::DelayLine {
     std::vector<float> l, r;
     size_t pos = 0;
+    // Play-ahead: a copy of the same length a group's producer runs for a member feeding another (its fader's or a
+    // route's latency compensation, aheadShadow), made with it on the control thread. It takes the line's state when
+    // the group forms (copyFrom: no allocation).
+    std::unique_ptr<DelayLine> twin;
+    void copyFrom(const DelayLine& o, bool clean) noexcept {
+        if (clean) {
+            clear();
+        } else {
+            std::copy(o.l.begin(), o.l.end(), l.begin());
+            std::copy(o.r.begin(), o.r.end(), r.begin());
+        }
+        pos = clean ? 0 : o.pos;
+    }
     void clear() noexcept {
         std::fill(l.begin(), l.end(), 0.0f);
         std::fill(r.begin(), r.end(), 0.0f);
@@ -379,6 +393,39 @@ struct Engine::Cmd {
     MidiOutSpec midiSpec;
 };
 
+// Play-ahead: one member of a group of routed tracks (Engine::aheadForm), as its producer renders it: the slot, where
+// its audio goes inside the group (its folder bus, its sends and keys) and, for those, its mix as it was when the group
+// formed (any change to it drains the group: aheadGroupCheck). Per PlayAhead track, made with the rings.
+struct Engine::AheadMember {
+    static constexpr int kRoutes = 8;  // sends and keys into the group a member may have
+    struct Route {
+        int k = 0;        // its index in the slot's SendTable
+        int dest = -1;    // the member it goes to
+        int key = -1;     // the component it keys there (-1: the input)
+        double level = 1, gain = 0;
+        bool mute = false, pre = false, tapPre = false;
+        DelayLine* delay = nullptr;  // its latency compensation (the producer runs its twin), or null
+        float outL[kBlock] = {}, outR[kBlock] = {};
+    };
+    int slot = -1;
+    DelayLine* delay = nullptr;  // its own latency compensation into its folder bus (the producer runs its twin)
+    Slot* s = nullptr;
+    bool bus = false, inserts = false;
+    int parent = -1;      // the member its output goes to (its folder bus), or -1
+    bool shadow = false;  // it feeds another member: its fader runs here too (as runTrackNode/runBusNode's)
+    bool keys = false;    // some route keys another member
+    double target = 0, vol = 0, pan = 0, gain = 0, gl = 0, gr = 0;
+    int routes = 0;
+    Route route[kRoutes];
+    bool received = false;  // a send arrived this chunk
+    float sumL[kBlock] = {}, sumR[kBlock] = {};    // a bus's children, summed as the graph sums them
+    float recvL[kBlock] = {}, recvR[kBlock] = {};  // sends into it, as pullRoutes sums them
+    float preL[kBlock] = {}, preR[kBlock] = {};    // its pre-fader signal: what its ring holds
+    float outL[kBlock] = {}, outR[kBlock] = {};    // after its fader (what reaches its bus and post sends)
+    Event keyEvents[ComponentChain::kMaxKeyEvents] = {};
+    uint32_t keyEventCount = 0;
+};
+
 // Helpers and state more than one of the engine's .cpp files use.
 namespace detail {
 
@@ -480,6 +527,12 @@ struct Engine::MixGraph {
     std::vector<uint32_t> position;   // [slots + 1]
     std::vector<uint32_t> order;      // [nodeCount()]
     std::vector<GraphConnection> edges;  // [maxEdges()]
+    int orderCount = 0;               // slots in slotOrder (updateRouting)
+    // Play-ahead's grouping (Engine::aheadForm), audio thread: whether each slot may go ahead, why not, and its group.
+    std::vector<uint8_t> aheadOk;     // [slots]
+    std::vector<uint8_t> aheadWhy;    // [slots]
+    std::vector<int> aheadComp;       // [slots]
+    std::vector<int> aheadSize;       // [slots]
     // Sends and keys pull (speed phase 5a): destination d sums inRoutes[inFirst[d] ..][inCount[d]] when it runs,
     // in the old push order (its sources in the order they run, each one's routes by index), so the sums keep their
     // bits. Each also orders its source's node before d's in the executor's levels (dependencies).
@@ -508,7 +561,9 @@ struct Engine::MixGraph {
           inFirst(static_cast<size_t>(slots), 0), inCount(static_cast<size_t>(slots), 0),
           inRoutes(static_cast<size_t>(maxRoutes())), inFirstNext(static_cast<size_t>(slots), 0),
           inCountNext(static_cast<size_t>(slots), 0), inRoutesNext(static_cast<size_t>(maxRoutes())),
-          dependencies(static_cast<size_t>(maxRoutes())) {
+          dependencies(static_cast<size_t>(maxRoutes())), aheadOk(static_cast<size_t>(slots), 0),
+          aheadWhy(static_cast<size_t>(slots), 0), aheadComp(static_cast<size_t>(slots), 0),
+          aheadSize(static_cast<size_t>(slots), 0) {
         const int kNodes = nodeCount();
         ids.reserve(kNodes);
         nodes.reserve(kNodes);
@@ -554,6 +609,7 @@ struct Engine::MixGraph {
         b += (inFirst.capacity() + inCount.capacity()) * sizeof(int) + inRoutes.capacity() * sizeof(InRoute);
         b += (inFirstNext.capacity() + inCountNext.capacity()) * sizeof(int) + inRoutesNext.capacity() * sizeof(InRoute);
         b += dependencies.capacity() * sizeof(GraphDependency);
+        b += aheadOk.capacity() + aheadWhy.capacity() + (aheadComp.capacity() + aheadSize.capacity()) * sizeof(int);
         return b;
     }
     // Everything this graph costs: the executor's own working-memory estimate plus hostBytes().
