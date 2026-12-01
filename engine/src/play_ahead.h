@@ -59,7 +59,18 @@ struct AheadTrack {
     // slot's instrument and inserts again and plays out what the ring holds.
     enum State : int { Free, Lead, Worker, Released };
     std::atomic<int> state{Free};
-    std::atomic<bool> drain{false};  // the callback asks the producer to stop and let go
+    std::atomic<bool> drain{false};  // the callback asks the producer to stop and let go ...
+    // ... once its ring has this many frames written (-1: at once): hand-backs staggered a callback apart
+    // (Engine::aheadRequestDrain), so tracks never come back live on the same callback. Stored before drain.
+    std::atomic<int64_t> drainAt{-1};
+    // The producer's render time and frames for this track (the ahead thread's; a share of a core when it is back).
+    std::atomic<uint64_t> costNs{0}, costFrames{0};
+    // Producer: whether to let go now (drain asked, and drainAt reached).
+    bool letGo() const noexcept {
+        if (!drain.load(std::memory_order_acquire)) return false;
+        const int64_t at = drainAt.load(std::memory_order_relaxed);
+        return at < 0 || written.load(std::memory_order_relaxed) >= at;
+    }
 
     // Each chunk the producer rendered: its first frame (on the ring's frame count), the frame in the layer's loop it
     // started on and the loop's length, so the callback publishes the progress meter as the frames are heard.
@@ -94,6 +105,7 @@ struct AheadTrack {
     int64_t lastN0 = 0;     // the last frame heard's place in the layer's loop, and the loop's length
     double lastLayerLen = 1;
     int parked = 0;         // commands waiting for the ring's end (Engine::aheadInbox_)
+    int64_t landAt = -1;    // the callback frame count (Engine::aheadNow_) its ring should end at, once drained
 
     // A new loop or song length while the track is ahead (Engine::aheadPostLoop): the callback writes `loopNext` and
     // then bumps loopSeq; whoever produces (the ahead thread, the callback's lead, or the callback once the producer
@@ -178,6 +190,10 @@ struct AheadTrack {
         metaWritten.store(0, std::memory_order_relaxed);
         metaRead.store(0, std::memory_order_relaxed);
         drain.store(false, std::memory_order_relaxed);
+        drainAt.store(-1, std::memory_order_relaxed);
+        costNs.store(0, std::memory_order_relaxed);
+        costFrames.store(0, std::memory_order_relaxed);
+        landAt = -1;
         pos = 0;
         underrun = dropped = dropCounted = silentBack = stopBack = causeCounted = false;
         fadeLeft = fadeLen = dropWaits = 0;

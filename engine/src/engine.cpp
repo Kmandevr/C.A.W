@@ -46,6 +46,28 @@ bool Engine::wantsMixPool() const noexcept {
     return mixAuto_;
 }
 
+// Audio thread: the mix pool's Auto mode turns on (byPeaks: for peaks alone, off again once they are gone).
+void Engine::mixAutoOn(bool byPeaks) noexcept {
+    mixAuto_ = true;
+    mixByPeaks_ = byPeaks;
+    // A pool starting on Auto: shedding holds off while it settles (updateMixMode).
+    if (pool_ && static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed)) == MixParallel::Auto)
+        mixSettleSeconds_ = kMixSettleSeconds;
+    mixActive_ = pool_ ? pool_->workers() : 0;
+    mixLosingSeconds_ = mixGrowSeconds_ = 0;
+    tailPool_ = tailPoolWeight_ = tailPoolSeconds_ = tailOverSeconds_ = 0;  // the pool's tail from now
+}
+
+// Play-ahead: a heavy track is coming back live (aheadStagger): on Auto, the pool turns on before it lands, as the
+// load it will add would turn it on (held by the mean: not for peaks alone), unless it was turned off lately.
+void Engine::mixAutoOnAhead() noexcept {
+    if (!pool_ || mixAuto_ || mixRetrySeconds_ > kSlackSeconds) return;
+    if (static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed)) != MixParallel::Auto) return;
+    mixAutoOn(false);
+    mixOverSeconds_ = kMixParallelSeconds;
+    mixUnderSeconds_ = 0;
+}
+
 bool Engine::slotForeign(const Slot& s) noexcept {
     for (const ComponentChain* c : {s.instrument, s.instrumentFading, s.inserts, s.insertsFading})
         if (c && c->foreign()) return true;
@@ -3364,15 +3386,8 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
         mixUnderSeconds_ = 0;
         mixOverSeconds_ += dt;
         if ((mixOverSeconds_ >= kMixParallelSeconds - kSlackSeconds || peaky) && !mixAuto_ && mixRetrySeconds_ <= kSlackSeconds) {
-            mixAuto_ = true;
             // On for its peaks alone: off again once they are gone, unless they turned it off and on again lately.
-            mixByPeaks_ = !(loadAvg_ > kMixParallelLoad) && peakOffAgo_ > kMixRetrySeconds;
-            // A pool starting on Auto: shedding holds off while it settles (below).
-            if (pool_ && static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed)) == MixParallel::Auto)
-                mixSettleSeconds_ = kMixSettleSeconds;
-            mixActive_ = pool_ ? pool_->workers() : 0;
-            mixLosingSeconds_ = mixGrowSeconds_ = 0;
-            tailPool_ = tailPoolWeight_ = tailPoolSeconds_ = tailOverSeconds_ = 0;  // the pool's tail from now
+            mixAutoOn(!(loadAvg_ > kMixParallelLoad) && peakOffAgo_ > kMixRetrySeconds);
         }
     } else if ((work < kMixSerialLoad || mixByPeaks_) && peakOffCount_ < kMixPeakOffCount) {
         mixOverSeconds_ = 0;

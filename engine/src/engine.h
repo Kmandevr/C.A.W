@@ -961,6 +961,11 @@ private:
     std::atomic<uint64_t> aheadLeads_{0}, aheadDiscarded_{0}, aheadHandBacks_{0};
     void aheadCount(int cause) noexcept { aheadCauses_[cause].fetch_add(1, std::memory_order_relaxed); }
     int64_t aheadLeadBudget_ = 0;     // audio thread: the lead's extra frames left this callback
+    int64_t aheadNow_ = 0;            // audio thread: frames called back since the Engine was made (staggered hand-backs)
+    int64_t aheadCallback_ = 0;       // audio thread: this callback's frames
+    void aheadStagger(AheadTrack& t) noexcept;
+    void mixAutoOnAhead() noexcept;
+    void mixAutoOn(bool byPeaks) noexcept;   // the mix pool's Auto mode on now (a heavy track is coming back live)
     int64_t aheadLeadFrames_ = 0;     // audio thread: the lead a track needs before the thread takes it (aheadBegin)
     bool aheadCallbackNoted_ = false; // audio thread: the callback's scheduling went to the ahead thread
     bool aheadLeadForTest_ = false;   // tests: the rings start with a lead rendered on the callback, as with the thread

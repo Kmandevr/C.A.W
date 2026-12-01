@@ -289,3 +289,42 @@ TEST(play_ahead_thread_restarts_go_ahead_at_once) {
     CHECK_EQ(st.underruns, uint64_t{0});
     CHECK(st.leads >= 7);
 }
+
+// Tracks drained together (held at once) come back live a callback apart, never two on one callback: each later one
+// renders a callback more first. The bits are the live render's (a hold drains: the ring plays out, then live).
+TEST(play_ahead_hand_backs_are_staggered) {
+    const ProjectSpec p = threeTracks();
+    int most = 0;
+    std::vector<int> landed;
+    auto renderWith = [&](int extra) {
+        AheadScope scope(extra);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out, l(1000), r(1000);
+        uint64_t backs = 0;
+        for (int i = 0; i < 120; ++i) {
+            if (i == 30)
+                for (const char* id : {"pad", "drums", "sig"}) e.playAheadIntent(id, Engine::AheadIntent::Hold);
+            if (i == 60)
+                for (const char* id : {"pad", "drums", "sig"}) e.playAheadIntent(id, Engine::AheadIntent::Release);
+            e.process(l.data(), r.data(), 1000);
+            out.insert(out.end(), l.begin(), l.end());
+            const uint64_t now = e.aheadStats().handBacks;
+            if (extra >= 0 && i >= 30 && i < 60) {
+                most = std::max(most, static_cast<int>(now - backs));
+                if (now > backs) landed.push_back(i);
+            }
+            backs = now;
+        }
+        if (extra >= 0) printCauses(e.aheadStats());
+        return out;
+    };
+    const std::vector<float> live = renderWith(-1), ahead = renderWith(3000);
+    std::printf("     hand-backs at callbacks:");
+    for (int i : landed) std::printf(" %d", i);
+    std::printf("\n");
+    CHECK_EQ(most, 1);
+    CHECK_EQ(landed.size(), size_t{3});
+    CHECK(firstDiff(live, ahead) == SIZE_MAX);
+}

@@ -137,11 +137,49 @@ void Engine::aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept {
         t.causeCounted = true;
         aheadCount(cause);
     }
+    if (fast) t.drainAt.store(-1, std::memory_order_relaxed);  // now (a fast drain cancels a staggered one)
+    else if (!t.drain.load(std::memory_order_relaxed)) aheadStagger(t);
     t.drain.store(true, std::memory_order_release);
     if (fast && !t.underrun) {  // back now: what the ring holds fades out over 5 ms
         t.underrun = true;
         t.fadeLen = t.fadeLeft = static_cast<int>(std::min<int64_t>(
             t.fill(), std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_))));
+    }
+}
+
+// A drain that may come a little later (an edit, a hold, a mute: anything but a note or a drop): where the ring would
+// end, moved on a callback at a time (the producer renders that much more first) while another track's ring ends
+// within a callback of it, so at most one track comes back live on a callback (owner, 2026-12-01). A heavy track
+// coming back turns the mix pool's Auto mode on first.
+void Engine::aheadStagger(AheadTrack& t) noexcept {
+    const int64_t cb = std::max<int64_t>(kBlock, aheadCallback_);
+    const int64_t end = t.written.load(std::memory_order_acquire) + kBlock;  // the producer may finish a chunk first
+    const int64_t natural = aheadNow_ + (end - t.read.load(std::memory_order_relaxed));
+    int64_t land = natural;
+    for (int tries = 0; tries < PlayAhead::kTracks; ++tries) {
+        bool clash = false;
+        for (int i = 0; i < PlayAhead::kTracks; ++i) {
+            const AheadTrack& u = ahead_->track(i);
+            if (&u == &t || u.landAt < 0 || u.state.load(std::memory_order_relaxed) == AheadTrack::Free) continue;
+            if (u.landAt > land - cb && u.landAt < land + cb) clash = true;
+        }
+        if (!clash) break;
+        land += cb;
+    }
+    const int64_t at = end + (land - natural);
+    if (land > natural && at - t.read.load(std::memory_order_relaxed) <= t.size - kBlock) {
+        t.drainAt.store(at, std::memory_order_relaxed);
+        t.landAt = land;
+    } else {
+        t.drainAt.store(-1, std::memory_order_relaxed);
+        t.landAt = natural;
+    }
+    // Its cost (the ahead thread's measure) lands on the callback: the pool's Auto mode turns on before it does.
+    const uint64_t frames = t.costFrames.load(std::memory_order_relaxed);
+    if (frames >= static_cast<uint64_t>(sr_ / 10)) {
+        const double load = static_cast<double>(t.costNs.load(std::memory_order_relaxed)) * 1e-9 /
+                            (static_cast<double>(frames) / sr_);
+        if (loadAvg_ + load > kMixParallelLoad) mixAutoOnAhead();
     }
 }
 
@@ -278,6 +316,7 @@ bool Engine::aheadDropAll(int cause) noexcept {
         }
         if (!a.threaded()) {  // tests: no thread runs it now; dropped at once
             t.dropped = true;
+            t.drainAt.store(-1, std::memory_order_relaxed);
             t.drain.store(true, std::memory_order_release);
             if (st == AheadTrack::Worker) t.state.store(AheadTrack::Released, std::memory_order_relaxed);
             st = AheadTrack::Released;
@@ -288,11 +327,13 @@ bool Engine::aheadDropAll(int cause) noexcept {
             // once, the thread's at its next chunk (a batch's end at most). Playing, a fade that has not ended
             // after kAheadDropWaitsMost tries (it ends within a callback or two) is not waited for either.
             if (st == AheadTrack::Lead) {
-                t.drain.store(true, std::memory_order_release);
+                t.drainAt.store(-1, std::memory_order_relaxed);
+            t.drain.store(true, std::memory_order_release);
                 t.state.store(AheadTrack::Released, std::memory_order_relaxed);  // the callback was the producer
                 st = AheadTrack::Released;
             } else if (st != AheadTrack::Released) {
-                t.drain.store(true, std::memory_order_release);
+                t.drainAt.store(-1, std::memory_order_relaxed);
+            t.drain.store(true, std::memory_order_release);
                 all = false;
                 continue;
             }
@@ -382,6 +423,8 @@ void Engine::aheadBegin(int frames) noexcept {
     }
     // The lead's extra frames this callback (planAhead): at most a quarter of the callback, so a lead is spread over
     // several callbacks instead of doubling a track's cost in one.
+    aheadNow_ += frames;
+    aheadCallback_ = frames;
     aheadLeadBudget_ = std::max(kBlock / 4, frames / 4);
     {
         const int64_t fade = std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_));
