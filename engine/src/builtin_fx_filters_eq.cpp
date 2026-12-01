@@ -382,7 +382,7 @@ protected:
             // a moved slider no longer works out every band's tan and its powers twice (2026-12-01; the same values).
             curveStale_ = true;
             for (int b = 0; b < bands_; ++b) {
-                gain_[b] = std::fabs(g[b]) < 0.01 ? 0.0 : g[b];
+                gain_[b] = std::fabs(g[b]) >= 0.01 ? g[b] : 0.0;  // NaN fails the test: the band passes through, as before
                 if (gain_[b] == 0.0) {  // a bell with no gain is the input, exactly (EqFilter::identity)
                     ic1_[b] = ic2_[b] = pairOf(0.0, 0.0);
                     continue;
