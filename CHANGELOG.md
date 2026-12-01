@@ -3,6 +3,18 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.3-alpha.12 (2026-12-01)
+
+A Performance page behind the CPU meter, a Benchmark that measures live play first, and nothing muted for load.
+
+### Changed
+- **Nothing is muted for load:** when the device can't keep up, C.A.W no longer mutes a track or switches to Lightweight on its own; you hear the overload instead and decide what to change.
+- **The Performance page:** a tap on the CPU meter now opens a full page instead of a small sheet.
+  - At the top, how it is going ("Running well · 4% live", or "Struggling · 92% live · 3 dropouts") and, after dropouts, suggestions with a Do button: freeze the heaviest track, raise the buffer one size, or switch to the Lightweight profile. Nothing changes until you tap Do.
+  - Below, sections that open for detail: CPU (live, play-ahead's share, the worst reading and a 30-second graph), Audio, Memory, Heat, Top costs (the heaviest tracks and devices) and Core.
+  - A small dot on the CPU meter shows while there is a suggestion; nothing pops up.
+- **The Benchmark measures live play first:** songs and every instrument, effect, send, modulation, automation and long clip play live through the device, and those decide the result. Play-ahead gets a short check of its own at the end.
+
 ## 1.1.3-alpha.11 (2026-12-01)
 
 Play-ahead now re-renders only what you change, and moving knobs costs less.
