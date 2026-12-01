@@ -289,7 +289,7 @@ class AppState extends ChangeNotifier implements StressHost {
   final ValueNotifier<EnginePressure> pressure = ValueNotifier(EnginePressure.unknown);
 
   /// The platform's thermal headroom forecast 10 s ahead (1.0: severe throttling starts; null unknown), read about
-  /// every 10 s from launch (1.1.2): information for the Performance sheet only, never an action (the owner: the
+  /// every 10 s from launch (1.1.2): information for the Performance page only, never an action (the owner: the
   /// system throttles, not the app).
   final ValueNotifier<double?> thermalHeadroom = ValueNotifier(null);
   Timer? _headroomTimer;

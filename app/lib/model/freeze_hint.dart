@@ -23,6 +23,12 @@ class DropoutWatch {
   /// Dropouts heard while playing since the app started.
   int count = 0;
 
+  // When dropouts were heard (time, how many), the last few minutes' worth, for [since].
+  final List<(int, int)> _heard = [];
+
+  /// Dropouts heard at or after [fromUs] (within the last 5 minutes): the Performance page's status and suggestions.
+  int since(int fromUs) => _heard.fold(0, (a, h) => h.$1 >= fromUs ? a + h.$2 : a);
+
   /// From the meter poll: [read] gives the output's underruns since it opened (-1: unknown), called at most once a
   /// second while playing.
   void poll(int nowUs, {required bool playing, required int Function() read}) {
@@ -34,7 +40,12 @@ class DropoutWatch {
       return;
     }
     final last = _last;
-    if (last != null && x > last) count += x - last;
+    if (last != null && x > last) {
+      count += x - last;
+      _heard
+        ..add((nowUs, x - last))
+        ..removeWhere((h) => nowUs - h.$1 > 300000000);
+    }
     _last = x;  // a smaller count is a new stream: it counts from here
   }
 }
