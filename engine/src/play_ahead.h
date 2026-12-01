@@ -88,6 +88,7 @@ struct AheadTrack {
     int fadeLeft = 0, fadeLen = 0;
     bool dropped = false;   // a seek, loop, tempo or project change: nothing more from the ring is heard
     bool dropCounted = false;  // counted in the Engine's drops (a threaded drop first fades what the ring holds)
+    int dropWaits = 0;         // the drop's tries while its fade runs (Engine::aheadDropAll; bounded)
     bool silentBack = false;   // muted and faded to 0: back live as a silent slot, with no fade or chase
     bool stopBack = false;     // the transport stopped: back with no fade, its notes released and tails rung out
     int64_t lastN0 = 0;     // the last frame heard's place in the layer's loop, and the loop's length
@@ -110,7 +111,7 @@ struct AheadTrack {
         drain.store(false, std::memory_order_relaxed);
         pos = 0;
         underrun = dropped = dropCounted = silentBack = stopBack = false;
-        fadeLeft = fadeLen = 0;
+        fadeLeft = fadeLen = dropWaits = 0;
     }
     int64_t fill() const noexcept {
         return written.load(std::memory_order_acquire) - read.load(std::memory_order_relaxed);

@@ -643,3 +643,97 @@ TEST(play_ahead_thread_project_switch_then_play) {
     CHECK(e.meters().playing);
     CHECK(run.peakFrom(from) > 0.1f);
 }
+
+// The app's sequence through the C API (engine_sync.dart, the transport): play-ahead on, a project with a folder and
+// a send plays until its tracks go ahead, Stop, another project opens, Play: it sounds and its playhead moves; then
+// Stop and Play at once (the tail still ringing), and a Play from a step while stopped.
+TEST(play_ahead_c_api_app_sequence_plays_every_project) {
+    AheadScope off(-1);
+    CawEngine* e = caw_engine_create(48000);
+    CHECK(e != nullptr);
+    if (!e) return;
+    caw_engine_set_play_ahead(e, 1);
+    CHECK_EQ(caw_engine_play_ahead(e), 1);
+    auto load = [&](const char* json) {
+        char* r = caw_engine_set_project(e, json);
+        CHECK(r && std::string(r).find("\"ok\":true") != std::string::npos);
+        caw_free(r);
+    };
+    std::vector<float> l(256), r(256);
+    float peak = 0;
+    auto calls = [&](int n) {
+        peak = 0;
+        for (int i = 0; i < n; ++i) {
+            caw_engine_process(e, l.data(), r.data(), 256);
+            for (int k = 0; k < 256; ++k) peak = std::max({peak, std::fabs(l[static_cast<size_t>(k)]), std::fabs(r[static_cast<size_t>(k)])});
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+    };
+    auto aheadTracks = [&] {
+        CawAheadStats st{};
+        caw_engine_play_ahead_stats(e, &st);
+        return st.tracks;
+    };
+    auto untilAhead = [&] {
+        for (int i = 0; i < 48000 * 5 / 256; ++i) {
+            calls(1);
+            if (aheadTracks() > 0) {
+                calls(20);
+                return true;
+            }
+        }
+        return false;
+    };
+    auto playsFor = [&](int n) {
+        CawMeters m0{};
+        caw_engine_meters(e, &m0);
+        calls(n);
+        CawMeters m{};
+        caw_engine_meters(e, &m);
+        CHECK(m.playing == 1);
+        CHECK(m.position != m0.position || m0.playing == 0);
+        CHECK(peak > 0.05f);
+    };
+    // A: three tone tracks, one in a folder, one sending to a bus.
+    load(R"({"caw_project":1,"bpm":120,"layers":[
+        {"id":"a1","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.3}}},
+        {"id":"f","folder":true,"bus":true,"volume":0.8},
+        {"id":"a2","parent":"f","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.3}}},
+        {"id":"fx","folder":true,"bus":true},
+        {"id":"a3","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.3}},"sends":[{"to":"fx"}]}]})");
+    CHECK_EQ(caw_engine_play(e), 1);
+    CHECK(untilAhead());
+    CHECK_EQ(caw_engine_stop(e), 1);
+    calls(20);
+    // B: opened stopped, then Play.
+    load(R"({"caw_project":1,"bpm":97,"layers":[
+        {"id":"b1","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.4}}},
+        {"id":"g","folder":true,"bus":true},
+        {"id":"b2","parent":"g","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.4}}}]})");
+    CHECK_EQ(caw_engine_play(e), 1);
+    calls(4);
+    playsFor(8);
+    // Stop and Play straight away, then Play from a step while stopped.
+    CHECK(untilAhead());
+    CHECK_EQ(caw_engine_stop(e), 1);
+    calls(3);
+    CHECK_EQ(caw_engine_play(e), 1);
+    calls(4);
+    playsFor(8);
+    CHECK_EQ(caw_engine_stop(e), 1);
+    calls(20);
+    CHECK_EQ(caw_engine_play_at(e, 8), 1);
+    calls(4);
+    playsFor(8);
+    // A again while B plays (a project change mid-play), then Stop and Play.
+    load(R"({"caw_project":1,"bpm":120,"layers":[
+        {"id":"a1","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.3}}}]})");
+    calls(4);
+    playsFor(8);
+    CHECK_EQ(caw_engine_stop(e), 1);
+    calls(20);
+    CHECK_EQ(caw_engine_play(e), 1);
+    calls(4);
+    playsFor(8);
+    caw_engine_destroy(e);
+}
