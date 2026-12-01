@@ -6,6 +6,10 @@ updated: 2026-12-01
 
 # Decisions
 
+## 2026-12-01: Modulator blocks read their own song position (the owner's decision)
+
+The owner approved (2026-12-01) a small sound change so modulated tracks can render ahead: each modulator block reads the song position and tempo of its own time, worked out from playback's wraps (`ModulationHost::songAt`), instead of extrapolating from the chunk that runs it, which past a loop's end read a position beyond it and so depended on how the callbacks cut the chunks. A song-locked LFO across a loop wrap now has the same bits at every block size (`a_song_locked_lfo_across_loop_wraps_sounds_the_same_for_every_block_size`, which failed before at the first wrap). [Fact, x86-64 GCC 13 Release, 2026-12-01] no reference render or golden hash changed (none has a song-locked modulator across a wrap), so nothing was re-recorded.
+
 ## 2026-12-01: Play-ahead for routed tracks: the choices left open (Claude, building the owner's 2026-12-01 request)
 
 The owner (2026-12-01): "make sure that those also get render ahead. The routed ones as well as the ones that are automated so on", with render-ahead sounding and behaving exactly like live; built as in [engine](engine.md#play-ahead-api-49-50) (Groups). Chosen here, each easy to change:

@@ -121,9 +121,12 @@ public:
     // ---- audio thread ----
     // Before the mix graph runs a chunk of m frames (m <= ComponentChain::kMaxFrames): takes a new plan, restarts
     // the modulators at Play, runs every modulator block that is due and works out the chunk's offsets.
+    // `wrap`: where playback goes back next (from songSample), `wrapTo` where it goes to and `wrapEach` where it goes
+    // back from after that (Engine::wrapAt; 0: never), so each modulator block reads the song position of its own time
+    // whatever chunk runs it (the owner's decision, 2026-12-01: the same blocks however the callbacks cut the chunks).
     void beginChunk(uint32_t m, int64_t songSample, double stepLength, double tempo, uint32_t beatsPerBar,
                     bool playing, uint64_t playEpoch, int64_t chunk, ChainProfile* profile = nullptr,
-                    const SongTime* song = nullptr) noexcept;
+                    const SongTime* song = nullptr, int64_t wrap = 0, int64_t wrapTo = 0, int64_t wrapEach = 0) noexcept;
     // The modulation of chain `chain` of `slot` (-1 the master) for this chunk, or null. `which` (0 or 1) picks
     // the scratch, so a chain and the one it replaces (crossfading) can both be modulated in one chunk; 2 is the
     // per-note FX's (ModChainKind::NoteFx), whose bindings the NoteFxHost copies (it runs inside the instrument).
@@ -143,6 +146,8 @@ public:
                   uint32_t m) noexcept;
     // The notes a layer's instrument got this chunk (frames in the chunk; any order).
     void tapNotes(int slot, const Event* events, uint32_t count) noexcept;
+
+    static int64_t songAt(int64_t pos, int64_t wrap, int64_t wrapTo, int64_t wrapEach) noexcept;
 
 private:
     ModulationPlan* cur_ = nullptr;          // audio thread

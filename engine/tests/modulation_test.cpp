@@ -476,3 +476,27 @@ TEST(a_project_link_moves_an_old_choice_within_the_old_list) {
     p.legacyChoiceCount = 0;  // a list never appended to: the whole travel, as before
     CHECK_EQ(modulatedValue(p, 0, 7.0 / 8.0), 11.0);
 }
+
+// A song-locked LFO across loop wraps (a one-bar loop, played for several): each modulator block reads the song
+// position of its own time (the owner's decision, 2026-12-01), so every block size, chunked however the callbacks
+// cut the wrap, gives the same bits. (Each block read its chunk's position before, unwrapped past the loop's end.)
+TEST(a_song_locked_lfo_across_loop_wraps_sounds_the_same_for_every_block_size) {
+    auto render = [](int block) {
+        Engine e(48000.0);
+        e.setMasterBypass(true);
+        ProjectSpec p = dcProject({modulator("lfo", "org.caw.mod.lfo", {{"sync", 15.0}, {"mode", 2.0}, {"shape", 1}})},
+                                  {link(1, "lfo", "component", "dc", 0.4, 0, "gain", 0, true)});
+        p.loopBars = 1;
+        e.setProjectOffline(p);
+        e.play();
+        return block > 0 ? run(e, 48000 * 6, block) : runUneven(e, 48000 * 6);
+    };
+    const std::vector<float> a = render(64), b = render(0), c = render(1000), d = render(441);
+    for (const std::vector<float>* x : {&b, &c, &d}) {
+        size_t diff = SIZE_MAX;
+        for (size_t i = 0; i < a.size() && diff == SIZE_MAX; ++i)
+            if (a[i] != (*x)[i]) diff = i;
+        if (diff != SIZE_MAX) std::printf("     first difference at %zu (loop length %d)\n", diff, 2 * 48000);
+        CHECK(diff == SIZE_MAX);
+    }
+}

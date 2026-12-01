@@ -1993,7 +1993,8 @@ int Engine::processChunk(float* l, float* r, int maxFrames) noexcept {
     {
         const PartScope automation(parts(), Part::Automation);
         modulation_->beginChunk(static_cast<uint32_t>(m), g_, stepLen_, bpm_, static_cast<uint32_t>(beatsPerBar_),
-                                playing_ && !previewChunk_, modPlays_, chunkId_, chunkProfile_, song_);
+                                playing_ && !previewChunk_, modPlays_, chunkId_, chunkProfile_, song_, wrapAt(),
+                                loopRange_ ? loopFrom_ : 0, loopRange_ ? loopTo_ : loopLen_);
     }
     {
         const PartScope voices(parts(), Part::Voices);
