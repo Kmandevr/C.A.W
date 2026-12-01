@@ -499,6 +499,18 @@ private:
     uint8_t targetOf_[kModTargets] = {};  // 1 + the parameter's index into targetParam_, 0 if no slot moves it
     double globalOffsets_[kSlots] = {};
 
+    // An oscillator's unison layout and pan gains for the settings one voice last worked them out for
+    // (configureOscillator): the voices with the same settings copy them.
+    struct SharedLayout {
+        lib::UnisonSettings key{-1};
+        int count = 0;
+        double panKey = 2.0;
+        lib::UnisonVoice layout[kMaxCopies];
+        double ratio[kMaxCopies] = {};
+        double panL[kMaxCopies] = {}, panR[kMaxCopies] = {};
+    };
+    SharedLayout sharedLayout_[kOscs];
+
     double volume0_ = 0.0, volume1_ = 0.0;
     bool distOn_ = false, eqOn_ = false, chorusOn_ = false, delayOn_ = false, reverbOn_ = false;
     int distType_ = 0;

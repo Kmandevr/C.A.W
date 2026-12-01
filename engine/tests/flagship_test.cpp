@@ -730,6 +730,9 @@ TEST(the_flagship_s_ramping_knobs_rework_only_their_section_with_the_same_bits) 
         same("LFOs", global, {r("lfo1_rate", 0.5, 9.0), r("lfo4_rate", 0.5, 9.0), r("rnd_rate", 1.0, 8.0)});
         same("a slot's amount", global, {r("mod4_amt", 0.3, 0.9)});
         same("a slot's amount through 0", global, {r("mod2_amt", 0.4, -0.6)});
+        // The voices share an oscillator's unison layout and pan gains; a level alone moves only the gains.
+        same("unison and level", {{"mod1_amt", 0}, {"osc1_unison", 7}, {"osc2_on", 1}, {"osc2_unison", 5}, {"env1_release", 2.0}},
+             {r("osc1_detune", 10.0, 80.0), r("osc1_pan", -0.5, 0.6), r("osc2_level", 0.9, 0.1), r("osc2_spread", 0.1, 1.0)});
     }
 }
 
