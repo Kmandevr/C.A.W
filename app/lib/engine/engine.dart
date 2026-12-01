@@ -1147,12 +1147,15 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
 
   /// Play-ahead (docs/engine.md "Play-ahead"): untouched tracks render ahead on the engine's own thread. The app turns
   /// it on at start; exports and offline renders make engines of their own, with it off.
-  void setPlayAhead(bool on) => _b.setPlayAhead(_handle, on ? 1 : 0);
+  void setPlayAhead(bool on) {
+    if (!_nativeDestroyed) _b.setPlayAhead(_handle, on ? 1 : 0);
+  }
 
   /// The app's intent on [layerId] (API 50; through [PlayAheadIntent], never directly): [AheadIntent.hold] while a
   /// finger is down on one of its controls or its page is open (counted; one [AheadIntent.release] each), and
   /// [AheadIntent.edit] before an edit, so the track is live before the value changes.
   void playAheadIntent(String layerId, AheadIntent intent) {
+    if (_nativeDestroyed) return;  // a page or hold let go after the engine closed
     final l = layerId.toNativeUtf8();
     try {
       _b.playAheadIntent(_handle, l, intent.index);
