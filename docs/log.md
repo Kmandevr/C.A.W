@@ -6,6 +6,7 @@ updated: 2026-12-01
 
 # Log
 
+- 2026-12-01: Live pass, the same bits (x86-64 and Arm64): a moved Kestrel knob (by hand or automation) reworks only what reads it, the voices share unison layouts, the Resonator, Graphic EQ and reverb recompute only the moved part, `lib::Fft` vectorizes each stage (Convolver, Preen, EQ Linear); `caw_bench 0.5 325` ([engine performance](engine-performance.md#a11-live-play-only-what-a-moved-knob-reads-2026-12-01)).
 - 2026-12-01: 1.1.3-alpha.10: the play-ahead hang fixed (a drop while stopped waited forever for a fade nothing played, so after pause, stop or a project switch every later command waited; [engine](engine.md)); owner decisions for the next play-ahead steps are in the private plan.
 - 2026-12-01: 1.1.3-alpha.9 (play-ahead on in the app, #304, #305): untouched tracks are rendered ahead on their own thread into 300 ms rings, bit-identical to live; the app holds a track live while anything that plays or edits it is on screen (C API 49, 50); both audio reviews' findings fixed, the Stop tail after the fade left [Open] ([engine](engine.md)).
 - 2026-11-28: Play-ahead's second slice (API 50): the app's intent (`caw_engine_play_ahead_intent`; pages, fingers, held keys, armed inputs, automation writes, edits) brings a track back live before it changes, the app turns play-ahead on, a preview takes the fast way back, and the rings are 300 ms deep (an edit lands within 0.3 s; Medusa: no underrun) ([engine](engine.md#play-ahead-api-49-50), [decisions](decisions.md)).
