@@ -298,6 +298,17 @@ void main() {
       await tester.tap(row);
       await tester.pumpAndSettle();
       expect(find.textContaining('Tight. Average 68%'), findsOneWidget);
+      // The Play-ahead check: its own group, last, with play-ahead's numbers in its row (owner, 2026-12-01).
+      final check = find.byKey(const ValueKey('bench-group-play_ahead'));
+      expect(check, findsOneWidget);
+      expect(find.text('Play-ahead check'), findsOneWidget);
+      expect(tester.getTopLeft(check).dy, greaterThan(tester.getTopLeft(find.byKey(const ValueKey('bench-group-all'))).dy));
+      final aheadRow = find.byKey(const ValueKey('bench-scn-song8-true-playing-ahead'));
+      await tester.ensureVisible(aheadRow);
+      await tester.pumpAndSettle();
+      await tester.tap(aheadRow);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Play-ahead: 0 tracks ahead'), findsOneWidget);
     });
 
     testWidgets('an engine without parts: the components\' costs, no drill-down', (tester) async {

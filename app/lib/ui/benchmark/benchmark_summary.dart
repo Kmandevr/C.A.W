@@ -166,8 +166,9 @@ class _BenchScenarioGroupsState extends State<BenchScenarioGroups> {
   Widget build(BuildContext context) {
     final level = Motion.of(context);
     final groups = <String, List<ScenarioResult>>{};
+    final ahead = <ScenarioResult>[];
     for (final s in widget.result.scenarios) {
-      (groups[s.feature] ??= []).add(s);
+      s.playAhead ? ahead.add(s) : (groups[s.feature] ??= []).add(s);
     }
     final order = stressFeatures.keys.toList();
     for (final g in groups.values) {
@@ -179,6 +180,11 @@ class _BenchScenarioGroupsState extends State<BenchScenarioGroups> {
         final c = worst(groups[a]!).compareTo(worst(groups[b]!));
         return c != 0 ? c : order.indexOf(a).compareTo(order.indexOf(b));
       });
+    // The Play-ahead check: its own group, last, never sorted in with the live rows (owner, 2026-12-01).
+    if (ahead.isNotEmpty) {
+      groups[playAheadGroup] = ahead;
+      keys.add(playAheadGroup);
+    }
     if (keys.isEmpty) return const SizedBox.shrink();
     return Column(key: const ValueKey('bench-scenarios'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       const Text('Scenarios, best to worst', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
@@ -187,7 +193,7 @@ class _BenchScenarioGroupsState extends State<BenchScenarioGroups> {
           key: ValueKey('bench-group-$f'),
           padding: const EdgeInsets.only(top: 10, bottom: 2),
           child: Row(children: [
-            Expanded(child: Text(stressFeatures[f] ?? f, style: const TextStyle(color: Neon.dim, fontSize: 12, fontWeight: FontWeight.w600))),
+            Expanded(child: Text(f == playAheadGroup ? 'Play-ahead check' : stressFeatures[f] ?? f, style: const TextStyle(color: Neon.dim, fontSize: 12, fontWeight: FontWeight.w600))),
             Container(width: 8, height: 8, decoration: BoxDecoration(shape: BoxShape.circle,
                 color: benchTierColor(groups[f]!.any((s) => s.ran) ? StressTier.of(worst(groups[f]!)) : null))),
           ]),
@@ -247,6 +253,9 @@ class _BenchScenarioGroupsState extends State<BenchScenarioGroups> {
   }
 }
 
+/// The scenario groups' key for the Play-ahead check's rows.
+const playAheadGroup = 'play_ahead';
+
 /// A scenario's full numbers in words (the rows' expanded text).
 String scenarioNumbers(ScenarioResult s) {
   if (!s.ran) return s.skipped ?? s.error ?? 'Not run';
@@ -258,7 +267,8 @@ String scenarioNumbers(ScenarioResult s) {
       '(${(s.meanUs / 1000).toStringAsFixed(2)} ms mean, ${(s.p99Us / 1000).toStringAsFixed(2)} ms p99, '
       '${(s.budgetUs / 1000).toStringAsFixed(2)} ms budget).'
       '${conditionsText(s).isEmpty ? '' : '\n${conditionsText(s)}'}'
-      '${s.spikes > 0 ? '\n${s.spikes} one-off ${s.spikes == 1 ? 'spike' : 'spikes'} (over twice the 99th percentile).' : ''}';
+      '${s.spikes > 0 ? '\n${s.spikes} one-off ${s.spikes == 1 ? 'spike' : 'spikes'} (over twice the 99th percentile).' : ''}'
+      '${s.aheadText.isEmpty ? '' : '\n${s.aheadText}'}';
 }
 
 /// How the device was while a row ran, as context for its numbers (which are what it measured, heat and clock as
