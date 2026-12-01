@@ -370,6 +370,21 @@ TEST(stress_profile_parts_add_up_and_name_the_feature) {
             for (size_t k = 0; k < more.parts.size() && k < least.size(); ++k)
                 least[k] = std::min(least[k], more.parts[k].meanUs);
         }
+        // Under contention (CI runs a shard's serial, parallel and play-ahead passes side by side on four cores)
+        // two close parts can trade places in three runs: time more runs before judging, as the ramp's retry does.
+        // The claim is unchanged; another process only ever adds time, so more runs only move each least down.
+        const auto largest = [&] {
+            size_t at = 0;
+            for (size_t k = 1; k < least.size(); ++k) at = least[k] > least[at] ? k : at;
+            return static_cast<Part>(at);
+        };
+        for (int again = 0; again < 6 && largest() != dominant; ++again) {
+            Progress q;
+            const RunResult more = run(r, q, nullptr, nullptr);
+            CHECK(more.ok);
+            for (size_t k = 0; k < more.parts.size() && k < least.size(); ++k)
+                least[k] = std::min(least[k], more.parts[k].meanUs);
+        }
         CHECK_EQ(o.parts.size(), static_cast<size_t>(kPartCount));
         double pct = 0, us = 0;
         Part top = Part::Other;
