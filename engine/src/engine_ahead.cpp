@@ -19,6 +19,7 @@ constexpr int64_t kAheadLead = 4096;        // frames the callback renders ahead
 constexpr double kAheadDepthSeconds = 0.3;
 constexpr double kAheadBanSeconds = 30.0;   // live after an underrun (doubled after a second)
 constexpr float kAheadBusyMost = 0.7f;      // no new track goes ahead while the thread is this busy
+constexpr int kAheadDropWaitsMost = 32;     // a drop's tries (about one a callback) before it stops waiting for a fade
 }  // namespace
 
 void Engine::setPlayAheadForTest(int extraFrames) noexcept { gTestPlayAhead.store(extraFrames, std::memory_order_relaxed); }
@@ -180,10 +181,13 @@ bool Engine::aheadStopped() noexcept {
 }
 
 // A seek, loop, tempo or project change: nothing more from any ring is heard, and every track comes back live now.
-// False while some producer is still mid-chunk (the ahead thread lets go within one chunk; the command waits).
+// False while some producer has not let go yet (the ahead thread lets go at its next chunk) or, playing, while a ring
+// still fades out (5 ms); the command waits a callback or a few, never longer: stopped, nothing waits on a fade.
 bool Engine::aheadDropAll() noexcept {
     bool all = true;
     PlayAhead& a = *ahead_;
+    // Whether this callback's chunks play the rings (planAhead, aheadPull): playing, past any count-in.
+    const bool heard = playing_ && countInLeft_ == 0;
     for (int i = 0; i < PlayAhead::kTracks; ++i) {
         AheadTrack& t = a.track(i);
         int st = t.state.load(std::memory_order_acquire);
@@ -198,9 +202,25 @@ bool Engine::aheadDropAll() noexcept {
             t.drain.store(true, std::memory_order_release);
             if (st == AheadTrack::Worker) t.state.store(AheadTrack::Released, std::memory_order_relaxed);
             st = AheadTrack::Released;
+        } else if (!heard || ++t.dropWaits > kAheadDropWaitsMost) {
+            // Stopped (or counting in): no chunk plays the ring, so nothing of it is heard and no fade would ever
+            // advance (the 1.1.3-alpha.9 hang: a Stop's drop waited for a fade only playback runs, and every command
+            // after it waited too). It is dropped as soon as the producer has let go: the callback's own lead at
+            // once, the thread's at its next chunk (a batch's end at most). Playing, a fade that has not ended
+            // after kAheadDropWaitsMost tries (it ends within a callback or two) is not waited for either.
+            if (st == AheadTrack::Lead) {
+                t.drain.store(true, std::memory_order_release);
+                t.state.store(AheadTrack::Released, std::memory_order_relaxed);  // the callback was the producer
+                st = AheadTrack::Released;
+            } else if (st != AheadTrack::Released) {
+                t.drain.store(true, std::memory_order_release);
+                all = false;
+                continue;
+            }
+            t.dropped = true;
         } else if (st == AheadTrack::Lead || st != AheadTrack::Released || (t.fill() > 0 && !(t.underrun && t.fadeLeft == 0))) {
-            // What the ring holds fades out over 5 ms (planAhead), the rest is dropped once the producer has let
-            // go, and the command waits for that: never a cut to silence.
+            // Playing: what the ring holds fades out over 5 ms (planAhead), the rest is dropped once the producer has
+            // let go, and the command waits for that (a few callbacks): never a cut to silence.
             aheadRequestDrain(t, true);
             all = false;
             continue;

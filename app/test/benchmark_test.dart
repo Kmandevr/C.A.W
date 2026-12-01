@@ -1,5 +1,6 @@
 // The Benchmark: its plans, safety stops, memory skips, the app set aside, telemetry, H2 `stress`, the screen at 360 dp.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:caw/engine/execution.dart';
@@ -510,6 +511,63 @@ void main() {
     await tester.pumpAndSettle();
     expect(shared, startsWith('C.A.W Benchmark (Quick run)'));
   });
+
+  // 1.1.3-alpha.9 (play-ahead in the live steps): a run whose live rows carry the ahead fields finishes, and Save writes
+  // a file that reads back with them.
+  testWidgets('a run with play-ahead in its live steps saves its result file', (tester) async {
+    final fake = FakeStress(extra: {'ahead_tracks': 5, 'ahead_underruns': 1, 'ahead_load': 812.345});
+    final runner = StressRunner(backend: fake);
+    final dir = Directory.systemTemp.createTempSync('caw-bench-save');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}${Platform.pathSeparator}caw-benchmark.json');
+    String? written;
+    await tester.pumpWidget(MaterialApp(
+        home: BenchmarkScreen(
+            runner: runner,
+            saveJson: (j) async {
+              written = j;  // the app's own save writes this text to a file (BenchmarkScreen._defaultSave)
+              return true;
+            })));
+    await tester.tap(find.byKey(const ValueKey('bench-quick')));
+    await tester.pumpAndSettle();
+    expect(runner.running, isFalse);
+    expect(fake.started.where((r) => r.mode == StressMode.live).every((r) => r.playAhead), isTrue);
+    expect(fake.started.where((r) => r.mode == StressMode.dsp).any((r) => r.playAhead), isFalse);
+    await tester.ensureVisible(find.byKey(const ValueKey('bench-save')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('bench-save')));
+    await tester.pumpAndSettle();
+    expect(find.text('Benchmark saved.'), findsOneWidget);
+    expect(written, isNotNull);
+    await tester.runAsync(() => file.writeAsString(written!));
+    final saved = jsonDecode(await tester.runAsync(() => file.readAsString()) ?? '') as Map<String, dynamic>;
+    expect(saved['tool'], 'caw_benchmark');
+    final live = (saved['scenarios'] as List).cast<Map<String, dynamic>>().firstWhere((s) => s['mode'] == 'live');
+    expect(live['ahead_tracks'], 5);
+    expect(live['ahead_underruns'], 1);
+    expect(live['ahead_load'], 812.3);
+  });
+
+  test('with the engine: play-ahead runs finish and their result saves (needs CAW_LIB)', () async {
+    // The DSP run as the live steps ask it (play-ahead on, paced to real time); a live step here has no device, so
+    // it ends with an error row, as a phone without an output would: the run still finishes and saves.
+    final r = await const EngineStress().start(const StressRequest(scenario: 'song8', seconds: 1, playAhead: true)).result;
+    expect(r['ok'], isTrue);
+    expect(r['ahead_tracks'], greaterThan(0));
+    final res = StressResult(plan: 'quick', startedAt: DateTime.now())
+      ..scenarios.add(ScenarioResult.fromEngine(r, name: 'Typical song (8 tracks)', tier: 'normal'));
+    final live = await const EngineStress()
+        .start(const StressRequest(scenario: 'song8', mode: StressMode.live, seconds: 1, frames: 1024, playAhead: true))
+        .result;
+    res.scenarios.add(ScenarioResult.fromEngine(live, name: 'Typical song (8 tracks)', tier: 'normal'));
+    final dir = await Directory.systemTemp.createTemp('caw-bench-engine-save');
+    final file = File('${dir.path}${Platform.pathSeparator}caw-benchmark.json');
+    await file.writeAsString(res.toJsonText());
+    final back = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    await dir.delete(recursive: true);
+    expect((back['scenarios'] as List).first['ahead_tracks'], r['ahead_tracks']);
+  }, timeout: const Timeout(Duration(minutes: 2)),
+      skip: Platform.environment['CAW_LIB']?.isNotEmpty != true ? 'set CAW_LIB to the built engine library' : null);
 
   test('with the engine: a short run through the worker pool (needs CAW_LIB)', () async {
     final scenarios = const EngineStress().scenarios();
