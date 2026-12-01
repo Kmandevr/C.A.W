@@ -18,6 +18,8 @@ struct ChainProfile;
 
 namespace caw::stress {
 
+constexpr int kAheadCauseCount = 13;  // Engine::kAheadCauses (checked in stress_run.cpp)
+
 // What a run does (CAW_STRESS_* in caw.h keep these numbers).
 enum class Kind : int32_t { Plain = 0, RampTracks = 1, RampVoices = 2, RampEffects = 3, Sustained = 4, Profile = 5 };
 
@@ -106,6 +108,10 @@ struct RunResult {
     int32_t aheadTracks = 0;
     uint64_t aheadUnderruns = 0;
     double aheadLoadUs = 0;
+    // ... and in the timed span: why tracks went back live (Engine::AheadCause), leads started, frames rendered ahead
+    // and never heard, and tracks handed back.
+    uint64_t aheadCauses[kAheadCauseCount] = {};
+    uint64_t aheadLeads = 0, aheadDiscarded = 0, aheadHandBacks = 0;
     std::vector<CostRow> costs;  // profile: sorted by time, the host row among them
     std::vector<PartRow> parts;  // profile (and live: device_io): every part in Part's order, adding up to 100%
 };
@@ -137,6 +143,8 @@ bool rampCapRefusal(const std::string& why);
 // Play-ahead's stats over a timed span (from: aheadMark at its start).
 struct AheadMark {
     uint64_t underruns = 0, workNs = 0, workFrames = 0;
+    uint64_t causes[kAheadCauseCount] = {};
+    uint64_t leads = 0, discarded = 0, handBacks = 0;
 };
 AheadMark aheadMark(const Engine& e) noexcept;
 void aheadDelta(const Engine& e, const AheadMark& from, RunResult& out, double playedSeconds) noexcept;

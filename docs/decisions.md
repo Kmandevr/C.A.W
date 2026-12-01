@@ -1,10 +1,23 @@
 ---
 title: Decisions
 summary: Dated record of what was chosen and why, newest first.
-updated: 2026-11-28
+updated: 2026-12-01
 ---
 
 # Decisions
+
+## 2026-12-01: Play-ahead per track: the choices left open (Claude, building the owner's 2026-12-01 decisions)
+
+Re-render only what needs it, restarts ahead at once, staggered hand-backs and the counters are the owner's (Hub `docs/caw/decisions.md`, 2026-12-01); built as in [engine](engine.md#play-ahead-api-49-50). Chosen here, each easy to change:
+
+- **Counters without an API change:** each way back live is counted once, by its first cause (13 causes, `Engine::AheadCause`); they reach the Benchmark's result as new JSON keys, and `CawAheadStats` keeps its layout, so the C API stays at 50 (the app's Benchmark result reads and saves the new keys).
+- **What a project update changes** is judged against the chain as it plays (`ComponentChain::valuesChange` compares each value as `setValues` would store it with the held one), so an update carrying a value a knob already set is no edit. Samples and host data compare by a hash of what the spec names; **[Assumption]** an audio track's clips come as a new object with every parse, so such a track is re-rendered at every update (they rarely go ahead: an input user stays live).
+- **A loop change inside a ring** drops that track with the 5 ms fade from the change, not at the moved wrap: the producer has rendered past the wrap with the wrong bounds, so keeping the ring up to the wrap would still need a re-render from there, which is the per-device-stage work to come.
+- **Released touches still drop every ring** (an automation write's end): which ahead chains hold a touch is the producer's own state; **[Open]** for a later slice (the producer can check its chains, as it does the loop).
+- **The lead:** 20–50 ms (two callbacks, an underrun's margin and a chunk), built a chunk at a time within a quarter of each callback, one track at a time, after a 10 ms quiet time. Building it on the callback is still a small lead-in cost (at most a quarter of one track's cost per callback, for about 16 callbacks at 256 frames); **[Open]** removing it entirely needs a second producer state (the owner's parked copies).
+- **The threaded tests call back at twice real time** (they called back about ten times faster): with a 20 ms lead a callback that fast empties a ring the thread has only begun, an underrun no device would see.
+- **Staggered hand-backs** move a drain's ring end on by whole callbacks (the producer renders up to `drainAt`), capped by the ring's room; anything that must land now (a note, an underrun, a full inbox, a drop) is not staggered. The mix pool's Auto turns on ahead of a returning track when the thread's measure of that track (at least 0.1 s of it) plus the callback's mean load passes the pool's threshold.
+- **A send into a track that was ahead** is not heard until its ring has played out (up to 300 ms), as an edit lands at the ring's end; **[Open]** for the owner whether a new send should instead bring the receiver back at once (a 5 ms dip and chased notes).
 
 ## 2026-11-28: Play-ahead's second slice (the app's intent, on by default): the choices left open (Claude, building the owner's 2026-11-28 decisions)
 

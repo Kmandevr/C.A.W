@@ -67,6 +67,10 @@ class ScenarioResult {
     this.aheadTracks = 0,
     this.aheadUnderruns = 0,
     this.aheadLoadUs = 0,
+    this.aheadCauses = const {},
+    this.aheadLeads = 0,
+    this.aheadDiscardedFrames = 0,
+    this.aheadHandBacks = 0,
     this.thermalStart = const {},
     this.thermalEnd = const {},
     this.startedAtS,
@@ -141,6 +145,12 @@ class ScenarioResult {
   /// microseconds per second of audio (every ahead track together). Local JSON only.
   final int aheadTracks, aheadUnderruns;
   final double aheadLoadUs;
+
+  /// ... and while timed: why tracks went back live, by cause ("seek", "loop", "tempo", "project", "stop", "mute",
+  /// "underrun", "inbox_full", "hold", "edit", "preview", "touches", "other"), the leads started, the frames rendered
+  /// ahead and never heard, and the tracks back live. Local JSON only.
+  final Map<String, int> aheadCauses;
+  final int aheadLeads, aheadDiscardedFrames, aheadHandBacks;
 
   /// The platform's thermal status and headroom just before and after this step ({'status', 'headroom'}; empty:
   /// unknown), and when the step started, in seconds from the run's start: how warm the phone was for it. Local only.
@@ -218,6 +228,15 @@ class ScenarioResult {
       aheadTracks: i('ahead_tracks'),
       aheadUnderruns: i('ahead_underruns'),
       aheadLoadUs: d('ahead_load'),
+      aheadCauses: j['ahead_causes'] is Map
+          ? {
+              for (final e in (j['ahead_causes'] as Map).entries)
+                if (e.key is String && e.value is num) e.key as String: (e.value as num).toInt()
+            }
+          : const {},
+      aheadLeads: i('ahead_leads'),
+      aheadDiscardedFrames: i('ahead_discarded_frames'),
+      aheadHandBacks: i('ahead_hand_backs'),
       thermalStart: thermalStart,
       thermalEnd: thermalEnd,
       startedAtS: startedAtS,
@@ -279,6 +298,10 @@ class ScenarioResult {
           'ahead_tracks': aheadTracks,
           'ahead_underruns': aheadUnderruns,
           'ahead_load': _r1(aheadLoadUs),
+          if (aheadCauses.isNotEmpty) 'ahead_causes': aheadCauses,
+          'ahead_leads': aheadLeads,
+          'ahead_discarded_frames': aheadDiscardedFrames,
+          'ahead_hand_backs': aheadHandBacks,
           if (thermalStart.isNotEmpty) 'thermal_start': thermalStart,
           if (thermalEnd.isNotEmpty) 'thermal_end': thermalEnd,
           if (startedAtS != null) 'started_at_s': _r1(startedAtS!),

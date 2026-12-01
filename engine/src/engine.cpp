@@ -46,6 +46,28 @@ bool Engine::wantsMixPool() const noexcept {
     return mixAuto_;
 }
 
+// Audio thread: the mix pool's Auto mode turns on (byPeaks: for peaks alone, off again once they are gone).
+void Engine::mixAutoOn(bool byPeaks) noexcept {
+    mixAuto_ = true;
+    mixByPeaks_ = byPeaks;
+    // A pool starting on Auto: shedding holds off while it settles (updateMixMode).
+    if (pool_ && static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed)) == MixParallel::Auto)
+        mixSettleSeconds_ = kMixSettleSeconds;
+    mixActive_ = pool_ ? pool_->workers() : 0;
+    mixLosingSeconds_ = mixGrowSeconds_ = 0;
+    tailPool_ = tailPoolWeight_ = tailPoolSeconds_ = tailOverSeconds_ = 0;  // the pool's tail from now
+}
+
+// Play-ahead: a heavy track is coming back live (aheadStagger): on Auto, the pool turns on before it lands, as the
+// load it will add would turn it on (held by the mean: not for peaks alone), unless it was turned off lately.
+void Engine::mixAutoOnAhead() noexcept {
+    if (!pool_ || mixAuto_ || mixRetrySeconds_ > kSlackSeconds) return;
+    if (static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed)) != MixParallel::Auto) return;
+    mixAutoOn(false);
+    mixOverSeconds_ = kMixParallelSeconds;
+    mixUnderSeconds_ = 0;
+}
+
 bool Engine::slotForeign(const Slot& s) noexcept {
     for (const ComponentChain* c : {s.instrument, s.instrumentFading, s.inserts, s.insertsFading})
         if (c && c->foreign()) return true;
@@ -334,9 +356,25 @@ void Engine::updateTiming() noexcept {
 // Audio thread: a new tempo map and signatures (Transport, SetSong). The one it replaces goes back to the control
 // thread. Held notes end when the tempo changes (every note moves in time). While playing, a change of one tempo to
 // another keeps the sample position, as before the map; any change involving a tempo map keeps the beat instead.
+bool sameSong(const SongTime& a, const SongTime& b) noexcept {
+    if (a.tempo.points() != b.tempo.points() || a.sigs.sigs().size() != b.sigs.sigs().size()) return false;
+    for (size_t i = 0; i < a.sigs.sigs().size(); ++i) {
+        const TimeSigSpec &x = a.sigs.sigs()[i], &y = b.sigs.sigs()[i];
+        if (x.bar != y.bar || x.beat != y.beat || x.num != y.num || x.den != y.den) return false;
+    }
+    return true;
+}
+
 void Engine::takeSong(SongTime* next, bool follow) noexcept {
     if (!next) return;
     SongTime* old = song_;
+    // The same map and signatures: the one in use stays (play-ahead's producers read it), the new one goes back.
+    if (sameSong(*old, *next)) {
+        Retired r;
+        r.song = next;
+        retireEntry(r);
+        return;
+    }
     const bool changed = old->tempo.points() != next->tempo.points();
     // Following a MIDI clock (API 47) moves the tempo a little at a time: the beat and the held notes stay.
     if (changed && !follow)
@@ -529,13 +567,13 @@ void Engine::applyCommands() noexcept {
             if (route == AheadRoute::Park) {
                 AheadTrack& t = ahead_->track(slotAt(c.slot).ahead);
                 if (t.parked == kAheadInbox) {  // full: the track comes back now, with a 5 ms fade
-                    aheadRequestDrain(t, true);
+                    aheadRequestDrain(t, true, kAheadInboxFull);
                     break;
                 }
                 if (!cmds_->pop(c)) break;
                 aheadInbox_[static_cast<size_t>(slotAt(c.slot).ahead) * kAheadInbox + static_cast<size_t>(t.parked++)] = c;
                 // A preview (an on-screen key or pad) is a note aimed at the track: back fast, as a device note.
-                aheadRequestDrain(t, c.type == Cmd::Preview);
+                aheadRequestDrain(t, c.type == Cmd::Preview, aheadCauseOf(c));
                 continue;
             }
         }
@@ -724,6 +762,9 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 break;
             case Cmd::Transport:
                 // A tempo change moves every note in time: takeSong lets held notes go so none is left hanging.
+            {
+                const int64_t len = loopLen_, from = loopFrom_, to = loopTo_;
+                const bool range = loopRange_;
                 takeSong(c.song);
                 beatsPerBar_ = c.beatsPerBar;
                 loopSteps_ = c.loopSteps;
@@ -738,7 +779,12 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 keepInRange();
                 if (g_ >= loopLen_) g_ = 0;
                 loopLenFlag_.store(loopLen_, std::memory_order_relaxed);
+                // Play-ahead: tracks still ahead (the timing and the playhead stayed) take the new loop bounds.
+                if (aheadTracks_.load(std::memory_order_relaxed) > 0 &&
+                    (len != loopLen_ || from != loopFrom_ || to != loopTo_ || range != loopRange_))
+                    aheadPostLoop();
                 break;
+            }
             case Cmd::SetMaster:
                 masterTarget_ = std::isfinite(c.master) ? std::clamp(c.master, 0.0, kMaxMixGain) : 0.0;
                 masterRamp_ = std::max(1, static_cast<int>(sr_ * kGainSeconds));
@@ -1154,7 +1200,7 @@ void Engine::takeDeviceMidi(int frames) noexcept {
             // Play-ahead: a note aimed at an ahead track is intent: what its ring holds fades out over 5 ms and it
             // comes back live at the playhead, where the note (kept until then) plays.
             s.aheadQuiet = 0;
-            aheadRequestDrain(ahead_->track(s.ahead), true);
+            aheadRequestDrain(ahead_->track(s.ahead), true, kAheadPreview);
             continue;
         }
         s.aheadQuiet = 0;
@@ -1275,7 +1321,12 @@ void Engine::updatePreviewing(int frames) noexcept {
             s.tailFade = std::max(1, static_cast<int>(kSwapSeconds * sr_));
         const bool fadingOut = s.insertTail && s.tailFade > 0;
         const bool runs = s.bus ? s.insertTail : s.track;
-        const bool live = voices || (!silent && runs && !quiet && s.tailFade >= 0 && (s.previewTail < cap || fadingOut));
+        // Playing (past a count-in and any stop fade), a track plays the song anyway: the last stop's tail needs no
+        // preview of its own, which would keep it, and with it play-ahead's tracks, live for up to 30 s after a quick
+        // pause and resume.
+        const bool playingTrack = playing_ && countInLeft_ == 0 && stopFade_ == 0 && s.track && !s.bus && !voices;
+        const bool live = !playingTrack &&
+                          (voices || (!silent && runs && !quiet && s.tailFade >= 0 && (s.previewTail < cap || fadingOut)));
         if (!live && s.insertTail) {
             s.insertTail = false;
             s.tailFade = 0;
@@ -3340,15 +3391,8 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
         mixUnderSeconds_ = 0;
         mixOverSeconds_ += dt;
         if ((mixOverSeconds_ >= kMixParallelSeconds - kSlackSeconds || peaky) && !mixAuto_ && mixRetrySeconds_ <= kSlackSeconds) {
-            mixAuto_ = true;
             // On for its peaks alone: off again once they are gone, unless they turned it off and on again lately.
-            mixByPeaks_ = !(loadAvg_ > kMixParallelLoad) && peakOffAgo_ > kMixRetrySeconds;
-            // A pool starting on Auto: shedding holds off while it settles (below).
-            if (pool_ && static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed)) == MixParallel::Auto)
-                mixSettleSeconds_ = kMixSettleSeconds;
-            mixActive_ = pool_ ? pool_->workers() : 0;
-            mixLosingSeconds_ = mixGrowSeconds_ = 0;
-            tailPool_ = tailPoolWeight_ = tailPoolSeconds_ = tailOverSeconds_ = 0;  // the pool's tail from now
+            mixAutoOn(!(loadAvg_ > kMixParallelLoad) && peakOffAgo_ > kMixRetrySeconds);
         }
     } else if ((work < kMixSerialLoad || mixByPeaks_) && peakOffCount_ < kMixPeakOffCount) {
         mixOverSeconds_ = 0;
