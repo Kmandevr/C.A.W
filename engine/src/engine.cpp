@@ -626,6 +626,7 @@ void Engine::applyCommand(Cmd& c) noexcept {
                     setShed(s, false);
                     s.restoreDelay = 0;
                     s.aheadStrikes = 0;  // a new layer here may go ahead again
+                    s.aheadStartMissAt = -1;
                     s.aheadBanLeft = 0;
                     s.bus = false;
                     s.k = -1;

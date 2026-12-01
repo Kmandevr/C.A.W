@@ -495,3 +495,31 @@ TEST(play_ahead_thread_staggered_hand_backs_never_run_dry) {
     CHECK_EQ(most, 1);
     CHECK_EQ(e.aheadStats().underruns, uint64_t{0});
 }
+
+// A core that misses every start: the first start-up underrun is no strike, but a second within 10 s is, and so on, so
+// the track ends up held live (30 s, 60 s, then for good) and the underruns stop instead of a dropout every second.
+TEST(play_ahead_repeated_startup_underruns_hold_the_track_live) {
+    AheadScope scope(0);  // the ring never grows past a chunk: every underrun is a start-up one
+    Engine e(48000);
+    ProjectSpec p = cawtest::testSignalProject({}, 120, 64);
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n4 D2 1 0.8\n8 C2 1 1\n12 D2 1 0.8\n"});
+    p.layers.push_back(cawtest::testSignalNotesLayer("a", cawtest::Shape::Saw, "beat", {{"level", 0.2}}));
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    std::vector<float> l(1000), r(1000);
+    // Every time it is ahead, the producer stalls for a callback: an underrun before its ring ever grew.
+    uint64_t at60 = 0;
+    for (int i = 0; i < 48 * 120; ++i) {  // two minutes
+        const bool stall = e.aheadStats().tracks > 0;
+        if (stall) e.stallPlayAheadForTest(true);
+        e.process(l.data(), r.data(), 1000);
+        if (stall) e.stallPlayAheadForTest(false);
+        if (i == 48 * 60) at60 = e.aheadStats().underruns;
+    }
+    const uint64_t total = e.aheadStats().underruns;
+    std::printf("     start-up underruns: %llu in the first minute, %llu in all\n", static_cast<unsigned long long>(at60),
+                static_cast<unsigned long long>(total));
+    CHECK(total <= 6);         // first (no strike), then a strike each: 30 s, 60 s, for good
+    CHECK(total - at60 <= 2);  // and they stop
+    CHECK_EQ(e.aheadStats().tracks, 0);
+}
