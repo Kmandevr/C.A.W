@@ -3,6 +3,13 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.3-alpha.9 (2026-12-01)
+
+Play-ahead: tracks you aren't touching are prepared a moment ahead, so heavy songs play smoother on phones.
+
+### Changed
+- **Heavy songs play smoother:** tracks you aren't touching are prepared ahead on a separate thread, so a song full of big instruments and effects stutters less on a busy phone. A track plays live again before you change it: opening its device or code, putting a finger on its controls, playing it from the keys or pads, arming or monitoring it and writing its automation all bring it back first, and it sounds exactly the same either way.
+
 ## 1.1.3-alpha.8 (2026-11-28)
 
 A speed pass for phones, Windows and Linux: Kestrel, the effects and the engine do the same work in less time, and everything sounds the same except the chorus fix below.
