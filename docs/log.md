@@ -6,6 +6,7 @@ updated: 2026-12-01
 
 # Log
 
+- 2026-12-01: 1.1.3-alpha.11 (#309): play-ahead per track and the live pass released, with the per-track review's seven fixes.
 - 2026-12-01: Play-ahead per track ([engine](engine.md#play-ahead-api-49-50), [decisions](decisions.md)): an edit, a project update or a send re-renders only the tracks it changes (a send only its receiver, a longer loop none of the rings), restarts go ahead again within a callback or two with a 20–50 ms lead, hand-backs come a callback apart, a drop never cuts a ring still heard, a quick pause and resume goes ahead again, and the reasons tracks went back live are counted (also in the Benchmark's JSON). Medusa unfrozen through an editing session: mean 3.4 % → 1.0 %, p99 11.5 % → 7 % ([performance](engine-performance.md#a10-play-ahead-2026-11-28)).
 - 2026-12-01: Live pass, the same bits (x86-64 and Arm64): a moved Kestrel knob (by hand or automation) reworks only what reads it, the voices share unison layouts, the Resonator, Graphic EQ and reverb recompute only the moved part, `lib::Fft` vectorizes each stage (Convolver, Preen, EQ Linear); `caw_bench 0.5 325` ([engine performance](engine-performance.md#a11-live-play-only-what-a-moved-knob-reads-2026-12-01)).
 - 2026-12-01: 1.1.3-alpha.10: the play-ahead hang fixed (a drop while stopped waited forever for a fade nothing played, so after pause, stop or a project switch every later command waited; [engine](engine.md)); owner decisions for the next play-ahead steps are in the private plan.
