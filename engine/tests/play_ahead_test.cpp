@@ -737,3 +737,97 @@ TEST(play_ahead_c_api_app_sequence_plays_every_project) {
     playsFor(8);
     caw_engine_destroy(e);
 }
+
+// The owner's trigger (1.1.3-alpha.9): a project played until its tracks went ahead, another opened the way the app
+// switches (AppState._switchTo: caw_engine_stop and at once caw_engine_set_project, no callback between), then Play.
+// At the switch the ahead tracks are a lead (just handed over), on the thread, or fading out (a seek just before), and
+// the new project has fewer or more slots (an ahead track's slot removed, or reused by another layer). Every time the
+// new project plays: its playhead moves and it sounds within a few callbacks. A switch while still playing too.
+TEST(play_ahead_c_api_project_switch_at_every_ahead_state) {
+    AheadScope off(-1);
+    const char* big = R"({"caw_project":1,"bpm":120,"layers":[
+        {"id":"m1","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.2}}},
+        {"id":"m2","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.2}}},
+        {"id":"f","folder":true,"bus":true},
+        {"id":"m3","parent":"f","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.2}}},
+        {"id":"m4","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.2}},"sends":[{"to":"f"}]},
+        {"id":"m5","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.2}}}]})";
+    const char* small = R"({"caw_project":1,"bpm":90,"layers":[
+        {"id":"s1","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.4}}}]})";
+    const char* other = R"({"caw_project":1,"bpm":140,"layers":[
+        {"id":"o1","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.3}}},
+        {"id":"g","folder":true,"bus":true},
+        {"id":"o2","parent":"g","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.3}}},
+        {"id":"o3","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.3}}},
+        {"id":"o4","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.3}}},
+        {"id":"o5","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.3}}},
+        {"id":"o6","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.3}}},
+        {"id":"o7","instrument":{"id":"org.caw.test.osc","params":{"shape":4,"level":0.3}}}]})";
+    enum At { Lead, Worker, Fading, Playing };
+    // The phone's callbacks (1024 frames: longer than Stop's 10 ms fade) and the CI's; the new project's commands
+    // at once or a few callbacks after the Stop (the app awaits a save and the project's build between them).
+    for (int block : {1024, 256})
+    for (int gap : {0, 3})
+    for (int at : {Lead, Worker, Fading, Playing}) {
+        for (const char* next : {small, other}) {
+            CawEngine* e = caw_engine_create(48000);
+            CHECK(e != nullptr);
+            if (!e) return;
+            caw_engine_set_play_ahead(e, 1);
+            auto load = [&](const char* json) {
+                char* r = caw_engine_set_project(e, json);
+                CHECK(r && std::string(r).find("\"ok\":true") != std::string::npos);
+                caw_free(r);
+            };
+            std::vector<float> l(static_cast<size_t>(block)), r(static_cast<size_t>(block));
+            float peak = 0;
+            auto calls = [&](int n) {
+                peak = 0;
+                for (int i = 0; i < n; ++i) {
+                    caw_engine_process(e, l.data(), r.data(), block);
+                    for (int k = 0; k < block; ++k)
+                        peak = std::max({peak, std::fabs(l[static_cast<size_t>(k)]), std::fabs(r[static_cast<size_t>(k)])});
+                    std::this_thread::sleep_for(std::chrono::microseconds(300));
+                }
+            };
+            auto ahead = [&] {
+                CawAheadStats st{};
+                caw_engine_play_ahead_stats(e, &st);
+                return st.tracks;
+            };
+            load(big);
+            CHECK_EQ(caw_engine_play(e), 1);
+            int waited = 0;
+            while (ahead() == 0 && waited < 48000 * 5 / block) {
+                calls(1);
+                ++waited;
+            }
+            CHECK(ahead() > 0);
+            if (at != Lead) calls(30 * 256 / block);  // the thread has them (more go ahead meanwhile)
+            if (at == Fading) CHECK_EQ(caw_engine_play_at(e, 2), 1);  // a seek: the rings fade out
+            if (at == Fading) calls(1);
+            if (at != Playing) CHECK_EQ(caw_engine_stop(e), 1);
+            calls(gap);
+            load(next);
+            if (at == Playing) {
+                calls(6);
+                CHECK_EQ(caw_engine_stop(e), 1);
+                calls(1);
+            }
+            CHECK_EQ(caw_engine_play(e), 1);
+            calls(std::max(2, 6 * 256 / block));
+            CawMeters m0{}, m1{};
+            caw_engine_meters(e, &m0);
+            calls(std::max(3, 8 * 256 / block));
+            caw_engine_meters(e, &m1);
+            if (m1.playing != 1 || m1.position == m0.position || peak <= 0.03f)
+                std::printf("     block %d gap %d, switch at %d to %s: playing %d, position %lld -> %lld, peak %g, %d ahead\n", block, gap, at,
+                            next == small ? "fewer slots" : "more slots", m1.playing, static_cast<long long>(m0.position),
+                            static_cast<long long>(m1.position), peak, ahead());
+            CHECK(m1.playing == 1);
+            CHECK(m1.position != m0.position);
+            CHECK(peak > 0.03f);  // (the one-track project's tone: about 0.058 here, play-ahead or not)
+            caw_engine_destroy(e);
+        }
+    }
+}
