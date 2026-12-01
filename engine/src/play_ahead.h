@@ -65,6 +65,10 @@ struct AheadTrack {
     std::atomic<int64_t> drainAt{-1};
     // The producer's render time and frames for this track (the ahead thread's; a share of a core when it is back).
     std::atomic<uint64_t> costNs{0}, costFrames{0};
+    // ... and its fastest batch (ns per 1,024 frames, of batches of at least two chunks): wall time on a core that can
+    // be preempted, so the least is the track's own cost.
+    std::atomic<uint64_t> costLeast{UINT64_MAX};
+    bool heavyBack = false;  // the callback's: coming back with a cost that turns the mix pool on (Engine::aheadStagger)
     // Producer: whether to let go now (drain asked, and drainAt reached).
     bool letGo() const noexcept {
         if (!drain.load(std::memory_order_acquire)) return false;
@@ -176,6 +180,7 @@ struct AheadTrack {
         return !loopConflict.load(std::memory_order_relaxed);
     }
     bool causeCounted = false;  // why it goes back live is counted (Engine::aheadCauses_), once
+    bool grown = false;         // its ring has held a quarter of its depth: an underrun from then on is a strike
 
     void allocate(int64_t frames) {
         size = frames;
@@ -194,9 +199,11 @@ struct AheadTrack {
         drainAt.store(-1, std::memory_order_relaxed);
         costNs.store(0, std::memory_order_relaxed);
         costFrames.store(0, std::memory_order_relaxed);
+        costLeast.store(UINT64_MAX, std::memory_order_relaxed);
+        heavyBack = false;
         landAt = -1;
         pos = 0;
-        underrun = dropped = dropCounted = silentBack = stopBack = causeCounted = false;
+        underrun = dropped = dropCounted = silentBack = stopBack = causeCounted = grown = false;
         fadeLeft = fadeLen = dropWaits = 0;
         dropPos = -1;
         loopSeq.store(0, std::memory_order_relaxed);

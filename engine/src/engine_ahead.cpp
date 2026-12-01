@@ -14,6 +14,9 @@ std::atomic<double> gTestAheadDepth{0.0};  // tools: every new Engine's ring dep
 // A track goes ahead this long after the last edit or note aimed at it, Play or a jump: a callback or two (owner,
 // 2026-12-01: every restart goes ahead at once with a small ring that grows; holds still keep a track live).
 constexpr double kAheadQuietSeconds = 0.01;
+// ... but this long after notes played into it (a device's, a preview's) or a hold ends: a player's next phrase, or
+// the next knob turn, would otherwise meet it ahead and take the fast way back (a dip) every time.
+constexpr double kAheadQuietLongSeconds = 3.0;
 // The lead the callback builds before the thread takes a track over: two callbacks, an underrun's margin and a chunk,
 // within 20..50 ms; the thread grows the ring to its depth from there.
 constexpr double kAheadLeadLeast = 0.02, kAheadLeadMost = 0.05;
@@ -22,6 +25,7 @@ constexpr int64_t kAheadLead = 4096;        // the most lead (kAheadLeadMost cap
 // Each ring: 300 ms, so an edit parked for an ahead track lands within 0.3 s (docs/decisions.md, 2026-11-28; the
 // Medusa runs in docs/engine-performance.md A10 had no underrun at it).
 constexpr double kAheadDepthSeconds = 0.3;
+constexpr double kAheadStartBanSeconds = 1.0;  // live after an underrun before the ring first grew (no strike)
 constexpr double kAheadBanSeconds = 30.0;   // live after an underrun (doubled after a second)
 constexpr float kAheadBusyMost = 0.7f;      // no new track goes ahead while the thread is this busy
 constexpr int kAheadDropWaitsMost = 32;     // a drop's tries (about one a callback) before it stops waiting for a fade
@@ -124,10 +128,16 @@ bool Engine::aheadKeep(const Slot& s) noexcept {
 
 // Why aheadKeep turned the slot down (the counted cause of its drain).
 int Engine::aheadWhy(const Slot& s) noexcept {
-    if (s.previewing) return kAheadPreview;
+    if (s.previewing || samplePreview_->route() == s.index) return kAheadPreview;
     if (s.removing || mixGraph_->inCount[s.index] > 0 || (s.sends && s.sends->keys)) return kAheadProject;
     if (s.overloaded || slotTarget(s) <= 0.0) return kAheadMute;
     return kAheadOther;
+}
+
+// Notes played into the slot (a device's, a preview's): it stays live a while after (kAheadQuietLongSeconds).
+void Engine::aheadPlayedInto(Slot& s) noexcept {
+    s.aheadQuiet = 0;
+    s.aheadQuietNeed = static_cast<int64_t>(kAheadQuietLongSeconds * sr_);
 }
 
 // Callback: the ring's frames from its read position to `to` will never be heard (counted).
@@ -171,19 +181,21 @@ void Engine::aheadStagger(AheadTrack& t) noexcept {
         land += cb;
     }
     const int64_t at = end + (land - natural);
-    if (land > natural && at - t.read.load(std::memory_order_relaxed) <= t.size - kBlock) {
+    // The producer renders up to `at` as the ring makes room (a full ring included): the land moves on by at most a
+    // callback per other track.
+    if (land > natural) {
         t.drainAt.store(at, std::memory_order_relaxed);
         t.landAt = land;
     } else {
         t.drainAt.store(-1, std::memory_order_relaxed);
         t.landAt = natural;
     }
-    // Its cost (the ahead thread's measure) lands on the callback: the pool's Auto mode turns on before it does.
-    const uint64_t frames = t.costFrames.load(std::memory_order_relaxed);
-    if (frames >= static_cast<uint64_t>(sr_ / 10)) {
-        const double load = static_cast<double>(t.costNs.load(std::memory_order_relaxed)) * 1e-9 /
-                            (static_cast<double>(frames) / sr_);
-        if (loadAvg_ + load > kMixParallelLoad) mixAutoOnAhead();
+    // Its cost (the ahead thread's fastest batch, at least 0.1 s rendered) will land on the callback: once it is back
+    // and stays live a callback, the pool's Auto mode turns on (aheadBegin), before its load would.
+    const uint64_t least = t.costLeast.load(std::memory_order_relaxed);
+    if (t.costFrames.load(std::memory_order_relaxed) >= static_cast<uint64_t>(sr_ / 10) && least != UINT64_MAX) {
+        const double load = static_cast<double>(least) * 1e-9 / 1024.0 * sr_;
+        t.heavyBack = loadAvg_ + load > kMixParallelLoad;
     }
 }
 
@@ -197,13 +209,30 @@ int Engine::aheadTransportCause(const Cmd& c) const noexcept {
     return g_ >= loopLen ? kAheadLoop : -1;  // Transport: playback past the new end starts over
 }
 
-// Audio thread, after a Transport kept the rings: the loop's new bounds go to every ahead track's producer, which keeps
-// its ring if it still plays as rendered (AheadTrack::takeLoop); one whose last change is still unread drops now.
-void Engine::aheadPostLoop() noexcept {
+// Audio thread, after a Transport kept the rings: a track whose rendered span (from the playhead, plus a chunk the
+// producer may be finishing) reaches the old wrap or the new one, where they differ, drops now (5 ms fade, live at
+// the playhead), so the engine never wraps at the new end while a ring plays the old one. The others' producers take
+// the new bounds before their next chunk (AheadTrack::takeLoop checks again); one whose last change is still unread
+// drops now too.
+void Engine::aheadPostLoop(int64_t oldLen, int64_t oldFrom, int64_t oldTo, bool oldRange) noexcept {
+    TrackClock before, after;
+    before.g = after.g = g_;
+    before.loopLen = oldLen;
+    before.loopFrom = oldFrom;
+    before.loopTo = oldTo;
+    before.loopRange = oldRange;
+    after.loopLen = loopLen_;
+    after.loopFrom = loopFrom_;
+    after.loopTo = loopTo_;
+    after.loopRange = loopRange_;
+    const bool sameWrap = before.wrapAt() == after.wrapAt() &&
+                          (oldRange ? oldFrom : 0) == (loopRange_ ? loopFrom_ : 0);
+    const int64_t nearest = std::min(before.wrapAt(), after.wrapAt()) - g_;
     for (int i = 0; i < PlayAhead::kTracks; ++i) {
         AheadTrack& t = ahead_->track(i);
         if (t.state.load(std::memory_order_acquire) == AheadTrack::Free) continue;
-        if (t.loopSeq.load(std::memory_order_relaxed) != t.loopAck.load(std::memory_order_acquire)) {
+        if ((!sameWrap && nearest <= t.fill() + 2 * kBlock) ||
+            t.loopSeq.load(std::memory_order_relaxed) != t.loopAck.load(std::memory_order_acquire)) {
             aheadRequestDrain(t, true, kAheadLoop);
             continue;
         }
@@ -397,6 +426,8 @@ bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
     t.slotRef = nullptr;
     aheadTracks_.fetch_sub(1, std::memory_order_relaxed);
     aheadHandBacks_.fetch_add(1, std::memory_order_relaxed);
+    if (t.heavyBack) aheadPoolSlot_ = s.index;  // the pool turns on next callback if it is still live (aheadBegin)
+    t.heavyBack = false;
     for (int k = 0; k < parked; ++k) {
         Cmd& c = aheadInbox_[base + static_cast<size_t>(k)];
         applyCommand(c);
@@ -430,6 +461,7 @@ void Engine::aheadBegin(int frames) noexcept {
             s.aheadProjectSeen = project;
             s.aheadTouchSeen = touch;
             s.aheadQuiet = 0;
+            if (held) s.aheadQuietNeed = static_cast<int64_t>(kAheadQuietLongSeconds * sr_);
             if (s.ahead >= 0) aheadRequestDrain(a->track(s.ahead), false, cause);  // an edit is intent
         } else {
             s.aheadQuiet += frames;
@@ -439,6 +471,11 @@ void Engine::aheadBegin(int frames) noexcept {
     // The lead's extra frames this callback (planAhead): at most a quarter of the callback, so a lead is spread over
     // several callbacks instead of doubling a track's cost in one.
     aheadNow_ += frames;
+    // A heavy track came back last callback and is still live: the mix pool's Auto mode on before its load says so.
+    if (aheadPoolSlot_ >= 0) {
+        if (aheadPoolSlot_ < slotCount_ && slotAt(aheadPoolSlot_).ahead < 0 && slotAt(aheadPoolSlot_).active) mixAutoOnAhead();
+        aheadPoolSlot_ = -1;
+    }
     aheadCallback_ = frames;
     aheadLeadBudget_ = std::max(kBlock / 4, frames / 4);
     {
@@ -463,7 +500,8 @@ void Engine::aheadBegin(int frames) noexcept {
     int free = 0;
     for (int k = 0; k < liveCount_; ++k) {
         Slot& s = slotAt(live_[k]);
-        if (s.ahead >= 0 || s.aheadBanLeft > 0 || s.mode != Slot::Mode::Play || s.aheadQuiet < quiet ||
+        if (s.ahead >= 0 || s.aheadBanLeft > 0 || s.mode != Slot::Mode::Play ||
+            s.aheadQuiet < (a->threaded() ? std::max(quiet, s.aheadQuietNeed) : quiet) ||
             s.aheadHeld.load(std::memory_order_relaxed) || !aheadKeep(s))
             continue;
         while (free < PlayAhead::kTracks && (a->track(free).state.load(std::memory_order_acquire) != AheadTrack::Free ||
@@ -476,6 +514,7 @@ void Engine::aheadBegin(int frames) noexcept {
             s.aheadOwned.store(false, std::memory_order_seq_cst);
             continue;
         }
+        s.aheadQuietNeed = 0;
         AheadTrack& t = a->track(free);
         t.clear();
         t.slot = live_[k];
@@ -504,7 +543,12 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
     PlayAhead& a = *ahead_;
     AheadTrack& t = a.track(s.ahead);
     s.target = slotTarget(s);
-    if (!t.drain.load(std::memory_order_relaxed) && !aheadKeep(s)) aheadRequestDrain(t, false, aheadWhy(s));
+    // A preview aimed at it (a note, or the browser's sample through its effects, which only a live track renders)
+    // brings it back fast; anything else drains.
+    if (!t.drain.load(std::memory_order_relaxed) && !aheadKeep(s)) {
+        const int why = aheadWhy(s);
+        aheadRequestDrain(t, why == kAheadPreview, why);
+    }
     // Muted (or soloed out, shed, removed) and faded to silence: the live path goes Silent here (its instrument idles,
     // and an unmute starts it afresh and chases), so the track comes back now with what is left unheard.
     if (s.target == 0.0 && s.gain == 0.0 && !(s.sends && s.sends->keys)) t.silentBack = true;
@@ -561,12 +605,19 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
         // Short of this chunk plus a fade's worth (a test's ring holds only what it was filled past the chunk).
         int64_t fadeFrames = std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_));
         if (!a.threaded()) fadeFrames = std::min<int64_t>(fadeFrames, std::max(0, aheadSyncExtra_));
+        if (fill >= t.size / 4) t.grown = true;
         if (fill < m + fadeFrames) {
             // An underrun: the producer fell behind. What is left fades out, and the track plays live from then on.
             aheadUnderruns_.fetch_add(1, std::memory_order_relaxed);
-            // Live for a while (30 s, then 60 s), for good after the third (until the slot is installed again).
-            ++s.aheadStrikes;
-            s.aheadBanLeft = s.aheadStrikes >= 3 ? INT64_MAX : static_cast<int64_t>(kAheadBanSeconds * s.aheadStrikes * sr_);
+            if (t.grown) {
+                // Live for a while (30 s, then 60 s), for good after the third (until the slot is installed again).
+                ++s.aheadStrikes;
+                s.aheadBanLeft = s.aheadStrikes >= 3 ? INT64_MAX : static_cast<int64_t>(kAheadBanSeconds * s.aheadStrikes * sr_);
+            } else {
+                // Before its ring first grew to a quarter of its depth (a 20 ms start on a slow core): no strike, a
+                // second live.
+                s.aheadBanLeft = std::max<int64_t>(s.aheadBanLeft, static_cast<int64_t>(kAheadStartBanSeconds * sr_));
+            }
             aheadRequestDrain(t, true, kAheadUnderrun);
         }
     }

@@ -8,7 +8,13 @@
 #include <thread>
 #include <vector>
 
+#include "asset_store.h"
+#include "audio_clips.h"
+#include "builtin_components.h"
+#include "component_chain.h"
 #include "engine.h"
+#include "module_registry.h"
+#include "sample_preview.h"
 #include "engine_test_harness.h"
 #include "project.h"
 #include "test.h"
@@ -213,11 +219,24 @@ TEST(play_ahead_loop_length_keeps_rings_that_still_play) {
         for (int i = 0; i < 100; ++i) {
             if (i == when) CHECK(ok(e.setProject(shorter)));
             e.process(l.data(), r.data(), 1000);
+            if (i == when) CHECK_EQ(cause(e.aheadStats(), Engine::kAheadLoop), uint64_t{3});  // at the change itself
         }
         const Engine::AheadStats s = e.aheadStats();
         printCauses(s);
         CHECK_EQ(cause(s, Engine::kAheadLoop), uint64_t{3});
         CHECK_EQ(cause(s, Engine::kAheadTempo) + cause(s, Engine::kAheadProject) + cause(s, Engine::kAheadSeek), uint64_t{0});
+    }
+    // Longer, with the old end inside the rings: they wrapped there, so every ahead track drops at the change.
+    {
+        AheadScope scope(3000);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> l(1000), r(1000);
+        for (int i = 0; i < 179; ++i) e.process(l.data(), r.data(), 1000);  // 179,000: the end is 1,000 frames on
+        CHECK(ok(e.setProject(longer)));
+        e.process(l.data(), r.data(), 1000);
+        CHECK_EQ(cause(e.aheadStats(), Engine::kAheadLoop), uint64_t{3});
     }
     // A tempo change drops every ring.
     {
@@ -327,4 +346,152 @@ TEST(play_ahead_hand_backs_are_staggered) {
     CHECK_EQ(most, 1);
     CHECK_EQ(landed.size(), size_t{3});
     CHECK(firstDiff(live, ahead) == SIZE_MAX);
+}
+
+// An audio track's clips compare by content, not by the object a parse made: the same clips are no change (its track
+// stays ahead across a project update), another clip is one.
+TEST(play_ahead_audio_track_values_compare_by_content) {
+    ModuleRegistry reg;
+    registerBuiltinComponents(reg);
+    auto spec = [](double start) {
+        ComponentSpec cs;
+        cs.id = kAudioTrackId;
+        auto t = std::make_shared<AudioTrackSpec>();
+        AudioClipSpec c;
+        c.id = "c1";
+        c.path = "/nonexistent/take.wav";
+        c.startSteps = start;
+        t->clips.push_back(c);
+        cs.audioTrack = t;
+        return cs;
+    };
+    std::string error;
+    auto chain = ComponentChain::buildInstrument(reg, spec(0), 48000, error);
+    CHECK(chain != nullptr);
+    if (!chain) return;
+    CHECK(!chain->valuesChange({spec(0)}));  // a new object with the same clips
+    CHECK(chain->valuesChange({spec(4)}));
+}
+
+// The browser's sample preview through an ahead track's effects while playing: the track comes back fast (5 ms), and
+// the preview plays through it within a callback or two, not after the ring's 300 ms.
+TEST(play_ahead_sample_preview_through_an_ahead_track_brings_it_back) {
+    AheadScope scope(3000);
+    Engine e(48000);
+    CHECK(ok(e.setProject(threeTracks())));
+    e.play();
+    auto a = std::make_shared<AudioAsset>();
+    a->rate = a->sourceRate = 48000;
+    a->channels = a->sourceChannels = 2;
+    a->frames = a->sourceFrames = 24000;
+    for (int c = 0; c < 2; ++c) a->data[c].assign(24000, 0.2f);
+    std::vector<float> l(1000), r(1000);
+    for (int i = 0; i < 20; ++i) e.process(l.data(), r.data(), 1000);
+    CHECK_EQ(e.aheadStats().tracks, 3);
+    PreviewOptions through;
+    through.slot = e.previewSlot("drums");
+    CHECK(through.slot >= 0);
+    std::string error;
+    CHECK(e.samplePreview().start(a, through, error));
+    int heard = -1;
+    for (int i = 0; i < 20 && heard < 0; ++i) {
+        e.process(l.data(), r.data(), 1000);
+        if (e.samplePreview().state().through) heard = i + 1;
+    }
+    std::printf("     through the track's effects %d callbacks after the start\n", heard);
+    CHECK(heard > 0 && heard <= 2);
+    CHECK_EQ(cause(e.aheadStats(), Engine::kAheadPreview), uint64_t{1});
+    CHECK_EQ(e.aheadStats().tracks, 2);
+}
+
+// A player on keys over a playing track: after a phrase the track stays live a long quiet time (3 s), so the next
+// phrase finds it live (no fast drain, no dip); only then does it go ahead again. After Play it goes at once.
+TEST(play_ahead_thread_keys_keep_the_track_live_between_phrases) {
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setPlayAhead(true);
+    ProjectSpec p = cawtest::testSignalProject({}, 120, 4);
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n4 D2 1 0.8\n8 C2 1 1\n12 D2 1 0.8\n"});
+    for (const char* id : {"a", "b"})
+        p.layers.push_back(cawtest::testSignalNotesLayer(id, cawtest::Shape::Saw, "beat", {{"level", 0.2}}));
+    CHECK(ok(e.setProject(p)));
+    std::vector<float> l(256), r(256);
+    auto calls = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            e.process(l.data(), r.data(), 256);
+            std::this_thread::sleep_for(std::chrono::microseconds(2667));
+        }
+    };
+    e.play();
+    for (int i = 0; i < 200 && e.aheadStats().tracks < 2; ++i) calls(1);
+    CHECK_EQ(e.aheadStats().tracks, 2);
+    // Three phrases a second apart, each a key held for 0.3 s.
+    for (int phrase = 0; phrase < 3; ++phrase) {
+        CHECK_EQ(e.noteOn("a", 10 + phrase, 60, 0.8), 1);
+        calls(56);
+        CHECK_EQ(e.noteOff(10 + phrase), 1);
+        calls(131);
+        CHECK_EQ(e.aheadStats().tracks, 1);  // "a" stays live between phrases
+    }
+    CHECK_EQ(cause(e.aheadStats(), Engine::kAheadPreview), uint64_t{1});  // only the first phrase met it ahead
+    calls(48000 * 3 / 256);
+    CHECK_EQ(e.aheadStats().tracks, 2);  // ahead again 3 s after the last phrase
+}
+
+// An underrun before a ring first grows to a quarter of its depth (a short start on a slow core) is no strike: the
+// track is live for a second, then goes ahead again, instead of 30 s.
+TEST(play_ahead_underrun_while_starting_is_no_strike) {
+    AheadScope scope(0);  // the ring holds only each chunk: it never grows
+    Engine e(48000);
+    CHECK(ok(e.setProject(threeTracks())));
+    e.play();
+    std::vector<float> l(1000), r(1000);
+    for (int i = 0; i < 5; ++i) e.process(l.data(), r.data(), 1000);
+    CHECK_EQ(e.aheadStats().tracks, 3);
+    e.stallPlayAheadForTest(true);
+    e.process(l.data(), r.data(), 1000);
+    e.stallPlayAheadForTest(false);
+    CHECK(e.aheadStats().underruns >= 1);
+    int back = -1;
+    for (int i = 0; i < 200 && back < 0; ++i) {
+        e.process(l.data(), r.data(), 1000);
+        if (i > 2 && e.aheadStats().tracks == 3) back = i + 1;
+    }
+    std::printf("     ahead again %d callbacks (1000 frames) after the underrun\n", back);
+    CHECK(back > 0 && back <= 60);
+}
+
+// The same with the real thread: tracks held at once come back on separate callbacks, each ring rendered up to its
+// later end first (draining tracks are served before the others), with no underrun.
+TEST(play_ahead_thread_staggered_hand_backs_never_run_dry) {
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setPlayAhead(true);
+    ProjectSpec p = cawtest::testSignalProject({}, 120, 4);
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n4 D2 1 0.8\n8 C2 1 1\n12 D2 1 0.8\n"});
+    for (const char* id : {"a", "b", "c", "d"})
+        p.layers.push_back(cawtest::testSignalNotesLayer(id, cawtest::Shape::Saw, "beat", {{"level", 0.2}}));
+    CHECK(ok(e.setProject(p)));
+    std::vector<float> l(192), r(192);
+    auto call = [&] {
+        e.process(l.data(), r.data(), 192);
+        std::this_thread::sleep_for(std::chrono::microseconds(2000));
+    };
+    e.play();
+    for (int i = 0; i < 1000 && e.aheadStats().tracks < 4; ++i) call();
+    CHECK_EQ(e.aheadStats().tracks, 4);
+    for (int i = 0; i < 200; ++i) call();  // the rings full
+    for (const char* id : {"a", "b", "c", "d"}) e.playAheadIntent(id, Engine::AheadIntent::Hold);
+    uint64_t backs = e.aheadStats().handBacks;
+    int most = 0, landed = 0;
+    for (int i = 0; i < 400 && landed < 4; ++i) {
+        call();
+        const uint64_t now = e.aheadStats().handBacks;
+        most = std::max(most, static_cast<int>(now - backs));
+        landed += static_cast<int>(now - backs);
+        backs = now;
+    }
+    CHECK_EQ(landed, 4);
+    CHECK_EQ(most, 1);
+    CHECK_EQ(e.aheadStats().underruns, uint64_t{0});
 }

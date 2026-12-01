@@ -41,8 +41,12 @@ uint64_t hostSignature(const ComponentSpec& spec) noexcept {
         mix(&spec.stateVersion, sizeof spec.stateVersion);
         mix(spec.state.data(), spec.state.size());
     }
-    const void* track = spec.audioTrack.get();  // [Assumption] a new parse is a new object: re-rendered
-    mix(&track, sizeof track);
+    // An audio track's clips and input by content (each parse makes a new object). [Open] a sample or clip file
+    // overwritten at the same path is not seen as a change.
+    if (spec.audioTrack) {
+        const std::string sig = spec.audioTrack->signature();
+        mix(sig.data(), sig.size());
+    }
     return h;
 }
 

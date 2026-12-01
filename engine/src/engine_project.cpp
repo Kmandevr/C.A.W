@@ -969,7 +969,8 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
                 }
             } else if (wantsInserts && ls.inserts) {
                 // Play-ahead: new values are intent (the track comes back live); the same values are not.
-                if (ls.inserts->valuesChange(*w.components)) aheadTouchCtl(ls.slot, true);
+                // An armed effect (ArmedVersion) sounds different armed: a change is an edit too.
+                if (ls.inserts->valuesChange(*w.components) || ls.inserts->armed() != w.armed) aheadTouchCtl(ls.slot, true);
                 ls.inserts->setValues(*w.components);
                 updateAutomation(ls.slot, *ls.inserts, w.id, ls.insertsAutomationKey);
                 ls.inserts->setArmed(w.armed);  // updateCompensation below follows its latency

@@ -583,8 +583,9 @@ private:
     void aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept;
     static int aheadCauseOf(const Cmd& c) noexcept;
     int aheadTransportCause(const Cmd& c) const noexcept;
-    void aheadPostLoop() noexcept;
-    int aheadWhy(const Slot& s) noexcept;     // why aheadKeep said no (an AheadCause)
+    void aheadPostLoop(int64_t oldLen, int64_t oldFrom, int64_t oldTo, bool oldRange) noexcept;
+    int aheadWhy(const Slot& s) noexcept;
+    void aheadPlayedInto(Slot& s) noexcept;     // why aheadKeep said no (an AheadCause)
     void aheadDiscard(AheadTrack& t, int64_t to) noexcept;
     bool aheadKeep(const Slot& s) noexcept;  // still eligible (and not muted, touched or previewing)
     void aheadBegin(int frames) noexcept;
@@ -966,6 +967,8 @@ private:
     int64_t aheadLeadBudget_ = 0;     // audio thread: the lead's extra frames left this callback
     int64_t aheadNow_ = 0;            // audio thread: frames called back since the Engine was made (staggered hand-backs)
     int64_t aheadCallback_ = 0;       // audio thread: this callback's frames
+    int aheadPoolSlot_ = -1;          // audio thread: a heavy track back live last callback (-1: none)
+    bool mixAheadOn_ = false;         // audio thread: the pool was turned on for a returning track, its load not seen yet
     void aheadStagger(AheadTrack& t) noexcept;
     void mixAutoOnAhead() noexcept;
     void mixAutoOn(bool byPeaks) noexcept;   // the mix pool's Auto mode on now (a heavy track is coming back live)

@@ -36,6 +36,8 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
         return true;
     }
     if (stallForTest.load(std::memory_order_relaxed)) return false;
+    // A loop change first, whatever the ring holds (Engine::aheadPostLoop dropped any whose ring it reached).
+    if (!t.loopTaken()) return false;
     // Draining a little later (a staggered hand-back): up to the frame asked, then let go.
     const bool draining = t.drain.load(std::memory_order_acquire);
     const int64_t want = draining ? t.drainAt.load(std::memory_order_relaxed) - t.written.load(std::memory_order_relaxed)
@@ -57,6 +59,10 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
     workFrames.fetch_add(static_cast<uint64_t>(done), std::memory_order_relaxed);
     t.costNs.fetch_add(ns, std::memory_order_relaxed);
     t.costFrames.fetch_add(static_cast<uint64_t>(done), std::memory_order_relaxed);
+    if (done >= 2 * AheadTrack::kBlock) {
+        const uint64_t per = ns * 1024 / static_cast<uint64_t>(done);
+        if (per < t.costLeast.load(std::memory_order_relaxed)) t.costLeast.store(per, std::memory_order_relaxed);
+    }
     return done > 0;
 }
 
@@ -107,17 +113,24 @@ void PlayAhead::run() noexcept {
             for (int i = 0; i < kTracks; ++i) {
                 AheadTrack& t = tracks_[i];
                 if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) continue;
-                if (t.letGo()) {
+                const int64_t f = t.fill();
+                // Letting go, or rendering up to a staggered hand-back's frame (Engine::aheadStagger): first, so a ring
+                // the callback is told ends later never runs dry before it does.
+                if (t.letGo() || (t.drain.load(std::memory_order_acquire) && t.size - f >= AheadTrack::kBlock)) {
                     next = &t;
                     break;
                 }
-                const int64_t f = t.fill();
                 if (t.size - f >= minBatch && f < least) {
                     least = f;
                     next = &t;
                 }
             }
-            if (!next || !service(*next, depth_, minBatch, batch)) break;
+            // A ring still short of about 80 ms (a track just handed over) gets small batches, so every such ring is
+            // topped up often and none waits behind a long batch of another.
+            if (!next) break;
+            const bool shortRing = next->fill() < depth_ * 4 / 15;
+            const int64_t small = shortRing ? std::min<int64_t>(batch, 4 * AheadTrack::kBlock) : batch;
+            if (!service(*next, depth_, shortRing ? std::min(minBatch, small) : minBatch, small)) break;
             did = true;
         }
         const auto now = steady_clock::now();
