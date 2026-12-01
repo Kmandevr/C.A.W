@@ -157,6 +157,16 @@ public:
     };
     static_assert(kAheadCauses == 13, "AheadStats::causes and the stress result's hold every cause");
     static const char* aheadCauseName(int cause) noexcept;
+    // Why a track is not ahead (Engine::aheadReasons; the Benchmark's per-track report): kWhyOk while it is.
+    enum AheadWhy : int {
+        kWhyOk = 0, kWhyOff, kWhyProfiling, kWhyClock, kWhyInactive, kWhyBus, kWhyShed, kWhyPreviewing, kWhyMidiOut,
+        kWhyNoInstrument, kWhyLiveInput, kWhyForeign, kWhyFading, kWhyAudition, kWhyKeysOut, kWhyInputs, kWhyNoteFx,
+        kWhyListened, kWhyModulated, kWhyStem, kWhyMuted, kWhyHeld, kWhyBanned, kWhyQuiet, kWhyNoRing, kWhyLiveDependency,
+        kWhyCount
+    };
+    static const char* aheadBlockName(int why) noexcept;
+    // Control thread: each layer's last AheadWhy (a diagnostic: the audio thread writes it every callback), by id.
+    std::vector<std::pair<std::string, std::string>> aheadReasons();
     AheadStats aheadStats() const noexcept;
     // The app's intent on a layer (API 50): Hold while a finger is down on one of its controls or its device page is
     // open (it comes back live, by the drain, and stays live; holds are counted), Release ends one hold (the 3 s quiet
@@ -588,6 +598,7 @@ private:
     void aheadPlayedInto(Slot& s) noexcept;     // why aheadKeep said no (an AheadCause)
     void aheadDiscard(AheadTrack& t, int64_t to) noexcept;
     bool aheadKeep(const Slot& s) noexcept;  // still eligible (and not muted, touched or previewing)
+    int aheadBlock(const Slot& s) noexcept;  // why not (an AheadWhy; kWhyOk: eligible)
     void aheadBegin(int frames) noexcept;
     bool planAhead(Slot& s, int& m) noexcept;   // false: the slot is live again this chunk
     bool aheadHandBack(Slot& s, AheadTrack& t) noexcept;

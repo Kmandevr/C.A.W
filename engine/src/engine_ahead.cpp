@@ -111,20 +111,54 @@ int Engine::aheadRender(void* ctx, AheadTrack& t, int most) noexcept {
 
 // Whether the slot may stay ahead (or go ahead): the first slice's eligibility (docs/engine.md), and nothing that is
 // intent (muted, soloed out, shed, removed, a preview or device note sounding on it).
-bool Engine::aheadKeep(const Slot& s) noexcept {
+bool Engine::aheadKeep(const Slot& s) noexcept { return aheadBlock(s) == kWhyOk; }
+
+// Why the slot may not go ahead (kWhyOk: it may): aheadKeep's tests in order, each named (aheadBlockName) for the
+// Benchmark's per-track report (Engine::aheadReasons).
+int Engine::aheadBlock(const Slot& s) noexcept {
     // Following a MIDI clock: its tempo updates (SetSong) would drop the rings over and over.
-    if (!aheadOn_.load(std::memory_order_relaxed) || chunkProfile_ || midiClockFollowing()) return false;
-    if (!s.active || !s.track || s.bus || s.removing || s.overloaded || s.previewing || s.midiOut) return false;
-    if (!s.instrument || s.instrument->liveInput() || (s.inserts && s.inserts->liveInput()) || slotForeign(s) || s.instrumentFading || s.insertsFading || s.instrumentFadeLeft > 0 ||
-        s.insertsFadeLeft > 0)
-        return false;
-    if (s.index == auditionSlot_ || samplePreview_->route() == s.index) return false;
-    if (s.sends && s.sends->keys) return false;  // it keys another track's effect
+    if (!aheadOn_.load(std::memory_order_relaxed)) return kWhyOff;
+    if (chunkProfile_) return kWhyProfiling;
+    if (midiClockFollowing()) return kWhyClock;
+    if (!s.active || s.removing) return kWhyInactive;
+    if (!s.track || s.bus) return kWhyBus;
+    if (s.overloaded) return kWhyShed;
+    if (s.previewing) return kWhyPreviewing;
+    if (s.midiOut) return kWhyMidiOut;
+    if (!s.instrument) return kWhyNoInstrument;
+    if (s.instrument->liveInput() || (s.inserts && s.inserts->liveInput())) return kWhyLiveInput;
+    if (slotForeign(s)) return kWhyForeign;
+    if (s.instrumentFading || s.insertsFading || s.instrumentFadeLeft > 0 || s.insertsFadeLeft > 0) return kWhyFading;
+    if (s.index == auditionSlot_ || samplePreview_->route() == s.index) return kWhyAudition;
+    if (s.sends && s.sends->keys) return kWhyKeysOut;  // it keys another track's effect
     const MixGraph& g = *mixGraph_;
-    if (g.inCount[s.index] > 0) return false;  // sends or keys arrive into it
-    if (noteFx_->forSlot(s.index) || modulation_->listens(s.index) || modulation_->modulatesChains(s.index)) return false;
-    if (s.tapL) return false;  // an offline stem render
-    return slotTarget(s) > 0.0;
+    if (g.inCount[s.index] > 0) return kWhyInputs;  // sends or keys arrive into it
+    if (noteFx_->forSlot(s.index)) return kWhyNoteFx;
+    if (modulation_->listens(s.index)) return kWhyListened;
+    if (modulation_->modulatesChains(s.index)) return kWhyModulated;
+    if (s.tapL) return kWhyStem;  // an offline stem render
+    return slotTarget(s) > 0.0 ? kWhyOk : kWhyMuted;
+}
+
+const char* Engine::aheadBlockName(int why) noexcept {
+    static const char* const names[kWhyCount] = {
+        "ahead",      "off",       "profiling", "midi_clock", "inactive", "bus",      "shed",      "previewing",
+        "midi_out",   "no_instrument", "live_input", "plugin", "fading", "audition", "keys_out", "inputs",
+        "note_fx",    "listened",  "modulated", "stem",       "muted",    "held",     "banned",    "quiet",
+        "no_ring",    "live_dependency"};
+    return why >= 0 && why < kWhyCount ? names[why] : "other";
+}
+
+// Control thread: each layer's last reason (aheadBlock's, or why aheadBegin passed it over), by layer id.
+std::vector<std::pair<std::string, std::string>> Engine::aheadReasons() {
+    std::lock_guard<std::mutex> lock(ctl_);
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& [id, ls] : layers_) {
+        if (ls.slot < 0 || !ctlTable_ || ls.slot >= ctlTable_->capacity) continue;
+        out.emplace_back(id, aheadBlockName(ctlSlot(ls.slot).aheadWhyNot.load(std::memory_order_relaxed)));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
 }
 
 // Why aheadKeep turned the slot down (the counted cause of its drain).
@@ -468,6 +502,17 @@ void Engine::aheadBegin(int frames) noexcept {
             s.aheadQuiet += frames;
         }
         if (s.aheadBanLeft > 0 && s.aheadBanLeft != INT64_MAX) s.aheadBanLeft = std::max<int64_t>(0, s.aheadBanLeft - frames);
+        // Why it is not ahead (a diagnostic, aheadReasons): its own eligibility, then aheadBegin's own tests.
+        if (aheadOn_.load(std::memory_order_relaxed)) {
+            int why = kWhyOk;
+            if (s.ahead < 0) {
+                why = held ? kWhyHeld : aheadBlock(s);
+                if (why == kWhyOk && s.aheadBanLeft > 0) why = kWhyBanned;
+                if (why == kWhyOk && s.aheadQuiet < s.aheadQuietNeed) why = kWhyQuiet;
+                if (why == kWhyOk && aheadTracks_.load(std::memory_order_relaxed) >= PlayAhead::kTracks) why = kWhyNoRing;
+            }
+            s.aheadWhyNot.store(static_cast<uint8_t>(why), std::memory_order_relaxed);
+        }
     }
     // The lead's extra frames this callback (planAhead): at most a quarter of the callback, so a lead is spread over
     // several callbacks instead of doubling a track's cost in one.

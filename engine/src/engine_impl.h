@@ -208,6 +208,8 @@ struct Engine::Slot {
     // The app's held intent (Engine::playAheadIntent): while set, the slot stays live and its quiet time stays 0.
     // Written on the control thread (its layer's hold count, under ctl_), read by the audio thread.
     std::atomic<bool> aheadHeld{false};
+    // Audio thread, every callback with play-ahead on: why it is not ahead (Engine::AheadWhy; read by aheadReasons).
+    std::atomic<uint8_t> aheadWhyNot{0};
 };
 
 constexpr int kExpressionStep = 16;  // 1/3 ms at 48 kHz: smooth for bends and vibrato up to 30 Hz, 16x cheaper
