@@ -13,7 +13,7 @@ updated: 2026-12-01
 
 ## 2026-12-01: No layer is muted for load (owner)
 
-- **Overload shedding is off in the app** (C API 51, `caw_engine_set_shedding`): an overloaded device crackles rather than losing a track, and the overload is shown, not acted on. **Lightweight on overload** is off by default (saved under a new key, so a file that had the old default reads off). Only protection acts on its own: the safety limiter and a thermal emergency. Engines that keep shedding on (the CLI, tests) are unchanged.
+- **Overload shedding is off in the app** (C API 51, `caw_engine_set_shedding`): an overloaded device crackles rather than losing a track, and the overload is shown, not acted on. **Lightweight on overload** is gone (Settings' row and the app's switch; older files' keys are ignored): the Performance page suggests Lightweight instead. Only protection acts on its own: the safety limiter and a thermal emergency. Engines that keep shedding on (the CLI, tests) are unchanged.
 
 ## 2026-12-01: Play-ahead per track: the choices left open (Claude, building the owner's 2026-12-01 decisions)
 

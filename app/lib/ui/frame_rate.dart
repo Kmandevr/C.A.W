@@ -126,15 +126,14 @@ class FrameRateController extends ChangeNotifier {
   }
 
   /// What the Frame rate row says: the rate in force and, whenever it is below what the screen can do, why
-  /// ([FrameRateStatus]). [profile] names the performance profile; [profileBySelf] says an overload turned it on.
-  FrameRateStatus status({required String profile, bool profileBySelf = false}) => FrameRateStatus.of(
+  /// ([FrameRateStatus]). [profile] names the performance profile.
+  FrameRateStatus status({required String profile}) => FrameRateStatus.of(
     info: _info,
     rates: _rates,
     canRequest: device.canRequest,
     cap: _cap,
     profileCap: _profileCap,
     profile: profile,
-    profileBySelf: profileBySelf,
     moving: movingRate,
     requested: _requested,
     idle: _idle,
@@ -283,7 +282,6 @@ class FrameRateStatus {
     required int cap,
     required int profileCap,
     required String profile,
-    bool profileBySelf = false,
     required double moving,
     double? requested,
     bool idle = false,
@@ -308,13 +306,12 @@ class FrameRateStatus {
 
     // The app's own cap: the profile's or the setting's.
     final profileHolds = profileCap > 0 && (cap == FrameRateController.auto || profileCap < cap) && moving < top - tol;
-    final who = profileBySelf ? '$profile, turned on by itself after an audio overload' : profile;
     final without = cap == FrameRateController.auto ? top : FrameRateController.rateFor(cap, rates);
     final others = 'Balanced or Full Experience allow ${_hz(without)}';
     if (cap == FrameRateController.auto) {
       parts.add(
         profileHolds
-            ? '${_hz(moving)} ($who) while anything moves; $others'
+            ? '${_hz(moving)} ($profile) while anything moves; $others'
             : rates.length < 2
             ? 'The screen\'s one rate, ${_hz(top)}'
             : 'Up to ${_hz(moving)} while anything moves, ${_hz(rates.first)} when still',
@@ -322,7 +319,7 @@ class FrameRateStatus {
     } else {
       parts.add(
         profileHolds
-            ? 'At most ${_hz(moving)} ($who) everywhere, playback included; $others'
+            ? 'At most ${_hz(moving)} ($profile) everywhere, playback included; $others'
             : 'At most $cap Hz everywhere, playback included',
       );
     }

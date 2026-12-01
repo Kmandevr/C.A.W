@@ -1,5 +1,5 @@
 // Settings › App › Performance (#244): the performance profile, the frame rate, keeping the screen awake, the
-// Benchmark, Lightweight on overload, and the engine's hardware profile and plan.
+// Benchmark, and the engine's hardware profile and plan.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -22,9 +22,7 @@ class PerformanceSettings extends StatelessWidget {
     final hw = deps.engineProfile, plan = deps.executionPlan;
     return SettingsCardView(card: SettingsCard.performance, rows: [
       settingDropdown<PerformanceMode>('performance.profile', s.performanceMode,
-          [for (final m in PerformanceMode.values) (m, m.label)], (v) => s.update((x) => x
-            ..performanceMode = v
-            ..lightBySelf = false),
+          [for (final m in PerformanceMode.values) (m, m.label)], (v) => s.update((x) => x.performanceMode = v),
           icon: Icons.speed, subtitle: s.performanceMode.description),
       FrameRateRow(settings: s, controller: FrameRateController.current),
       settingChoice<KeepAwake>('performance.keepAwake', s.keepAwake, [for (final k in KeepAwake.values) (k, k.label)],
@@ -39,8 +37,6 @@ class PerformanceSettings extends StatelessWidget {
           builder: (context) => settingAction('performance.benchmark',
               icon: Icons.insights, iconColor: Neon.violet, onTap: () => showBenchmark(context, host: deps.state))),
     ], more: [
-      settingSwitch('performance.lightAuto', s.lightAuto, (v) => s.update((x) => x.lightAuto = v),
-          icon: Icons.auto_mode, subtitle: 'Keeps the interface responsive while reducing the voice budget'),
       settingAction('performance.hardware',
           icon: Icons.memory, iconColor: Neon.green,
           subtitle: hw == null
@@ -103,7 +99,7 @@ class _FrameRateRowState extends State<FrameRateRow> {
     Widget row() {
       final choices = c?.choices ?? const [FrameRateController.auto];
       final status =
-          c?.status(profile: settings.performanceMode.label, profileBySelf: settings.lightBySelf) ??
+          c?.status(profile: settings.performanceMode.label) ??
           const FrameRateStatus(
             autoLabel: 'Auto',
             subtitle: 'Follows the screen\'s own rate; a cap isn\'t available here',

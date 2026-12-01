@@ -57,7 +57,7 @@ enum SettingsSection {
           'new: ${templateLabel(s.newProjectTemplate)}',
           'export ${exportKindLabel(s.exportKind).toLowerCase()}',
         ].join(' · '),
-      app => [s.performanceMode.label, if (s.lightAuto) 'auto Lightweight', 'v$appVersion'].join(' · '),
+      app => [s.performanceMode.label, 'v$appVersion'].join(' · '),
     };
   }
 }
@@ -336,8 +336,6 @@ const List<SettingEntry> settingEntries = [
       ['screen', 'sleep', 'awake', 'display', 'timeout', 'lock', 'battery', 'keep on']),
   _E('performance.benchmark', _C.performance, 'Benchmark', 'How much this device can play: tracks, voices and effects, and what takes the time',
       ['stress test', 'test', 'speed', 'cpu', 'tracks', 'voices', 'limits', 'score']),
-  _E.more('performance.lightAuto', _C.performance, 'Lightweight on overload', 'Switch to Lightweight by itself when the audio runs out of time',
-      ['overload', 'cpu', 'automatic']),
   _E.more('performance.hardware', _C.performance, 'Hardware profile', 'Cores, work-memory budget, SIMD and GPU compute the engine found',
       ['cpu', 'cores', 'memory', 'simd']),
   _E.more('performance.plan', _C.performance, 'Workload plan', 'Workers, jobs and batch size the engine plans for live work',

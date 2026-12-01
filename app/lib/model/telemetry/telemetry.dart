@@ -522,7 +522,9 @@ class Telemetry extends ChangeNotifier {
   int _lastOverloads = -1;
   DateTime? _lastMeter;
 
-  /// A meter read the app already made (30 Hz while playing; AppState's poller).
+  /// A meter read the app already made (30 Hz while playing; AppState's poller). [overloaded] is the engine's count
+  /// of layers shed for overload, which stays 0 since the app turned shedding off (API 51, owner 2026-12-01): the
+  /// dropout field it feeds is kept, in the same shape, but is empty (docs/app.md, "Fields still empty").
   void onMeters({required double cpu, required bool playing, required int overloaded}) {
     final s = _collecting;
     final t = _now();

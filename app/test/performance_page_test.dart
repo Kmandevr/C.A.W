@@ -156,6 +156,20 @@ void main() {
       expect(dot(), findsNothing);
     });
 
+    testWidgets('stopped (no meter ticks), the dot still goes when the newest dropout leaves the window',
+        (tester) async {
+      await pumpReadout(tester);
+      dropouts(2);
+      s.freezeHint.suggestion.value = const FreezeSuggestion(layerId: 'a', name: 'Pad');  // forces a check
+      await tester.pumpAndSettle();
+      expect(dot(), findsOneWidget);
+      // The transport stops: no tick comes again. The clock moves past the window and the one-shot timer fires.
+      now += recentDropoutWindow.inMicroseconds + 1000;
+      await tester.pump(recentDropoutWindow + const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(dot(), findsNothing);
+    });
+
     testWidgets('a tap opens the page', (tester) async {
       await pumpReadout(tester);
       await tester.tap(find.byKey(const ValueKey('performance-status')));
@@ -166,6 +180,16 @@ void main() {
   });
 
   group('the page', () {
+    test('smart freeze\'s pick is used only while its track can still be frozen', () {
+      trouble();
+      s.freezeHint.suggestion.value = const FreezeSuggestion(layerId: 'gone', name: 'Deleted', share: 0.4);
+      final freeze = performanceSuggestions(s).where((p) => p.kind == SuggestionKind.freeze).single;
+      expect(freeze.layerId, 'a', reason: 'falls back to the heaviest candidate');
+      expect(freeze.text, isNot(contains('Deleted')));
+      s.freezeHint.suggestion.value = const FreezeSuggestion(layerId: 'b', name: 'Bass', share: 0.2);
+      expect(performanceSuggestions(s).first.layerId, 'b');
+    });
+
     for (final (name, size) in [('phone', const Size(360, 800)), ('desktop', const Size(1280, 800))]) {
       testWidgets('renders every section with fake readings at $name size', (tester) async {
         trouble();

@@ -26,6 +26,9 @@ class DropoutWatch {
   // When dropouts were heard (time, how many), the last few minutes' worth, for [since].
   final List<(int, int)> _heard = [];
 
+  /// When the newest dropout was heard (null: none yet).
+  int? get lastUs => _heard.isEmpty ? null : _heard.last.$1;
+
   /// Dropouts heard at or after [fromUs] (within the last 5 minutes): the Performance page's status and suggestions.
   int since(int fromUs) => _heard.fold(0, (a, h) => h.$1 >= fromUs ? a + h.$2 : a);
 
@@ -152,21 +155,24 @@ List<LayerDoc> freezeCandidates(AppState s) => [
     ];
 
 /// [l]'s measured share of one core: its instrument's and effects' slot costs summed (null while none is measured
-/// yet). Each read keeps the engine timing that chain for 2 s.
-double? measuredTrackShare(AppState s, LayerDoc l) {
+/// yet). Each read keeps the engine timing that chain for 2 s. [onSlot] hears each measured slot (the Performance
+/// page lists the heaviest devices).
+double? measuredTrackShare(AppState s, LayerDoc l, {void Function(ComponentUseDoc use, double share)? onSlot}) {
   final e = s.engine;
   if (e == null) return null;
   double? sum;
-  void add(String? layer, int index) {
+  void add(String? layer, int index, ComponentUseDoc u) {
     final c = e.componentCost(layer, index)?.cpuShare;
-    if (c != null) sum = (sum ?? 0) + c;
+    if (c == null) return;
+    sum = (sum ?? 0) + c;
+    onSlot?.call(u, c);
   }
 
   final inst = l.instrument;
-  if (inst != null && s.componentPlayable(inst.id)) add(l.id, ProjectDoc.instrumentIndex);
+  if (inst != null && s.componentPlayable(inst.id)) add(l.id, ProjectDoc.instrumentIndex, inst);
   for (var k = 0; k < l.components.length; k++) {
     final i = s.engineComponentIndex(l, k);
-    if (i != null) add(engineLayerId(l), i);
+    if (i != null) add(engineLayerId(l), i, l.components[k]);
   }
   return sum;
 }

@@ -6,7 +6,6 @@ import '../engine/execution.dart';
 import 'app_state.dart';
 import 'arrange_fx.dart';
 import 'freeze_hint.dart';
-import 'mixer_fx.dart' show engineLayerId;
 import 'project.dart';
 import 'settings.dart';
 
@@ -66,35 +65,37 @@ int? nextBufferFrames(AppState s) {
 /// Lightweight profile. [shares] are measured track shares the page read (by layer id), which rank the freeze;
 /// without them the components' cost hints do.
 List<PerformanceSuggestion> performanceSuggestions(AppState s, {Map<String, double> shares = const {}}) {
-  // Smart freeze's own pick (measured when it saw the trouble) names the track; the suggestions last while the
-  // dropouts are recent, so the dot goes once playback is clean again.
+  // The suggestions last while the dropouts are recent, so the dot goes once playback is clean again.
   if (recentDropouts(s) == 0) return const [];
-  final hinted = s.freezeHint.suggestion.value;
   final out = <PerformanceSuggestion>[];
   String pct(double share) => '${(share * 100).toStringAsFixed(share < 0.1 ? 1 : 0)}% of a core';
+  // Smart freeze's own pick (measured when it saw the trouble) names the track while it can still be frozen;
+  // otherwise the heaviest candidate by measured share, else by cost hints.
+  final candidates = freezeCandidates(s);
+  final hinted = s.freezeHint.suggestion.value;
+  LayerDoc? best;
+  double? bestShare;
   if (hinted != null) {
-    out.add(PerformanceSuggestion(SuggestionKind.freeze,
-        'Freeze ${hinted.name}, the heaviest track${hinted.share == null ? '' : ' (${pct(hinted.share!)})'}, to play it from audio.',
-        layerId: hinted.layerId));
-  } else {
-    LayerDoc? best;
-    double? bestShare;
-    var bestHint = 0.0;
-    for (final l in freezeCandidates(s)) {
+    best = candidates.where((l) => l.id == hinted.layerId).firstOrNull;
+    if (best != null) bestShare = hinted.share;
+  }
+  if (best == null) {
+    for (final l in candidates) {
       final v = shares[l.id];
       if (v != null && (bestShare == null || v > bestShare)) (best, bestShare) = (l, v);
     }
-    if (best == null) {
-      for (final l in freezeCandidates(s)) {
-        final v = hintedTrackCost(s, l);
-        if (v > bestHint) (best, bestHint) = (l, v);
-      }
+  }
+  if (best == null) {
+    var bestHint = 0.0;
+    for (final l in candidates) {
+      final v = hintedTrackCost(s, l);
+      if (v > bestHint) (best, bestHint) = (l, v);
     }
-    if (best != null) {
-      out.add(PerformanceSuggestion(SuggestionKind.freeze,
-          'Freeze ${best.name}, the heaviest track${bestShare == null ? '' : ' (${pct(bestShare)})'}, to play it from audio.',
-          layerId: best.id));
-    }
+  }
+  if (best != null) {
+    out.add(PerformanceSuggestion(SuggestionKind.freeze,
+        'Freeze ${best.name}, the heaviest track${bestShare == null ? '' : ' (${pct(bestShare)})'}, to play it from audio.',
+        layerId: best.id));
   }
   final f = nextBufferFrames(s);
   if (f != null) {
@@ -118,9 +119,7 @@ void applySettingSuggestion(AppState s, PerformanceSuggestion p) {
     case SuggestionKind.buffer:
       s.settings.update((x) => x.bufferFrames = p.frames!);
     case SuggestionKind.lightweight:
-      s.settings.update((x) => x
-        ..performanceMode = PerformanceMode.lightweight
-        ..lightBySelf = false);
+      s.settings.update((x) => x.performanceMode = PerformanceMode.lightweight);
     case SuggestionKind.freeze:
       break;
   }
@@ -207,7 +206,7 @@ class AppPerformanceSource implements PerformanceSource {
     _lastUs = now;
     final audio = e.audioStatus();
     final tracks = <CostItem>[], devices = <CostItem>[];
-    if (s.meters.playing) _costs(e, tracks, devices);
+    if (s.meters.playing) _costs(tracks, devices);
     int? budget;
     try {
       budget = s.hardwareProfile?.memoryBudgetMiB ?? EngineExecutionPolicy.hardwareProfile.memoryBudgetMiB;
@@ -226,23 +225,11 @@ class AppPerformanceSource implements PerformanceSource {
     );
   }
 
-  void _costs(Engine e, List<CostItem> tracks, List<CostItem> devices) {
+  void _costs(List<CostItem> tracks, List<CostItem> devices) {
     for (final l in s.project.layers) {
-      double? sum;
-      void add(String? layer, int index, ComponentUseDoc u) {
-        final c = e.componentCost(layer, index)?.cpuShare;
-        if (c == null) return;
-        sum = (sum ?? 0) + c;
-        devices.add(CostItem(s.componentInfo(u.id)?.name ?? u.id, c, track: l.name));
-      }
-
-      final inst = l.instrument;
-      if (inst != null && s.componentPlayable(inst.id)) add(l.id, ProjectDoc.instrumentIndex, inst);
-      for (var k = 0; k < l.components.length; k++) {
-        final i = s.engineComponentIndex(l, k);
-        if (i != null) add(engineLayerId(l), i, l.components[k]);
-      }
-      if (sum != null) tracks.add(CostItem(l.name, sum!, id: l.id));
+      final sum = measuredTrackShare(s, l,
+          onSlot: (u, c) => devices.add(CostItem(s.componentInfo(u.id)?.name ?? u.id, c, track: l.name)));
+      if (sum != null) tracks.add(CostItem(l.name, sum, id: l.id));
     }
   }
 }

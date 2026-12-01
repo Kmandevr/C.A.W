@@ -6,6 +6,7 @@ updated: 2026-12-01
 
 # Log
 
+- 2026-12-01: The Performance page after review: the dot clears on a timer when the transport is stopped, the freeze suggestion skips a track that can no longer be frozen, and the Lightweight on overload setting is removed ([app](app.md), [decisions](decisions.md)).
 - 2026-12-01: The Performance page replaces the Performance sheet: a status line, suggestions with a Do button (freeze, a larger buffer, Lightweight) and collapsible CPU, Audio, Memory, Heat, Top costs and Core sections; a dot on the CPU meter while there is a suggestion ([app](app.md), [decisions](decisions.md)).
 - 2026-12-01: No layer is muted for load: the app turns overload shedding off (C API 51) and Lightweight on overload is off by default ([decisions](decisions.md)).
 - 2026-12-01: Benchmark, live play first (owner): live steps at the playing buffer with play-ahead off are the headline and the verdict (songs and a scenario per CPU feature), DSP steps shorter, the heat test without play-ahead, and a separate Play-ahead check at the end kept out of the verdict and H2 ([app](app.md), [decisions](decisions.md)).

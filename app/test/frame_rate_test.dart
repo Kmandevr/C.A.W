@@ -407,11 +407,8 @@ void main() {
         ..setProfileCap(profileCap);
     }
 
-    FrameRateStatus status(
-      FrameRateController c, [
-      PerformanceMode m = PerformanceMode.balanced,
-      bool bySelf = false,
-    ]) => c.status(profile: m.label, profileBySelf: bySelf);
+    FrameRateStatus status(FrameRateController c, [PerformanceMode m = PerformanceMode.balanced]) =>
+        c.status(profile: m.label);
 
     test('Adaptive, 60 and 120 at FHD+: Auto asks for 120 and says nothing holds it', () async {
       for (final active in [_fhd, _fhd120]) {
@@ -526,22 +523,6 @@ void main() {
         c.dispose();
       },
     );
-
-    test('Lightweight turned on by an overload says so; choosing a profile clears it, and it is saved', () async {
-      final c = make(_s22(), profileCap: 60);
-      await c.start(attach: false);
-      expect(
-        status(c, PerformanceMode.lightweight, true).subtitle,
-        startsWith('60 Hz (Lightweight, turned on by itself after an audio overload) while anything moves'),
-      );
-      final s = Settings()
-        ..performanceMode = PerformanceMode.lightweight
-        ..lightBySelf = true;
-      final back = Settings()..fromJson(s.toJson());
-      expect(back.lightBySelf, isTrue);
-      expect((Settings()..fromJson({...s.toJson(), 'performance_mode': 'balanced'})).lightBySelf, isFalse);
-      c.dispose();
-    });
 
     test('a fixed 120 cap on the S22+: 120, and 60 under Lightweight with the reason', () async {
       final c = make(_s22());
