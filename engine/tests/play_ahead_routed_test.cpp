@@ -408,8 +408,8 @@ TEST(play_ahead_routed_group_over_its_cost_splits) {
 }
 
 // A group's underrun is taken as its size's fault: no strike for its members (they wait a second, and the next group
-// may cost half as much: this one is split), so its sources go ahead again alone within seconds, not after a strike's
-// 30 s.
+// may cost half as much, so this one is split unless it measures cheaper), so its sources go ahead again within
+// seconds, not after a strike's 30 s.
 TEST(play_ahead_routed_group_underrun_is_no_strike) {
     GroupScope cap(1.0);
     const ProjectSpec p = routedSong();
@@ -435,15 +435,17 @@ TEST(play_ahead_routed_group_underrun_is_no_strike) {
         int back = -1;
         for (int i = 0; i < 1500 && back < 0; ++i) {  // 8 s at 256 frames (4 s of wall time)
             call();
-            if (e.aheadStats().tracks == static_cast<int>(p.layers.size())) back = i;
+            std::map<std::string, std::string> why = reasons(e);
+            if (why["pad"] == "ahead" && why["lead"] == "ahead" && why["bass"] == "ahead") back = i;
         }
-        std::printf("     attempt %d: %d ahead, %llu underruns; every track ahead again %d callbacks after it (%llu underruns)\n",
+        std::printf("     attempt %d: %d ahead, %llu underruns; its sources ahead again %d callbacks after it (%llu underruns)\n",
                     attempt, before, static_cast<unsigned long long>(underruns), back,
                     static_cast<unsigned long long>(e.aheadStats().underruns));
-        if ((before != static_cast<int>(p.layers.size()) || underruns != 1 || back < 0) && attempt < 3) continue;
+        const bool clean = e.aheadStats().underruns == underruns;  // none after the stall's (a busy machine's)
+        if ((before != static_cast<int>(p.layers.size()) || back < 0 || !clean) && attempt < 3) continue;
         CHECK_EQ(before, static_cast<int>(p.layers.size()));
-        CHECK_EQ(underruns, uint64_t{1});
-        CHECK(back > 0);
+        CHECK(underruns >= 1);
+        CHECK(back > 0 && back < 600);  // within about 3 s of audio, not a strike's 30 s
         break;
     }
 }

@@ -91,7 +91,7 @@ const char* Engine::aheadCauseName(int cause) noexcept {
 // track node's pre-fader half (planTrack, runInstrument, runInserts) on the track's own clock, into the ring.
 int Engine::aheadRender(void* ctx, AheadTrack& t, int most) noexcept {
     Engine& e = *static_cast<Engine*>(ctx);
-    if (t.members > 1) return e.aheadRenderGroup(t, most);  // a group: every member, in routing order
+    if (t.group) return e.aheadRenderGroup(t, most);  // a group: every member, in routing order
     if (!t.room()) return 0;
     Slot& s = *static_cast<Slot*>(t.slotRef);
     TrackClock& c = t.clock;
@@ -348,7 +348,7 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
     // member waits and brings the group back the fast way (5 ms fade, chased), as live hears it at once; the rest
     // waits for the rings' end (an edit). Every project update sends each track's routing and each bus's
     // configuration: unchanged, they apply at once.
-    if (t.members > 1) {
+    if (t.group) {
         const AheadMember& p = aheadPlan(*t.member[s.aheadMember]);
         bool own = false;  // touches only the member's own live output
         switch (c.type) {
@@ -513,7 +513,7 @@ bool Engine::aheadDropGivesUp(AheadTrack& t, int cause) noexcept {
 // in order; a track that went silent (an underrun) or whose instrument ran ahead of the playhead (a drop) picks up
 // the notes at the playhead (as after a loop back) and fades in over 5 ms.
 bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
-    if (t.members > 1) return aheadHandBackGroup(t);
+    if (t.group) return aheadHandBackGroup(t);
     const size_t base = static_cast<size_t>(s.ahead) * kAheadInbox;
     size_t need = 0;
     for (int k = 0; k < t.parked; ++k) need += retirementNeed(aheadInbox_[base + static_cast<size_t>(k)]);
@@ -654,7 +654,7 @@ void Engine::aheadEnd() noexcept {
 bool Engine::planAhead(Slot& s, int& m) noexcept {
     PlayAhead& a = *ahead_;
     AheadTrack& t = a.track(s.ahead);
-    if (t.members > 1) return planAheadGroup(s, t, m);
+    if (t.group) return planAheadGroup(s, t, m);
     s.target = slotTarget(s);
     // A preview aimed at it (a note, or the browser's sample through its effects, which only a live track renders)
     // brings it back fast; anything else drains.
@@ -746,7 +746,7 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
 // drop) into insL/insR, and the last frame's place in its layer's loop for the progress meter.
 void Engine::aheadPull(Slot& s, int m, int64_t& n0Last, double& layerLen) noexcept {
     AheadTrack& t = ahead_->track(s.ahead);
-    if (t.members > 1) {
+    if (t.group) {
         aheadPullMember(s, m, n0Last, layerLen);
         return;
     }
@@ -871,7 +871,7 @@ void Engine::aheadPreGraph(int m) noexcept {
     if (aheadGroups_ == 0) return;
     for (int i = 0; i < PlayAhead::kTracks; ++i) {
         AheadTrack& t = ahead_->track(i);
-        if (t.members < 2 || t.plannedChunk != chunkId_ || !t.plannedAhead) continue;
+        if (!t.group || t.plannedChunk != chunkId_ || !t.plannedAhead) continue;
         t.take = std::min<int64_t>(m, t.fill());
         t.fadeStart = t.fadeLeft;
     }
@@ -883,7 +883,7 @@ void Engine::aheadPostGraph(int m) noexcept {
     if (aheadGroups_ == 0) return;
     for (int i = 0; i < PlayAhead::kTracks; ++i) {
         AheadTrack& t = ahead_->track(i);
-        if (t.members < 2 || t.plannedChunk != chunkId_ - 1 || !t.plannedAhead) continue;
+        if (!t.group || t.plannedChunk != chunkId_ - 1 || !t.plannedAhead) continue;
         const int64_t take = t.take;
         const int64_t heard = t.dropped ? 0 : take;
         if (t.underrun) {
@@ -980,6 +980,7 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
     t.slot = -1;
     t.slotRef = nullptr;
     t.members = 1;
+    t.group = false;
     t.plannedAhead = false;
     t.state.store(AheadTrack::Free, std::memory_order_release);
     aheadTracks_.fetch_sub(n, std::memory_order_relaxed);

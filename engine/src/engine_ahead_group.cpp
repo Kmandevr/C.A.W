@@ -374,6 +374,7 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
             if (DelayLine* d = p.route[j].delay) d->twin->copyFrom(*d, s.routesStale);
     }
     lead0.members = count;
+    lead0.group = true;
     lead0.routingSeq = routingSeq_;
     lead0.groupLoad = 0;
     for (int k = 0; k < count; ++k) lead0.groupLoad += slotAt(slots[k]).aheadCost * 1e-9 * sr_;

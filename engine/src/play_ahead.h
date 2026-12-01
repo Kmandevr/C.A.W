@@ -96,6 +96,7 @@ struct AheadTrack {
     // member's ring holds the same frames (the leader's written and read count them); each has its own meta.
     static constexpr int kMembers = 32;
     int members = 1;
+    bool group = false;  // rendered as a group (aheadRenderGroup), even of one: its members' fader and modulation there
     AheadTrack* member[kMembers] = {};
     int index = -1;            // its place in PlayAhead's tracks (the Engine's plan for it: Engine::aheadMembers_)
     int64_t keyTag = 0;        // the leader's producer: its chunk tag for sidechain keys (never a live chunk's)
@@ -227,6 +228,7 @@ struct AheadTrack {
         loopConflict.store(false, std::memory_order_relaxed);
         wrapCount = 0;
         members = 1;
+        group = false;
         member[0] = this;
         take = 0;
         fadeStart = 0;
