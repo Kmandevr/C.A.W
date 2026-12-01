@@ -181,7 +181,9 @@ void Engine::aheadStagger(AheadTrack& t) noexcept {
         land += cb;
     }
     const int64_t at = end + (land - natural);
-    if (land > natural && at - t.read.load(std::memory_order_relaxed) <= t.size - kBlock) {
+    // The producer renders up to `at` as the ring makes room (a full ring included): the land moves on by at most a
+    // callback per other track.
+    if (land > natural) {
         t.drainAt.store(at, std::memory_order_relaxed);
         t.landAt = land;
     } else {

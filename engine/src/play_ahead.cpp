@@ -109,11 +109,13 @@ void PlayAhead::run() noexcept {
             for (int i = 0; i < kTracks; ++i) {
                 AheadTrack& t = tracks_[i];
                 if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) continue;
-                if (t.letGo()) {
+                const int64_t f = t.fill();
+                // Letting go, or rendering up to a staggered hand-back's frame (Engine::aheadStagger): first, so a ring
+                // the callback is told ends later never runs dry before it does.
+                if (t.letGo() || (t.drain.load(std::memory_order_acquire) && t.size - f >= AheadTrack::kBlock)) {
                     next = &t;
                     break;
                 }
-                const int64_t f = t.fill();
                 if (t.size - f >= minBatch && f < least) {
                     least = f;
                     next = &t;

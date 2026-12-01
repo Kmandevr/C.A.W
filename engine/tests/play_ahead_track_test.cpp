@@ -460,3 +460,38 @@ TEST(play_ahead_underrun_while_starting_is_no_strike) {
     std::printf("     ahead again %d callbacks (1000 frames) after the underrun\n", back);
     CHECK(back > 0 && back <= 60);
 }
+
+// The same with the real thread: tracks held at once come back on separate callbacks, each ring rendered up to its
+// later end first (draining tracks are served before the others), with no underrun.
+TEST(play_ahead_thread_staggered_hand_backs_never_run_dry) {
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setPlayAhead(true);
+    ProjectSpec p = cawtest::testSignalProject({}, 120, 4);
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n4 D2 1 0.8\n8 C2 1 1\n12 D2 1 0.8\n"});
+    for (const char* id : {"a", "b", "c", "d"})
+        p.layers.push_back(cawtest::testSignalNotesLayer(id, cawtest::Shape::Saw, "beat", {{"level", 0.2}}));
+    CHECK(ok(e.setProject(p)));
+    std::vector<float> l(192), r(192);
+    auto call = [&] {
+        e.process(l.data(), r.data(), 192);
+        std::this_thread::sleep_for(std::chrono::microseconds(2000));
+    };
+    e.play();
+    for (int i = 0; i < 1000 && e.aheadStats().tracks < 4; ++i) call();
+    CHECK_EQ(e.aheadStats().tracks, 4);
+    for (int i = 0; i < 200; ++i) call();  // the rings full
+    for (const char* id : {"a", "b", "c", "d"}) e.playAheadIntent(id, Engine::AheadIntent::Hold);
+    uint64_t backs = e.aheadStats().handBacks;
+    int most = 0, landed = 0;
+    for (int i = 0; i < 400 && landed < 4; ++i) {
+        call();
+        const uint64_t now = e.aheadStats().handBacks;
+        most = std::max(most, static_cast<int>(now - backs));
+        landed += static_cast<int>(now - backs);
+        backs = now;
+    }
+    CHECK_EQ(landed, 4);
+    CHECK_EQ(most, 1);
+    CHECK_EQ(e.aheadStats().underruns, uint64_t{0});
+}
