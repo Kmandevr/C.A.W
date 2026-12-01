@@ -534,3 +534,112 @@ TEST(play_ahead_stop_plays_the_rings_under_the_fade) {
     CHECK(std::fabs(20 * std::log10(aheadTail / liveTail)) < 3.0);
     for (size_t at = fadeEnd; at + 960 <= fadeEnd + half; at += 960) CHECK(rms(ahead, at, 960) > 0.2 * rms(live, at, 960));
 }
+
+namespace {
+
+// The ahead thread for real: callbacks paced near real time until a track goes ahead (3 s untouched, then its lead).
+struct ThreadedRun {
+    Engine& e;
+    int block;
+    std::vector<float> out, l, r;
+    ThreadedRun(Engine& engine, int b) : e(engine), block(b), l(static_cast<size_t>(b)), r(static_cast<size_t>(b)) {}
+    void calls(int n) {
+        for (int i = 0; i < n; ++i) {
+            e.process(l.data(), r.data(), block);
+            out.insert(out.end(), l.begin(), l.end());
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+    }
+    bool untilAhead(int most) {
+        for (int i = 0; i < most; ++i) {
+            calls(1);
+            if (e.aheadStats().tracks > 0) {
+                calls(20);  // the lead handed to the thread, its ring filling
+                return e.aheadStats().tracks > 0;
+            }
+        }
+        return false;
+    }
+    float peakFrom(size_t from) const {
+        float p = 0;
+        for (size_t i = from; i < out.size(); ++i) p = std::max(p, std::fabs(out[i]));
+        return p;
+    }
+};
+
+}  // namespace
+
+// The 1.1.3-alpha.9 hang: Stop while the ahead thread held a track, then Play. The stop's drop asked the ring to fade
+// out over 5 ms, but only a playing callback consumes that fade, so stopped, the drop never finished and the next
+// Play (and every command queued behind it: a seek, a project load) waited for it for good: the playhead never moved
+// and nothing sounded. Play, a seek and a project change must land within a few callbacks whatever play-ahead holds.
+TEST(play_ahead_thread_play_after_stop_starts) {
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(dcProject())));
+    CHECK(e.play());
+    ThreadedRun run(e, 256);
+    CHECK(run.untilAhead(48000 * 5 / 256));
+    CHECK(e.stop());
+    run.calls(40);  // the stop's fade and a few callbacks stopped
+    CHECK(!e.meters().playing);
+    CHECK_EQ(e.aheadStats().tracks, 0);  // every track back once stopped
+    run.calls(200);  // the stopped tail rings out (a tail still ringing at Play keeps tracks live: previewing_)
+    // Play again: the transport starts within a few callbacks, moves and sounds.
+    CHECK(e.play());
+    const size_t from = run.out.size();
+    run.calls(8);
+    const Meters m = e.meters();
+    CHECK(m.playing);
+    CHECK(m.position > 0);
+    CHECK(run.peakFrom(from) > 0.1f);
+    // Stopped again with the track ahead, then a seek while stopped and Play from a step: both land.
+    CHECK(run.untilAhead(48000 * 5 / 256));
+    CHECK(e.stop());
+    run.calls(40);
+    CHECK(e.play(4));
+    const size_t from2 = run.out.size();
+    run.calls(8);
+    CHECK(e.meters().playing);
+    CHECK(run.peakFrom(from2) > 0.1f);
+}
+
+// The owner's sequence: a project plays until tracks go ahead, Stop, another project opens and Play: it sounds and
+// its playhead moves. And a project opened while tracks are ahead (still playing) takes over at once.
+TEST(play_ahead_thread_project_switch_then_play) {
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(heavyProject())));
+    CHECK(e.play());
+    ThreadedRun run(e, 256);
+    CHECK(run.untilAhead(48000 * 5 / 256));
+    CHECK(e.stop());
+    run.calls(40);
+    CHECK(ok(e.setProject(dcProject())));
+    CHECK(e.play());
+    size_t from = run.out.size();
+    run.calls(12);
+    CHECK(e.meters().playing);
+    CHECK(e.meters().position > 0);
+    CHECK(run.peakFrom(from) > 0.1f);
+    // Switched while playing ahead: the new project's notes sound within a few callbacks.
+    CHECK(run.untilAhead(48000 * 5 / 256));
+    CHECK(ok(e.setProject(heavyProject())));
+    CHECK(e.play());
+    from = run.out.size();
+    run.calls(40);
+    CHECK(e.meters().playing);
+    CHECK(run.peakFrom(from) > 0.01f);
+    CHECK(ok(e.setProject(dcProject())));
+    CHECK(e.stop());
+    run.calls(40);
+    CHECK(e.play());
+    from = run.out.size();
+    run.calls(12);
+    CHECK(e.meters().playing);
+    CHECK(run.peakFrom(from) > 0.1f);
+}
