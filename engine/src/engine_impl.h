@@ -195,6 +195,7 @@ struct Engine::Slot {
     // The quiet time it needs before going ahead (frames): long after notes played into it (a device, a preview) or a
     // hold, so a player's phrases never meet an ahead track; 0 (the short one) after Play, a jump or once ahead.
     int64_t aheadQuietNeed = 0;
+    int64_t aheadStartMissAt = -1;  // Engine::aheadNow_ at its last underrun before a ring first grew (-1: none)
     uint32_t aheadTouchSeen = 0;
     // A value edit on the control thread bumps aheadTouch and then reads aheadOwned; the audio thread sets aheadOwned
     // and then reads aheadTouch (both sequentially consistent), so an edit either sees the track ahead (and goes to

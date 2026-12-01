@@ -26,6 +26,7 @@ constexpr int64_t kAheadLead = 4096;        // the most lead (kAheadLeadMost cap
 // Medusa runs in docs/engine-performance.md A10 had no underrun at it).
 constexpr double kAheadDepthSeconds = 0.3;
 constexpr double kAheadStartBanSeconds = 1.0;  // live after an underrun before the ring first grew (no strike)
+constexpr double kAheadStartAgainSeconds = 10.0;  // a second start-up underrun this soon is a strike
 constexpr double kAheadBanSeconds = 30.0;   // live after an underrun (doubled after a second)
 constexpr float kAheadBusyMost = 0.7f;      // no new track goes ahead while the thread is this busy
 constexpr int kAheadDropWaitsMost = 32;     // a drop's tries (about one a callback) before it stops waiting for a fade
@@ -609,13 +610,17 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
         if (fill < m + fadeFrames) {
             // An underrun: the producer fell behind. What is left fades out, and the track plays live from then on.
             aheadUnderruns_.fetch_add(1, std::memory_order_relaxed);
-            if (t.grown) {
+            // Before its ring first grew to a quarter of its depth (a 20 ms start on a slow core) the first underrun is
+            // no strike; a second such one within 10 s is (a core that misses every start would drop out every second).
+            const bool startMiss = !t.grown;
+            const bool again = startMiss && s.aheadStartMissAt >= 0 &&
+                               aheadNow_ - s.aheadStartMissAt < static_cast<int64_t>(kAheadStartAgainSeconds * sr_);
+            if (startMiss) s.aheadStartMissAt = aheadNow_;
+            if (!startMiss || again) {
                 // Live for a while (30 s, then 60 s), for good after the third (until the slot is installed again).
                 ++s.aheadStrikes;
                 s.aheadBanLeft = s.aheadStrikes >= 3 ? INT64_MAX : static_cast<int64_t>(kAheadBanSeconds * s.aheadStrikes * sr_);
             } else {
-                // Before its ring first grew to a quarter of its depth (a 20 ms start on a slow core): no strike, a
-                // second live.
                 s.aheadBanLeft = std::max<int64_t>(s.aheadBanLeft, static_cast<int64_t>(kAheadStartBanSeconds * sr_));
             }
             aheadRequestDrain(t, true, kAheadUnderrun);
