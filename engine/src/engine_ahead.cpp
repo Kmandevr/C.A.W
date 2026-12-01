@@ -190,12 +190,12 @@ void Engine::aheadStagger(AheadTrack& t) noexcept {
         t.drainAt.store(-1, std::memory_order_relaxed);
         t.landAt = natural;
     }
-    // Its cost (the ahead thread's measure) lands on the callback: the pool's Auto mode turns on before it does.
-    const uint64_t frames = t.costFrames.load(std::memory_order_relaxed);
-    if (frames >= static_cast<uint64_t>(sr_ / 10)) {
-        const double load = static_cast<double>(t.costNs.load(std::memory_order_relaxed)) * 1e-9 /
-                            (static_cast<double>(frames) / sr_);
-        if (loadAvg_ + load > kMixParallelLoad) mixAutoOnAhead();
+    // Its cost (the ahead thread's fastest batch, at least 0.1 s rendered) will land on the callback: once it is back
+    // and stays live a callback, the pool's Auto mode turns on (aheadBegin), before its load would.
+    const uint64_t least = t.costLeast.load(std::memory_order_relaxed);
+    if (t.costFrames.load(std::memory_order_relaxed) >= static_cast<uint64_t>(sr_ / 10) && least != UINT64_MAX) {
+        const double load = static_cast<double>(least) * 1e-9 / 1024.0 * sr_;
+        t.heavyBack = loadAvg_ + load > kMixParallelLoad;
     }
 }
 
@@ -426,6 +426,8 @@ bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
     t.slotRef = nullptr;
     aheadTracks_.fetch_sub(1, std::memory_order_relaxed);
     aheadHandBacks_.fetch_add(1, std::memory_order_relaxed);
+    if (t.heavyBack) aheadPoolSlot_ = s.index;  // the pool turns on next callback if it is still live (aheadBegin)
+    t.heavyBack = false;
     for (int k = 0; k < parked; ++k) {
         Cmd& c = aheadInbox_[base + static_cast<size_t>(k)];
         applyCommand(c);
@@ -469,6 +471,11 @@ void Engine::aheadBegin(int frames) noexcept {
     // The lead's extra frames this callback (planAhead): at most a quarter of the callback, so a lead is spread over
     // several callbacks instead of doubling a track's cost in one.
     aheadNow_ += frames;
+    // A heavy track came back last callback and is still live: the mix pool's Auto mode on before its load says so.
+    if (aheadPoolSlot_ >= 0) {
+        if (aheadPoolSlot_ < slotCount_ && slotAt(aheadPoolSlot_).ahead < 0 && slotAt(aheadPoolSlot_).active) mixAutoOnAhead();
+        aheadPoolSlot_ = -1;
+    }
     aheadCallback_ = frames;
     aheadLeadBudget_ = std::max(kBlock / 4, frames / 4);
     {

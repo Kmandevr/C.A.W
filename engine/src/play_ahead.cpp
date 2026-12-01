@@ -59,6 +59,10 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
     workFrames.fetch_add(static_cast<uint64_t>(done), std::memory_order_relaxed);
     t.costNs.fetch_add(ns, std::memory_order_relaxed);
     t.costFrames.fetch_add(static_cast<uint64_t>(done), std::memory_order_relaxed);
+    if (done >= 2 * AheadTrack::kBlock) {
+        const uint64_t per = ns * 1024 / static_cast<uint64_t>(done);
+        if (per < t.costLeast.load(std::memory_order_relaxed)) t.costLeast.store(per, std::memory_order_relaxed);
+    }
     return done > 0;
 }
 

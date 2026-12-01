@@ -66,6 +66,7 @@ void Engine::mixAutoOnAhead() noexcept {
     mixAutoOn(false);
     mixOverSeconds_ = kMixParallelSeconds;
     mixUnderSeconds_ = 0;
+    mixAheadOn_ = true;
 }
 
 bool Engine::slotForeign(const Slot& s) noexcept {
@@ -3408,6 +3409,16 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
         }
     } else {
         mixOverSeconds_ = mixUnderSeconds_ = 0;
+    }
+    // Play-ahead turned the pool on for a returning track: used once the load it foresaw comes; off before that, the
+    // next such turn-on waits (no on/off cycling).
+    if (mixAheadOn_) {
+        if (loadAvg_ > kMixParallelLoad) {
+            mixAheadOn_ = false;
+        } else if (!mixAuto_) {
+            mixRetrySeconds_ = std::max(mixRetrySeconds_, kMixRetrySeconds);
+            mixAheadOn_ = false;
+        }
     }
     // The tail guard's samples: this callback used the pool (it handed a level to the workers) or ran serial.
     const double late = raw >= kMixTailLoad ? 1.0 : 0.0;
