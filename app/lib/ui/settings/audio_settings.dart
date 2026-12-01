@@ -18,6 +18,16 @@ import 'settings_deps.dart';
 import 'settings_registry.dart';
 import 'settings_widgets.dart';
 
+/// The running device in one line (Settings › Sound's Device now, and the Performance page's Audio section): backend,
+/// device, rate, period × periods and the buffer's ms, the modes granted and a fallback.
+String audioStatusLine(AudioStatus st) =>
+    '${st.backend} · ${st.device} · ${(st.sampleRate / 1000).toStringAsFixed(1)} kHz · '
+    '${st.periodFrames} frames × ${st.periods} = ${st.bufferMs.toStringAsFixed(1)} ms'
+    // AAudio reports the modes it granted; elsewhere they are what was asked.
+    '${st.exclusive ? ' · exclusive' : ''}${st.lowLatency ? ' · low-latency path' : ''}'
+    '${st.exclusive || st.lowLatency ? (st.modesReadBack ? '' : ' (asked)') : ''}'
+    '${st.fallback ? ' · the choice did not open, so the default plays' : ''}';
+
 class SoundSettings extends StatefulWidget {
   const SoundSettings({super.key, required this.deps});
   final SettingsDeps deps;
@@ -133,12 +143,7 @@ class _SoundSettingsState extends State<SoundSettings> {
               ? 'The sound engine is not running here'
               : st == null || !st.running
                   ? 'Closed: it opens when something plays${widget.deps.state?.audioError == null ? '' : ' (${widget.deps.state!.audioError})'}'
-                  : '${st.backend} · ${st.device} · ${(st.sampleRate / 1000).toStringAsFixed(1)} kHz · '
-                      '${st.periodFrames} frames × ${st.periods} = ${st.bufferMs.toStringAsFixed(1)} ms'
-                      // AAudio reports the modes it granted; elsewhere they are what was asked.
-                      '${st.exclusive ? ' · exclusive' : ''}${st.lowLatency ? ' · low-latency path' : ''}'
-                      '${st.exclusive || st.lowLatency ? (st.modesReadBack ? '' : ' (asked)') : ''}'
-                      '${st.fallback ? ' · the choice did not open, so the default plays' : ''}');
+                  : audioStatusLine(st));
     final output = _outputs.isNotEmpty ? _platformOutput(st) : settingDropdown<String>(
         'audio.device',
         current,

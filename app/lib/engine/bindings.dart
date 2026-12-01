@@ -116,6 +116,20 @@ final class CawSlotCostStruct extends Struct {
   external int armed;
 }
 
+/// CawAheadStats (API 49): play-ahead's counters, as caw_engine_play_ahead_stats fills them.
+final class CawAheadStatsStruct extends Struct {
+  @Int32()
+  external int tracks;
+  @Uint64()
+  external int underruns;
+  @Uint64()
+  external int drops;
+  @Uint64()
+  external int workNs;
+  @Uint64()
+  external int workFrames;
+}
+
 /// CawLayerMeterStereo (API 25): one layer's meter with each side's peak, as caw_engine_layer_meters fills them.
 final class CawLayerMeterStereoStruct extends Struct {
   @Float()
@@ -323,6 +337,8 @@ class Bindings {
             'caw_engine_set_play_ahead'),
         playAheadIntent = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Utf8>, Int32),
             int Function(Pointer<Void>, Pointer<Utf8>, int)>('caw_engine_play_ahead_intent'),
+        playAheadStats = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<CawAheadStatsStruct>),
+            int Function(Pointer<Void>, Pointer<CawAheadStatsStruct>)>('caw_engine_play_ahead_stats'),
         setSend = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32, Double, Int32, Int32),
             int Function(Pointer<Void>, Pointer<Utf8>, int, double, int, int)>('caw_engine_set_send'),
         setComponentBypass = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32, Int32),
@@ -651,6 +667,8 @@ class Bindings {
   /// caw_engine_set_play_ahead (API 49) and caw_engine_play_ahead_intent (API 50, CAW_AHEAD_RELEASE/HOLD/EDIT).
   final void Function(Pointer<Void>, int) setPlayAhead;
   final int Function(Pointer<Void>, Pointer<Utf8>, int) playAheadIntent;
+  /// caw_engine_play_ahead_stats (API 49): 0 for a null engine or out.
+  final int Function(Pointer<Void>, Pointer<CawAheadStatsStruct>) playAheadStats;
   final int Function(Pointer<Void>, Pointer<Utf8>, int, double, int, int) setSend;
   final int Function(Pointer<Void>, Pointer<Utf8>, int, int) setComponentBypass;
   final Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>) componentStates;
