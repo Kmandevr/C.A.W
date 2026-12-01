@@ -390,3 +390,37 @@ TEST(play_ahead_sample_preview_through_an_ahead_track_brings_it_back) {
     CHECK_EQ(cause(e.aheadStats(), Engine::kAheadPreview), uint64_t{1});
     CHECK_EQ(e.aheadStats().tracks, 2);
 }
+
+// A player on keys over a playing track: after a phrase the track stays live a long quiet time (3 s), so the next
+// phrase finds it live (no fast drain, no dip); only then does it go ahead again. After Play it goes at once.
+TEST(play_ahead_thread_keys_keep_the_track_live_between_phrases) {
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setPlayAhead(true);
+    ProjectSpec p = cawtest::testSignalProject({}, 120, 4);
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n4 D2 1 0.8\n8 C2 1 1\n12 D2 1 0.8\n"});
+    for (const char* id : {"a", "b"})
+        p.layers.push_back(cawtest::testSignalNotesLayer(id, cawtest::Shape::Saw, "beat", {{"level", 0.2}}));
+    CHECK(ok(e.setProject(p)));
+    std::vector<float> l(256), r(256);
+    auto calls = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            e.process(l.data(), r.data(), 256);
+            std::this_thread::sleep_for(std::chrono::microseconds(2667));
+        }
+    };
+    e.play();
+    for (int i = 0; i < 200 && e.aheadStats().tracks < 2; ++i) calls(1);
+    CHECK_EQ(e.aheadStats().tracks, 2);
+    // Three phrases a second apart, each a key held for 0.3 s.
+    for (int phrase = 0; phrase < 3; ++phrase) {
+        CHECK_EQ(e.noteOn("a", 10 + phrase, 60, 0.8), 1);
+        calls(56);
+        CHECK_EQ(e.noteOff(10 + phrase), 1);
+        calls(131);
+        CHECK_EQ(e.aheadStats().tracks, 1);  // "a" stays live between phrases
+    }
+    CHECK_EQ(cause(e.aheadStats(), Engine::kAheadPreview), uint64_t{1});  // only the first phrase met it ahead
+    calls(48000 * 3 / 256);
+    CHECK_EQ(e.aheadStats().tracks, 2);  // ahead again 3 s after the last phrase
+}

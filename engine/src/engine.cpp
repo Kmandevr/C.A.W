@@ -261,6 +261,7 @@ void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp)
         for (int k = 0; k < liveCount_; ++k) {
             Slot& s = slotAt(live_[k]);
             s.aheadQuiet = 0;  // play-ahead: tracks go ahead a quiet stretch after Play, not all in its first callback
+            s.aheadQuietNeed = 0;  // ... the short one, even after notes played into it before
             if (!s.active) continue;
             s.playTailLen = s.playTailAt = 0;
             if (s.midiOut) {  // a MIDI-out layer (API 47): what it played ends, the new pass starts from silence
@@ -1199,11 +1200,11 @@ void Engine::takeDeviceMidi(int frames) noexcept {
         if (s.ahead >= 0) {
             // Play-ahead: a note aimed at an ahead track is intent: what its ring holds fades out over 5 ms and it
             // comes back live at the playhead, where the note (kept until then) plays.
-            s.aheadQuiet = 0;
+            aheadPlayedInto(s);
             aheadRequestDrain(ahead_->track(s.ahead), true, kAheadPreview);
             continue;
         }
-        s.aheadQuiet = 0;
+        aheadPlayedInto(s);
         const bool on = p.e.type == Midi2EventType::NoteOn;
         if (on && !s.previewing) {
             s.previewing = true;
@@ -1280,6 +1281,7 @@ void Engine::previewCommand(const Cmd& c) noexcept {
         return;
     }
     notes.on(0, NoteEvents::Source::Preview, 0, 0, c.previewId, c.pitch, c.vel);
+    aheadPlayedInto(s);
     s.previewing = true;
     s.previewQuiet = s.previewTail = 0;
     previewing_ = true;

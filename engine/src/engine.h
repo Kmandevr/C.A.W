@@ -584,7 +584,8 @@ private:
     static int aheadCauseOf(const Cmd& c) noexcept;
     int aheadTransportCause(const Cmd& c) const noexcept;
     void aheadPostLoop() noexcept;
-    int aheadWhy(const Slot& s) noexcept;     // why aheadKeep said no (an AheadCause)
+    int aheadWhy(const Slot& s) noexcept;
+    void aheadPlayedInto(Slot& s) noexcept;     // why aheadKeep said no (an AheadCause)
     void aheadDiscard(AheadTrack& t, int64_t to) noexcept;
     bool aheadKeep(const Slot& s) noexcept;  // still eligible (and not muted, touched or previewing)
     void aheadBegin(int frames) noexcept;

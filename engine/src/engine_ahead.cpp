@@ -14,6 +14,9 @@ std::atomic<double> gTestAheadDepth{0.0};  // tools: every new Engine's ring dep
 // A track goes ahead this long after the last edit or note aimed at it, Play or a jump: a callback or two (owner,
 // 2026-12-01: every restart goes ahead at once with a small ring that grows; holds still keep a track live).
 constexpr double kAheadQuietSeconds = 0.01;
+// ... but this long after notes played into it (a device's, a preview's) or a hold ends: a player's next phrase, or
+// the next knob turn, would otherwise meet it ahead and take the fast way back (a dip) every time.
+constexpr double kAheadQuietLongSeconds = 3.0;
 // The lead the callback builds before the thread takes a track over: two callbacks, an underrun's margin and a chunk,
 // within 20..50 ms; the thread grows the ring to its depth from there.
 constexpr double kAheadLeadLeast = 0.02, kAheadLeadMost = 0.05;
@@ -128,6 +131,12 @@ int Engine::aheadWhy(const Slot& s) noexcept {
     if (s.removing || mixGraph_->inCount[s.index] > 0 || (s.sends && s.sends->keys)) return kAheadProject;
     if (s.overloaded || slotTarget(s) <= 0.0) return kAheadMute;
     return kAheadOther;
+}
+
+// Notes played into the slot (a device's, a preview's): it stays live a while after (kAheadQuietLongSeconds).
+void Engine::aheadPlayedInto(Slot& s) noexcept {
+    s.aheadQuiet = 0;
+    s.aheadQuietNeed = static_cast<int64_t>(kAheadQuietLongSeconds * sr_);
 }
 
 // Callback: the ring's frames from its read position to `to` will never be heard (counted).
@@ -430,6 +439,7 @@ void Engine::aheadBegin(int frames) noexcept {
             s.aheadProjectSeen = project;
             s.aheadTouchSeen = touch;
             s.aheadQuiet = 0;
+            if (held) s.aheadQuietNeed = static_cast<int64_t>(kAheadQuietLongSeconds * sr_);
             if (s.ahead >= 0) aheadRequestDrain(a->track(s.ahead), false, cause);  // an edit is intent
         } else {
             s.aheadQuiet += frames;
@@ -463,7 +473,8 @@ void Engine::aheadBegin(int frames) noexcept {
     int free = 0;
     for (int k = 0; k < liveCount_; ++k) {
         Slot& s = slotAt(live_[k]);
-        if (s.ahead >= 0 || s.aheadBanLeft > 0 || s.mode != Slot::Mode::Play || s.aheadQuiet < quiet ||
+        if (s.ahead >= 0 || s.aheadBanLeft > 0 || s.mode != Slot::Mode::Play ||
+            s.aheadQuiet < (a->threaded() ? std::max(quiet, s.aheadQuietNeed) : quiet) ||
             s.aheadHeld.load(std::memory_order_relaxed) || !aheadKeep(s))
             continue;
         while (free < PlayAhead::kTracks && (a->track(free).state.load(std::memory_order_acquire) != AheadTrack::Free ||
@@ -476,6 +487,7 @@ void Engine::aheadBegin(int frames) noexcept {
             s.aheadOwned.store(false, std::memory_order_seq_cst);
             continue;
         }
+        s.aheadQuietNeed = 0;
         AheadTrack& t = a->track(free);
         t.clear();
         t.slot = live_[k];
