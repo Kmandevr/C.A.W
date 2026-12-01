@@ -39,6 +39,9 @@
 
 namespace caw {
 
+// The same tempo map and signatures (Engine::takeSong keeps the one in use; play-ahead keeps its rings).
+bool sameSong(const SongTime& a, const SongTime& b) noexcept;
+
 // Immutable automation prepared on the control thread and reclaimed off the audio callback.
 struct Engine::AutomationData {
     std::vector<AutomationPointSpec> volume;

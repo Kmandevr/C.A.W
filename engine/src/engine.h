@@ -579,6 +579,8 @@ private:
     int64_t tailCapOf(const ComponentChain& c) const noexcept;  // the stop fade ended: ahead tracks come back, no fade (engine_ahead.cpp)  // false: a producer has not let go yet (the command waits a callback)
     void aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept;
     static int aheadCauseOf(const Cmd& c) noexcept;
+    int aheadTransportCause(const Cmd& c) const noexcept;
+    void aheadPostLoop() noexcept;
     int aheadWhy(const Slot& s) noexcept;     // why aheadKeep said no (an AheadCause)
     void aheadDiscard(AheadTrack& t, int64_t to) noexcept;
     bool aheadKeep(const Slot& s) noexcept;  // still eligible (and not muted, touched or previewing)

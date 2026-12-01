@@ -94,6 +94,74 @@ struct AheadTrack {
     int64_t lastN0 = 0;     // the last frame heard's place in the layer's loop, and the loop's length
     double lastLayerLen = 1;
     int parked = 0;         // commands waiting for the ring's end (Engine::aheadInbox_)
+
+    // A new loop or song length while the track is ahead (Engine::aheadPostLoop): the callback writes `loopNext` and
+    // then bumps loopSeq; whoever produces (the ahead thread, the callback's lead, or the callback once the producer
+    // let go) takes it before its next chunk and acks. The rings stay when what they hold is still what plays: no wrap
+    // not yet heard moves and the clock is not past the new end (takeLoop); otherwise loopConflict, and the callback
+    // drops the track (cause kAheadLoop).
+    struct LoopBounds {
+        int64_t loopLen = 0, loopFrom = 0, loopTo = 0;
+        bool loopRange = false;
+        int64_t at = 0;   // the ring frame the playhead was on at the change ...
+        int64_t atG = 0;  // ... and its place in the project loop
+    };
+    LoopBounds loopNext;
+    std::atomic<uint32_t> loopSeq{0}, loopAck{0};
+    std::atomic<bool> loopConflict{false};
+    // The producer's: its last wraps (the ring frame after each, and the frames it wrapped from and to).
+    static constexpr int kWraps = 4;
+    struct Wrap {
+        int64_t frame = -1, from = 0, to = 0;
+    };
+    Wrap wraps[kWraps];
+    int wrapCount = 0;
+    // The producer: a wrap at ring frame `frame` from `from` to `to` (TrackClock::advance's).
+    void noteWrap(int64_t frame, int64_t from, int64_t to) noexcept {
+        wraps[wrapCount % kWraps] = {frame, from, to};
+        ++wrapCount;
+    }
+    // The producer: takes loopNext into its clock if every frame rendered past `at` still plays as rendered.
+    bool takeLoop() noexcept {
+        const LoopBounds& b = loopNext;
+        TrackClock n = clock;
+        n.loopLen = b.loopLen;
+        n.loopRange = b.loopRange;
+        n.loopFrom = b.loopFrom;
+        n.loopTo = b.loopTo;
+        // The wraps after `at`, oldest first (all of them must be known).
+        int first = wrapCount;
+        while (first > 0 && wrapCount - first < kWraps && wraps[(first - 1) % kWraps].frame > b.at) --first;
+        if (first > 0 && wrapCount - first == kWraps) return false;  // older wraps past `at` may be forgotten
+        // Each stretch between them runs from its start up to the next wrap (or the clock): under the new bounds it
+        // must reach no wrap sooner, and wrap where it did, to the same place.
+        int64_t start = b.atG;
+        for (int k = first; k < wrapCount; ++k) {
+            const Wrap& w = wraps[k % kWraps];
+            TrackClock at = n;
+            at.g = start;
+            if (w.from != at.wrapAt() || (n.loopRange ? n.loopFrom : 0) != w.to || start >= w.from) return false;
+            start = w.to;
+        }
+        TrackClock at = n;
+        at.g = start;
+        if (clock.g >= at.wrapAt() || clock.g < start) return false;
+        clock.loopLen = n.loopLen;
+        clock.loopRange = n.loopRange;
+        clock.loopFrom = n.loopFrom;
+        clock.loopTo = n.loopTo;
+        return true;
+    }
+    // The producer: takes a posted loop change before its next chunk; false while it conflicts.
+    bool loopTaken() noexcept {
+        const uint32_t q = loopSeq.load(std::memory_order_acquire);
+        if (q != loopAck.load(std::memory_order_relaxed)) {
+            if (!loopConflict.load(std::memory_order_relaxed) && !takeLoop())
+                loopConflict.store(true, std::memory_order_release);
+            loopAck.store(q, std::memory_order_release);
+        }
+        return !loopConflict.load(std::memory_order_relaxed);
+    }
     bool causeCounted = false;  // why it goes back live is counted (Engine::aheadCauses_), once
 
     void allocate(int64_t frames) {
@@ -113,6 +181,10 @@ struct AheadTrack {
         pos = 0;
         underrun = dropped = dropCounted = silentBack = stopBack = causeCounted = false;
         fadeLeft = fadeLen = dropWaits = 0;
+        loopSeq.store(0, std::memory_order_relaxed);
+        loopAck.store(0, std::memory_order_relaxed);
+        loopConflict.store(false, std::memory_order_relaxed);
+        wrapCount = 0;
     }
     int64_t fill() const noexcept {
         return written.load(std::memory_order_acquire) - read.load(std::memory_order_relaxed);

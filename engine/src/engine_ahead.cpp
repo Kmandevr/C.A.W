@@ -79,6 +79,7 @@ int Engine::aheadRender(void* ctx, AheadTrack& t, int most) noexcept {
     if (!t.room()) return 0;
     Slot& s = *static_cast<Slot*>(t.slotRef);
     TrackClock& c = t.clock;
+    if (!t.loopTaken()) return 0;  // a loop change moved a wrap it rendered: nothing more (the callback drops it)
     int m = static_cast<int>(std::min<int64_t>({static_cast<int64_t>(most), kBlock, c.wrapAt() - c.g}));
     if (m <= 0) return 0;
     e.planTrack(s, m, c);
@@ -88,7 +89,9 @@ int Engine::aheadRender(void* ctx, AheadTrack& t, int most) noexcept {
     std::copy_n(s.instR, m, t.bufR);
     e.runInserts(s, t.bufL, t.bufR, m, c);
     t.push(t.bufL, t.bufR, m, s.n0, s.layerLen);
+    const int64_t wrap = c.wrapAt(), epoch = c.epoch;
     c.advance(m);
+    if (c.epoch != epoch) t.noteWrap(t.written.load(std::memory_order_relaxed), wrap, c.g);
     return m;
 }
 
@@ -137,6 +140,31 @@ void Engine::aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept {
     }
 }
 
+// A Transport or SetSong: -1 if every ring may stay (the same tempo map, signatures, beats per bar and seed, and the
+// playhead stays where it is), else why every ring is dropped.
+int Engine::aheadTransportCause(const Cmd& c) const noexcept {
+    if (c.song && !sameSong(*song_, *c.song)) return kAheadTempo;
+    if (c.type == Cmd::SetSong) return -1;
+    if (c.beatsPerBar != beatsPerBar_ || c.seed != seed_) return kAheadTempo;
+    const int64_t loopLen = std::max<int64_t>(1, static_cast<int64_t>((c.song ? c.song : song_)->tempo.roundFrame(c.loopSteps)));
+    return g_ >= loopLen ? kAheadLoop : -1;  // Transport: playback past the new end starts over
+}
+
+// Audio thread, after a Transport kept the rings: the loop's new bounds go to every ahead track's producer, which keeps
+// its ring if it still plays as rendered (AheadTrack::takeLoop); one whose last change is still unread drops now.
+void Engine::aheadPostLoop() noexcept {
+    for (int i = 0; i < PlayAhead::kTracks; ++i) {
+        AheadTrack& t = ahead_->track(i);
+        if (t.state.load(std::memory_order_acquire) == AheadTrack::Free) continue;
+        if (t.loopSeq.load(std::memory_order_relaxed) != t.loopAck.load(std::memory_order_acquire)) {
+            aheadRequestDrain(t, true, kAheadLoop);
+            continue;
+        }
+        t.loopNext = {loopLen_, loopFrom_, loopTo_, loopRange_, t.read.load(std::memory_order_relaxed), g_};
+        t.loopSeq.fetch_add(1, std::memory_order_release);
+    }
+}
+
 // The counted cause of a command parked for an ahead track.
 int Engine::aheadCauseOf(const Cmd& c) noexcept {
     return c.type == Cmd::Preview ? kAheadPreview : c.type == Cmd::SetValue ? kAheadEdit : kAheadProject;
@@ -151,9 +179,13 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
         case Cmd::Play:
             return aheadDropAll(kAheadSeek) ? AheadRoute::Apply : AheadRoute::Wait;
         case Cmd::Transport:
-            return aheadDropAll(kAheadProject) ? AheadRoute::Apply : AheadRoute::Wait;
-        case Cmd::SetSong:
-            return aheadDropAll(kAheadTempo) ? AheadRoute::Apply : AheadRoute::Wait;
+        case Cmd::SetSong: {
+            // A project update's transport keeps the rings unless the timing or the playhead moves (a loop or song
+            // length change that moves a wrap inside a ring drops only that track: aheadPostLoop).
+            const int cause = aheadTransportCause(c);
+            if (cause < 0) return AheadRoute::Apply;
+            return aheadDropAll(cause) ? AheadRoute::Apply : AheadRoute::Wait;
+        }
         case Cmd::ReleaseTouches:
             return aheadDropAll(kAheadTouches) ? AheadRoute::Apply : AheadRoute::Wait;
         case Cmd::Preview:
@@ -195,7 +227,9 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
         case Cmd::SetAutomation:
         case Cmd::SetRouting:
             if (t.parked == 0) {
-                if (c.type == Cmd::Remove || c.type == Cmd::SetSends) aheadRequestDrain(t, false, kAheadProject);
+                // A send out keeps the sender ahead (only the receiving side re-renders: it is live while it has
+                // an input, aheadKeep); a removal fades the fader out and the track comes back live.
+                if (c.type == Cmd::Remove) aheadRequestDrain(t, false, kAheadProject);
                 return AheadRoute::Apply;
             }
             return AheadRoute::Park;
@@ -412,6 +446,10 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
     const bool sync = !a.threaded();
     if (sync && t.drain.load(std::memory_order_relaxed)) a.serviceSync(t, 0);
     int st = t.state.load(std::memory_order_acquire);
+    // A loop change: the producer let go before it took it (the callback owns the clock now), or it found a wrap the
+    // change moved: the ring is dropped from here (a 5 ms fade) and the track is live at the playhead.
+    if ((st == AheadTrack::Released && !t.loopTaken()) || t.loopConflict.load(std::memory_order_acquire))
+        if (!t.underrun) aheadRequestDrain(t, true, kAheadLoop);
     if (st == AheadTrack::Lead && t.drain.load(std::memory_order_relaxed)) {
         t.state.store(AheadTrack::Released, std::memory_order_relaxed);  // the callback was the producer
         st = AheadTrack::Released;

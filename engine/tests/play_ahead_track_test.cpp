@@ -101,3 +101,135 @@ TEST(play_ahead_counts_why_tracks_go_back_live) {
     CHECK(st.discardedFrames >= 2 * 3000);  // the seek dropped what both rings held
     CHECK(st.handBacks >= 4);
 }
+
+namespace {
+
+// threeTracks after a run of the edits that change no ahead track's sound (a rename, a mixer move, a new track).
+ProjectSpec renamedMovedAdded() {
+    ProjectSpec q = threeTracks();
+    q.layers[2].name = "Signal 2";  // a rename
+    q.layers[1].volume = 0.5;       // a mixer move
+    q.layers[1].pan = -0.3;
+    q.layers.push_back(cawtest::testSignalNotesLayer("new", cawtest::Shape::Square, "beat", {{"level", 0.2}}));  // a new track
+    return q;
+}
+
+}  // namespace
+
+// A project update re-renders only the tracks it changes: a rename, a mixer move and a new track keep every ring
+// (bits equal the live render's), a new value re-renders only its track, a send A -> B only B, a deletion only the
+// deleted track.
+TEST(play_ahead_project_update_keeps_the_other_rings) {
+    const ProjectSpec p = threeTracks(), q = renamedMovedAdded();
+    ProjectSpec edited = q;
+    edited.layers[0].components[1].params = {{"threshold", -24.0}};  // the pad's compressor, by a project update
+    ProjectSpec sent = edited;
+    sent.layers[2].sends.push_back(SendSpec{"drums", 0.5});  // sig -> drums
+    ProjectSpec deleted = sent;
+    deleted.layers.pop_back();  // "new"
+    Engine::AheadStats at[5];
+    auto renderWith = [&](int extra) {
+        AheadScope scope(extra);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out, l(1000), r(1000);
+        for (int i = 0; i < 150; ++i) {
+            if (i == 30) CHECK(ok(e.setProject(q)));
+            if (i == 60) at[0] = e.aheadStats();
+            if (i == 60) CHECK(ok(e.setProject(edited)));
+            if (i == 80) at[1] = e.aheadStats();
+            if (i == 80) CHECK(ok(e.setProject(sent)));
+            if (i == 100) at[2] = e.aheadStats();
+            if (i == 100) CHECK(ok(e.setProject(deleted)));
+            if (i == 120) at[3] = e.aheadStats();
+            e.process(l.data(), r.data(), 1000);
+            out.insert(out.end(), l.begin(), l.end());
+        }
+        at[4] = e.aheadStats();
+        return out;
+    };
+    const std::vector<float> live = renderWith(-1), ahead = renderWith(3000);
+    // The same bits up to the first edit that changes a sound (a project update's values reach the ring's producer
+    // at once, as before; the edit's own timing is play-ahead's parked-edit rule, not this test's).
+    const size_t d = firstDiff(live, ahead);
+    if (d < 60 * 1000) std::printf("     first differing frame %zu\n", d);
+    CHECK(d >= 60 * 1000);
+    for (const Engine::AheadStats& st : at) printCauses(st);
+    CHECK_EQ(at[0].tracks, 4);  // pad, drums, sig and the new track
+    CHECK_EQ(at[0].handBacks, uint64_t{0});
+    for (int k = 0; k < Engine::kAheadCauses; ++k) CHECK_EQ(cause(at[0], k), uint64_t{0});
+    CHECK_EQ(cause(at[1], Engine::kAheadProject), uint64_t{1});  // the pad alone
+    CHECK_EQ(at[1].handBacks, uint64_t{1});
+    CHECK_EQ(at[1].tracks, 4);  // and ahead again
+    CHECK_EQ(cause(at[2], Engine::kAheadProject), uint64_t{2});  // drums (the receiver), not sig
+    CHECK_EQ(at[2].tracks, 3);  // drums stays live while it receives
+    CHECK_EQ(cause(at[3], Engine::kAheadProject), uint64_t{3});  // the deleted track
+    CHECK_EQ(at[3].tracks, 2);  // pad and sig
+    CHECK_EQ(at[4].causes[Engine::kAheadSeek] + at[4].causes[Engine::kAheadLoop] + at[4].causes[Engine::kAheadTempo], uint64_t{0});
+}
+
+// The loop or song getting longer while the playhead is far from its end keeps every ring (the live bits); a loop
+// end moved inside a ring's span drops that track only from there (cause loop); a tempo change drops every ring.
+TEST(play_ahead_loop_length_keeps_rings_that_still_play) {
+    const ProjectSpec p = threeTracks();  // 2 bars at 128 bpm: 3.75 s, 180,000 frames
+    ProjectSpec longer = p;
+    longer.loopBars = 4;
+    auto renderWith = [&](int extra, Engine::AheadStats* st) {
+        AheadScope scope(extra);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out, l(1000), r(1000);
+        for (int i = 0; i < 260; ++i) {
+            if (i == 40) CHECK(ok(e.setProject(longer)));  // 40,000 of 180,000: far from the end
+            e.process(l.data(), r.data(), 1000);
+            out.insert(out.end(), l.begin(), l.end());
+        }
+        if (st) *st = e.aheadStats();
+        return out;
+    };
+    Engine::AheadStats st;
+    const std::vector<float> live = renderWith(-1, nullptr), ahead = renderWith(3000, &st);
+    printCauses(st);
+    const size_t d = firstDiff(live, ahead);
+    if (d != SIZE_MAX) std::printf("     first differing frame %zu\n", d);
+    CHECK(d == SIZE_MAX);
+    for (int k = 0; k < Engine::kAheadCauses; ++k) CHECK_EQ(cause(st, k), uint64_t{0});
+    CHECK_EQ(st.handBacks, uint64_t{0});
+
+    // Shorter, with the new end inside the rings (2 bars -> 1 bar while 1,500 frames before 1 bar's end... and past
+    // it): every ahead track drops from the change on, and only for the loop.
+    ProjectSpec shorter = p;
+    shorter.loopBars = 1;  // 90,000 frames
+    for (int when : {88, 91}) {  // the end ahead of the playhead inside the 3000-frame rings, then behind it
+        AheadScope scope(3000);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> l(1000), r(1000);
+        for (int i = 0; i < 100; ++i) {
+            if (i == when) CHECK(ok(e.setProject(shorter)));
+            e.process(l.data(), r.data(), 1000);
+        }
+        const Engine::AheadStats s = e.aheadStats();
+        printCauses(s);
+        CHECK_EQ(cause(s, Engine::kAheadLoop), uint64_t{3});
+        CHECK_EQ(cause(s, Engine::kAheadTempo) + cause(s, Engine::kAheadProject) + cause(s, Engine::kAheadSeek), uint64_t{0});
+    }
+    // A tempo change drops every ring.
+    {
+        ProjectSpec faster = p;
+        faster.bpm = 140;
+        AheadScope scope(3000);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> l(1000), r(1000);
+        for (int i = 0; i < 60; ++i) {
+            if (i == 30) CHECK(ok(e.setProject(faster)));
+            e.process(l.data(), r.data(), 1000);
+        }
+        CHECK_EQ(cause(e.aheadStats(), Engine::kAheadTempo), uint64_t{3});
+    }
+}
