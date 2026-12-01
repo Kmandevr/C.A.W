@@ -3,6 +3,14 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.3-alpha.11 (2026-12-01)
+
+Play-ahead now re-renders only what you change, and moving knobs costs less.
+
+### Changed
+- **Smoother editing while a song plays:** an edit, a new track, a send, a rename or a mixer move now brings back to real time only the tracks it changes, instead of every track.
+  - After Play, a jump, a quick pause and resume or an edit, tracks are prepared ahead again within a moment instead of after 3 seconds, and tracks coming back to real time do so one at a time.
+
 ## 1.1.3-alpha.10 (2026-12-01)
 
 A fix for projects that wouldn't play after switching projects or pausing with play-ahead on.

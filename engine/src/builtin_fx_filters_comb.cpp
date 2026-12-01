@@ -251,11 +251,13 @@ protected:
         note_ = note_ < 0.0 ? note : note_ + (note - note_) * glide_;
         // The knobs where they were and the pitch where the bank was built for (a settled glide, or a wake back
         // to the same note): the bank's designs are what they are (2026-11-27: the same bits, no detPow storm).
-        if (knobsUnchanged(knobs_, kRCount, at) && note_ == builtNote_) {
-            mix_.set(mixTarget_, kControlFrames);
-            out_.set(outTarget_, kControlFrames);
-            return;
-        }
+        // The mix and output are read on their own (2026-12-01: either moving rebuilt the whole bank).
+        const double mixKnob = param(kRMix, at), outKnob = param(kROutput, at);
+        if (!(mixKnob == mixKnob_)) mixKnob_ = mixKnob, mixTarget_ = std::clamp(mixKnob, 0.0, 1.0);
+        if (!(outKnob == outKnob_)) outKnob_ = outKnob, outTarget_ = lib::dbToGain(std::clamp(outKnob, -24.0, 24.0));
+        mix_.set(mixTarget_, kControlFrames);
+        out_.set(outTarget_, kControlFrames);
+        if (knobsUnchanged(knobs_, kRMix, at) && note_ == builtNote_) return;  // the bank's knobs: all before the mix
         builtNote_ = note_;
         const double root = noteHz(note_);
         decay_ = std::clamp(param(kRDecay, at), 0.05, 10.0);
@@ -307,10 +309,6 @@ protected:
             }
             pack_[live_++] = {pairOf(l.a1, r.a1), pairOf(l.a2, r.a2), pairOf(l.a3, r.a3), pairOf(l.gain, r.gain), j};
         }
-        mixTarget_ = std::clamp(param(kRMix, at), 0.0, 1.0);
-        outTarget_ = lib::dbToGain(std::clamp(param(kROutput, at), -24.0, 24.0));
-        mix_.set(mixTarget_, kControlFrames);
-        out_.set(outTarget_, kControlFrames);
     }
     void run(const float* inL, const float* inR, float* outL, float* outR, uint32_t n) noexcept override {
         for (uint32_t i = 0; i < n; ++i) {
@@ -366,7 +364,8 @@ private:
     int mode_ = 0;
     double note_ = -1.0, decay_ = 1.0, bright_ = 0.5, spread_ = 0.3, env_ = 0.0, release_ = 0.9999;
     double glide_ = 0.0, builtNote_ = std::numeric_limits<double>::quiet_NaN(), mixTarget_ = 0.0, outTarget_ = 1.0;
-    double knobs_[kRCount] = {std::numeric_limits<double>::quiet_NaN()};  // the knobs the bank was built from
+    double knobs_[kRMix] = {std::numeric_limits<double>::quiet_NaN()};  // the knobs the bank was built from
+    double mixKnob_ = std::numeric_limits<double>::quiet_NaN(), outKnob_ = std::numeric_limits<double>::quiet_NaN();
     Ramp mix_, out_;
 };
 

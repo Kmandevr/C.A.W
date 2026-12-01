@@ -131,7 +131,32 @@ public:
         uint64_t drops = 0;      // rings dropped by a seek, loop, tempo or project change
         uint64_t workNs = 0;     // the ahead thread's render time (tests: the callback's fills; not the lead) ...
         uint64_t workFrames = 0; // ... for this many frames, summed over the tracks
+        // Why tracks left their rings (each drain, fast drain or drop counted once, by its first cause), the tracks
+        // that started a lead on the callback, and the frames rendered ahead that were never heard (dropped or cut).
+        uint64_t causes[13] = {};  // indexed by AheadCause (kAheadCauses)
+        uint64_t leads = 0;
+        uint64_t discardedFrames = 0;
+        uint64_t handBacks = 0;    // tracks back live (each drain, drop or stop's end)
     };
+    // Why an ahead track goes back live (AheadStats::causes; the stress JSON's "ahead_causes" keys: aheadCauseName).
+    enum AheadCause : int {
+        kAheadSeek = 0,    // Play, or a jump
+        kAheadLoop,        // the loop or song length moved the playhead or a wrap inside a ring
+        kAheadTempo,       // a tempo, signature or seed change
+        kAheadProject,     // a project update for the track (its pattern, chain, routing, removal)
+        kAheadStop,        // the stop's fade ended
+        kAheadMute,        // muted, soloed out or shed
+        kAheadUnderrun,    // the producer fell behind
+        kAheadInboxFull,   // more parked commands than its inbox holds
+        kAheadHold,        // the app's held intent
+        kAheadEdit,        // an edit (a value, the app's one-shot edit intent)
+        kAheadPreview,     // a note from a device or a preview aimed at it
+        kAheadTouches,     // automation writing ended (ReleaseTouches)
+        kAheadOther,       // anything else that made it ineligible
+        kAheadCauses
+    };
+    static_assert(kAheadCauses == 13, "AheadStats::causes and the stress result's hold every cause");
+    static const char* aheadCauseName(int cause) noexcept;
     AheadStats aheadStats() const noexcept;
     // The app's intent on a layer (API 50): Hold while a finger is down on one of its controls or its device page is
     // open (it comes back live, by the drain, and stays live; holds are counted), Release ends one hold (the 3 s quiet
@@ -148,6 +173,8 @@ public:
     static bool playAheadLeadForTest() noexcept;
     // Tests: the ahead renderer renders nothing while set (an underrun).
     void stallPlayAheadForTest(bool on) noexcept;
+    // Tests: the ahead thread does nothing at all while set, not even let a track go (a producer stuck mid-batch).
+    void stickPlayAheadForTest(bool on) noexcept;
     // Project modulation (#161, modulation_links.h; API 19): a running modulator's knob or bypass, a link's amount
     // while it plays, and what the audio thread last published (a modulator's outputs, 0..1; a link's target's summed
     // offset in normalized travel). The readers never wait: 0 (outputs) or false while a project update runs.
@@ -548,11 +575,18 @@ private:
     // slot plays from its ring or comes back live at the ring's end (planAhead, aheadPull, aheadHandBack).
     enum class AheadRoute { Apply, Park, Wait };
     AheadRoute aheadRoute(const Cmd& c) noexcept;
-    bool aheadDropAll() noexcept;
+    bool aheadDropAll(int cause) noexcept;
+    bool aheadDropGivesUp(AheadTrack& t, int cause) noexcept;
     bool aheadStopped() noexcept;
     void endSlotPlayback(Slot& s) noexcept;
     int64_t tailCapOf(const ComponentChain& c) const noexcept;  // the stop fade ended: ahead tracks come back, no fade (engine_ahead.cpp)  // false: a producer has not let go yet (the command waits a callback)
-    void aheadRequestDrain(AheadTrack& t, bool fast) noexcept;
+    void aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept;
+    static int aheadCauseOf(const Cmd& c) noexcept;
+    int aheadTransportCause(const Cmd& c) const noexcept;
+    void aheadPostLoop(int64_t oldLen, int64_t oldFrom, int64_t oldTo, bool oldRange) noexcept;
+    int aheadWhy(const Slot& s) noexcept;
+    void aheadPlayedInto(Slot& s) noexcept;     // why aheadKeep said no (an AheadCause)
+    void aheadDiscard(AheadTrack& t, int64_t to) noexcept;
     bool aheadKeep(const Slot& s) noexcept;  // still eligible (and not muted, touched or previewing)
     void aheadBegin(int frames) noexcept;
     bool planAhead(Slot& s, int& m) noexcept;   // false: the slot is live again this chunk
@@ -927,12 +961,23 @@ private:
     std::unique_ptr<Cmd[]> aheadInbox_;
     std::atomic<int> aheadTracks_{0};
     std::atomic<uint64_t> aheadUnderruns_{0}, aheadDrops_{0};
+    std::atomic<uint64_t> aheadCauses_[kAheadCauses] = {};
+    std::atomic<uint64_t> aheadLeads_{0}, aheadDiscarded_{0}, aheadHandBacks_{0};
+    void aheadCount(int cause) noexcept { aheadCauses_[cause].fetch_add(1, std::memory_order_relaxed); }
     int64_t aheadLeadBudget_ = 0;     // audio thread: the lead's extra frames left this callback
+    int64_t aheadNow_ = 0;            // audio thread: frames called back since the Engine was made (staggered hand-backs)
+    int64_t aheadCallback_ = 0;       // audio thread: this callback's frames
+    int aheadPoolSlot_ = -1;          // audio thread: a heavy track back live last callback (-1: none)
+    bool mixAheadOn_ = false;         // audio thread: the pool was turned on for a returning track, its load not seen yet
+    void aheadStagger(AheadTrack& t) noexcept;
+    void mixAutoOnAhead() noexcept;
+    void mixAutoOn(bool byPeaks) noexcept;   // the mix pool's Auto mode on now (a heavy track is coming back live)
+    int64_t aheadLeadFrames_ = 0;     // audio thread: the lead a track needs before the thread takes it (aheadBegin)
     bool aheadCallbackNoted_ = false; // audio thread: the callback's scheduling went to the ahead thread
     bool aheadLeadForTest_ = false;   // tests: the rings start with a lead rendered on the callback, as with the thread
     std::atomic<bool> aheadLatency_{false};  // a parked value edit landed: the control thread re-runs compensation
     void makePlayAhead(bool thread);  // control thread
-    bool aheadTouchCtl(int slot) noexcept;  // control thread (engine_control.cpp)
+    bool aheadTouchCtl(int slot, bool project = false) noexcept;  // control thread (engine_control.cpp)
     int aheadEdit(const std::string& layerId, ComponentChain* chain, uint32_t at, int kind, int param, double value,
                   bool flag, const std::string& paramId);  // control thread: a value edit for an ahead track (engine_control.cpp)
     std::vector<std::unique_ptr<Slot>> slotStore_;

@@ -968,7 +968,9 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
                     warnings["project"].push_back("layer '" + w.id + "': audio command queue rejected its native component update");
                 }
             } else if (wantsInserts && ls.inserts) {
-                aheadTouchCtl(ls.slot);  // play-ahead: new values are intent (the track comes back live)
+                // Play-ahead: new values are intent (the track comes back live); the same values are not.
+                // An armed effect (ArmedVersion) sounds different armed: a change is an edit too.
+                if (ls.inserts->valuesChange(*w.components) || ls.inserts->armed() != w.armed) aheadTouchCtl(ls.slot, true);
                 ls.inserts->setValues(*w.components);
                 updateAutomation(ls.slot, *ls.inserts, w.id, ls.insertsAutomationKey);
                 ls.inserts->setArmed(w.armed);  // updateCompensation below follows its latency
@@ -992,8 +994,9 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
                     warnings["project"].push_back("layer '" + w.id + "': audio command queue rejected its native instrument update");
                 }
             } else if (pl.track && ls.instrument) {
-                aheadTouchCtl(ls.slot);
-                ls.instrument->setValues(instrumentSpecs(*w.instrument, w.midi));
+                const std::vector<ComponentSpec> specs = instrumentSpecs(*w.instrument, w.midi);
+                if (ls.instrument->valuesChange(specs)) aheadTouchCtl(ls.slot, true);
+                ls.instrument->setValues(specs);
                 updateAutomation(ls.slot, *ls.instrument, w.id, ls.instrumentAutomationKey);
             }
             // A MIDI-out layer (API 47): its lane (made once per slot, kept while the Engine lives) and settings.

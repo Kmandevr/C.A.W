@@ -2,7 +2,7 @@
 title: Performance
 summary: How C.A.W is measured for low-end devices, the audit's ranked bottlenecks with evidence, and fixes with before/after numbers; what remains is kept privately.
 covers: [engine/bench/, engine/src/simd_fx.h, engine/src/meters.cpp, engine/src/load_stabilizer.h, engine/src/buffer_tuner.h, app/lib/model/freeze_hint.dart, app/lib/ui/capped_ticker.dart, app/lib/model/poller.dart, app/lib/model/settings.dart, app/lib/ui/motion.dart, app/lib/ui/devices/kit/param_watch.dart, app/lib/ui/devices/kit/repaint.dart, app/test/poller_test.dart, app/test/rebuild_test.dart, app/test/perf_*, app/test/music_video_profile_test.dart]
-updated: 2026-11-28
+updated: 2026-12-01
 ---
 
 # Performance
@@ -391,7 +391,7 @@ The flagship (#171, [engine](engine.md)) is built for the phone budget: everythi
 ### Kestrel speed pass (2026-11-27)
 
 The owner (2026-11-27): Kestrel is 34 % of a typical song on the S22+ and the Medusa project ran badly unfrozen. Bit-identical changes only (details, numbers and null depths in [engine performance](engine-performance.md#a8-kestrels-oscillator-reads-and-ramping-knobs-2026-11-27)):
-- **The oscillators' table reads four at a time** (a small SSE2/NEON wrapper, `engine/src/simd4.h`), the warped stacks' phases vectorized, the decimators without register spills, and **a ramping knob reworking only its own voice section**.
+- **The oscillators' table reads four at a time** (a small SSE2/NEON wrapper, `engine/src/simd4.h`), the warped stacks' phases vectorized, the decimators without register spills, and **a ramping knob reworking only its own voice section** (since 2026-12-01 every knob, by hand or automation: [engine performance](engine-performance.md#a11-live-play-only-what-a-moved-knob-reads-2026-12-01)).
 - **[Fact, x86-64 VM, 2026-11-27]** Medusa unfrozen: Track 2's Kestrel 293.5 → 189.2 µs per 256-frame callback (−36 %), the project's mean 490.9 → 383.7 µs and p99 826 → 654 µs; `flagship_heavy` −10 % instructions; the default patch unchanged (its time is the ladder's). All 655 null renders are bit-identical on x86-64 GCC and Clang and on Arm64, so the pass changed no reference render. The audio review's fixes (pair loads through `memcpy`, Osc FM's ratio following a ramped or slotted modulator tuning, warped indices held to the table) keep 670 of 675 renders bit-identical to Main (the 5 are a slot case Main rendered with a stale ratio), and Kestrel's chorus now sweeps with its knobs still, an intended change ([engine performance](engine-performance.md#a8-kestrels-oscillator-reads-and-ramping-knobs-2026-11-27)).
 - **Not kept:** the ladder in float lanes (worst null −113.4 dBFS, over the −120 dBFS rule). The class-C options (voice end at −96 dB, FM at 1x below a crossover, an inaudibility end) are measured there for the owner: −10 %, −30 % and −4 % of Medusa's Kestrel.
 

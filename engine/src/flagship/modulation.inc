@@ -116,30 +116,30 @@
     // Once per control period: the knobs, the matrix, every sounding voice's settings and the effects.
     void control(const ProcessBlock& b, uint32_t at) noexcept {
         restShared();
-        // A ramping knob (automation) of an oscillator, a filter, the routing or an envelope that no slot moves
-        // marks only its voice section (rampMoved_): the voices work that section out again, as a slot's would be
-        // (2026-11-27: Medusa's automated cutoff had every voice redo everything every period). The sections left
-        // alone would have been worked out to the same values, so the bits are the same. Any other ramping knob
-        // that moved this control moves everything, as before.
-        rampMoved_ = 0;
-        bool rampAll = false;
+        // A knob that moved, by hand between blocks (pendingMoved_) or ramping (automation), marks only what reads
+        // it (knobSection): the voices work that section out again, as a slot's would be (2026-11-27: Medusa's
+        // automated cutoff had every voice redo everything every period; 2026-12-01: the effects, LFOs, macros,
+        // levels and slot amounts too). The sections left alone would have been worked out to the same values, so
+        // the bits are the same.
+        uint32_t moved = pendingMoved_;
+        pendingMoved_ = 0;
         for (uint32_t r = 0; r < rampCount_; ++r) {
             const uint32_t k = ramp_[r];
             const double v = b.parameters[k].samples[at];
-            if (v != base_[k]) {
-                const uint32_t section = k < kModTargets ? sectionOf(k) : kMovedGlobal;
-                if (k < kModTargets && targetOf_[k] == 0 && (section & kRampSections)) rampMoved_ |= section;
-                else rampAll = true;
-            }
+            if (v != base_[k]) moved |= knobSection(k);
             base_[k] = v;
         }
+        // A slot's amount alone moved: the matrix again, and everything only when its shape changed.
+        if ((moved & kMovedMatrix) && !(moved & kMovedAll) && !knobsChanged_ && !matrixAmounts()) moved |= kMovedAll;
         tempo_ = transport_ && transport_->tempo > 0.0 ? transport_->tempo : 120.0;
         // What a voice must work out again this control: everything when a knob, the tempo or the quality moved;
         // otherwise only the sections a slot modulates or a ramp moved, and what follows the pitch (2026-11-10
         // performance pass).
         const int quality = qualityNow(quality_);
-        if (rampAll || tempo_ != lastTempo_ || quality != lastQuality_) knobsChanged_ = true;
-        if (knobsChanged_) rampMoved_ = 0;  // everything is worked out anyway
+        if ((moved & kMovedAll) || tempo_ != lastTempo_ || quality != lastQuality_) knobsChanged_ = true;
+        if (knobsChanged_) moved = 0;  // everything is worked out anyway
+        rampMoved_ = moved & kVoiceSections;
+        const bool fxMoved = (moved & kMovedFx) != 0, lfoMoved = (moved & kMovedLfoKnob) != 0;
         lastTempo_ = tempo_;
         lastQuality_ = quality;
         const bool beatLocked = transport_ && transport_->playing;
@@ -160,7 +160,7 @@
         for (uint32_t l = 0; l < kLfos; ++l) {
             if (!uses(lfoSource(l))) continue;
             const int sync = clampi(base_[lfoParam(l, kLfoSync)], 0, 9);
-            if (knobsChanged_) {
+            if (knobsChanged_ || lfoMoved) {
                 lfo_[l].setShape(static_cast<lib::LfoShape>(clampi(base_[lfoParam(l, kLfoShape)], 0, 6)));
                 if (sync > 0) lfo_[l].setRateBeats(kLfoSyncBeats[sync], tempo_);
                 else lfo_[l].setRateHz(base_[lfoParam(l, kLfoRate)]);
@@ -213,7 +213,7 @@
         volume1_ = clampd(g(kVolume), 0.0, 1.0);
         // The effects read the knobs, the tempo, the quality and the slots moving the instrument's parameters (a
         // ramping effect knob that moved has set knobsChanged_ above).
-        if (knobsChanged_ || (moved_ & kMovedGlobal)) configureEffects(g);
+        if (knobsChanged_ || fxMoved || (moved_ & kMovedGlobal)) configureEffects(g);
         // The chorus's sweep moves on at every control while it is on, the knobs still or not (2026-11-27: it moved
         // only when configureEffects ran, so with every knob still its last step ran on, the delay drifting in a
         // straight line to the line's end and the chorus no longer sweeping; an intended change of sound).
@@ -331,6 +331,54 @@
         return kMovedGlobal;
     }
     static constexpr uint32_t kMovedRouting = 1u << 5, kMovedEnvs = 1u << 6, kMovedLfos = 1u << 7, kMovedGlobal = 1u << 8;
+    // What a moved knob marks beyond the voice sections (knobSection): the effects, an LFO's knobs (the
+    // instrument's free LFOs as well), a slot's amount (the matrix), or everything.
+    static constexpr uint32_t kMovedFx = 1u << 9, kMovedLfoKnob = 1u << 10, kMovedMatrix = 1u << 11, kMovedAll = 1u << 12;
     static constexpr uint32_t kMovedFilter1 = 1u << 3, kMovedFilter2 = 1u << 4;
+    static constexpr uint32_t kVoiceSections = 7u | kMovedFilter1 | kMovedFilter2 | kMovedRouting | kMovedEnvs | kMovedLfos;
+    // What a knob that moved (by hand or by a ramp) makes the next control work out again (2026-12-01; before, any
+    // knob outside a voice section moved everything for every voice). The sections left alone, and the parts of
+    // the instrument that are not worked out, would get the same values, so the bits are the same:
+    // - a knob a slot moves: everything (the matrix holds where it sits);
+    // - an oscillator, filter, routing or envelope knob: its voice section (and the shared filter for a filter's);
+    // - an LFO's or the random source's knobs (not an LFO's mode): the voices' LFO section and the free LFOs;
+    // - volume, velocity and the bend range: nothing (each control reads them); the macros likewise (sources);
+    // - an effect's knob: the effects (configureEffects);
+    // - a slot's amount: the matrix, and everything only when a slot comes or goes (matrixAmounts);
+    // - anything else (a slot's source, target or polarity, the voice mode, glide, FM ratios, ...): everything.
+    uint32_t knobSection(uint32_t k) const noexcept {
+        if (k < kModTargets) {
+            if (targetOf_[k]) return kMovedAll;
+            const uint32_t section = sectionOf(k);
+            if (section & kRampSections) return section;
+            if (section == kMovedLfos)
+                return k < kRndRate && (k - kLfoBase) % kLfoCount == kLfoMode ? kMovedAll : kMovedLfos | kMovedLfoKnob;
+            if (k == kVolume || k == kVelocity || k == kBendRange) return 0;
+            if (k >= kDistOn && k < kFxEnd) return kMovedFx;
+            return kMovedAll;
+        }
+        if (k >= kMacroBase && k < kMacroBase + kMacros) return 0;
+        if (k >= kLfo4Base && k < kLfo4Base + kLfoCount) return k - kLfo4Base == kLfoMode ? kMovedAll : kMovedLfos | kMovedLfoKnob;
+        if (k >= kModBase && k < kVoiceMode && (k - kModBase) % kModCount == kModAmount) return kMovedMatrix;
+        return kMovedAll;
+    }
+    // The matrix again for slots' amounts that moved: true when it has the same slots, targets and sources (only
+    // amounts differ, which each voice's offsets follow at this control), false when it needs everything again.
+    bool matrixAmounts() noexcept {
+        const uint32_t slots = slotCount_, targets = targetCount_, used = used_, moved = moved_;
+        Slot was[kSlots];
+        uint32_t params[kSlots];
+        std::copy(slots_, slots_ + slots, was);
+        std::copy(targetParam_, targetParam_ + targets, params);
+        buildMatrix();
+        if (slotCount_ != slots || targetCount_ != targets || used_ != used || moved_ != moved) return false;
+        for (uint32_t s = 0; s < slots; ++s)
+            if (slots_[s].source != was[s].source || slots_[s].target != was[s].target || slots_[s].bipolar != was[s].bipolar ||
+                slots_[s].via != was[s].via)
+                return false;
+        for (uint32_t t = 0; t < targets; ++t)
+            if (targetParam_[t] != params[t]) return false;
+        return true;
+    }
     // The sections a ramping knob may move alone (rampMoved_): the oscillators, the filters, the routing, the envelopes.
     static constexpr uint32_t kRampSections = 7u | kMovedFilter1 | kMovedFilter2 | kMovedRouting | kMovedEnvs;

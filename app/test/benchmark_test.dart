@@ -515,7 +515,15 @@ void main() {
   // 1.1.3-alpha.9 (play-ahead in the live steps): a run whose live rows carry the ahead fields finishes, and Save writes
   // a file that reads back with them.
   testWidgets('a run with play-ahead in its live steps saves its result file', (tester) async {
-    final fake = FakeStress(extra: {'ahead_tracks': 5, 'ahead_underruns': 1, 'ahead_load': 812.345});
+    final fake = FakeStress(extra: {
+      'ahead_tracks': 5,
+      'ahead_underruns': 1,
+      'ahead_load': 812.345,
+      'ahead_causes': {'seek': 2, 'edit': 1},
+      'ahead_leads': 4,
+      'ahead_discarded_frames': 9000,
+      'ahead_hand_backs': 3,
+    });
     final runner = StressRunner(backend: fake);
     final dir = Directory.systemTemp.createTempSync('caw-bench-save');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -546,6 +554,10 @@ void main() {
     expect(live['ahead_tracks'], 5);
     expect(live['ahead_underruns'], 1);
     expect(live['ahead_load'], 812.3);
+    expect(live['ahead_causes'], {'seek': 2, 'edit': 1});
+    expect(live['ahead_leads'], 4);
+    expect(live['ahead_discarded_frames'], 9000);
+    expect(live['ahead_hand_backs'], 3);
   });
 
   test('with the engine: play-ahead runs finish and their result saves (needs CAW_LIB)', () async {

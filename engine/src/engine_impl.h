@@ -39,6 +39,9 @@
 
 namespace caw {
 
+// The same tempo map and signatures (Engine::takeSong keeps the one in use; play-ahead keeps its rings).
+bool sameSong(const SongTime& a, const SongTime& b) noexcept;
+
 // Immutable automation prepared on the control thread and reclaimed off the audio callback.
 struct Engine::AutomationData {
     std::vector<AutomationPointSpec> volume;
@@ -189,11 +192,18 @@ struct Engine::Slot {
     int64_t aheadBanLeft = 0; // frames it stays live after an underrun (INT64_MAX: for good, after the third)
     int aheadFadeIn = 0, aheadFadeLen = 0;
     int64_t aheadQuiet = 0;
+    // The quiet time it needs before going ahead (frames): long after notes played into it (a device, a preview) or a
+    // hold, so a player's phrases never meet an ahead track; 0 (the short one) after Play, a jump or once ahead.
+    int64_t aheadQuietNeed = 0;
+    int64_t aheadStartMissAt = -1;  // Engine::aheadNow_ at its last underrun before a ring first grew (-1: none)
     uint32_t aheadTouchSeen = 0;
     // A value edit on the control thread bumps aheadTouch and then reads aheadOwned; the audio thread sets aheadOwned
     // and then reads aheadTouch (both sequentially consistent), so an edit either sees the track ahead (and goes to
     // its inbox) or stops it going ahead.
     std::atomic<uint32_t> aheadTouch{0};
+    // Of aheadTouch's bumps, those a project update made (its counted cause; Engine::aheadTouchCtl).
+    std::atomic<uint32_t> aheadProjectTouch{0};
+    uint32_t aheadProjectSeen = 0;
     std::atomic<bool> aheadOwned{false};
     // The app's held intent (Engine::playAheadIntent): while set, the slot stays live and its quiet time stays 0.
     // Written on the control thread (its layer's hold count, under ctl_), read by the audio thread.

@@ -31,27 +31,38 @@ void PlayAhead::noteCallback(int32_t tid, int policy, int priority, int nice) no
 
 bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t batch) noexcept {
     if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) return false;
-    if (t.drain.load(std::memory_order_acquire)) {
+    if (t.letGo()) {
         t.state.store(AheadTrack::Released, std::memory_order_release);
         return true;
     }
     if (stallForTest.load(std::memory_order_relaxed)) return false;
-    const int64_t want = std::min(target, t.size) - t.fill();
-    if (want < minBatch) return false;
+    // A loop change first, whatever the ring holds (Engine::aheadPostLoop dropped any whose ring it reached).
+    if (!t.loopTaken()) return false;
+    // Draining a little later (a staggered hand-back): up to the frame asked, then let go.
+    const bool draining = t.drain.load(std::memory_order_acquire);
+    const int64_t want = draining ? t.drainAt.load(std::memory_order_relaxed) - t.written.load(std::memory_order_relaxed)
+                                  : std::min(target, t.size) - t.fill();
+    if (want < (draining ? 1 : minBatch)) return false;
     batch = std::min(want, std::max<int64_t>(AheadTrack::kBlock, batch));
     const auto start = std::chrono::steady_clock::now();
     int64_t done = 0;
     // The drain flag is read before every chunk, so the callback gets the track back within one chunk's render.
-    while (done < batch && t.room() && !t.drain.load(std::memory_order_acquire) &&
+    while (done < batch && t.room() && (draining || !t.drain.load(std::memory_order_acquire)) && !t.letGo() &&
            !stallForTest.load(std::memory_order_relaxed)) {
         const int n = render_(ctx_, t, static_cast<int>(std::min<int64_t>(batch - done, AheadTrack::kBlock)));
         if (n <= 0) break;
         done += n;
     }
-    workNs.fetch_add(static_cast<uint64_t>(
-                         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()),
-                     std::memory_order_relaxed);
+    const auto ns = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
+    workNs.fetch_add(ns, std::memory_order_relaxed);
     workFrames.fetch_add(static_cast<uint64_t>(done), std::memory_order_relaxed);
+    t.costNs.fetch_add(ns, std::memory_order_relaxed);
+    t.costFrames.fetch_add(static_cast<uint64_t>(done), std::memory_order_relaxed);
+    if (done >= 2 * AheadTrack::kBlock) {
+        const uint64_t per = ns * 1024 / static_cast<uint64_t>(done);
+        if (per < t.costLeast.load(std::memory_order_relaxed)) t.costLeast.store(per, std::memory_order_relaxed);
+    }
     return done > 0;
 }
 
@@ -59,7 +70,9 @@ void PlayAhead::serviceSync(AheadTrack& t, int64_t target) noexcept {
     // Each call renders one batch at most: to the target, or lets go.
     for (int guard = 0; guard < 64 && t.fill() < target && service(t, target, 1, t.size / 4); ++guard)
         if (t.state.load(std::memory_order_relaxed) != AheadTrack::Worker) break;
-    if (t.drain.load(std::memory_order_acquire)) service(t, target, 1, 0);
+    if (t.drain.load(std::memory_order_acquire))
+        for (int guard = 0; guard < 64 && t.state.load(std::memory_order_relaxed) == AheadTrack::Worker; ++guard)
+            if (!service(t, target, 1, t.size / 4)) break;
 }
 
 void PlayAhead::run() noexcept {
@@ -72,6 +85,10 @@ void PlayAhead::run() noexcept {
     auto windowStart = steady_clock::now();
     uint64_t windowNs = workNs.load(std::memory_order_relaxed);
     while (!quit_.load(std::memory_order_acquire)) {
+        if (stuckForTest.load(std::memory_order_relaxed)) {
+            std::this_thread::sleep_for(milliseconds(1));
+            continue;
+        }
         // The callback's scheduling, as the mix pool's workers follow it: a priority never above it.
         if (const uint32_t gen = cbGen_.load(std::memory_order_acquire); gen != tunedGen) {
             tunedGen = gen;
@@ -96,17 +113,24 @@ void PlayAhead::run() noexcept {
             for (int i = 0; i < kTracks; ++i) {
                 AheadTrack& t = tracks_[i];
                 if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) continue;
-                if (t.drain.load(std::memory_order_acquire)) {
+                const int64_t f = t.fill();
+                // Letting go, or rendering up to a staggered hand-back's frame (Engine::aheadStagger): first, so a ring
+                // the callback is told ends later never runs dry before it does.
+                if (t.letGo() || (t.drain.load(std::memory_order_acquire) && t.size - f >= AheadTrack::kBlock)) {
                     next = &t;
                     break;
                 }
-                const int64_t f = t.fill();
                 if (t.size - f >= minBatch && f < least) {
                     least = f;
                     next = &t;
                 }
             }
-            if (!next || !service(*next, depth_, minBatch, batch)) break;
+            // A ring still short of about 80 ms (a track just handed over) gets small batches, so every such ring is
+            // topped up often and none waits behind a long batch of another.
+            if (!next) break;
+            const bool shortRing = next->fill() < depth_ * 4 / 15;
+            const int64_t small = shortRing ? std::min<int64_t>(batch, 4 * AheadTrack::kBlock) : batch;
+            if (!service(*next, depth_, shortRing ? std::min(minBatch, small) : minBatch, small)) break;
             did = true;
         }
         const auto now = steady_clock::now();

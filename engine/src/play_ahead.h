@@ -59,7 +59,22 @@ struct AheadTrack {
     // slot's instrument and inserts again and plays out what the ring holds.
     enum State : int { Free, Lead, Worker, Released };
     std::atomic<int> state{Free};
-    std::atomic<bool> drain{false};  // the callback asks the producer to stop and let go
+    std::atomic<bool> drain{false};  // the callback asks the producer to stop and let go ...
+    // ... once its ring has this many frames written (-1: at once): hand-backs staggered a callback apart
+    // (Engine::aheadRequestDrain), so tracks never come back live on the same callback. Stored before drain.
+    std::atomic<int64_t> drainAt{-1};
+    // The producer's render time and frames for this track (the ahead thread's; a share of a core when it is back).
+    std::atomic<uint64_t> costNs{0}, costFrames{0};
+    // ... and its fastest batch (ns per 1,024 frames, of batches of at least two chunks): wall time on a core that can
+    // be preempted, so the least is the track's own cost.
+    std::atomic<uint64_t> costLeast{UINT64_MAX};
+    bool heavyBack = false;  // the callback's: coming back with a cost that turns the mix pool on (Engine::aheadStagger)
+    // Producer: whether to let go now (drain asked, and drainAt reached).
+    bool letGo() const noexcept {
+        if (!drain.load(std::memory_order_acquire)) return false;
+        const int64_t at = drainAt.load(std::memory_order_relaxed);
+        return at < 0 || written.load(std::memory_order_relaxed) >= at;
+    }
 
     // Each chunk the producer rendered: its first frame (on the ring's frame count), the frame in the layer's loop it
     // started on and the loop's length, so the callback publishes the progress meter as the frames are heard.
@@ -88,12 +103,84 @@ struct AheadTrack {
     int fadeLeft = 0, fadeLen = 0;
     bool dropped = false;   // a seek, loop, tempo or project change: nothing more from the ring is heard
     bool dropCounted = false;  // counted in the Engine's drops (a threaded drop first fades what the ring holds)
-    int dropWaits = 0;         // the drop's tries while its fade runs (Engine::aheadDropAll; bounded)
+    int dropWaits = 0;         // the drop's tries while nothing of the ring is heard (Engine::aheadDropGivesUp; bounded)
+    int64_t dropPos = -1;      // pos at the drop's last try (a fade heard since moves it)
     bool silentBack = false;   // muted and faded to 0: back live as a silent slot, with no fade or chase
     bool stopBack = false;     // the transport stopped: back with no fade, its notes released and tails rung out
     int64_t lastN0 = 0;     // the last frame heard's place in the layer's loop, and the loop's length
     double lastLayerLen = 1;
     int parked = 0;         // commands waiting for the ring's end (Engine::aheadInbox_)
+    int64_t landAt = -1;    // the callback frame count (Engine::aheadNow_) its ring should end at, once drained
+
+    // A new loop or song length while the track is ahead (Engine::aheadPostLoop): the callback writes `loopNext` and
+    // then bumps loopSeq; whoever produces (the ahead thread, the callback's lead, or the callback once the producer
+    // let go) takes it before its next chunk and acks. The rings stay when what they hold is still what plays: no wrap
+    // not yet heard moves and the clock is not past the new end (takeLoop); otherwise loopConflict, and the callback
+    // drops the track (cause kAheadLoop).
+    struct LoopBounds {
+        int64_t loopLen = 0, loopFrom = 0, loopTo = 0;
+        bool loopRange = false;
+        int64_t at = 0;   // the ring frame the playhead was on at the change ...
+        int64_t atG = 0;  // ... and its place in the project loop
+    };
+    LoopBounds loopNext;
+    std::atomic<uint32_t> loopSeq{0}, loopAck{0};
+    std::atomic<bool> loopConflict{false};
+    // The producer's: its last wraps (the ring frame after each, and the frames it wrapped from and to).
+    static constexpr int kWraps = 4;
+    struct Wrap {
+        int64_t frame = -1, from = 0, to = 0;
+    };
+    Wrap wraps[kWraps];
+    int wrapCount = 0;
+    // The producer: a wrap at ring frame `frame` from `from` to `to` (TrackClock::advance's).
+    void noteWrap(int64_t frame, int64_t from, int64_t to) noexcept {
+        wraps[wrapCount % kWraps] = {frame, from, to};
+        ++wrapCount;
+    }
+    // The producer: takes loopNext into its clock if every frame rendered past `at` still plays as rendered.
+    bool takeLoop() noexcept {
+        const LoopBounds& b = loopNext;
+        TrackClock n = clock;
+        n.loopLen = b.loopLen;
+        n.loopRange = b.loopRange;
+        n.loopFrom = b.loopFrom;
+        n.loopTo = b.loopTo;
+        // The wraps after `at`, oldest first (all of them must be known).
+        int first = wrapCount;
+        while (first > 0 && wrapCount - first < kWraps && wraps[(first - 1) % kWraps].frame > b.at) --first;
+        if (first > 0 && wrapCount - first == kWraps) return false;  // older wraps past `at` may be forgotten
+        // Each stretch between them runs from its start up to the next wrap (or the clock): under the new bounds it
+        // must reach no wrap sooner, and wrap where it did, to the same place.
+        int64_t start = b.atG;
+        for (int k = first; k < wrapCount; ++k) {
+            const Wrap& w = wraps[k % kWraps];
+            TrackClock at = n;
+            at.g = start;
+            if (w.from != at.wrapAt() || (n.loopRange ? n.loopFrom : 0) != w.to || start >= w.from) return false;
+            start = w.to;
+        }
+        TrackClock at = n;
+        at.g = start;
+        if (clock.g >= at.wrapAt() || clock.g < start) return false;
+        clock.loopLen = n.loopLen;
+        clock.loopRange = n.loopRange;
+        clock.loopFrom = n.loopFrom;
+        clock.loopTo = n.loopTo;
+        return true;
+    }
+    // The producer: takes a posted loop change before its next chunk; false while it conflicts.
+    bool loopTaken() noexcept {
+        const uint32_t q = loopSeq.load(std::memory_order_acquire);
+        if (q != loopAck.load(std::memory_order_relaxed)) {
+            if (!loopConflict.load(std::memory_order_relaxed) && !takeLoop())
+                loopConflict.store(true, std::memory_order_release);
+            loopAck.store(q, std::memory_order_release);
+        }
+        return !loopConflict.load(std::memory_order_relaxed);
+    }
+    bool causeCounted = false;  // why it goes back live is counted (Engine::aheadCauses_), once
+    bool grown = false;         // its ring has held a quarter of its depth: an underrun from then on is a strike
 
     void allocate(int64_t frames) {
         size = frames;
@@ -109,9 +196,20 @@ struct AheadTrack {
         metaWritten.store(0, std::memory_order_relaxed);
         metaRead.store(0, std::memory_order_relaxed);
         drain.store(false, std::memory_order_relaxed);
+        drainAt.store(-1, std::memory_order_relaxed);
+        costNs.store(0, std::memory_order_relaxed);
+        costFrames.store(0, std::memory_order_relaxed);
+        costLeast.store(UINT64_MAX, std::memory_order_relaxed);
+        heavyBack = false;
+        landAt = -1;
         pos = 0;
-        underrun = dropped = dropCounted = silentBack = stopBack = false;
+        underrun = dropped = dropCounted = silentBack = stopBack = causeCounted = grown = false;
         fadeLeft = fadeLen = dropWaits = 0;
+        dropPos = -1;
+        loopSeq.store(0, std::memory_order_relaxed);
+        loopAck.store(0, std::memory_order_relaxed);
+        loopConflict.store(false, std::memory_order_relaxed);
+        wrapCount = 0;
     }
     int64_t fill() const noexcept {
         return written.load(std::memory_order_acquire) - read.load(std::memory_order_relaxed);
@@ -184,6 +282,7 @@ public:
 
     std::atomic<uint64_t> workNs{0}, workFrames{0};  // the producer's time and the frames it rendered
     std::atomic<bool> stallForTest{false};           // the producer renders nothing while set (underrun tests)
+    std::atomic<bool> stuckForTest{false};           // the thread does nothing at all, not even let go (a stuck producer)
 
 private:
     // A Worker track: let go if asked, else render up to `target` frames ahead in one batch of at most `batch`

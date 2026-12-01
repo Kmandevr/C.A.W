@@ -9,9 +9,10 @@ namespace caw {
 // ahead now the edit travels as a command parked in its inbox until the ring's end: -1 not ahead (apply it here),
 // 1 sent, 0 the queue was full. Under ctl_.
 // Control thread: an edit to the slot is intent (it doesn't go ahead, or comes back); true if it is ahead now.
-bool Engine::aheadTouchCtl(int slot) noexcept {
+bool Engine::aheadTouchCtl(int slot, bool project) noexcept {
     if (!ahead_ || !ctlTable_ || slot < 0 || slot >= ctlTable_->capacity) return false;
     Slot& s = *ctlTable_->slots[slot];
+    if (project) s.aheadProjectTouch.fetch_add(1, std::memory_order_relaxed);
     s.aheadTouch.fetch_add(1, std::memory_order_seq_cst);
     return s.aheadOwned.load(std::memory_order_seq_cst);
 }

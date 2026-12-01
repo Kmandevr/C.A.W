@@ -14,7 +14,7 @@ class PlayAheadIntent {
   /// Holds [layerId] for [owner] (beside what it already holds) until [release].
   void hold(Object owner, String layerId) => holdSet(owner, {...?_held[owner], layerId});
 
-  /// Ends everything [owner] holds; the 3 s before a track may go ahead again start now.
+  /// Ends everything [owner] holds; a track may go ahead again a moment after (10 ms).
   void release(Object owner) => holdSet(owner, const {});
 
   /// Ends what every owner [which] names holds (the previews, when every note is off).

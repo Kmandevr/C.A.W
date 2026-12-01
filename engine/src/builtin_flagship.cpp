@@ -397,21 +397,24 @@ protected:
         lastGiven_ = given;
         if (given > 0) std::memcpy(lastValues_, b.parameters, given * sizeof(ParameterValue));
         rampCount_ = 0;
-        bool changed = false;
+        // A knob that moved marks only what reads it (knobSection), as a ramping one does at each control
+        // (2026-12-01: a hand-turned macro, mix or mod amount had every voice work out every section again).
+        uint32_t moved = 0;
         for (uint32_t k = 0; k < given; ++k) {  // the host's values (the usual case: every one, none ramping)
             const ParameterValue& pv = b.parameters[k];
             if (pv.samples) {
                 ramp_[rampCount_++] = static_cast<uint16_t>(k);
                 continue;
             }
-            changed |= pv.value != base_[k];
+            if (pv.value != base_[k]) moved |= knobSection(k);
             base_[k] = pv.value;
         }
         for (uint32_t k = given; k < kParamCount; ++k) {
-            changed |= p.d[k].defaultValue != base_[k];
+            if (p.d[k].defaultValue != base_[k]) moved |= knobSection(k);
             base_[k] = p.d[k].defaultValue;
         }
-        knobsChanged_ = knobsChanged_ || changed;  // until the next control has used them
+        if (moved & kMovedAll) knobsChanged_ = true;  // until the next control has used them
+        pendingMoved_ |= moved & ~kMovedAll;
     }
 
     // The voice bus (#127): a note whose lane ends at the block's end has no voice left playing it.
@@ -484,7 +487,8 @@ private:
     Slot slots_[kSlots];
     uint32_t slotCount_ = 0, targetCount_ = 0, used_ = 0;
     uint32_t moved_ = 0;          // the voice sections (sectionOf) a slot moves this control
-    uint32_t rampMoved_ = 0;      // the voice sections a ramping knob moved this control (control())
+    uint32_t rampMoved_ = 0;      // the voice sections a moved or ramping knob moved this control (control())
+    uint32_t pendingMoved_ = 0;   // what knobs moved between blocks marked (knobSection), for the next control
     bool knobsChanged_ = true;    // a knob, the tempo or the quality moved since the last control
     bool noiseUsed_ = false;      // an oscillator's mod source is Noise: each voice draws it at each control
     double lastTempo_ = 0.0;
@@ -494,6 +498,18 @@ private:
     double targetTop_[kSlots] = {};  // the top of each one's travel (modulationTop)
     uint8_t targetOf_[kModTargets] = {};  // 1 + the parameter's index into targetParam_, 0 if no slot moves it
     double globalOffsets_[kSlots] = {};
+
+    // An oscillator's unison layout and pan gains for the settings one voice last worked them out for
+    // (configureOscillator): the voices with the same settings copy them.
+    struct SharedLayout {
+        lib::UnisonSettings key{-1};
+        int count = 0;
+        double panKey = 2.0;
+        lib::UnisonVoice layout[kMaxCopies];
+        double ratio[kMaxCopies] = {};
+        double panL[kMaxCopies] = {}, panR[kMaxCopies] = {};
+    };
+    SharedLayout sharedLayout_[kOscs];
 
     double volume0_ = 0.0, volume1_ = 0.0;
     bool distOn_ = false, eqOn_ = false, chorusOn_ = false, delayOn_ = false, reverbOn_ = false;

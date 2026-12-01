@@ -621,6 +621,7 @@ struct Ramp {
     const char* id;
     double from, to;
     double over = 36000.0;
+    bool hand = false;  // a hand-turned knob: a plain value per block (no samples), where the line is at its start
 };
 
 // `notes` on a fresh Kestrel with `patch` and the ramps as sample lanes, in blocks of 37 frames.
@@ -644,7 +645,7 @@ Stereo playRamped(Engine& e, const Values& patch, const std::vector<Event>& note
             for (uint32_t i = 0; i < n; ++i)
                 lanes[q][i] = ramps[q].from + (ramps[q].to - ramps[q].from) * std::min(1.0, (start + i) / ramps[q].over);
             ParameterValue& pv = params[static_cast<size_t>(paramIndex(d, ramps[q].id))];
-            pv.samples = lanes[q].data();
+            pv.samples = ramps[q].hand ? nullptr : lanes[q].data();
             pv.value = lanes[q][0];
         }
         std::vector<Event> in;
@@ -673,7 +674,7 @@ Stereo playRamped(Engine& e, const Values& patch, const std::vector<Event>& note
 }  // namespace
 
 // A ramping knob (automation) of an oscillator, a filter, the routing or an envelope reworks only its own voice
-// section (2026-11-27); a ramping knob outside them reworks everything, as every ramp did before. Glide ramping in
+// section (2026-11-27); since 2026-12-01 every other knob, ramping or turned by hand, reworks only what reads it. Glide ramping in
 // poly changes nothing heard but makes every control rework every section, so the two renders must match bit for
 // bit, and the ramped cutoff must be heard.
 TEST(the_flagship_s_ramping_knobs_rework_only_their_section_with_the_same_bits) {
@@ -698,7 +699,7 @@ TEST(the_flagship_s_ramping_knobs_rework_only_their_section_with_the_same_bits) 
         }
         if (differ)
             cawtest::fail(__FILE__, __LINE__, std::string(name) + ": " + std::to_string(differ) + " samples differ from every section reworked");
-        CHECK(moved > 0.01 || !ramped);
+        if (!(moved > 0.01 || !ramped)) cawtest::fail(__FILE__, __LINE__, std::string(name) + ": the ramps are not heard");
     };
     same("sections", patch, {{"flt1_cutoff", 300.0, 6000.0}, {"osc1_frame", 0.0, 1.0}, {"osc2_warp_amt", 0.2, 0.9},
                              {"flt2_cutoff", 2000.0, 400.0}, {"env1_release", 0.5, 3.0}});
@@ -713,6 +714,26 @@ TEST(the_flagship_s_ramping_knobs_rework_only_their_section_with_the_same_bits) 
     Values slot = oscFm;
     slot.insert(slot.end(), {{"mod2_src", 4}, {"mod2_dst", 8}, {"mod2_amt", 0.4}, {"lfo1_rate", 3}});
     same("osc FM, a slot on fine", slot, {}, false);
+    // 2026-12-01: a knob outside the voice sections, ramping or turned by hand between blocks, reworks only what
+    // reads it (knobSection): the effects, the LFOs, nothing for the levels and macros, the matrix for a slot's
+    // amount (everything when a slot comes or goes).
+    const Values global = {{"mod1_amt", 0}, {"osc2_on", 1}, {"env1_release", 2.0}, {"fx_dist_on", 1}, {"fx_eq_on", 1},
+                           {"fx_chorus_on", 1}, {"fx_delay_on", 1}, {"fx_reverb_on", 1}, {"mod2_src", 4}, {"mod2_dst", 3},
+                           {"mod2_amt", 0.4}, {"mod3_src", 16}, {"mod3_dst", 60}, {"mod3_amt", 0.5}, {"mod4_src", 15},
+                           {"mod4_dst", 61}, {"mod4_amt", 0.3}, {"lfo4_mode", 1}, {"mod5_src", 7}, {"mod5_dst", 14}, {"mod5_amt", 0.2}};
+    for (bool hand : {false, true}) {
+        const auto r = [&](const char* id, double from, double to) { return Ramp{id, from, to, 36000.0, hand}; };
+        same("effects", global, {r("fx_reverb_mix", 0.1, 0.9), r("fx_delay_feedback", 0.1, 0.8), r("fx_eq_mid", -6.0, 6.0),
+                                 r("fx_chorus_rate", 0.2, 3.0), r("fx_dist_drive", 1.0, 8.0)});
+        same("levels", global, {r("volume", 0.2, 0.9), r("velocity", 0.0, 1.0)});
+        same("macro", global, {r("macro1", 0.0, 1.0)});
+        same("LFOs", global, {r("lfo1_rate", 0.5, 9.0), r("lfo4_rate", 0.5, 9.0), r("rnd_rate", 1.0, 8.0)});
+        same("a slot's amount", global, {r("mod4_amt", 0.3, 0.9)});
+        same("a slot's amount through 0", global, {r("mod2_amt", 0.4, -0.6)});
+        // The voices share an oscillator's unison layout and pan gains; a level alone moves only the gains.
+        same("unison and level", {{"mod1_amt", 0}, {"osc1_unison", 7}, {"osc2_on", 1}, {"osc2_unison", 5}, {"env1_release", 2.0}},
+             {r("osc1_detune", 10.0, 80.0), r("osc1_pan", -0.5, 0.6), r("osc2_level", 0.9, 0.1), r("osc2_spread", 0.1, 1.0)});
+    }
 }
 
 // Kestrel's chorus sweeps with every knob still (2026-11-27): its LFO moved only when the effects were configured

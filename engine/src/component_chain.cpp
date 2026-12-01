@@ -23,6 +23,33 @@ namespace {
 
 constexpr double kBypassSeconds = 0.005;
 
+// What setValues hands a component besides its values (its samples, a saved state for a sampler or Flock, an audio
+// track's clips), as one FNV-1a hash: a kept chain whose signature is the same gets nothing new.
+uint64_t hostSignature(const ComponentSpec& spec) noexcept {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const void* data, std::size_t n) {
+        const auto* b = static_cast<const unsigned char*>(data);
+        for (std::size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
+    };
+    for (const SampleRefSpec& r : spec.samples) {
+        mix(&r.slot, sizeof r.slot);
+        mix(r.path.data(), r.path.size() + 1);
+        mix(r.builtin.data(), r.builtin.size() + 1);
+    }
+    mix(&spec.hasState, sizeof spec.hasState);
+    if (spec.hasState) {
+        mix(&spec.stateVersion, sizeof spec.stateVersion);
+        mix(spec.state.data(), spec.state.size());
+    }
+    // An audio track's clips and input by content (each parse makes a new object). [Open] a sample or clip file
+    // overwritten at the same path is not seen as a change.
+    if (spec.audioTrack) {
+        const std::string sig = spec.audioTrack->signature();
+        mix(sig.data(), sig.size());
+    }
+    return h;
+}
+
 uint64_t toBits(double v) noexcept {
     uint64_t b = 0;
     std::memcpy(&b, &v, sizeof b);
@@ -377,6 +404,7 @@ std::unique_ptr<ComponentChain> ComponentChain::make(const ModuleRegistry& regis
             }
         }
         e->structure = componentStructure(spec);  // a rack's children, a merged device's variant
+        e->hostSig = hostSignature(spec);
         if (kind == Kind::Effects) e->armedIf = dynamic_cast<ArmedVersion*>(e->processor.get());  // the armed signal
         const ModuleDescriptor& own = e->processor->descriptor();  // lives as long as the processor
         const uint32_t count = own.parameterCount;
@@ -462,6 +490,36 @@ std::unique_ptr<ComponentChain> ComponentChain::make(const ModuleRegistry& regis
     return chain;
 }
 
+bool ComponentChain::valuesChange(const std::vector<ComponentSpec>& specs) const noexcept {
+    for (std::size_t i = 0; i < specs.size() && i < entries_.size(); ++i) {
+        const Entry& e = *entries_[i];
+        const ModuleDescriptor& d = e.processor->descriptor();
+        try {  // each value as setValues would store it (the last one named wins)
+            std::vector<double> values(d.parameterCount);
+            for (uint32_t k = 0; k < d.parameterCount; ++k) values[k] = d.parameters[k].defaultValue;
+            for (const auto& [name, v] : specs[i].params) {
+                if (!e.index.empty()) {
+                    const auto it = e.index.find(std::string_view(name));
+                    if (it != e.index.end()) values[static_cast<size_t>(it->second)] = v;
+                } else {
+                    for (uint32_t k = 0; k < d.parameterCount; ++k)
+                        if (d.parameters[k].id == name) values[k] = v;
+                }
+            }
+            for (uint32_t k = 0; k < d.parameterCount; ++k)
+                if (e.held[k].load(std::memory_order_relaxed) != toBits(constrainParameter(d.parameters[k], values[k])))
+                    return true;
+        } catch (...) {
+            return true;
+        }
+        if (e.bypass.load(std::memory_order_relaxed) != specs[i].bypass ||
+            e.autoGain.load(std::memory_order_relaxed) != (specs[i].autoGain && effectChain()) ||
+            e.hostSig != hostSignature(specs[i]))
+            return true;
+    }
+    return false;
+}
+
 bool ComponentChain::sameComponents(const std::vector<ComponentSpec>& specs, double sampleRate) const noexcept {
     if (specs.size() != entries_.size() || sampleRate != sampleRate_) return false;
     for (std::size_t i = 0; i < specs.size(); ++i)
@@ -496,6 +554,7 @@ void ComponentChain::setValues(const std::vector<ComponentSpec>& specs) noexcept
                 e.held[k].store(toBits(constrainParameter(d.parameters[k], value)), std::memory_order_relaxed);
             }
         }
+        e.hostSig = hostSignature(specs[i]);
         try {  // samples named or no longer named (loading off the audio thread; a file that fails empties its slot)
             std::string ignored;
             applyComponentSamples(*e.processor, specs[i].samples, sampleRate_, ignored);

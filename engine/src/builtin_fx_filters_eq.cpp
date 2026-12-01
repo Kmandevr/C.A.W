@@ -345,6 +345,7 @@ protected:
                 for (int j = k + 1; j < bands_; ++j) lu_[i][j] -= lu_[i][k] * lu_[k][j];
             }
         glide_ = 1.0 - detExp(-1.0 / (0.005 * sr));
+        for (int b = 0; b < kGBands; ++b) bandTan_[b] = detTan(kPi * kIsoHz[b] / sr);  // control()'s, once
         return true;
     }
     void clearState() noexcept override {
@@ -377,15 +378,17 @@ protected:
                 g[i] = std::clamp(s / lu_[i][i], -24.0, 24.0);
             }
             active_ = 0;
+            // Each band's tan once (prepare), and the display's filters only when the display is read (fillDisplay):
+            // a moved slider no longer works out every band's tan and its powers twice (2026-12-01; the same values).
+            curveStale_ = true;
             for (int b = 0; b < bands_; ++b) {
-                gain_[b] = std::fabs(g[b]) < 0.01 ? 0.0 : g[b];
-                filters_[b].set(lib::EqType::Bell, kIsoHz[b], gain_[b], kGQ, rate());  // for the display's curve
-                if (filters_[b].identity()) {
+                gain_[b] = std::fabs(g[b]) >= 0.01 ? g[b] : 0.0;  // NaN fails the test: the band passes through, as before
+                if (gain_[b] == 0.0) {  // a bell with no gain is the input, exactly (EqFilter::identity)
                     ic1_[b] = ic2_[b] = pairOf(0.0, 0.0);
                     continue;
                 }
                 // The bell (eq.hpp's: g = tan(pi f / rate), k = 1 / (Q A), y = x + k (A^2 - 1) band), both sides.
-                const double A = detPow(10.0, gain_[b] / 40.0), g = detTan(kPi * kIsoHz[b] / rate()), k = 1.0 / (kGQ * A);
+                const double A = detPow(10.0, gain_[b] / 40.0), g = bandTan_[b], k = 1.0 / (kGQ * A);
                 const double a1 = 1.0 / (1.0 + g * (g + k));
                 bell_[active_] = {pairOf(a1, a1), pairOf(g * a1, g * a1), pairOf(g * g * a1, g * g * a1),
                                   pairOf(k * (A * A - 1.0), k * (A * A - 1.0)), b};
@@ -427,6 +430,10 @@ protected:
         float* post = out + 4;
         float* curve = out + 4 + kGBins;
         if (watched) {
+            if (curveStale_) {
+                for (int b = 0; b < bands_; ++b) filters_[b].set(lib::EqType::Bell, kIsoHz[b], gain_[b], kGQ, rate());
+                curveStale_ = false;
+            }
             float pre[kGBins];
             analyzer_.analyze(pre, post);
             for (uint32_t j = 0; j < kGBins; ++j) {
@@ -449,7 +456,8 @@ private:
     Bell bell_[kGBands];               // the sounding bells, in order
     Pair ic1_[kGBands], ic2_[kGBands];  // each band's two states, left and right side by side
     double lu_[kGBands][kGBands] = {};
-    double target_[kGBands] = {}, gain_[kGBands] = {}, binTan_[kGBins] = {};
+    double target_[kGBands] = {}, gain_[kGBands] = {}, binTan_[kGBins] = {}, bandTan_[kGBands] = {};
+    bool curveStale_ = true;  // gain_ moved since the display's filters were set
     uint8_t order_[kGBands] = {};
     int bands_ = kGBands, active_ = 0;
     double out_ = 1.0, outTarget_ = 1.0, glide_ = 0.004;

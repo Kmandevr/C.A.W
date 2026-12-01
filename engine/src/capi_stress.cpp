@@ -18,6 +18,17 @@ namespace caw::stress {
 
 namespace {
 
+// Play-ahead's counters over the timed span (additive keys): "ahead_causes" {seek, loop, ...}, "ahead_leads",
+// "ahead_discarded_frames", "ahead_hand_backs".
+std::string aheadCausesJson(const caw::stress::RunResult& r) {
+    std::string out = ",\"ahead_causes\":{";
+    for (int k = 0; k < caw::Engine::kAheadCauses; ++k)
+        out += std::string(k ? "," : "") + "\"" + caw::Engine::aheadCauseName(k) + "\":" + std::to_string(r.aheadCauses[k]);
+    return out + "},\"ahead_leads\":" + std::to_string(r.aheadLeads) + ",\"ahead_discarded_frames\":" +
+           std::to_string(r.aheadDiscarded) + ",\"ahead_hand_backs\":" + std::to_string(r.aheadHandBacks);
+}
+
+
 char* duplicate(const std::string& value) {
     auto* result = static_cast<char*>(std::malloc(value.size() + 1));
     if (result) std::memcpy(result, value.c_str(), value.size() + 1);
@@ -76,6 +87,8 @@ std::string resultJson(const Job& j) {
                     // Play-ahead (API 49): tracks ahead at the end, underruns, the ahead thread's µs per second played.
                     ",\"ahead_tracks\":" + std::to_string(r.aheadTracks) +
                     ",\"ahead_underruns\":" + std::to_string(r.aheadUnderruns) + ",\"ahead_load\":" + num(r.aheadLoadUs) +
+                    // ... and why tracks went back live, leads started, frames rendered and never heard, hand-backs.
+                    aheadCausesJson(r) +
                     ",\"warmup_xruns\":" + std::to_string(live ? j.warmupXruns : -1) +
                     // Live: the device called back with its own sizes, not the size asked (AAudio given none, or
                     // Android 11 and older, where a size never reaches the stream): a 1024 run is then not 1024.
