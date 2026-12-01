@@ -124,7 +124,7 @@ bool Engine::aheadKeep(const Slot& s) noexcept {
 
 // Why aheadKeep turned the slot down (the counted cause of its drain).
 int Engine::aheadWhy(const Slot& s) noexcept {
-    if (s.previewing) return kAheadPreview;
+    if (s.previewing || samplePreview_->route() == s.index) return kAheadPreview;
     if (s.removing || mixGraph_->inCount[s.index] > 0 || (s.sends && s.sends->keys)) return kAheadProject;
     if (s.overloaded || slotTarget(s) <= 0.0) return kAheadMute;
     return kAheadOther;
@@ -504,7 +504,12 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
     PlayAhead& a = *ahead_;
     AheadTrack& t = a.track(s.ahead);
     s.target = slotTarget(s);
-    if (!t.drain.load(std::memory_order_relaxed) && !aheadKeep(s)) aheadRequestDrain(t, false, aheadWhy(s));
+    // A preview aimed at it (a note, or the browser's sample through its effects, which only a live track renders)
+    // brings it back fast; anything else drains.
+    if (!t.drain.load(std::memory_order_relaxed) && !aheadKeep(s)) {
+        const int why = aheadWhy(s);
+        aheadRequestDrain(t, why == kAheadPreview, why);
+    }
     // Muted (or soloed out, shed, removed) and faded to silence: the live path goes Silent here (its instrument idles,
     // and an unmute starts it afresh and chases), so the track comes back now with what is left unheard.
     if (s.target == 0.0 && s.gain == 0.0 && !(s.sends && s.sends->keys)) t.silentBack = true;

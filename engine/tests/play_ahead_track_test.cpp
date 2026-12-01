@@ -8,11 +8,13 @@
 #include <thread>
 #include <vector>
 
+#include "asset_store.h"
 #include "audio_clips.h"
 #include "builtin_components.h"
 #include "component_chain.h"
 #include "engine.h"
 #include "module_registry.h"
+#include "sample_preview.h"
 #include "engine_test_harness.h"
 #include "project.h"
 #include "test.h"
@@ -356,4 +358,35 @@ TEST(play_ahead_audio_track_values_compare_by_content) {
     if (!chain) return;
     CHECK(!chain->valuesChange({spec(0)}));  // a new object with the same clips
     CHECK(chain->valuesChange({spec(4)}));
+}
+
+// The browser's sample preview through an ahead track's effects while playing: the track comes back fast (5 ms), and
+// the preview plays through it within a callback or two, not after the ring's 300 ms.
+TEST(play_ahead_sample_preview_through_an_ahead_track_brings_it_back) {
+    AheadScope scope(3000);
+    Engine e(48000);
+    CHECK(ok(e.setProject(threeTracks())));
+    e.play();
+    auto a = std::make_shared<AudioAsset>();
+    a->rate = a->sourceRate = 48000;
+    a->channels = a->sourceChannels = 2;
+    a->frames = a->sourceFrames = 24000;
+    for (int c = 0; c < 2; ++c) a->data[c].assign(24000, 0.2f);
+    std::vector<float> l(1000), r(1000);
+    for (int i = 0; i < 20; ++i) e.process(l.data(), r.data(), 1000);
+    CHECK_EQ(e.aheadStats().tracks, 3);
+    PreviewOptions through;
+    through.slot = e.previewSlot("drums");
+    CHECK(through.slot >= 0);
+    std::string error;
+    CHECK(e.samplePreview().start(a, through, error));
+    int heard = -1;
+    for (int i = 0; i < 20 && heard < 0; ++i) {
+        e.process(l.data(), r.data(), 1000);
+        if (e.samplePreview().state().through) heard = i + 1;
+    }
+    std::printf("     through the track's effects %d callbacks after the start\n", heard);
+    CHECK(heard > 0 && heard <= 2);
+    CHECK_EQ(cause(e.aheadStats(), Engine::kAheadPreview), uint64_t{1});
+    CHECK_EQ(e.aheadStats().tracks, 2);
 }
