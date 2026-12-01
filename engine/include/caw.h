@@ -225,8 +225,10 @@ extern "C" {
    50 (2026-11-28): play-ahead intent (docs/engine.md "Play-ahead"): caw_engine_play_ahead_intent tells the engine a
    layer is about to change (CAW_AHEAD_HOLD while a finger is down on one of its controls or its page is open,
    CAW_AHEAD_RELEASE to end that hold, CAW_AHEAD_EDIT before a one-off edit), so it comes back live before the value
-   does. Nothing else changes; the app turns play-ahead on. */
-#define CAW_API_VERSION 50
+   does. Nothing else changes; the app turns play-ahead on.
+   51 (2026-12-01): caw_engine_set_shedding turns overload shedding on or off (on on a new engine, as before). The app
+   turns it off (owner, 2026-12-01: nothing is muted on its own for load). Nothing else changes. */
+#define CAW_API_VERSION 51
 /* The component index that names a layer's native instrument rather than one of its "components". */
 #define CAW_INSTRUMENT_INDEX 0xFFFFFFFFu
 /* A component index with this bit (API version 22) names component (index & ~CAW_NOTE_COMPONENT) of the layer's
@@ -570,6 +572,9 @@ typedef struct CawPosition {
 } CawPosition;
 CAW_API int32_t caw_engine_position(CawEngine* e, CawPosition* out);
 CAW_API int32_t caw_engine_clear_overload(CawEngine* e);
+/* API 51: overload shedding on (1, a new engine's default) or off (0). Off, no layer is muted for load, and turning
+   it off brings every shed layer back (a shedding reset). Any thread; never blocks. */
+CAW_API void caw_engine_set_shedding(CawEngine* e, int32_t on);
 /* Layers shed since the engine was made (the telemetry's dropouts), how many came back on their own, and how many
    are shed now (as CawMeters.overloaded). Any thread; never blocks. API version 26. */
 typedef struct CawSheddingStats {

@@ -1145,6 +1145,12 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
   /// Ends every knob touch, so automation lanes rule again without a restart (Touch mode letting go).
   bool releaseTouches() => _b.releaseTouches(_handle) == 1;
 
+  /// Overload shedding (API 51): on, the engine mutes the newest layer while the device can't keep up. The app turns
+  /// it off at start (owner, 2026-12-01: nothing changes on its own for load).
+  void setShedding(bool on) {
+    if (!_nativeDestroyed) _b.setShedding(_handle, on ? 1 : 0);
+  }
+
   /// Play-ahead (docs/engine.md "Play-ahead"): untouched tracks render ahead on the engine's own thread. The app turns
   /// it on at start; exports and offline renders make engines of their own, with it off.
   void setPlayAhead(bool on) {

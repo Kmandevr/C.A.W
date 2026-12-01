@@ -314,7 +314,9 @@ class Settings extends ChangeNotifier {
   PerformanceMode performanceMode = PerformanceMode.balanced;
   bool get lightMode => performanceMode == PerformanceMode.lightweight || performanceMode == PerformanceMode.minimal;
   set lightMode(bool value) => performanceMode = value ? PerformanceMode.lightweight : PerformanceMode.balanced;
-  bool lightAuto = true;
+  /// Off by default (owner, 2026-12-01: nothing changes on its own for load), saved as `light_on_overload`; the
+  /// earlier `light_auto`, on by default, is no longer read.
+  bool lightAuto = false;
 
   /// True while the profile is Lightweight because an audio overload turned it on ([lightAuto]); choosing a profile
   /// clears it. The Frame rate row names it as the reason for its 60 Hz cap.
@@ -735,7 +737,7 @@ class Settings extends ChangeNotifier {
         'swap_timing': swapTiming.name,
         'performance_mode': performanceMode.name,
         'light_mode': lightMode, // retained for older builds that read settings.json
-        'light_auto': lightAuto,
+        'light_on_overload': lightAuto,
         'buffer_tuning': bufferTuning, // retained for older builds that read settings.json
         'buffer_tuning_on': bufferTuning,
         'tuned_buffer_frames': tunedBufferFrames,
@@ -876,7 +878,7 @@ class Settings extends ChangeNotifier {
     } else if (j['light_mode'] is bool) {
       performanceMode = j['light_mode'] == true ? PerformanceMode.lightweight : PerformanceMode.balanced;
     }
-    lightAuto = (j['light_auto'] as bool?) ?? lightAuto;
+    lightAuto = (j['light_on_overload'] as bool?) ?? lightAuto;
     bufferTuning = (j['buffer_tuning_on'] as bool?) ?? true;
     if (j['tuned_buffer_frames'] case final Map m) {
       tunedBufferFrames.clear();
