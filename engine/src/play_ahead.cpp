@@ -147,7 +147,7 @@ void PlayAhead::run() noexcept {
         }
         // Nothing to do: a short sleep. The callback never wakes this thread (no system call on the audio thread);
         // a ring has at least its lead (up to 85 ms) and a 300 ms depth, so 1 ms is far inside it.
-        if (!did) std::this_thread::sleep_for(milliseconds(active > 0 ? 1 : 5));
+        if (!did) std::this_thread::sleep_for(milliseconds(active > 0 || hot.load(std::memory_order_relaxed) ? 1 : 5));
     }
     tuning::untuneWorker(tuning);
 }

@@ -19,6 +19,23 @@ double automationValue(const std::vector<AutomationPointSpec>& points, double at
     return automationLaneValue(points.data(), points.size(), at, fallback);  // the one lane rule (params.h)
 }
 
+// Play-ahead: a live slot's node time per frame (Slot::aheadCost, smoothed), what a group of it would cost the ahead
+// thread (Engine::aheadForm caps a group by it). Only with play-ahead on: two clock reads a node.
+struct AheadCostScope {
+    double* cost;
+    int m;
+    std::chrono::steady_clock::time_point t0;
+    AheadCostScope(double* c, int frames) noexcept : cost(c), m(frames) {
+        if (cost) t0 = std::chrono::steady_clock::now();
+    }
+    ~AheadCostScope() {
+        if (!cost || m <= 0) return;
+        const double per = static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::steady_clock::now() - t0).count()) / m;
+        *cost = *cost == 0.0 ? per : 0.95 * *cost + 0.05 * per;
+    }
+};
+
 void storeMax(std::atomic<float>& a, float v) {
     float cur = a.load(std::memory_order_relaxed);
     while (v > cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {
@@ -219,6 +236,7 @@ void Engine::mixToneOnly(float* left, float* right, int frames, bool previewTake
 
 void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp) noexcept {
     playing_ = true;
+    aheadGroupCap_ = aheadGroupCapDefault_;  // play-ahead: a group underrun's smaller cap lasts until Play
     // Ringing tails play on into the new pass (state kept), as the effects would have.
     masterTailLeft_ = 0;
     masterTailFade_ = 0;
@@ -2571,6 +2589,7 @@ uint32_t Engine::keyNotesAt(const Slot& s, int m, Event* out, uint32_t max, cons
 void Engine::runTrackNode(int slot, float* outL, float* outR, int m) noexcept {
     const NodeMark node(parts());  // the Benchmark's parts: the graph's work after this node is the next node's
     Slot& s = slotAt(slot);
+    const AheadCostScope cost(s.mode == Slot::Mode::Play && aheadOn_.load(std::memory_order_relaxed) ? &s.aheadCost : nullptr, m);
     if (s.mode != Slot::Mode::Play && s.mode != Slot::Mode::Ahead) {
         std::fill_n(outL, m, 0.0f);
         std::fill_n(outR, m, 0.0f);
@@ -2735,6 +2754,7 @@ void Engine::runTrackNode(int slot, float* outL, float* outR, int m) noexcept {
 void Engine::runBusNode(int slot, const float* inL, const float* inR, float* outL, float* outR, int m) noexcept {
     const NodeMark node(parts());  // the Benchmark's parts: the graph's work after this node is the next node's
     Slot& s = slotAt(slot);
+    const AheadCostScope cost(s.mode == Slot::Mode::Bus && aheadOn_.load(std::memory_order_relaxed) ? &s.aheadCost : nullptr, m);
     const bool ahead = s.mode == Slot::Mode::Ahead;  // a play-ahead group's member: its pre-fader half ran ahead
     if (s.mode != Slot::Mode::Bus && !ahead) {
         std::fill_n(outL, m, 0.0f);
@@ -2768,6 +2788,13 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
         for (int j = 0; j < m; ++j) {
             s.outL[j] = inL[j];
             s.outR[j] = inR[j];
+        }
+    }
+    if (s.aheadFadeIn > 0) {  // back from a play-ahead group's fast return: in over 5 ms
+        for (int j = 0; j < m && s.aheadFadeIn > 0; ++j, --s.aheadFadeIn) {
+            const double w = static_cast<double>(s.aheadFadeLen - s.aheadFadeIn + 1) / static_cast<double>(s.aheadFadeLen + 1);
+            s.outL[j] *= w;
+            s.outR[j] *= w;
         }
     }
     const bool routes = s.sends && s.sends->count > 0;
@@ -3289,6 +3316,7 @@ void Engine::process(float* left, float* right, int frames) noexcept {
         }
         i += m;
     }
+    aheadEnd();  // play-ahead: groups go ahead at a callback's end, so the thread renders their first frames
     if (midiPendingCount_ > 0) endDeviceMidi(frames);
     if (previewing_) updatePreviewing(frames);
     toneActive_.store(toneLeft_ > 0, std::memory_order_release);

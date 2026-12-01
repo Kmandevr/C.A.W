@@ -19,43 +19,71 @@ Engine::AheadMember& Engine::aheadPlan(const AheadTrack& t) noexcept { return ah
 
 // ---------- forming (the callback, aheadBegin) ----------
 
+namespace {
+std::atomic<double> gTestGroupCap{-1.0};  // tests: every new Engine's group cap (<0: the default)
+constexpr double kAheadBusyMostShare = 0.7;  // the thread's share of real time past which no group is added (kAheadBusyMost)
+}  // namespace
+
+void Engine::setAheadGroupCapForTest(double cap) noexcept { gTestGroupCap.store(cap, std::memory_order_relaxed); }
+double Engine::groupCapForTest() noexcept { return gTestGroupCap.load(std::memory_order_relaxed); }
+
 // Which slots may go ahead and how they group: each live slot on its own (aheadBaseBlock, held, banned, quiet), then
 // along the routing order every slot fed by one that stays live stays live too (a held or touched source keeps its
 // folder bus, its send receivers and the effects it keys live, transitively), and so does a slot fed through
-// something the producer cannot render for it (a latency delay, a VCA, modulation of a fader or send, a feedback
+// something the producer cannot render for it (a latency crossfade, a VCA, modulation of a fader or send, a feedback
 // send, more than AheadMember::kRoutes routes into the group). Connected slots form a group; a lone track goes ahead
-// as a single track as before. A group whose members hold a single ahead track waits for it to come back first.
-// Returns true once a group or single track went ahead with `lead` (one a callback); false when none did.
-bool Engine::aheadForm(bool lead, int64_t quiet) noexcept {
+// as a single track. A group that does not fit (more members than free rings, or its members' live cost over what
+// the ahead thread may take on, aheadGroupCap_) is split: what receives stays live and its sources without inputs go
+// ahead alone, as before groups. A group that fits but holds tracks already ahead waits for them to come back first.
+// Called twice a callback: at its start for single tracks (a lead each, one a callback), at its end for groups (no
+// lead: the thread renders their first frames before the next callback, aheadEnd). Returns true once one went ahead.
+bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
     MixGraph& g = *mixGraph_;
     PlayAhead& a = *ahead_;
+    const bool threaded = a.threaded();
+    // Each slot on its own, and a hash of all of it with the routing and the rings in use: unchanged since a pass that
+    // did nothing, nothing would change now (the propagation and grouping below are skipped).
     bool any = false;
+    uint64_t hash = routingSeq_ * 0x9E3779B97F4A7C15ull + (groups ? 1 : 2);
+    auto mix = [&](uint64_t v) noexcept { hash = (hash ^ v) * 0x100000001B3ull; };
     for (int k = 0; k < liveCount_; ++k) {
         const int x = live_[k];
         Slot& s = slotAt(x);
         g.aheadComp[x] = x;
         g.aheadSize[x] = 0;
         g.aheadOk[x] = 0;
+        int why = kWhyOk;
         if (!g.routable[x]) {
-            g.aheadWhy[x] = kWhyInactive;
-            continue;
+            why = kWhyInactive;
+        } else if (s.ahead >= 0) {
+            g.aheadOk[x] = 2;  // ahead already (alone or in a group): it may join a larger group, and comes back first
+        } else {
+            why = aheadBaseBlock(s);
+            if (why == kWhyOk && s.aheadHeld.load(std::memory_order_relaxed)) why = kWhyHeld;
+            if (why == kWhyOk && s.aheadBanLeft > 0) why = kWhyBanned;
+            if (why == kWhyOk && s.aheadQuiet < (threaded ? std::max(quiet, s.aheadQuietNeed) : quiet)) why = kWhyQuiet;
+            if (why == kWhyOk && s.mode != (s.bus ? Slot::Mode::Bus : Slot::Mode::Play)) why = kWhyInactive;
+            g.aheadOk[x] = why == kWhyOk;
+            any = any || why == kWhyOk;
         }
-        if (s.ahead >= 0) {
-            // Ahead already (alone or in a group): it may be part of a larger group, and then comes back first.
-            g.aheadOk[x] = 2;
-            g.aheadWhy[x] = kWhyOk;
-            continue;
-        }
-        int why = aheadBaseBlock(s);
-        if (why == kWhyOk && s.aheadHeld.load(std::memory_order_relaxed)) why = kWhyHeld;
-        if (why == kWhyOk && s.aheadBanLeft > 0) why = kWhyBanned;
-        if (why == kWhyOk && s.aheadQuiet < (a.threaded() ? std::max(quiet, s.aheadQuietNeed) : quiet)) why = kWhyQuiet;
-        if (why == kWhyOk && s.mode != (s.bus ? Slot::Mode::Bus : Slot::Mode::Play)) why = kWhyInactive;
         g.aheadWhy[x] = static_cast<uint8_t>(why);
-        g.aheadOk[x] = why == kWhyOk;
-        any = any || why == kWhyOk;
+        mix(static_cast<uint64_t>(x) << 8 | static_cast<uint64_t>(why) << 2 | g.aheadOk[x]);
+        mix(static_cast<uint64_t>(s.ahead + 1));
     }
     if (!any) return false;
+    int freeRings = 0;
+    for (int i = 0; i < PlayAhead::kTracks; ++i)
+        if (a.track(i).state.load(std::memory_order_acquire) == AheadTrack::Free && a.track(i).parked == 0) ++freeRings;
+    const double room = threaded ? std::min(aheadGroupCap_, kAheadBusyMostShare - a.busy()) : 1e9;
+    mix(static_cast<uint64_t>(freeRings));
+    mix(static_cast<uint64_t>(std::max(0.0, room) * 20.0));
+    if (hash == aheadFormHashes_[groups]) {  // nothing changed since a pass that did nothing: its reasons still hold
+        for (int k = 0; k < liveCount_; ++k) {
+            const int x = live_[k];
+            if (slotAt(x).ahead < 0 && g.routable[x]) g.aheadWhy[x] = slotAt(x).aheadWhyFormed;
+        }
+        return false;
+    }
     // Why slot x cannot feed another member (kWhyOk: it can): its fader would have to run on the producer as well.
     auto feedBlock = [&](int x) noexcept -> int {
         const Slot& s = slotAt(x);
@@ -121,69 +149,98 @@ bool Engine::aheadForm(bool lead, int64_t quiet) noexcept {
         y = find(y);
         if (x != y) g.aheadComp[y] = x;
     };
-    for (int o = 0; o < g.orderCount; ++o) {
-        const int x = g.slotOrder[o];
-        if (!g.aheadOk[x]) continue;
+    auto feedsInto = [&](int x, auto&& each) noexcept {  // each(dest, key) for x's edges to slots that may go ahead
         const Slot& s = slotAt(x);
         const int p = g.target[x];
-        if (p >= 0 && p != g.master && g.position[x] < g.position[p] && g.aheadOk[p]) unite(p, x);
+        if (p >= 0 && p != g.master && g.position[x] < g.position[p] && g.aheadOk[p]) each(p, false);
         if (s.sends)
             for (int k = 0; k < s.sends->count; ++k) {
                 const SendTable::Route& r = s.sends->routes[k];
-                if (r.ok && !r.feedback && g.aheadOk[r.dest]) unite(x, r.dest);
+                if (r.ok && !r.feedback && g.aheadOk[r.dest]) each(r.dest, r.key >= 0);
             }
-    }
+    };
+    for (int o = 0; o < g.orderCount; ++o)
+        if (const int x = g.slotOrder[o]; g.aheadOk[x]) feedsInto(x, [&](int d, bool) noexcept { unite(x, d); });
     for (int o = 0; o < g.orderCount; ++o)
         if (const int x = g.slotOrder[o]; g.aheadOk[x]) ++g.aheadSize[find(x)];
-    // In routing order, the first group or lone track that may go ahead does (one a callback with a lead; all of them
-    // without one: tests).
+    // Each group's fit: a ring per member, and its members' live cost within what the thread may take on.
+    auto fits = [&](int root, int size, int& held) noexcept {
+        held = 0;
+        double load = 0;
+        for (int o = 0; o < g.orderCount; ++o) {
+            const int y = g.slotOrder[o];
+            if (!g.aheadOk[y] || find(y) != root) continue;
+            if (slotAt(y).ahead >= 0) ++held;
+            load += slotAt(y).aheadCost * 1e-9 * sr_;
+        }
+        return size <= AheadTrack::kMembers && freeRings + held >= size && (!threaded || load <= room);
+    };
+    // A group that does not fit: what receives stays live, its sources without inputs may go ahead alone.
+    auto split = [&](int root) noexcept {
+        for (int o = 0; o < g.orderCount; ++o) {
+            const int y = g.slotOrder[o];
+            if (!g.aheadOk[y] || find(y) != root) continue;
+            bool receives = slotAt(y).bus || g.inCount[y] > 0;
+            if (receives && slotAt(y).ahead < 0) {
+                g.aheadOk[y] = 0;
+                g.aheadWhy[y] = kWhyNoRing;
+            }
+        }
+        for (int o = 0; o < g.orderCount; ++o) {
+            const int y = g.slotOrder[o];
+            if (!g.aheadOk[y] || find(y) != root) continue;
+            bool keys = false;
+            feedsInto(y, [&](int, bool key) noexcept { keys = keys || key; });
+            if (keys || (slotAt(y).sends && slotAt(y).sends->keys)) {
+                g.aheadOk[y] = 0;
+                g.aheadWhy[y] = kWhyKeysOut;  // its key would reach an effect left live
+            }
+        }
+    };
     bool went = false;
     for (int o = 0; o < g.orderCount; ++o) {
         const int x = g.slotOrder[o];
-        if (!g.aheadOk[x]) continue;
-        Slot& s = slotAt(x);
-        if (s.ahead >= 0) continue;
+        if (!g.aheadOk[x] || slotAt(x).ahead >= 0) continue;
         const int root = find(x);
         const int size = g.aheadSize[root];
-        if (size < 0) continue;  // passed over already
-        if (size == 1) {
-            if (s.bus) {
-                g.aheadWhy[x] = kWhyBus;  // a folder with nothing ahead in it: nothing to render ahead
+        if (size == 1 || size == -2) {  // alone, or what a split left
+            if (slotAt(x).bus || slotAt(x).ahead >= 0) {
+                if (size == 1) g.aheadWhy[x] = kWhyBus;  // a folder with nothing ahead in it: nothing to render ahead
                 continue;
             }
-            if (aheadFormSingle(s, lead)) {
+            if (!groups && aheadFormSingle(slotAt(x), lead)) {
                 went = true;
-                if (lead) return true;
+                if (lead) break;
             }
+            continue;
+        }
+        if (size < 0) continue;  // passed over already
+        int held = 0;
+        if (!fits(root, size, held)) {
+            split(root);
+            g.aheadSize[root] = -2;
+            --o;  // this slot again, as what the split left
             continue;
         }
         g.aheadSize[root] = -1;
-        // Tracks or groups ahead in it come back first (staggered, with their bits), if the whole group would then fit
-        // in the rings: they are free once back, with those free now.
-        int free = 0, held = 0;
-        for (int i = 0; i < PlayAhead::kTracks; ++i)
-            if (a.track(i).state.load(std::memory_order_acquire) == AheadTrack::Free && a.track(i).parked == 0) ++free;
-        for (int o2 = 0; o2 < g.orderCount; ++o2)
-            if (const int y = g.slotOrder[o2]; g.aheadOk[y] && slotAt(y).ahead >= 0 && find(y) == root) ++held;
-        if (size > AheadTrack::kMembers || free + held < size) {
-            for (int o2 = 0; o2 < g.orderCount; ++o2)
-                if (const int y = g.slotOrder[o2]; g.aheadOk[y] && slotAt(y).ahead < 0 && find(y) == root) g.aheadWhy[y] = kWhyNoRing;
-            continue;
-        }
-        if (held > 0) {
+        if (!groups) continue;
+        if (held > 0) {  // tracks or groups ahead in it come back first (staggered, with their bits)
             for (int o2 = 0; o2 < g.orderCount; ++o2) {
                 const int y = g.slotOrder[o2];
                 if (!g.aheadOk[y] || slotAt(y).ahead < 0 || find(y) != root) continue;
                 AheadTrack& t = a.track(slotAt(y).ahead);
                 if (!t.drain.load(std::memory_order_relaxed)) aheadRequestDrain(t, false, kAheadProject);
             }
+            went = true;
             continue;
         }
-        if (aheadFormGroup(root, size, lead)) {
+        if (aheadFormGroup(root, size, false)) {
             went = true;
-            if (lead) return true;
+            break;  // one a callback
         }
     }
+    aheadFormHashes_[groups] = went ? 0 : hash;
+    for (int k = 0; k < liveCount_; ++k) slotAt(live_[k]).aheadWhyFormed = g.aheadWhy[live_[k]];
     return went;
 }
 
@@ -318,6 +375,8 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
     }
     lead0.members = count;
     lead0.routingSeq = routingSeq_;
+    lead0.groupLoad = 0;
+    for (int k = 0; k < count; ++k) lead0.groupLoad += slotAt(slots[k]).aheadCost * 1e-9 * sr_;
     syncClock();
     lead0.clock = clock_;
     lead0.clock.ahead = true;
@@ -341,36 +400,55 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
 }
 
 // Every chunk the group plays from its rings: -1 while it may stay ahead, else why it comes back (an AheadCause).
-// A member that may not be ahead on its own any more (muted, shed, removed, a preview), a routing change inside or
-// into the group, and a mix change of a member feeding another (its fader, pan, mute, a VCA, modulation) bring it
-// back; that change reaches the members it feeds when their rings have played out, as an edit does.
-int Engine::aheadGroupCheck(AheadTrack& t) noexcept {
+// What live would hear at once comes back the fast way (`fast`: 5 ms fade, chased): a member muted, soloed out or
+// shed, a mix change of a member feeding another (its fader, pan, a VCA, modulation of them or of a send into the
+// group), a routing change into or inside the group (a track newly routed into a folder, a new send). The rest drains
+// (its rings play out): a member that may not be ahead any more for another reason, a change of the members' order.
+int Engine::aheadGroupCheck(AheadTrack& t, bool& fast) noexcept {
+    fast = false;
     if (t.routingSeq != routingSeq_) {
-        if (!aheadGroupRoutingSame(t)) return kAheadProject;
+        const int routing = aheadGroupRouting(t);
+        if (routing == 2) {
+            fast = true;
+            return kAheadProject;
+        }
+        if (routing == 1) return kAheadProject;
         t.routingSeq = routingSeq_;
     }
     for (int k = 0; k < t.members; ++k) {
         const AheadMember& p = aheadPlan(*t.member[k]);
         const Slot& s = *p.s;
         const int why = aheadBaseBlock(s);
-        if (why == kWhyMuted || why == kWhyShed) return kAheadMute;
-        if (why == kWhyPreviewing || why == kWhyAudition) return kAheadPreview;
+        if (why == kWhyMuted || why == kWhyShed) {
+            fast = true;
+            return kAheadMute;
+        }
+        if (why == kWhyPreviewing || why == kWhyAudition) {
+            fast = true;
+            return kAheadPreview;
+        }
         if (why == kWhyInactive) return kAheadProject;
         if (why != kWhyOk) return kAheadOther;
         if (!p.shadow) continue;
         if (slotTarget(s) != p.target || bitsToDouble(s.vol.load(std::memory_order_relaxed)) != p.vol ||
             bitsToDouble(s.pan.load(std::memory_order_relaxed)) != p.pan || s.vcaOn || s.vcaOffset != 0.0 ||
-            (vca_ && vca_->bits(p.slot).level != 0) || modulation_->volume(p.slot) || modulation_->pan(p.slot))
-            return kAheadEdit;
+            (vca_ && vca_->bits(p.slot).level != 0) || modulation_->volume(p.slot) || modulation_->pan(p.slot)) {
+            fast = true;
+            return p.target != slotTarget(s) && slotTarget(s) == 0.0 ? kAheadMute : kAheadEdit;
+        }
         for (int j = 0; j < p.routes; ++j)
-            if (p.route[j].key < 0 && modulation_->send(p.slot, p.route[j].k)) return kAheadEdit;
+            if (p.route[j].key < 0 && modulation_->send(p.slot, p.route[j].k)) {
+                fast = true;
+                return kAheadEdit;
+            }
     }
     return -1;
 }
 
-// After a routing update: whether the group's routing is still what it was formed on (each member's folder bus and
-// routes into the group, and nothing else arriving into a member).
-bool Engine::aheadGroupRoutingSame(const AheadTrack& t) noexcept {
+// After a routing update: 0 when the group's routing is what it was formed on (each member's folder bus and routes
+// into the group, nothing else arriving into a member, the members in the same order: the order the producer sums
+// them in), 1 when only the members' order moved (a reorder: drained, as an edit), 2 when the routing changed.
+int Engine::aheadGroupRouting(const AheadTrack& t) noexcept {
     const MixGraph& g = *mixGraph_;
     int memberOfSlot[AheadTrack::kMembers];
     for (int k = 0; k < t.members; ++k) memberOfSlot[k] = aheadPlan(*t.member[k]).slot;
@@ -383,10 +461,10 @@ bool Engine::aheadGroupRoutingSame(const AheadTrack& t) noexcept {
     for (int k = 0; k < t.members; ++k) {
         const AheadMember& p = aheadPlan(*t.member[k]);
         const Slot& s = *p.s;
-        if (!g.routable[p.slot]) return false;
+        if (!g.routable[p.slot]) return 2;
         const int to = g.target[p.slot];
         const int parent = to >= 0 && to != g.master && g.position[p.slot] < g.position[to] ? memberOf(to) : -1;
-        if (parent != p.parent) return false;
+        if (parent != p.parent) return 2;
         if (parent >= 0) ++children[parent];
         int j = 0;
         if (s.sends)
@@ -394,21 +472,23 @@ bool Engine::aheadGroupRoutingSame(const AheadTrack& t) noexcept {
                 const SendTable::Route& route = s.sends->routes[r];
                 const int d = route.ok ? memberOf(route.dest) : -1;
                 if (d < 0) continue;
-                if (route.feedback || j >= p.routes || p.route[j].k != r || p.route[j].dest != d) return false;
+                if (route.feedback || j >= p.routes || p.route[j].k != r || p.route[j].dest != d) return 2;
                 ++routesIn[d];
                 ++j;
             }
-        if (j != p.routes) return false;
+        if (j != p.routes) return 2;
     }
     for (int k = 0; k < t.members; ++k) {
         const int x = memberOfSlot[k];
-        if (g.inCount[x] != routesIn[k]) return false;
+        if (g.inCount[x] != routesIn[k]) return 2;
         int kids = 0;
         for (int j = 0; j < liveCount_; ++j)
             if (const int y = live_[j]; g.routable[y] && g.target[y] == x && g.position[y] < g.position[x]) ++kids;
-        if (kids != children[k]) return false;
+        if (kids != children[k]) return 2;
     }
-    return true;
+    for (int k = 1; k < t.members; ++k)
+        if (g.position[memberOfSlot[k - 1]] > g.position[memberOfSlot[k]]) return 1;
+    return 0;
 }
 
 // ---------- the producer (the ahead thread, or the callback while it builds the lead) ----------

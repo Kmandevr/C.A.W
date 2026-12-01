@@ -104,6 +104,7 @@ struct AheadTrack {
     int fadeStart = 0;         // ... and the underrun fade left at the chunk's start
     int64_t plannedChunk = -1; // the leader's: the chunk its group was planned in (Engine::planAheadGroup)
     bool plannedAhead = false; // ... and whether it still plays from its rings then
+    double groupLoad = 0;      // the leader's: its members' live cost when it formed, a share of real time
 
     // The producer's own (whoever produces).
     int slot = -1;
@@ -329,6 +330,9 @@ public:
 
     std::atomic<uint64_t> workNs{0}, workFrames{0};  // the producer's time and the frames it rendered
     std::atomic<bool> stallForTest{false};           // the producer renders nothing while set (underrun tests)
+    // The callback, each callback: the transport plays with play-ahead on. The thread then naps 1 ms when idle (5 ms
+    // otherwise), so a group formed at a callback's end has its first frames before the next (Engine::aheadEnd).
+    std::atomic<bool> hot{false};
     std::atomic<bool> stuckForTest{false};           // the thread does nothing at all, not even let go (a stuck producer)
 
 private:

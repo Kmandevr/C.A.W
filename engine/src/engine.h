@@ -605,11 +605,16 @@ private:
     int aheadBaseBlock(const Slot& s) noexcept;  // ... its own state only (a group's member: tracks and buses)
     // Groups of routed tracks (docs/engine.md, Play-ahead): formed at a callback's start, rendered in routing order by
     // one producer, checked every chunk, played from each member's ring, handed back together.
-    bool aheadForm(bool lead, int64_t quiet) noexcept;  // a group (or a single track) went ahead; false: none could
+    // Singles at a callback's start (with a lead), groups at its end (the thread renders their first frames): true
+    // once one went ahead; false: none could.
+    bool aheadForm(bool groups, bool lead, int64_t quiet) noexcept;
+    void aheadEnd() noexcept;
+    void aheadPublishWhy() noexcept;
     bool aheadFormGroup(int comp, int size, bool lead) noexcept;
     bool aheadFormSingle(Slot& s, bool lead) noexcept;
-    int aheadGroupCheck(AheadTrack& t) noexcept;  // -1, or why the group must come back live (an AheadCause)
-    bool aheadGroupRoutingSame(const AheadTrack& t) noexcept;
+    // -1, or why the group must come back live (an AheadCause); `fast`: at once (5 ms fade, chased), as live hears it.
+    int aheadGroupCheck(AheadTrack& t, bool& fast) noexcept;
+    int aheadGroupRouting(const AheadTrack& t) noexcept;  // 0 the same, 1 its order moved, 2 its routing changed
     bool planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept;
     bool aheadHandBackGroup(AheadTrack& t) noexcept;
     void aheadPullMember(Slot& s, int m, int64_t& n0Last, double& layerLen) noexcept;
@@ -994,6 +999,16 @@ private:
     uint64_t routingSeq_ = 0;     // audio thread: routing updates (a group checks its routing when it moves)
     int64_t aheadKeyTag_ = 0;     // audio thread: groups formed, for their producers' key tags
     int aheadGroups_ = 0;         // audio thread: groups ahead now
+    // Audio thread: the largest share of real time a new group may cost the ahead thread (its members' live cost);
+    // halved after a group's underrun (its size is taken as the cause), back to the default at Play.
+    double aheadGroupCap_ = 0.5;
+    double aheadGroupCapDefault_ = 0.5;
+    uint64_t aheadFormHashes_[2] = {};  // audio thread: per pass (singles, groups), what aheadForm last found nothing to do with
+    static double groupCapForTest() noexcept;
+    int64_t aheadQuietFrames_ = 0;  // audio thread: aheadBegin's quiet time this callback, for aheadEnd
+public:
+    static void setAheadGroupCapForTest(double cap) noexcept;  // tests: every new Engine's group cap (<0: default)
+private:
     std::atomic<int> aheadTracks_{0};
     std::atomic<uint64_t> aheadUnderruns_{0}, aheadDrops_{0};
     std::atomic<uint64_t> aheadCauses_[kAheadCauses] = {};

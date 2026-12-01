@@ -253,7 +253,9 @@ TEST(play_ahead_routed_held_source_keeps_what_it_feeds_live) {
     CHECK(e.playAheadIntent("lead", Engine::AheadIntent::Hold));
     e.play();
     float l[512], r[512];
-    for (int k = 0; k < 40; ++k) e.process(l, r, 512);
+    for (int k = 0; k < 40; ++k) {
+        e.process(l, r, 512);
+    }
     std::map<std::string, std::string> why = reasons(e);
     for (const auto& [id, w] : why) std::printf("     %s: %s\n", id.c_str(), w.c_str());
     CHECK(why["lead"] == "held");
@@ -334,4 +336,210 @@ TEST(play_ahead_routed_thread_plays_the_live_bits) {
     std::printf("     %d tracks ahead at most, %llu underruns\n", st.tracks, static_cast<unsigned long long>(st.underruns));
     CHECK_EQ(st.tracks, static_cast<int>(p.layers.size()));
     if (st.underruns == 0) CHECK(firstDiff(live, ahead) == SIZE_MAX);
+}
+
+namespace {
+
+double energy(const std::vector<float>& x, size_t from, size_t to) {
+    double e = 0;
+    for (size_t i = from; i < std::min(to, x.size()); ++i) e += static_cast<double>(x[i]) * x[i];
+    return e;
+}
+
+// The sample index (interleaved pairs, as render() writes them) where callback k starts.
+size_t sampleAt(int k) {
+    static const int sizes[] = {256, 37, 1, 64, 13, 441, 7, 1024};
+    size_t n = 0;
+    for (int i = 0; i < k; ++i) n += 2 * static_cast<size_t>(sizes[i % 8]);
+    return n;
+}
+
+struct GroupScope {
+    double was;
+    explicit GroupScope(double cap) : was(-1) { Engine::setAheadGroupCapForTest(cap); }
+    ~GroupScope() { Engine::setAheadGroupCapForTest(-1.0); }
+};
+
+}  // namespace
+
+// A group that does not fit the rings (34 senders into one reverb bus: 35 members, 32 rings) is split: the bus stays
+// live and its senders go ahead alone, as before groups (not all live), with the live bits.
+TEST(play_ahead_routed_group_too_big_splits) {
+    ProjectSpec p = cawtest::testSignalProject({}, 120, 2);
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n4 D2 1 0.8\n8 C2 1 1\n12 D2 1 0.8\n"});
+    LayerSpec rev = folder("rev");
+    rev.components = {comp("org.caw.saturator")};
+    p.layers.push_back(rev);
+    for (int i = 0; i < 34; ++i) {
+        LayerSpec t = cawtest::testSignalNotesLayer("t" + std::to_string(i), cawtest::Shape::Saw, "beat", {{"level", 0.02}});
+        t.sends = {SendSpec{"rev", 0.3}};
+        p.layers.push_back(t);
+    }
+    const std::vector<float> live = render(p, -1, 200);
+    Engine::AheadStats most;
+    std::map<std::string, std::string> why;
+    const std::vector<float> ahead = render(p, 3000, 200, [&](Engine& e, int k) { if (k == 150) why = reasons(e); }, &most);
+    CHECK(firstDiff(live, ahead) == SIZE_MAX);
+    std::printf("     %d ahead at most; rev: %s\n", most.tracks, why["rev"].c_str());
+    CHECK_EQ(most.tracks, 32);  // every ring, as singles
+    CHECK(why["rev"] == "no_ring");
+}
+
+// A group over the cost the ahead thread may take on is split the same way (the cap at 0 here: no group fits).
+TEST(play_ahead_routed_group_over_its_cost_splits) {
+    GroupScope cap(0.0);
+    const ProjectSpec p = routedSong();
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    float l[256], r[256];
+    for (int k = 0; k < 900; ++k) {
+        e.process(l, r, 256);
+        std::this_thread::sleep_for(std::chrono::microseconds(2667));  // twice real time
+    }
+    std::map<std::string, std::string> why = reasons(e);
+    for (const auto& [id, w] : why) std::printf("     %s: %s\n", id.c_str(), w.c_str());
+    for (const char* bus : {"rev", "low", "song"}) CHECK(why[bus] == "no_ring");
+    CHECK(why["echo"] == "no_ring");  // it receives a send
+    CHECK(why["lead"] == "ahead");    // its sources without inputs or keys go ahead alone
+    CHECK(why["pad"] == "ahead");
+}
+
+// A group's underrun is taken as its size's fault: no strike for its members (they wait a second, and the next group
+// may cost half as much: this one is split), so its sources go ahead again alone within seconds, not after a strike's
+// 30 s.
+TEST(play_ahead_routed_group_underrun_is_no_strike) {
+    GroupScope cap(1.0);
+    const ProjectSpec p = routedSong();
+    // A busy machine (the CI's shards side by side) can starve the thread into further underruns (each halves the
+    // cap again): the scenario runs again on a fresh engine, three times at most; one must pass whole.
+    for (int attempt = 1; attempt <= 3; ++attempt) {
+        AheadScope off(-1);
+        Engine e(48000);
+        e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        float l[256], r[256];
+        auto call = [&] {
+            e.process(l, r, 256);
+            std::this_thread::sleep_for(std::chrono::microseconds(2667));
+        };
+        for (int k = 0; k < 2000 && e.aheadStats().tracks < static_cast<int>(p.layers.size()); ++k) call();
+        const int before = e.aheadStats().tracks;
+        e.stallPlayAheadForTest(true);
+        for (int i = 0; i < 200 && e.aheadStats().underruns == 0; ++i) call();
+        e.stallPlayAheadForTest(false);
+        const uint64_t underruns = e.aheadStats().underruns;
+        int back = -1;
+        for (int i = 0; i < 1500 && back < 0; ++i) {  // 8 s at 256 frames (4 s of wall time)
+            call();
+            if (e.aheadStats().tracks == static_cast<int>(p.layers.size())) back = i;
+        }
+        std::printf("     attempt %d: %d ahead, %llu underruns; every track ahead again %d callbacks after it (%llu underruns)\n",
+                    attempt, before, static_cast<unsigned long long>(underruns), back,
+                    static_cast<unsigned long long>(e.aheadStats().underruns));
+        if ((before != static_cast<int>(p.layers.size()) || underruns != 1 || back < 0) && attempt < 3) continue;
+        CHECK_EQ(before, static_cast<int>(p.layers.size()));
+        CHECK_EQ(underruns, uint64_t{1});
+        CHECK(back > 0);
+        break;
+    }
+}
+
+// Live hears a mute at once: a muted member that feeds the reverb brings the group back the fast way (within a
+// callback or two), and the mix then sounds as live's (a fast way back is chased: near, not the same bits).
+TEST(play_ahead_routed_mute_of_a_feeding_member_is_heard_at_once) {
+    const ProjectSpec p = routedSong();
+    std::vector<int> tracksAt(400, 0);
+    auto at = [&](Engine& e, int k) {
+        tracksAt[static_cast<size_t>(k)] = e.aheadStats().tracks;
+        if (k == 200) e.setLayerMix("pad", 0.8, 0.0, true, false);
+    };
+    const std::vector<float> live = render(p, -1, 400, at);
+    const std::vector<float> ahead = render(p, 3000, 400, at);
+    CHECK_EQ(tracksAt[200], static_cast<int>(p.layers.size()));
+    int back = -1;
+    for (int k = 201; k < 400 && back < 0; ++k)
+        if (tracksAt[static_cast<size_t>(k)] < static_cast<int>(p.layers.size())) back = k - 200;
+    std::printf("     back live %d callbacks after the mute\n", back);
+    CHECK(back > 0 && back <= 3);
+    // From two callbacks after the mute: the reverb hears the mute (its input from the pad stops), as live's does.
+    const double el = energy(live, sampleAt(203), sampleAt(260)), ea = energy(ahead, sampleAt(203), sampleAt(260));
+    std::printf("     energy after the mute: live %g, ahead %g\n", el, ea);
+    CHECK(std::fabs(ea - el) <= 0.25 * el);
+}
+
+// A move on a member that feeds no other (its own fader, a project update's volume lane on a top bus) applies at once
+// without bringing the group back: the live bits throughout.
+TEST(play_ahead_routed_own_output_moves_apply_at_once) {
+    const ProjectSpec p = routedSong();
+    ProjectSpec laned = p;
+    for (LayerSpec& l : laned.layers)
+        if (l.id == "song") l.automation = {lane("volume", {{0, 0.4}, {16, 1.0}})};
+    Engine::AheadStats before, after;
+    auto at = [&](Engine& e, int k) {
+        if (k == 200) {
+            before = e.aheadStats();
+            e.setLayerMix("echo", 0.3, -0.5, false, false);
+        }
+        if (k == 230) CHECK(ok(e.setProject(laned)));
+        if (k == 300) after = e.aheadStats();
+    };
+    const std::vector<float> live = render(p, -1, 400, at);
+    Engine::AheadStats most;
+    const std::vector<float> ahead = render(p, 3000, 400, at, &most);
+    const size_t d = firstDiff(live, ahead);
+    if (d != SIZE_MAX) std::printf("     first differing sample %zu of %zu\n", d, live.size());
+    CHECK(d == SIZE_MAX);
+    CHECK_EQ(after.handBacks, before.handBacks);
+    CHECK_EQ(after.tracks, static_cast<int>(p.layers.size()));
+}
+
+// A live track newly routed into an ahead folder is heard there at once: the group comes back the fast way within a
+// callback or two (it is never silent until the rings end), then goes ahead again with it.
+TEST(play_ahead_routed_new_input_into_an_ahead_folder_is_heard_at_once) {
+    ProjectSpec p = routedSong();
+    LayerSpec x = cawtest::testSignalNotesLayer("x", cawtest::Shape::Square, "beat", {{"level", 0.3}});
+    p.layers.push_back(x);
+    ProjectSpec moved = p;
+    moved.layers.back().parentId = "low";
+    std::vector<int> backs(400, 0);
+    auto at = [&](Engine& e, int k) {
+        backs[static_cast<size_t>(k)] = static_cast<int>(e.aheadStats().handBacks);
+        if (k == 200) CHECK(ok(e.setProject(moved)));
+    };
+    const std::vector<float> live = render(p, -1, 400, at);
+    Engine::AheadStats most;
+    const std::vector<float> ahead = render(p, 3000, 400, at, &most);
+    int back = -1;
+    for (int k = 201; k < 400 && back < 0; ++k)
+        if (backs[static_cast<size_t>(k)] > backs[200]) back = k - 200;
+    const size_t frames = back > 0 ? (sampleAt(200 + back) - sampleAt(200)) / 2 : SIZE_MAX;
+    std::printf("     the group back %d callbacks (%zu frames) after the move\n", back, frames);
+    CHECK(back > 0 && frames <= 960);  // its 5 ms fade and a callback or two (20 ms)
+    const double el = energy(live, sampleAt(203), sampleAt(240)), ea = energy(ahead, sampleAt(203), sampleAt(240));
+    std::printf("     energy after the move: live %g, ahead %g\n", el, ea);
+    CHECK(std::fabs(ea - el) <= 0.25 * el);
+    CHECK_EQ(most.tracks, static_cast<int>(p.layers.size()));
+}
+
+// Reordering the members (the producer sums them in routing order) brings the group back, as an edit.
+TEST(play_ahead_routed_reorder_brings_the_group_back) {
+    const ProjectSpec p = routedSong();
+    ProjectSpec reordered = p;
+    std::swap(reordered.layers[3], reordered.layers[6]);  // the pad and the lead, both into the reverb
+    Engine::AheadStats before, after;
+    auto at = [&](Engine& e, int k) {
+        if (k == 200) {
+            before = e.aheadStats();
+            CHECK(ok(e.setProject(reordered)));
+        }
+        if (k == 350) after = e.aheadStats();
+    };
+    render(p, 3000, 400, at);
+    std::printf("     hand-backs %llu -> %llu\n", static_cast<unsigned long long>(before.handBacks),
+                static_cast<unsigned long long>(after.handBacks));
+    CHECK(after.handBacks > before.handBacks);
 }

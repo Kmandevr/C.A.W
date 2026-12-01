@@ -189,6 +189,7 @@ struct Engine::Slot {
     // underrun (until installed again); the frames of a fade back in; frames since the last edit or note aimed at it.
     int ahead = -1;
     int aheadMember = 0;      // its place in its group (the AheadTrack `ahead` leads; 0 for a single track)
+    double aheadCost = 0;     // its live node's time per frame, ns (smoothed; play-ahead on: Engine::aheadForm)
     int aheadStrikes = 0;     // underruns since installed (play-ahead): each keeps it live for a while
     int64_t aheadBanLeft = 0; // frames it stays live after an underrun (INT64_MAX: for good, after the third)
     int aheadFadeIn = 0, aheadFadeLen = 0;
@@ -211,6 +212,7 @@ struct Engine::Slot {
     std::atomic<bool> aheadHeld{false};
     // Audio thread, every callback with play-ahead on: why it is not ahead (Engine::AheadWhy; read by aheadReasons).
     std::atomic<uint8_t> aheadWhyNot{0};
+    uint8_t aheadWhyFormed = 0;  // audio thread: its reason at aheadForm's last full pass (a skipped pass keeps it)
 };
 
 constexpr int kExpressionStep = 16;  // 1/3 ms at 48 kHz: smooth for bends and vibrato up to 30 Hz, 16x cheaper
