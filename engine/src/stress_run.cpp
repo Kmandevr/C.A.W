@@ -56,6 +56,9 @@ bool prepare(Engine& e, const ProjectSpec& p, const RunRequest& r, bool serial, 
     e.setQuality(r.quality);
     e.setShedding(false);
     if (r.playAhead) e.setPlayAhead(true);
+    // A profile measures each part's live work, so nothing renders ahead from the start: with a 10 ms quiet time
+    // tracks would otherwise go ahead in the warm-up, and profiling only stops new ones.
+    if (serial) e.setPlayAhead(false);
     if (serial) e.setMixParallel(Engine::MixParallel::Never);
     else e.useBenchmarkMixPool();  // offline workers on Auto; serial while a live device runs (engine.h)
     const std::string warn = e.setProject(p);
