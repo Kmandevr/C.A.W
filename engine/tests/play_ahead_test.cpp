@@ -406,7 +406,6 @@ TEST(play_ahead_intent_brings_the_track_live_before_an_edit) {
         AheadScope scope(extra);
         Engine e(48000);
         CHECK(ok(e.setProject(p)));
-        CHECK(!e.playAheadIntent("nope", Engine::AheadIntent::Hold));
         e.play();
         std::vector<float> out, l(1000), r(1000);
         for (int i = 0; i < 120; ++i) {
@@ -435,7 +434,7 @@ TEST(play_ahead_intent_brings_the_track_live_before_an_edit) {
     CHECK(firstDiff(live, late) != SIZE_MAX);   // without the intent it lands at the ring's end
 }
 
-// The C call (API 50): known layers only, the three intents, nothing for a null engine, layer or unknown intent.
+// The C call (API 50): any layer id, the three intents, nothing for a null engine, layer or unknown intent.
 TEST(play_ahead_intent_c_api) {
     CHECK_EQ(caw_engine_play_ahead_intent(nullptr, "t", CAW_AHEAD_HOLD), 0);
     CawEngine* e = caw_engine_create(48000);
@@ -449,7 +448,7 @@ TEST(play_ahead_intent_c_api) {
     CHECK_EQ(caw_engine_play_ahead_intent(e, "t", CAW_AHEAD_EDIT), 1);
     CHECK_EQ(caw_engine_play_ahead_intent(e, "t", CAW_AHEAD_RELEASE), 1);
     CHECK_EQ(caw_engine_play_ahead_intent(e, "t", CAW_AHEAD_RELEASE), 1);  // one too many: nothing held, still a touch
-    CHECK_EQ(caw_engine_play_ahead_intent(e, "x", CAW_AHEAD_HOLD), 0);
+    CHECK_EQ(caw_engine_play_ahead_intent(e, "x", CAW_AHEAD_HOLD), 1);  // kept for when a layer "x" gets a slot
     CHECK_EQ(caw_engine_play_ahead_intent(e, nullptr, CAW_AHEAD_HOLD), 0);
     CHECK_EQ(caw_engine_play_ahead_intent(e, "t", 3), 0);
     caw_engine_destroy(e);
@@ -469,4 +468,69 @@ TEST(play_ahead_preview_brings_the_track_back_fast) {
     for (int i = 0; i < 2; ++i) e.process(l.data(), r.data(), 1000);
     CHECK_EQ(e.aheadStats().tracks, 2);  // the pad is live after 2 callbacks, though its ring was full (300 ms)
     CHECK_EQ(e.noteOff(7), 1);
+}
+
+// (j) A hold made before the project has the layer (the app's holds sent to a new engine, a track with no instrument
+// yet) applies once a project update gives the layer a slot: the track never goes ahead while held.
+TEST(play_ahead_intent_held_before_the_layer_exists) {
+    AheadScope scope(3000);
+    Engine e(48000);
+    CHECK(e.playAheadIntent("pad", Engine::AheadIntent::Hold));
+    CHECK(ok(e.setProject(heavyProject())));
+    e.play();
+    std::vector<float> l(1000), r(1000);
+    for (int i = 0; i < 40; ++i) {
+        e.process(l.data(), r.data(), 1000);
+        if (i >= 2) CHECK_EQ(e.aheadStats().tracks, 2);  // drums and sig; the pad stays live
+    }
+    CHECK(ok(e.setProject(heavyProject())));  // a project update keeps it held
+    for (int i = 0; i < 10; ++i) e.process(l.data(), r.data(), 1000);
+    CHECK_EQ(e.aheadStats().tracks, 2);
+    CHECK(e.playAheadIntent("pad", Engine::AheadIntent::Release));
+    for (int i = 0; i < 3; ++i) e.process(l.data(), r.data(), 1000);
+    CHECK_EQ(e.aheadStats().tracks, 3);
+}
+
+// (k) Stop while tracks are ahead: they play their rings under the stop fade, as a live track plays through it, so
+// the stop has the live render's bits (no 5 ms dip, no misaligned hand-back mid-fade); once stopped they come back.
+TEST(play_ahead_stop_plays_the_rings_under_the_fade) {
+    const ProjectSpec p = heavyProject();
+    auto renderWith = [&](int extra) {
+        AheadScope scope(extra);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out, l(256), r(256);
+        for (int i = 0; i < 400; ++i) {
+            if (i == 150) {
+                if (extra >= 0) CHECK_EQ(e.aheadStats().tracks, 3);
+                e.stop();
+            }
+            e.process(l.data(), r.data(), 256);
+            out.insert(out.end(), l.begin(), l.end());
+            out.insert(out.end(), r.begin(), r.end());
+        }
+        if (extra >= 0) CHECK_EQ(e.aheadStats().tracks, 0);  // stopped: every track is back
+        return out;
+    };
+    const std::vector<float> live = renderWith(-1), ahead = renderWith(3000);
+    // Through the stop's 10 ms fade (480 frames, interleaved here): the live bits.
+    const size_t fadeEnd = (150 * 256 + 480) * 2;
+    const size_t d = firstDiff(live, ahead);
+    if (d < fadeEnd) std::printf("     first differing sample %zu (stop at %d, fade end %zu)\n", d, 150 * 512, fadeEnd);
+    CHECK(d >= fadeEnd);
+    // The stopped tail (its notes released, its effects ringing from where the producer had got to, up to a ring
+    // ahead, so not the live bits: docs/engine.md): within 3 dB of the live one over its first 0.5 s (+1.9 dB here,
+    // a note the ring had already started), and never a dip to silence after the fade.
+    auto rms = [](const std::vector<float>& v, size_t from, size_t n) {
+        double e = 0;
+        for (size_t i = from; i < from + n; ++i) e += static_cast<double>(v[i]) * v[i];
+        return std::sqrt(e / static_cast<double>(n));
+    };
+    const size_t half = 48000;  // 0.5 s of stereo frames, interleaved
+    const double liveTail = rms(live, fadeEnd, half), aheadTail = rms(ahead, fadeEnd, half);
+    std::printf("     stopped tail rms: live %.5f ahead %.5f\n", liveTail, aheadTail);
+    CHECK(liveTail > 0.001);
+    CHECK(std::fabs(20 * std::log10(aheadTail / liveTail)) < 3.0);
+    for (size_t at = fadeEnd; at + 960 <= fadeEnd + half; at += 960) CHECK(rms(ahead, at, 960) > 0.2 * rms(live, at, 960));
 }

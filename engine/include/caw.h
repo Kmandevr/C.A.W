@@ -758,8 +758,10 @@ CAW_API int32_t caw_engine_play_ahead(CawEngine* e);
 CAW_API int32_t caw_engine_play_ahead_stats(CawEngine* e, CawAheadStats* out);  /* 0 for a null engine or out */
 /* API 50: the app's intent on a layer. HOLD brings it back live (its ring plays out, then it is live with the same
    bits) and keeps it live while held; holds are counted, and each RELEASE ends one (the 3 s before it may go ahead
-   again count from the last release). EDIT is a one-shot touch, for an edit about to be sent. 1 if the layer exists,
-   else 0. Any thread; recorded with play-ahead off too. */
+   again count from the last release). EDIT is a one-shot touch, for an edit about to be sent. Holds are kept by layer
+   id: one for a layer not in the project yet, or with no slot yet, applies when it gets one. 1 for any layer id, 0
+   for a null engine or id or an unknown intent. Any thread, never waiting for a project update; recorded with
+   play-ahead off too. */
 #define CAW_AHEAD_RELEASE 0
 #define CAW_AHEAD_HOLD 1
 #define CAW_AHEAD_EDIT 2

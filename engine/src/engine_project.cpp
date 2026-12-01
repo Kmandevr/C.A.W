@@ -1162,10 +1162,22 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
         }
     }
     layers_ = std::move(nextLayers);
-    // Play-ahead: the app's held intents follow their layers (a slot freed or reused here drops its old owner's).
-    for (auto& slot : slotStore_) slot->aheadHeld.store(false, std::memory_order_relaxed);
-    for (const auto& [id, ls] : layers_)
-        if (ls.slot >= 0 && ls.aheadHolds > 0) ctlSlot(ls.slot).aheadHeld.store(true, std::memory_order_relaxed);
+    // Play-ahead: the app's held intents (by layer id, playAheadIntent) reach the slots their layers have now; a slot
+    // freed or reused here drops its old owner's. Each slot's flag is stored once.
+    {
+        std::lock_guard<std::mutex> intent(aheadIntent_);
+        aheadSlotOf_.clear();
+        std::vector<Slot*> held;
+        for (const auto& [id, ls] : layers_) {
+            if (ls.slot < 0) continue;
+            Slot* slot = &ctlSlot(ls.slot);
+            aheadSlotOf_[id] = slot;
+            if (aheadHolds_.count(id)) held.push_back(slot);
+        }
+        for (auto& slot : slotStore_)
+            slot->aheadHeld.store(std::find(held.begin(), held.end(), slot.get()) != held.end(), std::memory_order_relaxed);
+        for (Slot* slot : held) slot->aheadTouch.fetch_add(1, std::memory_order_seq_cst);
+    }
 
     // Routes: each layer's sends (in project order, so a send's index stays its index), then the sidechain keys
     // it feeds. updateCompensation sends them with their delays.

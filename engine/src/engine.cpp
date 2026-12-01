@@ -1307,16 +1307,57 @@ void Engine::updatePreviewing(int frames) noexcept {
 // The stop fade has reached silence: pattern notes end and effects start from silence, so a later preview hears
 // neither the chord that was playing nor a frozen tail. Held previews keep their voices; the master fades them back
 // in. Stopped, a track's time runs on from where it stopped (preview chunks).
+// Native effects with a tail (a delay, a reverb) ring out on silence until they are quiet, as in a DAW; the rest
+// start the next play from silence, as a fresh render (an export) does.
+int64_t Engine::tailCapOf(const ComponentChain& c) const noexcept {
+    const uint32_t tail = c.tailFrames();
+    const int64_t most = static_cast<int64_t>(kPreviewTailSeconds * sr_);
+    return tail == kInfiniteTail ? most : std::min<int64_t>(tail, most);
+}
+
+// One slot at the end of playback (endPlayback; an ahead track once it is back, aheadHandBack).
+void Engine::endSlotPlayback(Slot& s) noexcept {
+    // Feedback sends stop with the song (a stopped preview never brings back a loop held since the stop).
+    if (s.sends)
+        for (int j = 0; j < s.sends->count; ++j)
+            if (s.sends->routes[j].ring) s.sends->routes[j].ring->clear();
+    s.delayStale = true;  // the next play starts from silence, as an export does, not the song's last frames
+    s.routesStale = true;
+    if (s.inserts) {
+        s.tailCap = tailCapOf(*s.inserts);
+        if (s.tailCap > 0 && s.active && !(slotTarget(s) == 0.0 && s.gain == 0.0)) {  // a bus's reverb rings out too
+            s.insertTail = true;
+            s.tailFade = 0;
+            s.previewing = true;
+            s.previewTail = 0;
+            previewing_ = true;
+        } else {
+            s.inserts->reset();
+        }
+    }
+    if (!s.track) return;
+    // The instrument's notes end and ring out (their release, its effects' tails) until quiet.
+    if (s.instrument && !s.instrumentIdle) s.instrument->notes()->releaseAll(0, true);
+    if (s.midiOut) {  // its notes ended at the Stop (lanesOff); what the pattern held is forgotten
+        s.midiOut->notes().releaseAll(0, true);
+        if (!s.midiOut->notes().holdsPreview()) {
+            s.midiOut->notes().forget(false);
+            s.midiOut->notes().clearEvents();
+        }
+    }
+    s.insertTail = false;  // the track runs whole, as for a preview, not just its inserts
+    if (s.active && !s.bus && !(slotTarget(s) == 0.0 && s.gain == 0.0)) {
+        s.previewing = true;
+        s.previewTail = 0;
+        previewing_ = true;
+    }
+    s.previewN = s.lastN + 1;
+    s.previewQuiet = 0;
+}
+
 void Engine::endPlayback() noexcept {
-    // Native effects with a tail (a delay, a reverb) ring out on silence until they are quiet, as
-    // in a DAW; the rest start the next play from silence, as a fresh render (an export) does.
-    auto tailCap = [&](const ComponentChain& c) -> int64_t {
-        const uint32_t tail = c.tailFrames();
-        const int64_t most = static_cast<int64_t>(kPreviewTailSeconds * sr_);
-        return tail == kInfiniteTail ? most : std::min<int64_t>(tail, most);
-    };
     if (masterChain_) {
-        masterTailLeft_ = tailCap(*masterChain_);
+        masterTailLeft_ = tailCapOf(*masterChain_);
         masterQuiet_ = 0;
         masterTailFade_ = 0;
         if (masterTailLeft_ > 0) previewing_ = true;
@@ -1324,43 +1365,10 @@ void Engine::endPlayback() noexcept {
     }
     for (int i = 0; i < slotCount_; ++i) {
         Slot& s = slotAt(i);
-        // Feedback sends stop with the song (a stopped preview never brings back a loop held since the stop).
-        if (s.sends)
-            for (int j = 0; j < s.sends->count; ++j)
-                if (s.sends->routes[j].ring) s.sends->routes[j].ring->clear();
-        s.delayStale = true;  // the next play starts from silence, as an export does, not the song's last frames
-        s.routesStale = true;
-        if (s.inserts) {
-            s.tailCap = tailCap(*s.inserts);
-            if (s.tailCap > 0 && s.active && !(slotTarget(s) == 0.0 && s.gain == 0.0)) {  // a bus's reverb rings out too
-                s.insertTail = true;
-                s.tailFade = 0;
-                s.previewing = true;
-                s.previewTail = 0;
-                previewing_ = true;
-            } else {
-                s.inserts->reset();
-            }
-        }
-        if (!s.track) continue;
-        // The instrument's notes end and ring out (their release, its effects' tails) until quiet.
-        if (s.instrument && !s.instrumentIdle) s.instrument->notes()->releaseAll(0, true);
-        if (s.midiOut) {  // its notes ended at the Stop (lanesOff); what the pattern held is forgotten
-            s.midiOut->notes().releaseAll(0, true);
-            if (!s.midiOut->notes().holdsPreview()) {
-                s.midiOut->notes().forget(false);
-                s.midiOut->notes().clearEvents();
-            }
-        }
-        s.insertTail = false;  // the track runs whole, as for a preview, not just its inserts
-        if (s.active && !s.bus && !(slotTarget(s) == 0.0 && s.gain == 0.0)) {
-            s.previewing = true;
-            s.previewTail = 0;
-            previewing_ = true;
-        }
-        s.previewN = s.lastN + 1;
-        s.previewQuiet = 0;
+        if (s.ahead < 0) endSlotPlayback(s);
     }
+    // Play-ahead: the ahead tracks come back now (or once their producer lets go) and end the same way there.
+    if (ahead_) aheadStopped();
     previewRampIn_ = previewing_ ? std::max(1, static_cast<int>(kStopSeconds * sr_)) : 0;
 }
 

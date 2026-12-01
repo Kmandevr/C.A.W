@@ -112,8 +112,9 @@ void Engine::aheadRequestDrain(AheadTrack& t, bool fast) noexcept {
 Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
     switch (c.type) {
         // The transport, the tempo map, touches: every ring is dropped first.
+        // A Stop applies at once: ahead tracks play their rings under its 10 ms fade (the live bits) and come back
+        // once it has ended (aheadStopped).
         case Cmd::Play:
-        case Cmd::Stop:
         case Cmd::Transport:
         case Cmd::SetSong:
         case Cmd::ReleaseTouches:
@@ -166,6 +167,18 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
     }
 }
 
+// The stop fade has ended (endPlayback) or a callback after it: every ahead track comes back with no fade of its own
+// (the stop's fade already took the song to silence), its instrument's notes released and its effects ringing out
+// from where the producer had got to, as a live track's do from the stop. False while a producer still holds one.
+bool Engine::aheadStopped() noexcept {
+    if (aheadTracks_.load(std::memory_order_relaxed) == 0) return true;
+    for (int i = 0; i < PlayAhead::kTracks; ++i) {
+        AheadTrack& t = ahead_->track(i);
+        if (t.state.load(std::memory_order_acquire) != AheadTrack::Free) t.stopBack = true;
+    }
+    return aheadDropAll();
+}
+
 // A seek, loop, tempo or project change: nothing more from any ring is heard, and every track comes back live now.
 // False while some producer is still mid-chunk (the ahead thread lets go within one chunk; the command waits).
 bool Engine::aheadDropAll() noexcept {
@@ -210,8 +223,10 @@ bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
     if (!canRetire(need)) return false;
     const int64_t written = t.written.load(std::memory_order_acquire);
     // Silent (muted and faded out): the live path plans it Silent now; nothing to line up or fade.
-    const bool aligned = t.silentBack || t.pos == written;
-    const bool fade = !t.silentBack && (t.underrun || !aligned);
+    // Stopped (aheadStopped): the stop's fade took the song to silence; its notes release and its tails ring from here.
+    const bool stopBack = t.stopBack;
+    const bool aligned = t.silentBack || stopBack || t.pos == written;
+    const bool fade = !t.silentBack && !stopBack && (t.underrun || !aligned);
     t.state.store(AheadTrack::Free, std::memory_order_release);
     s.aheadOwned.store(false, std::memory_order_seq_cst);
     s.ahead = -1;
@@ -232,6 +247,11 @@ bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
     }
     routingDirty_ = true;
     updateSolo();
+    if (stopBack && !playing_) {
+        const bool was = previewing_;
+        endSlotPlayback(s);  // as endPlayback did for the live tracks
+        if (previewing_ && !was && stopFade_ == 0) previewRampIn_ = std::max(1, static_cast<int>(0.01 * sr_));  // kStopSeconds
+    }
     return true;
 }
 
@@ -239,6 +259,8 @@ bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
 void Engine::aheadBegin(int frames) noexcept {
     PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
     if (!a) return;
+    // Stopped while a producer still held a track (aheadStopped): it comes back now.
+    if (!playing_ && stopFade_ == 0 && aheadTracks_.load(std::memory_order_relaxed) > 0) aheadStopped();
     // Edits seen: a slot's quiet time starts again (control-thread edits bump aheadTouch).
     for (int k = 0; k < liveCount_; ++k) {
         Slot& s = slotAt(live_[k]);
