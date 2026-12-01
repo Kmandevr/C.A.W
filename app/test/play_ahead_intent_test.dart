@@ -141,12 +141,18 @@ void main() {
     expect(e.holds, isEmpty);
   });
 
-  test('the Benchmark plays ahead only where it runs in real time (the live steps)', () {
-    final plan = stressPlan(StressPlanKind.full, const [StressScenarioInfo(id: 'song8', name: 'Song 8', tier: 'normal', memoryMiB: 64)]);
-    for (final st in plan) {
-      expect(st.request.playAhead, st.request.mode == StressMode.live, reason: st.label);
+  test('the Benchmark plays ahead only in its Play-ahead check, live (real time), at the end', () {
+    for (final kind in StressPlanKind.values) {
+      final plan = stressPlan(kind, const [
+        StressScenarioInfo(id: 'song8', name: 'Song 8', tier: 'normal', memoryMiB: 64),
+        StressScenarioInfo(id: 'song16', name: 'Song 16', tier: 'heavy', memoryMiB: 128),
+      ]);
+      final ahead = plan.where((st) => st.request.playAhead).toList();
+      expect(ahead, hasLength(1), reason: kind.label);
+      expect(ahead.single.request.mode, StressMode.live);
+      expect(identical(plan.last, ahead.single), isTrue);
+      expect(plan.where((st) => st.request.mode == StressMode.live && !st.request.playAhead), isNotEmpty);
     }
-    expect(plan.where((st) => st.request.playAhead), isNotEmpty);
   });
 
   testWidgets('the device page holds its track while open; a finger on the FX chain while down', (tester) async {

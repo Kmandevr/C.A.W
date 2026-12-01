@@ -30,6 +30,7 @@ class ScenarioResult {
     required this.name,
     required this.tier,
     this.live = false,
+    this.playAhead = false,
     this.meanPct = 0,
     this.p99Pct = 0,
     this.worstPct = 0,
@@ -91,6 +92,10 @@ class ScenarioResult {
 
   /// Through the audio device (else timed on a worker).
   final bool live;
+
+  /// A Play-ahead check row (live, play-ahead on, owner 2026-12-01): it measures play-ahead itself (its ahead_*
+  /// numbers), so it stays out of the live verdict, H2's rows and its dropouts. Local JSON only.
+  final bool playAhead;
   final double meanPct, p99Pct, worstPct, meanUs, p99Us, worstUs, budgetUs;
   final int callbacks, overBudget, dropouts, frames;
 
@@ -173,10 +178,23 @@ class ScenarioResult {
 
   bool get ran => skipped == null && error == null && callbacks > 0;
 
+  /// A Play-ahead check row's own numbers in words (empty for any other row): what went ahead and what went wrong.
+  String get aheadText {
+    if (!playAhead || !ran) return '';
+    final causes = (aheadCauses.entries.toList()..sort((a, b) => b.value.compareTo(a.value)))
+        .map((e) => '${e.key} ${e.value}')
+        .join(', ');
+    return 'Play-ahead: $aheadTracks ${aheadTracks == 1 ? 'track' : 'tracks'} ahead at the end, '
+        '$aheadUnderruns ahead underruns, $aheadHandBacks hand-backs, $aheadLeads restart leads, '
+        '$aheadDiscardedFrames frames rendered and discarded, ${(aheadLoadUs / 1000).toStringAsFixed(1)} ms of work '
+        'a second of audio${causes.isEmpty ? '' : '; back live because of $causes'}.';
+  }
+
   factory ScenarioResult.fromEngine(Map<String, dynamic> j,
       {required String name,
       required String tier,
       String? buffer,
+      bool playAhead = false,
       bool backgrounded = false,
       Map<String, Object?> thermalStart = const {},
       Map<String, Object?> thermalEnd = const {},
@@ -192,6 +210,7 @@ class ScenarioResult {
       name: name,
       tier: tier,
       live: j['mode'] == 'live',
+      playAhead: j['mode'] == 'live' && playAhead,
       meanPct: d('mean_pct'),
       p99Pct: d('p99_pct'),
       worstPct: d('worst_pct'),
@@ -245,11 +264,13 @@ class ScenarioResult {
     );
   }
 
-  /// The row's key and words: a scenario's DSP row, or its live row at a buffer.
-  String get key => live ? '$id-true${buffer == null ? '' : '-$buffer'}' : '$id-false';
+  /// The row's key and words: a scenario's DSP row, or its live row at a buffer (and its Play-ahead check row).
+  String get key => live ? '$id-true${buffer == null ? '' : '-$buffer'}${playAhead ? '-ahead' : ''}' : '$id-false';
   String get modeLabel => !live
       ? ''
-      : buffer == StressBuffer.lowLatency
+      : playAhead
+          ? ' · live, play-ahead check'
+          : buffer == StressBuffer.lowLatency
           ? ' · live, Low latency'
           : deviceSizes
               ? ' · live, device\'s own sizes'
@@ -261,6 +282,7 @@ class ScenarioResult {
         'tier': tier,
         'feature': feature,
         'mode': live ? 'live' : 'dsp',
+        if (playAhead) 'play_ahead': true,
         if (skipped != null) 'skipped': skipped,
         if (error != null) 'error': error,
         'backgrounded': backgrounded,
@@ -554,9 +576,16 @@ class StressResult {
 
   Iterable<ScenarioResult> get _dsp => scenarios.where((s) => !s.live && s.ran);
 
-  /// The tier's headline from its scenarios' worst p99 (DSP runs); null when none of it ran.
-  StressTier? tier(String name) {
-    final rows = _dsp.where((s) => s.tier == name).toList();
+  /// The live rows the verdict reads (owner, 2026-12-01: live play first): through the device at the playing
+  /// buffer with play-ahead off. Low latency rows are shown but don't set it (the app plays at the playing buffer
+  /// unless recording); Play-ahead check rows never do.
+  Iterable<ScenarioResult> get liveRows =>
+      scenarios.where((s) => s.live && s.ran && !s.playAhead && s.buffer != StressBuffer.lowLatency);
+
+  /// The Play-ahead check's rows, reported apart from the verdict.
+  Iterable<ScenarioResult> get playAheadRows => scenarios.where((s) => s.playAhead);
+
+  static StressTier? _tierOf(Iterable<ScenarioResult> rows) {
     if (rows.isEmpty) return null;
     var worst = 0.0;
     for (final s in rows) {
@@ -564,6 +593,16 @@ class StressResult {
     }
     return StressTier.of(worst);
   }
+
+  /// The tier's headline from its scenarios' worst p99: its live rows ([liveRows]) when any of the tier ran live,
+  /// else its DSP rows (the Extreme tier, an older plan); null when none of it ran.
+  StressTier? tier(String name) {
+    final live = liveRows.where((s) => s.tier == name);
+    return _tierOf(live.isNotEmpty ? live : _dsp.where((s) => s.tier == name));
+  }
+
+  /// The tier from the DSP rows only, as every run before 2026-12-01 had it: H2's `tiers`, comparable across runs.
+  StressTier? dspTier(String name) => _tierOf(_dsp.where((s) => s.tier == name));
 
   /// What's holding it back: the costliest components, largest first (the host's own share among them).
   List<StressCost> get holdingBack => [...costs]..sort((a, b) => b.pct.compareTo(a.pct));
@@ -590,6 +629,7 @@ class StressResult {
         'backgrounded_steps': backgroundedSteps,
         'device': device,
         'tiers': {for (final t in const ['normal', 'heavy', 'extreme']) t: tier(t)?.wire},
+        'dsp_tiers': {for (final t in const ['normal', 'heavy', 'extreme']) t: dspTier(t)?.wire},
         'limits': {for (final r in ramps.values) r.kind: r.toJson()},
         'scenarios': [for (final s in scenarios) s.toJson()],
         'costs_scenario': costsScenario,
@@ -620,7 +660,7 @@ class StressResult {
       if (!telemetryScenarioIds.contains(s.id)) continue;
       // Dropouts: a live run's of the same scenario when there was one (at the playing buffer first), else the DSP
       // callbacks over budget.
-      final lives = scenarios.where((x) => x.live && x.ran && x.id == s.id);
+      final lives = scenarios.where((x) => x.live && x.ran && !x.playAhead && x.id == s.id);
       final live = lives.where((x) => x.buffer != StressBuffer.lowLatency).firstOrNull ?? lives.firstOrNull;
       rows[s.id] = {
         'meanPct': s.meanPct.round(),
@@ -631,7 +671,7 @@ class StressResult {
     }
     return {
       'version': 1,
-      'tiers': {for (final t in const ['normal', 'heavy', 'extreme']) t: tier(t)?.wire},
+      'tiers': {for (final t in const ['normal', 'heavy', 'extreme']) t: dspTier(t)?.wire},
       'limits': {'tracks': limit('tracks'), 'voices': limit('voices'), 'effects': limit('effects')},
       'scenarios': rows,
       'topCosts': [
@@ -663,7 +703,8 @@ class StressResult {
     for (final s in scenarios) {
       if (s.ran) {
         b.writeln('${s.name}${s.live ? ' (${s.modeLabel.substring(3)})' : ''}: mean ${s.meanPct.round()}%, p99 ${s.p99Pct.round()}%, '
-            'worst ${s.worstPct.round()}% of the budget, ${s.live ? '${s.dropouts} dropouts' : '${s.overBudget} callbacks over'}');
+            'worst ${s.worstPct.round()}% of the budget, ${s.live ? '${s.dropouts} dropouts' : '${s.overBudget} callbacks over'}'
+            '${s.aheadText.isEmpty ? '' : '\n  ${s.aheadText}'}');
       } else {
         b.writeln('${s.name}: ${s.skipped ?? s.error ?? 'not run'}');
       }
