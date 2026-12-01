@@ -878,7 +878,9 @@ TEST(play_ahead_thread_project_switch_while_underrun_holds_the_track) {
         run.calls(3);
         CHECK(ok(e.setProject(dcProject())));
         if (!keepStalled) e.stallPlayAheadForTest(false);
-        run.calls(3);
+        // The thread lets go at its next look, and it may sleep up to 5 ms between looks (play_ahead.cpp); these
+        // callbacks are 0.5 ms apart, so allow 100 ms (a phone's 1024-frame callback alone is 21 ms).
+        for (int i = 0; i < 200 && e.aheadStats().tracks != 0; ++i) run.calls(1);
         CHECK_EQ(e.aheadStats().tracks, 0);
         auto sounds = [&] {
             const size_t from = run.out.size();
