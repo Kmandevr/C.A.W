@@ -3,6 +3,13 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.3-alpha.10 (2026-12-01)
+
+A fix for projects that wouldn't play after switching projects or pausing with play-ahead on.
+
+### Fixed
+- **Projects other than the first one played wouldn't play:** after tracks had been playing a few seconds, pausing, stopping or opening another project could leave Play doing nothing (the playhead jumped to the start but didn't move, and nothing sounded) until the app was restarted. Play, pause, seeking and opening projects now always work.
+
 ## 1.1.3-alpha.9 (2026-12-01)
 
 Play-ahead: tracks you aren't touching are prepared a moment ahead, so heavy songs play smoother on phones.
