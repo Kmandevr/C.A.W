@@ -827,7 +827,182 @@ TEST(play_ahead_c_api_project_switch_at_every_ahead_state) {
             CHECK(m1.playing == 1);
             CHECK(m1.position != m0.position);
             CHECK(peak > 0.03f);  // (the one-track project's tone: about 0.058 here, play-ahead or not)
+            // And every later command flows: Stop, Play, a seek while playing, Stop and Play from a step.
+            auto moves = [&] {
+                CawMeters a{}, b{};
+                caw_engine_meters(e, &a);
+                calls(std::max(3, 8 * 256 / block));
+                caw_engine_meters(e, &b);
+                return b.playing == 1 && b.position != a.position && peak > 0.03f;
+            };
+            CHECK_EQ(caw_engine_stop(e), 1);
+            calls(std::max(3, 12 * 256 / block));
+            CawMeters stopped{};
+            caw_engine_meters(e, &stopped);
+            CHECK(stopped.playing == 0);
+            CHECK_EQ(caw_engine_play(e), 1);
+            calls(2);
+            CHECK(moves());
+            CHECK_EQ(caw_engine_play_at(e, 6), 1);
+            calls(2);
+            CHECK(moves());
+            CHECK_EQ(caw_engine_stop(e), 1);
+            calls(2);
+            CHECK_EQ(caw_engine_play_at(e, 3), 1);
+            calls(2);
+            CHECK(moves());
             caw_engine_destroy(e);
         }
+    }
+}
+
+// An underrun holding the track (its producer stalled: the ring faded out and the track waits silent for the thread
+// to let go) when the app switches project: Stop, the new project a few callbacks later, then Play, Stop, Play and a
+// seek all land. And the same with the producer stalled for good: the stopped drop still asks it to let go, which the
+// thread does whatever it was doing (it reads the drain flag before its stall).
+TEST(play_ahead_thread_project_switch_while_underrun_holds_the_track) {
+    for (bool keepStalled : {false, true}) {
+        AheadScope off(-1);
+        Engine e(48000);
+        e.setMasterBypass(true);
+        e.setPlayAhead(true);
+        CHECK(ok(e.setProject(heavyProject())));
+        CHECK(e.play());
+        ThreadedRun run(e, 1024);
+        CHECK(run.untilAhead(48000 * 5 / 1024));
+        const uint64_t before = e.aheadStats().underruns;
+        e.stallPlayAheadForTest(true);
+        for (int i = 0; i < 40 && e.aheadStats().underruns == before; ++i) run.calls(1);
+        CHECK(e.aheadStats().underruns > before);
+        CHECK(e.stop());
+        run.calls(3);
+        CHECK(ok(e.setProject(dcProject())));
+        if (!keepStalled) e.stallPlayAheadForTest(false);
+        run.calls(3);
+        CHECK_EQ(e.aheadStats().tracks, 0);
+        auto sounds = [&] {
+            const size_t from = run.out.size();
+            const int64_t at = e.meters().position;
+            run.calls(4);
+            return e.meters().playing && e.meters().position != at && run.peakFrom(from) > 0.1f;
+        };
+        CHECK(e.play());
+        run.calls(1);
+        CHECK(sounds());
+        CHECK(e.stop());
+        run.calls(4);
+        CHECK(!e.meters().playing);
+        CHECK(e.play());
+        run.calls(1);
+        CHECK(sounds());
+        CHECK(e.play(4));
+        run.calls(1);
+        CHECK(sounds());
+        e.stallPlayAheadForTest(false);
+    }
+}
+
+// The app's pause (AppState.togglePlay): caw_engine_stop, then Play resumes with caw_engine_play_at at the step heard.
+// With tracks ahead: pause mid-ring and resume once stopped, resume during the stop's fade, pause then seek (play from
+// another step), and pause/resume over and over: each resume plays at once, and the transport keeps working after.
+TEST(play_ahead_c_api_pause_and_resume) {
+    AheadScope off(-1);
+    for (int block : {1024, 256}) {
+        CawEngine* e = caw_engine_create(48000);
+        CHECK(e != nullptr);
+        if (!e) return;
+        caw_engine_set_play_ahead(e, 1);
+        // Held notes (a stop releases them, so the stopped tail ends and tracks can go ahead again).
+        char* res = caw_engine_set_project(e, R"({"caw_project":1,"bpm":120,
+            "modules":[{"id":"hold","source":"---\nkind: pattern\nlength: 16\n---\n0 C4 16 1\n"}],"layers":[
+            {"id":"p1","pattern":"hold","instrument":{"id":"org.caw.test.osc","params":{"mode":1,"shape":4,"level":0.3}}},
+            {"id":"f","folder":true,"bus":true},
+            {"id":"p2","parent":"f","pattern":"hold","instrument":{"id":"org.caw.test.osc","params":{"mode":1,"shape":4,"level":0.3}}},
+            {"id":"p3","pattern":"hold","instrument":{"id":"org.caw.test.osc","params":{"mode":1,"shape":4,"level":0.3}}}]})");
+        CHECK(res && std::string(res).find("\"ok\":true") != std::string::npos);
+        caw_free(res);
+        std::vector<float> l(static_cast<size_t>(block)), r(static_cast<size_t>(block));
+        float peak = 0;
+        auto calls = [&](int n) {
+            peak = 0;
+            for (int i = 0; i < n; ++i) {
+                caw_engine_process(e, l.data(), r.data(), block);
+                for (int k = 0; k < block; ++k)
+                    peak = std::max({peak, std::fabs(l[static_cast<size_t>(k)]), std::fabs(r[static_cast<size_t>(k)])});
+                std::this_thread::sleep_for(std::chrono::microseconds(300));
+            }
+        };
+        auto ahead = [&] {
+            CawAheadStats st{};
+            caw_engine_play_ahead_stats(e, &st);
+            return st.tracks;
+        };
+        auto untilAhead = [&] {
+            for (int i = 0; i < 48000 * 5 / block && ahead() == 0; ++i) calls(1);
+            calls(std::max(2, 20 * 256 / block));
+            return ahead() > 0;
+        };
+        // Ahead again from a clean stop: a Play while the stop's tail still rings keeps every track live until the
+        // tail ends (previewing_), which a held tone's never does while playing.
+        auto aheadAgain = [&] {
+            CHECK_EQ(caw_engine_stop(e), 1);
+            calls(48000 / 2 / block);
+            CHECK_EQ(caw_engine_play(e), 1);
+            const bool ok = untilAhead();
+            if (!ok) {
+                CawAheadStats st{};
+                caw_engine_play_ahead_stats(e, &st);
+                std::printf("     block %d: not ahead again (%llu underruns, %llu drops)\n", block,
+                            static_cast<unsigned long long>(st.underruns), static_cast<unsigned long long>(st.drops));
+            }
+            return ok;
+        };
+        auto resumes = [&](const char* what) {
+            CawMeters a{}, b{};
+            calls(2);
+            caw_engine_meters(e, &a);
+            calls(std::max(3, 8 * 256 / block));
+            caw_engine_meters(e, &b);
+            const bool ok = b.playing == 1 && b.position != a.position && peak > 0.03f;
+            if (!ok)
+                std::printf("     block %d, %s: playing %d, position %lld -> %lld, peak %g, %d ahead\n", block, what, b.playing,
+                            static_cast<long long>(a.position), static_cast<long long>(b.position), peak, ahead());
+            return ok;
+        };
+        CHECK_EQ(caw_engine_play(e), 1);
+        // Paused mid-ring, resumed once stopped.
+        CHECK(untilAhead());
+        CHECK_EQ(caw_engine_stop(e), 1);
+        calls(std::max(3, 12 * 256 / block));
+        CHECK_EQ(caw_engine_play_at(e, 5.5), 1);
+        CHECK(resumes("pause, resume once stopped"));
+        // Resumed during the stop's fade (no callback between).
+        CHECK(aheadAgain());
+        CHECK_EQ(caw_engine_stop(e), 1);
+        CHECK_EQ(caw_engine_play_at(e, 7), 1);
+        CHECK(resumes("resume during the stop's fade"));
+        // Resumed one callback in (the fade under way or just ended).
+        CHECK(aheadAgain());
+        CHECK_EQ(caw_engine_stop(e), 1);
+        calls(1);
+        CHECK_EQ(caw_engine_play_at(e, 7), 1);
+        CHECK(resumes("resume a callback after the pause"));
+        // Paused, then a seek while paused (the next play starts elsewhere).
+        CHECK(aheadAgain());
+        CHECK_EQ(caw_engine_stop(e), 1);
+        calls(4);
+        CHECK_EQ(caw_engine_play_at(e, 12), 1);
+        CHECK(resumes("pause then seek"));
+        // Over and over, from tracks ahead.
+        CHECK(aheadAgain());
+        for (int k = 0; k < 6; ++k) {
+            calls(k % 2 == 0 ? 3 : 40);
+            CHECK_EQ(caw_engine_stop(e), 1);
+            calls(k % 3);
+            CHECK_EQ(caw_engine_play_at(e, k), 1);
+            CHECK(resumes("pause and resume, over and over"));
+        }
+        CHECK(aheadAgain());  // still goes ahead after it all
+        caw_engine_destroy(e);
     }
 }
