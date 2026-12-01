@@ -1,11 +1,12 @@
 ---
 title: Log
 summary: Dated history of changes, newest first.
-updated: 2026-11-28
+updated: 2026-12-01
 ---
 
 # Log
 
+- 2026-12-01: 1.1.3-alpha.9 (play-ahead on in the app, #304, #305): untouched tracks are rendered ahead on their own thread into 300 ms rings, bit-identical to live; the app holds a track live while anything that plays or edits it is on screen (C API 49, 50); both audio reviews' findings fixed, the Stop tail after the fade left [Open] ([engine](engine.md)).
 - 2026-11-28: Play-ahead's second slice (API 50): the app's intent (`caw_engine_play_ahead_intent`; pages, fingers, held keys, armed inputs, automation writes, edits) brings a track back live before it changes, the app turns play-ahead on, a preview takes the fast way back, and the rings are 300 ms deep (an edit lands within 0.3 s; Medusa: no underrun) ([engine](engine.md#play-ahead-api-49-50), [decisions](decisions.md)).
 - 2026-11-28: Play-ahead's first slice in the engine, off by default (API 49; no app switch yet): untouched tracks render up to a second ahead on their own thread with the live bits (every reference render checked by `caw_play_ahead_identity`), come back live at the ring's end on any edit, and fade out and stay live on an underrun; Medusa's callback in [engine-performance](engine-performance.md#a10-play-ahead-2026-11-28).
 - 2026-11-28: 1.1.3-alpha.8 released (the speed pass, #302, #303; app.yml run on Main: APK, Windows zip, symbols, update manifest and both patches): the effects pass (paired lanes and skipped idle work, bit-identical but the EQ's −379.7 dBFS flush), the host pass (the master meter asleep until read, the pool's Auto on for peaks by time with a warm-up and hold-off, Android's `util_min` floor set off the callback and reset on real time), the Chorus effect's silent shortcut dropped (clang-cl's bits differed by block size), and both sound-changing Kestrel shortcuts measured and dropped ([engine performance](engine-performance.md)).

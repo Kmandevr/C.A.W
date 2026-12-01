@@ -20,12 +20,12 @@ clock #211).
 - Owner: Hub #33 (rear Antiphonal stops, where the rock organ lives); otherwise my recommendations stand.
 
 ## Next
-1. **Performance first (owner, 2026-11-27: "the DAW has gotten too heavy to worry about other features"; every other
-   feature is paused).** The speed pass is merged (#302) and goes out as 1.1.3-alpha.8: Kestrel, every effect and the
-   host (meter, pool peaks, Android util_min), bit-identical but the intended fixes; both sound-changing Kestrel
-   shortcuts were measured and dropped (docs/engine-performance.md A8). Next: the owner runs the Benchmark on the S22+
-   with alpha.8 (read mix_pooled_pct, util_clamp and Medusa unfrozen), then **play-ahead (#191), the owner's next pick
-   (2026-11-28)**. Also tighten the provisional Arm64 and Windows cost ceilings from CI's bench numbers.
+1. **Performance first (owner, 2026-11-27).** Done and released: the speed pass (1.1.3-alpha.8, #302) and play-ahead,
+   on by default (1.1.3-alpha.9, #304, #305; docs/engine.md Play-ahead, A10). Next: the owner runs the Benchmark and
+   Medusa unfrozen on the S22+ with alpha.9 (read ahead_underruns, ahead_load, mix_pooled_pct, util_clamp). Open:
+   the Stop tail after the fade (not bit-exact), the 30/60 s underrun hold-off for the owner to confirm (Hub
+   open-questions), the two-part CPU meter's look (UI, owner), adaptive ring depth, folders ahead, and tightening the
+   provisional Arm64/Windows cost ceilings from CI's bench numbers.
 2. **Paused (resume after the performance pass), saved for good as patches in AutoStacc-Hub `main`, `caw-wip/` (its README names each base commit; also local WIP commits in worktrees):** G5 op undo
    (`.claude/worktrees/collab-g5`, the review's seven fixes half done on 3ea0c4f), receives/@none/Split rack
    (`routing-receives-split`, started), drum multi-out (`drum-multi-out`, not started). #217 design: receives are a
