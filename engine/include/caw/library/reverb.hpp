@@ -77,26 +77,35 @@ public:
         maxPreFrames_ = static_cast<size_t>(pd * rate_ + 0.5);  // the line has room for at least this
         memory_.assign(total, 0.0f);
         pos_ = 0;
+        setOnce_ = false;  // the rate and lines are new: every part again
         set(settings_);
         clear();
     }
 
     // Recompute the coefficients (8 detPow and one detExp). Call it when a knob moves, not every sample.
+    // Each part only when what it reads moved (2026-12-01: a moved width, pre-delay or modulation no longer works
+    // out the lines' gains and the damping again; the same values): prepare() works out every part.
     void set(const ReverbSettings& s) noexcept {
+        const bool all = !setOnce_;
+        setOnce_ = true;
+        const bool lines = all || !(s.size == settings_.size) || !(s.decay == settings_.decay) || s.freeze != settings_.freeze;
+        const bool damping = all || !(s.damping == settings_.damping) || s.freeze != settings_.freeze;
         settings_ = s;
-        const double size = clamp(s.size, 0.0, 1.0);
-        const double rt60 = clamp(s.decay, 0.05, 60.0);
-        const double lineScale = kMinScale + (kMaxScale - kMinScale) * size;
-        for (int i = 0; i < 8; ++i) {
-            size_t len = static_cast<size_t>(kLineMs[i] * lineScale * rate_ / 1000.0 + 0.5);
-            if (len < 1) len = 1;
-            if (len + modRoom_ > lineMask_[i]) len = lineMask_[i] - modRoom_;
-            lineLen_[i] = len;
-            gain_[i] = s.freeze ? 1.0 : detPow(10.0, -3.0 * static_cast<double>(len) / (rt60 * rate_));
+        if (lines) {
+            const double size = clamp(s.size, 0.0, 1.0);
+            const double rt60 = clamp(s.decay, 0.05, 60.0);
+            const double lineScale = kMinScale + (kMaxScale - kMinScale) * size;
+            for (int i = 0; i < 8; ++i) {
+                size_t len = static_cast<size_t>(kLineMs[i] * lineScale * rate_ / 1000.0 + 0.5);
+                if (len < 1) len = 1;
+                if (len + modRoom_ > lineMask_[i]) len = lineMask_[i] - modRoom_;
+                lineLen_[i] = len;
+                gain_[i] = s.freeze ? 1.0 : detPow(10.0, -3.0 * static_cast<double>(len) / (rt60 * rate_));
+            }
         }
         const double d = s.freeze ? 0.0 : clamp(s.damping, 0.0, 1.0);
         // Loop low-pass cutoff from 20 kHz (damping 0: the filter is skipped) down to 1 kHz (damping 1).
-        dampK_ = d <= 0.0 ? 1.0 : 1.0 - detExp(-kTwoPi * 20000.0 * detPow(0.05, d) / rate_);
+        if (damping) dampK_ = d <= 0.0 ? 1.0 : 1.0 - detExp(-kTwoPi * 20000.0 * detPow(0.05, d) / rate_);
         freeze_ = s.freeze;
         modDepth_ = clamp(s.modulation, 0.0, 1.0) * kMaxModSeconds * rate_;
         const double modHz = clamp(s.modRate, 0.05, 5.0);
@@ -401,6 +410,7 @@ private:
     bool freeze_ = false;
     bool light_ = false;
     ReverbSettings settings_;
+    bool setOnce_ = false;  // set() has worked out every part since prepare()
 };
 
 }  // namespace caw::lib

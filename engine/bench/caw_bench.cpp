@@ -42,6 +42,7 @@ int dynsplitCost(double seconds);  // bench/dynsplit_cost.cpp: 1.1.0's dynamics 
 int voiceCost(double seconds);  // bench/voice_cost.cpp: 1.1.0's voice devices against their ceilings
 int larkCost(double seconds);  // bench/lark_cost.cpp: Lark (org.caw.pitchfix) against its ceilings
 int ravenCost(double seconds);  // bench/raven_cost.cpp: Flagship's 1.1.0 synthesis (Raven) against its ceilings
+int liveKnobsCost(double seconds);  // bench/live_cost.cpp: moving knobs and the transforms (the 2026-12-01 live pass)
 int samplerCost(double seconds);  // bench/sampler_cost.cpp: the sampler's plain and stretched zones against their ceilings
 int timberCost(double seconds);  // bench/instrument_cost.cpp: the modelled instruments (Starling, Nightingale, Curlew, Bittern, Woodpecker) against their ceilings
 int rookCost(double seconds);  // bench/rook_cost.cpp: the drums' 1.1.0 additions (Rook) against their ceilings
@@ -1238,6 +1239,7 @@ int main(int argc, char** argv) {
     if (only == bench::mode("lark")) return larkCost(secs) ? 1 : 0;  // `caw_bench SECONDS 306`: only Lark (a CI test)
     if (only == bench::mode("raven")) return ravenCost(secs) ? 1 : 0;  // `caw_bench SECONDS 320`: only Flagship's 1.1.0 modes (a CI test)
     if (only == bench::mode("fx_pass")) return fxPassCost(secs) ? 1 : 0;  // `caw_bench SECONDS 324`: the 2026-11-27 effects pass's ceilings (a CI test)
+    if (only == bench::mode("live_knobs")) return liveKnobsCost(secs) ? 1 : 0;  // `caw_bench SECONDS 325`: the 2026-12-01 live pass's ceilings (a CI test)
     if (only == bench::mode("rook")) return rookCost(secs) ? 1 : 0;  // `caw_bench SECONDS 323`: only the drums' 1.1.0 additions (a CI test)
     if (only == bench::mode("voice")) return voiceCost(secs) ? 1 : 0;  // `caw_bench SECONDS 303`: only 1.1.0's voice devices (a CI test)
     if (only == bench::mode("dynsplit")) return dynsplitCost(secs) ? 1 : 0;  // `caw_bench SECONDS 302`: only 1.1.0's dynamics split (a CI test)
@@ -1256,7 +1258,8 @@ int main(int argc, char** argv) {
         const bool rookOver = rookCost(secs) != 0;  // and the drums' 1.1.0 additions (bench/rook_cost.cpp)
         const bool flockOver = flockCost(secs) != 0;  // and Flock (bench/flock_cost.cpp)
         const bool passOver = fxPassCost(secs) != 0;  // and the 2026-11-27 effects pass (above)
-        return (suiteOver || modesOver || toolsOver || dynsplitOver || voiceOver || cleanOver || packOver || larkOver || ravenOver || samplerOver || timberOver || rookOver || flockOver || passOver) ? 1 : 0;
+        const bool liveOver = liveKnobsCost(secs) != 0;  // and the 2026-12-01 live pass (bench/live_cost.cpp)
+        return (suiteOver || modesOver || toolsOver || dynsplitOver || voiceOver || cleanOver || packOver || larkOver || ravenOver || samplerOver || timberOver || rookOver || flockOver || passOver || liveOver) ? 1 : 0;
     }
     if (only == bench::mode("flagship_voices")) {  // `caw_bench SECONDS 200`: the flagship synth's cost per voice and per unison copy
         flagshipVoiceCost(secs);

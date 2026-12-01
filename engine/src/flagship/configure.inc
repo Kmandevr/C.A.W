@@ -161,6 +161,23 @@
         u.blend = at(kOscBlend);
         u.stack = static_cast<lib::UnisonStack>(clampi(at(kOscStack), 0, lib::kUnisonStackCount - 1));
         if (key == o.key) return;  // nothing moved: the copies keep their steps, levels and gains
+        {
+            // Only the level moved: the copies keep everything but their gains (tuneCopies' products, 2026-12-01).
+            OscKey moved = key;
+            moved.level = o.key.level;
+            if (moved == o.key) {
+                o.key = key;
+                for (int c = 0; c < o.count; ++c) {
+                    if (!o.a[c]) continue;
+                    o.gainL[c] = static_cast<float>(o.panL[c] * key.level);
+                    o.gainR[c] = static_cast<float>(o.panR[c] * key.level);
+                }
+                o.levelGain = static_cast<float>(key.level);
+                o.centred = true;
+                for (int c = 0; c < o.count; ++c) o.centred = o.centred && (!o.a[c] || o.gainL[c] == o.gainR[c]);
+                return;
+            }
+        }
 
         const lib::Wavetable& table = bank ? bank->table : *table_[key.table];
         o.reading = &table;
@@ -194,26 +211,48 @@
                 return;
             }
         }
+        // The layout and the pan gains depend on the knobs alone, so the voices share them (sharedLayout_: one
+        // voice works them out, the others with the same settings copy them; 2026-12-01: a moved detune, spread
+        // or pan no longer costs each voice its exp2s and sines).
+        SharedLayout& shared = sharedLayout_[index];
         if (!(u == o.layoutKey)) {
             o.layoutKey = u;
-            o.count = lib::unisonLayout(u, o.layout);
-            for (int c = 0; c < o.count; ++c) o.ratio[c] = exp2(o.layout[c].semitones / 12.0);
-            o.panKey = 2.0;  // the pans follow the layout
+            if (!(shared.key == u)) {
+                shared.key = u;
+                shared.count = lib::unisonLayout(u, shared.layout);
+                for (int c = 0; c < shared.count; ++c) shared.ratio[c] = exp2(shared.layout[c].semitones / 12.0);
+                shared.panKey = 2.0;  // the pans follow the layout
+            }
+            o.count = shared.count;
+            std::copy(shared.layout, shared.layout + shared.count, o.layout);
+            std::copy(shared.ratio, shared.ratio + shared.count, o.ratio);
+            o.panKey = 2.0;
         }
         if (key.pan != o.panKey) {
             o.panKey = key.pan;
-            for (int c = 0; c < o.count; ++c) {
-                const double q = clampd(key.pan + o.layout[c].pan, -1.0, 1.0);
-                double l = 1.0, r = 1.0;  // the centre at unity on both sides, exactly
-                if (q != 0.0) {  // mirror pans get mirror gains, bit for bit
-                    const lib::PanGains g = lib::constantPowerPan(q < 0.0 ? -q : q);
-                    l = g.left * 1.41421356237309505;
-                    r = g.right * 1.41421356237309505;
-                    if (q < 0.0) std::swap(l, r);
+            if (!(shared.key == u) || key.pan != shared.panKey) {
+                if (!(shared.key == u)) {  // another voice's settings since: this voice's layout, shared again
+                    shared.key = u;
+                    shared.count = o.count;
+                    std::copy(o.layout, o.layout + o.count, shared.layout);
+                    std::copy(o.ratio, o.ratio + o.count, shared.ratio);
                 }
-                o.panL[c] = l * o.layout[c].gain;
-                o.panR[c] = r * o.layout[c].gain;
+                shared.panKey = key.pan;
+                for (int c = 0; c < shared.count; ++c) {
+                    const double q = clampd(key.pan + shared.layout[c].pan, -1.0, 1.0);
+                    double l = 1.0, r = 1.0;  // the centre at unity on both sides, exactly
+                    if (q != 0.0) {  // mirror pans get mirror gains, bit for bit
+                        const lib::PanGains g = lib::constantPowerPan(q < 0.0 ? -q : q);
+                        l = g.left * 1.41421356237309505;
+                        r = g.right * 1.41421356237309505;
+                        if (q < 0.0) std::swap(l, r);
+                    }
+                    shared.panL[c] = l * shared.layout[c].gain;
+                    shared.panR[c] = r * shared.layout[c].gain;
+                }
             }
+            std::copy(shared.panL, shared.panL + shared.count, o.panL);
+            std::copy(shared.panR, shared.panR + shared.count, o.panR);
         }
         if (key.pitch != o.key.pitch || o.key.table < 0) o.hz = 440.0 * exp2((key.pitch - 69.0) / 12.0);
         // The warp's constants, and how much faster than the note it reads the table (for the mip level).
