@@ -349,6 +349,10 @@ int32_t caw_engine_clear_overload(CawEngine* e) {
     return e && e->engine->clearOverload() ? 1 : 0;
 }
 
+void caw_engine_set_shedding(CawEngine* e, int32_t on) {
+    if (e && e->engine) e->engine->setShedding(on != 0);
+}
+
 void caw_engine_meters(CawEngine* e, CawMeters* out) {
     if (!e || !out) return;
     const caw::Meters m = e->engine->meters();

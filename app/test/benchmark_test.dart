@@ -145,7 +145,7 @@ class FakeHost implements StressHost {
 
 void main() {
 
-  test('a Quick run plays every scenario, the three ramps, a profile and a live check, then sends H2 stress', () async {
+  test('a Quick run plays live first, every scenario, the three ramps, a profile and a play-ahead check, then sends H2 stress', () async {
     final fake = FakeStress();
     final host = FakeHost();
     final sent = <Map<String, Object?>>[];
@@ -157,11 +157,18 @@ void main() {
     expect(fake.started.first.seconds, 1);
     expect(fake.started.where((r) => r.kind == StressKind.plain && r.mode == StressMode.dsp).length, _scenarios.length + 1);
     expect(res.scenarios.where((s) => !s.live).length, _scenarios.length);
-    // Live: at the playing buffer (Auto while not recording: 1024 frames), then at Low latency (0: the burst).
+    // Live (owner, 2026-12-01: live play first): the songs at the playing buffer (Auto while not recording: 1024
+    // frames) with play-ahead off, song8 again at Low latency (0: the burst), then the play-ahead check at the end.
     final live = fake.started.where((r) => r.mode == StressMode.live).toList();
-    expect([for (final r in live) r.frames], [StressBuffer.playingFrames, 0]);
-    expect([for (final s in res.scenarios.where((s) => s.live)) s.buffer], [StressBuffer.playing, StressBuffer.lowLatency]);
-    expect(res.scenarios.where((s) => s.live).map((s) => s.key).toSet(), hasLength(2));
+    expect([for (final r in live) r.scenario], ['song8', 'song16', 'song8', 'song8']);
+    expect([for (final r in live) r.frames], [StressBuffer.playingFrames, StressBuffer.playingFrames, 0, StressBuffer.playingFrames]);
+    expect([for (final r in live) r.playAhead], [false, false, false, true]);
+    expect(identical(fake.started.last, live.last), isTrue); // the check comes last
+    expect([for (final s in res.scenarios.where((s) => s.live)) s.buffer],
+        [StressBuffer.playing, StressBuffer.playing, StressBuffer.lowLatency, StressBuffer.playing]);
+    expect(res.scenarios.where((s) => s.live).map((s) => s.key).toSet(), hasLength(4));
+    expect(res.playAheadRows.single.key, 'song8-true-playing-ahead');
+    expect(res.liveRows.map((s) => s.id), ['song8', 'song16']); // the verdict's rows: no Low latency, no check
     expect(fake.started.any((r) => r.kind == StressKind.sustained), isFalse); // Full only
     expect(res.tier('normal'), StressTier.comfortable);
     expect(res.tier('heavy'), StressTier.tight);
@@ -180,7 +187,7 @@ void main() {
         expect(v, isA<int>()); // whole numbers
       }
     }
-    expect((rows['song8'] as Map)['dropouts'], 0); // the live run's
+    expect((rows['song8'] as Map)['dropouts'], 0); // the live run's (never the play-ahead check's)
     final costs = s['topCosts'] as List;
     expect(costs.length, lessThanOrEqualTo(10));
     expect([for (final c in costs) (c as Map)['component']], ['org.caw.synth.flagship', 'org.caw.reverb.pro']); // built-ins only
@@ -205,20 +212,22 @@ void main() {
   test('the sustained run is live at the playing buffer: its trend, core clock and thermal state', () async {
     final fake = FakeStress(extra: {'slope_pct_per_min': 3.0, 'core_khz_start': 2995200, 'core_khz_end': 2400000});
     var reads = 0;
-    // Every measured step reads the thermal state before and after it; the sustained run is the last step.
+    // Every measured step reads the thermal state before and after it; the sustained run comes just before the
+    // play-ahead check, the last step.
     final res = await StressRunner(backend: fake, readThermal: () async => {'status': reads++, 'headroom': 0.5})
         .run(StressPlanKind.full);
     final r = fake.started.singleWhere((r) => r.kind == StressKind.sustained);
     expect(r.mode, StressMode.live);
     expect(r.frames, StressBuffer.playingFrames);
+    expect(r.playAhead, isFalse); // live load: play-ahead off (owner, 2026-12-01)
     final s = res.sustained!;
-    expect(s.thermalStart['status'], reads - 2);
-    expect(s.thermalEnd['status'], reads - 1);
+    expect(s.thermalStart['status'], reads - 4);
+    expect(s.thermalEnd['status'], reads - 3);
     expect(s.coreKhzEnd, 2400000);
     // 3% of the budget a minute for two minutes, against a start at 37.5%: 16% slower.
     expect(s.driftPct, closeTo(100 * 3.0 * 2 / (100 * 2000 / 5333.3), 0.01));
     final j = s.toJson();
-    expect(j['thermal_end'], {'status': reads - 1, 'headroom': 0.5});
+    expect(j['thermal_end'], {'status': reads - 3, 'headroom': 0.5});
     expect(j['slope_pct_per_min'], 3.0);
     // Each row has its own thermal state around it.
     for (final row in res.scenarios) {
@@ -227,19 +236,31 @@ void main() {
     }
   });
 
-  test('the plan runs light and heavy, then live, then Extreme and the ramps, with no pauses to cool', () async {
+  test('the plan plays live first, then light and heavy DSP, Extreme, the ramps, and the play-ahead check last, '
+      'with no pauses to cool', () async {
     final plan = stressPlan(StressPlanKind.full, _scenarios);
     int at(bool Function(StressStep s) f) => plan.indexWhere(f);
-    final firstLive = at((s) => s.request.mode == StressMode.live);
+    bool isLive(StressStep s) => s.request.mode == StressMode.live && s.request.kind == StressKind.plain && !s.request.playAhead;
+    final lastLive = plan.lastIndexWhere(isLive);
+    final firstDsp = at((s) => !s.warmUp && s.request.mode == StressMode.dsp);
     final extreme = at((s) => s.request.scenario == 'song32_heavy' && s.request.kind == StressKind.plain);
     final heavy = at((s) => s.request.scenario == 'song16' && s.request.kind == StressKind.plain && s.request.mode == StressMode.dsp);
     final ramp = at((s) => s.request.kind == StressKind.rampTracks);
     expect(plan.first.warmUp, isTrue);
-    expect(heavy, lessThan(firstLive));
-    expect(at((s) => s.request.scenario == 'tail_floor'), lessThan(firstLive)); // idle with the light ones
-    expect(firstLive, lessThan(extreme));
+    expect(isLive(plan[1]), isTrue);
+    expect(plan[1].request.scenario, 'song8'); // the headline song first
+    expect(lastLive, lessThan(firstDsp));
+    expect(at((s) => s.request.scenario == 'tail_floor'), greaterThan(lastLive)); // idle: DSP only
+    expect(heavy, lessThan(extreme));
     expect(extreme, lessThan(ramp));
-    expect(plan.last.request.kind, StressKind.sustained);
+    // Every live step outside the check is at the playing buffer but one song at Low latency, play-ahead off.
+    expect(plan.where((s) => isLive(s) && s.buffer == StressBuffer.lowLatency).map((s) => s.request.scenario), ['song8']);
+    expect(plan[plan.length - 2].request.kind, StressKind.sustained);
+    expect(plan.last.request.playAhead, isTrue);
+    expect(plan.last.request.mode, StressMode.live);
+    expect(plan.last.request.scenario, 'song16');
+    expect(plan.last.label, contains('Play-ahead check'));
+    expect(plan.where((s) => s.request.playAhead), hasLength(1));
     // Real-world numbers (owner, 2026-11-20): the runner never stops to let the device cool.
     final runner = StressRunner(backend: FakeStress());
     final phases = <String>{};
@@ -302,6 +323,42 @@ void main() {
     final allow = TelemetryAllowList(isBuiltin: (id) => id.startsWith('org.caw.'));
     expect(allow.stress(sent.single), sent.single); // H2 unchanged: no new field
     expect('${sent.single}', isNot(contains('first_callback')));
+  });
+
+  test('the verdict reads the live rows at the playing buffer; the play-ahead check and H2 stay apart', () {
+    ScenarioResult row(String id, String tier, double p99,
+            {bool live = false, String? buffer, bool ahead = false, int dropouts = 0}) =>
+        ScenarioResult(
+            id: id, name: id, tier: tier, live: live, buffer: buffer, playAhead: ahead, callbacks: 100, p99Pct: p99,
+            dropouts: dropouts, aheadUnderruns: ahead ? 7 : 0, aheadHandBacks: ahead ? 2 : 0);
+    final r = StressResult(plan: 'quick', startedAt: DateTime(2026, 12, 1))
+      ..scenarios.addAll([
+        row('song8', 'normal', 30, live: true, buffer: StressBuffer.playing),
+        row('song8', 'normal', 95, live: true, buffer: StressBuffer.lowLatency, dropouts: 4),
+        row('song8', 'normal', 120, live: true, buffer: StressBuffer.playing, ahead: true, dropouts: 9),
+        row('song8', 'normal', 80), // DSP: tight
+        row('song32_heavy', 'extreme', 160), // DSP only
+      ]);
+    // Headline: the live row (comfortable), not Low latency's, not the check's (over), not DSP's (tight).
+    expect(r.tier('normal'), StressTier.comfortable);
+    expect(r.tier('extreme'), StressTier.over); // no live row: DSP's
+    expect(r.overall, StressTier.comfortable);
+    expect(r.dspTier('normal'), StressTier.tight);
+    // H2 keeps its shape and its DSP tiers; dropouts are the live run's, never the check's.
+    final h2 = r.toTelemetryStress();
+    expect(h2['tiers'], {'normal': 'tight', 'heavy': null, 'extreme': 'over'});
+    expect((h2['scenarios'] as Map)['song8'], {'meanPct': 0, 'p99Pct': 80, 'worstPct': 0, 'dropouts': 0});
+    expect(jsonEncode(h2), isNot(contains('ahead')));
+    // The local JSON keeps both and flags the check's row.
+    final j = r.toJson();
+    expect(j['tiers'], {'normal': 'comfortable', 'heavy': null, 'extreme': 'over'});
+    expect(j['dsp_tiers'], {'normal': 'tight', 'heavy': null, 'extreme': 'over'});
+    expect([for (final s in j['scenarios'] as List) (s as Map)['play_ahead'] == true], [false, false, true, false, false]);
+    expect(r.scenarios.map((s) => s.key).toSet(), hasLength(5));
+    expect(r.playAheadRows.single.aheadText, contains('7 ahead underruns, 2 hand-backs'));
+    expect(r.liveRows.single.aheadText, isEmpty);
+    expect(r.summary(), contains('(live, play-ahead check)'));
+    expect(r.summary(), contains('Play-ahead: 0 tracks ahead'));
   });
 
   test('heat never stops a run (owner, 2026-11-24: the system throttles, not the app)', () {
@@ -539,8 +596,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('bench-quick')));
     await tester.pumpAndSettle();
     expect(runner.running, isFalse);
-    expect(fake.started.where((r) => r.mode == StressMode.live).every((r) => r.playAhead), isTrue);
-    expect(fake.started.where((r) => r.mode == StressMode.dsp).any((r) => r.playAhead), isFalse);
+    // Play-ahead only in the check at the end (owner, 2026-12-01); the live verdict's steps play without it.
+    expect(fake.started.where((r) => r.playAhead).map((r) => r.mode), [StressMode.live]);
+    expect(identical(fake.started.last, fake.started.singleWhere((r) => r.playAhead)), isTrue);
     await tester.ensureVisible(find.byKey(const ValueKey('bench-save')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('bench-save')));
@@ -550,7 +608,8 @@ void main() {
     await tester.runAsync(() => file.writeAsString(written!));
     final saved = jsonDecode(await tester.runAsync(() => file.readAsString()) ?? '') as Map<String, dynamic>;
     expect(saved['tool'], 'caw_benchmark');
-    final live = (saved['scenarios'] as List).cast<Map<String, dynamic>>().firstWhere((s) => s['mode'] == 'live');
+    final live = (saved['scenarios'] as List).cast<Map<String, dynamic>>().singleWhere((s) => s['play_ahead'] == true);
+    expect(live['mode'], 'live');
     expect(live['ahead_tracks'], 5);
     expect(live['ahead_underruns'], 1);
     expect(live['ahead_load'], 812.3);

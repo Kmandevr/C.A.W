@@ -12,7 +12,8 @@ import 'package:caw/version.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// Every setting id the registry had before the rework (#244, 12 sections and 136 settings).
+/// Every setting id the registry had before the rework (#244, 12 sections and 136 settings), less the ones removed
+/// since (`performance.lightAuto`, 2026-12-01: nothing switches the profile by itself).
 const _before = [
   'audio.status', 'audio.device', 'audio.rate', 'audio.buffer', 'audio.mode', 'audio.exclusive', 'audio.quality',
   'audio.background', 'audio.test', 'audio.input', 'audio.inputDevice', 'audio.inputChannels', 'audio.latency',
@@ -29,7 +30,7 @@ const _before = [
   'look.layout', 'look.glass', 'look.blur', 'look.glow', 'look.meterFall', 'look.trackGap', 'look.headerWidth',
   'look.trackHeight', 'look.focusShare', 'feel.motion', 'feel.editStyle', 'feel.edit.notes', 'feel.edit.clips',
   'feel.edit.tracks', 'feel.edit.lengths', 'feel.edit.panels', 'feel.startupAnimation', 'feel.haptics',
-  'feel.hapticStrength', 'feel.quickActions', 'feel.longPress', 'performance.profile', 'performance.lightAuto',
+  'feel.hapticStrength', 'feel.quickActions', 'feel.longPress', 'performance.profile',
   'performance.frameRate', 'performance.benchmark', 'performance.hardware', 'performance.plan', 'projects.autosave',
   'projects.restorePoints', 'projects.newStart', 'projects.newTempo', 'projects.newMeter', 'projects.storage',
   'projects.clearCaches', 'export.kind', 'export.rate', 'export.depth', 'export.seconds', 'export.naming',
@@ -97,7 +98,7 @@ void main() {
   });
 
   test('every setting from before the rework is in exactly one section, once (#244)', () {
-    expect(_before, hasLength(136));
+    expect(_before, hasLength(135));
     final ids = [for (final e in settingEntries) e.id];
     expect(ids.toSet().length, ids.length, reason: 'each id once');
     for (final id in _before) {

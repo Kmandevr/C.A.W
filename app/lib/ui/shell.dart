@@ -600,7 +600,7 @@ class _StatusRow extends StatelessWidget {
   }
 }
 
-/// The engine's CPU load, in percent; pink over 85%. A tap opens the Performance sheet (performance_status.dart).
+/// The engine's CPU load, in percent; pink over 85%. A tap opens the Performance page (performance_status.dart).
 class _CpuReadout extends StatelessWidget {
   const _CpuReadout({required this.state});
   final AppState state;
@@ -705,7 +705,7 @@ class _TransportBar extends StatelessWidget {
           Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
             _BpmButton(state: state),
             // The position and CPU change about 30 times a second while playing: a live island (widgets.dart).
-            // A tap on it opens the Performance sheet (performance_status.dart).
+            // A tap on it opens the Performance page (performance_status.dart).
             PerformanceStatus(state: state, child: SizedBox(width: 170, height: 15, child: LiveIsland(child: ValueListenableBuilder<int>(
               valueListenable: state.tick,
               builder: (context, _, _) {

@@ -278,9 +278,6 @@ class AppState extends ChangeNotifier implements StressHost {
       _layerValueTicks.putIfAbsent(id, () => ValueNotifier(0)..addListener(_docChanged));
   EngineMeters meters = const EngineMeters();
 
-  /// Set when an overload switched light mode on, so the app can say so once.
-  bool lightTurnedOnBySelf = false;
-
   /// Smart freeze (1.1.0): the one-time suggestion to freeze the heaviest track when the CPU stays near the limit.
   final FreezeHint freezeHint = FreezeHint();
 
@@ -289,7 +286,7 @@ class AppState extends ChangeNotifier implements StressHost {
   final ValueNotifier<EnginePressure> pressure = ValueNotifier(EnginePressure.unknown);
 
   /// The platform's thermal headroom forecast 10 s ahead (1.0: severe throttling starts; null unknown), read about
-  /// every 10 s from launch (1.1.2): information for the Performance sheet only, never an action (the owner: the
+  /// every 10 s from launch (1.1.2): information for the Performance page only, never an action (the owner: the
   /// system throttles, not the app).
   final ValueNotifier<double?> thermalHeadroom = ValueNotifier(null);
   Timer? _headroomTimer;
@@ -397,15 +394,6 @@ class AppState extends ChangeNotifier implements StressHost {
     freezeHint.poll(now, playing: meters.playing, dropouts: dropouts.count, overloaded: meters.overloaded > 0,
         tracks: () => freezeCandidates(this), share: (l) => measuredTrackShare(this, l),
         hint: (l) => hintedTrackCost(this, l));
-    if (meters.overloaded > before.overloaded && settings.lightAuto && !settings.lightMode) {
-      // The device can't keep up: Lightweight turns on by itself once (the user can choose another profile).
-      lightTurnedOnBySelf = true;
-      settings.update((s) {
-        s.lightMode = true;
-        s.lightAuto = false;
-        s.lightBySelf = true;
-      });
-    }
     if (before.playing != meters.playing || before.overloaded != meters.overloaded) notifyListeners();
     // Held back by the output latency, the meters keep moving until what was rendered last has been heard.
     final heardYet = outputLatencyUs <= 0 || now - _lastLoudUs > outputLatencyUs;

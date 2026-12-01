@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
-const int cawApiVersion = 50;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
+const int cawApiVersion = 51;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
 
 /// caw_engine_load_component_ex and caw_engine_scan_component flags (caw.h, API 37).
 const int cawLoadLegacyGrace = 1;
@@ -114,6 +114,20 @@ final class CawSlotCostStruct extends Struct {
   external double latencyMs;
   @Int32()
   external int armed;
+}
+
+/// CawAheadStats (API 49): play-ahead's counters, as caw_engine_play_ahead_stats fills them.
+final class CawAheadStatsStruct extends Struct {
+  @Int32()
+  external int tracks;
+  @Uint64()
+  external int underruns;
+  @Uint64()
+  external int drops;
+  @Uint64()
+  external int workNs;
+  @Uint64()
+  external int workFrames;
 }
 
 /// CawLayerMeterStereo (API 25): one layer's meter with each side's peak, as caw_engine_layer_meters fills them.
@@ -317,10 +331,14 @@ class Bindings {
             'caw_engine_components'),
         setComponentParam = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32, Pointer<Utf8>, Double),
             int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, double)>('caw_engine_set_component_param'),
+        setShedding = lib.lookupFunction<Void Function(Pointer<Void>, Int32), void Function(Pointer<Void>, int)>(
+            'caw_engine_set_shedding'),
         setPlayAhead = lib.lookupFunction<Void Function(Pointer<Void>, Int32), void Function(Pointer<Void>, int)>(
             'caw_engine_set_play_ahead'),
         playAheadIntent = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Utf8>, Int32),
             int Function(Pointer<Void>, Pointer<Utf8>, int)>('caw_engine_play_ahead_intent'),
+        playAheadStats = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<CawAheadStatsStruct>),
+            int Function(Pointer<Void>, Pointer<CawAheadStatsStruct>)>('caw_engine_play_ahead_stats'),
         setSend = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32, Double, Int32, Int32),
             int Function(Pointer<Void>, Pointer<Utf8>, int, double, int, int)>('caw_engine_set_send'),
         setComponentBypass = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32, Int32),
@@ -644,9 +662,13 @@ class Bindings {
   final int Function(Pointer<Void>, Pointer<Utf8>) unloadComponent;
   final Pointer<Utf8> Function(Pointer<Void>) components;
   final int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, double) setComponentParam;
+  /// caw_engine_set_shedding (API 51).
+  final void Function(Pointer<Void>, int) setShedding;
   /// caw_engine_set_play_ahead (API 49) and caw_engine_play_ahead_intent (API 50, CAW_AHEAD_RELEASE/HOLD/EDIT).
   final void Function(Pointer<Void>, int) setPlayAhead;
   final int Function(Pointer<Void>, Pointer<Utf8>, int) playAheadIntent;
+  /// caw_engine_play_ahead_stats (API 49): 0 for a null engine or out.
+  final int Function(Pointer<Void>, Pointer<CawAheadStatsStruct>) playAheadStats;
   final int Function(Pointer<Void>, Pointer<Utf8>, int, double, int, int) setSend;
   final int Function(Pointer<Void>, Pointer<Utf8>, int, int) setComponentBypass;
   final Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>) componentStates;

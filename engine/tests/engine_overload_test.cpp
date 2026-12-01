@@ -47,6 +47,26 @@ TEST(overload_mutes_the_newest_layer) {
     CHECK_NEAR(out[4999], 0.75 * std::cos(kPi / 4.0), 1e-5);
 }
 
+TEST(shedding_off_mutes_nothing_and_brings_shed_layers_back) {
+    // API 51 (owner, 2026-12-01): the app turns shedding off, so no layer is muted for load.
+    ProjectSpec p = project({dc(0.25), dc(0.5)});
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setProject(p);
+    e.play();
+    run(e, 1000);
+    for (int i = 0; i < 40; ++i) e.reportLoad(1.5, 512);
+    run(e, 5000);
+    CHECK_EQ(e.meters().overloaded, 1);
+    e.setShedding(false);  // turning it off brings the shed layer back
+    std::vector<float> out = run(e, 5000);
+    CHECK_EQ(e.meters().overloaded, 0);
+    for (int i = 0; i < 400; ++i) e.reportLoad(1.5, 512);
+    out = run(e, 5000);
+    CHECK_EQ(e.meters().overloaded, 0);
+    CHECK_NEAR(out[4999], 0.75 * std::cos(kPi / 4.0), 1e-5);
+}
+
 TEST(overload_shedding_goes_by_time_not_callbacks) {
     // The shedding was tuned at 512-frame callbacks: about 0.21 s over budget sheds a layer, then 1.07 s of rest.
     // Counting callbacks made 16-frame periods shed on a 7 ms hiccup and 8192-frame ones take 3.4 s.

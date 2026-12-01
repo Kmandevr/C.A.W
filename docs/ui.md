@@ -1,7 +1,7 @@
 ---
 title: UI design
 summary: Arrangement-first creative UI across three shared-state sections (Build, Files, Arrange), with touch-first phone layouts and keyboard/mouse desktop access.
-updated: 2026-11-28
+updated: 2026-12-01
 covers: [app/lib/ui/, app/lib/actions/]
 ---
 
@@ -30,7 +30,7 @@ The owner's goal (2026-10-28) is a capable, lightweight music-production workspa
     - **Command line:** `:` opens a one-line bar only while you type a command. There is no permanent status line.
     - **Key hints:** after a prefix key, a small popup lists the keys that can follow.
     - **Toasts:** a brief label says what an action did ("Quantize 1/16").
-- **Performance status, never in the way** (owner, 2026-11-24: "The warnings don't need to be there all the time… hidden away… just a menu or something that lets them know what's going on so they can check it if they are experiencing bad things"): heat, tracks muted for headroom and smart freeze's suggestion live in a Performance sheet behind the CPU readout, with a small dot beside the readout while it holds something new; no banner, snackbar or popup about performance covers the work ([app](app.md)).
+- **Performance status, never in the way** (owner, 2026-11-24: "The warnings don't need to be there all the time… hidden away… just a menu or something that lets them know what's going on so they can check it if they are experiencing bad things"): the status, the suggestions (each with a Do button) and the CPU, audio, memory, heat, top-cost and core readings live on a Performance page behind the CPU readout (owner, 2026-12-01: "Summary + sections"), with a small dot beside the readout while it has a suggestion; no banner, snackbar or popup about performance covers the work ([app](app.md)).
 - **Audience:** built for the owner first. It should be fast for someone who knows it, with tooltips and tips but no onboarding tour yet.
 - **PC:** mouse and keyboard, and **everything must also be reachable with the keyboard alone**. Shortcuts follow Reaper's where they overlap.
 - **Library:** folders (matching the library repo) plus tags and search across them, with favourites pinned.
@@ -332,6 +332,6 @@ Clip-following automation, the sampler's per-zone filters and envelopes beyond t
 
 ## Performance profiles
 
-**[Fact]** Settings › App › Performance also has the **Benchmark** card, which opens the full-screen Benchmark (Quick and Full runs, a live load graph, then "Summary, then drill down" (owner, 2026-11-13): a verdict card, a bar per engine part that opens its own page, scenarios grouped by feature in tier colours, each opening to its numbers in words (since 2026-11-19 with its core's clock against the top and its one-off spikes), collapsed Raw numbers; Share and Save JSON; and the project's built plug-ins, each with Benchmark; [app](app.md)). The plug-in benchmark ("Checks + sections", owner 2026-11-13) opens from there or from **Benchmark** beside ▶ Build: the cost of a block, ✓ / ⚠ / ✗ check rows, the code's own sections as bars and collapsible curves.
+**[Fact]** Settings › App › Performance also has the **Benchmark** card, which opens the full-screen Benchmark (Quick and Full runs, a live load graph, then "Summary, then drill down" (owner, 2026-11-13): a verdict card, a bar per engine part that opens its own page, scenarios grouped by feature in tier colours, each opening to its numbers in words (since 2026-11-19 with its core's clock against the top and its one-off spikes), then the Play-ahead check's row in a group of its own, last, with the same group heading (2026-12-01), collapsed Raw numbers; Share and Save JSON; and the project's built plug-ins, each with Benchmark; [app](app.md)). The plug-in benchmark ("Checks + sections", owner 2026-11-13) opens from there or from **Benchmark** beside ▶ Build: the cost of a block, ✓ / ⚠ / ✗ check rows, the code's own sections as bars and collapsible curves.
 
 Settings provides Full Experience, Balanced, Lightweight and Minimal. Profiles reduce decorative effects before useful responsiveness: meter polling stays at 30 Hz in every mode, and the separate **Frame rate** setting (Auto or a cap the screen has) sets how often the screen redraws, capped at 60 Hz under Lightweight and 30 Hz under Minimal (owner, 2026-11-12; the lower of the two is in force; [app](app.md), Frame rate). Lightweight/Minimal use the existing reduced voice budget; Minimal hides scope panels and turns motion off (Lightweight turns glass blur and the scopes' blurred glow off and Minimal turns Glass off, which brings back solid panels and controls; the Motion, Haptics and Glow settings and the shared motion rules are in `lib/ui/motion.dart`; the private UI plan, "Feel"). See [Performance](performance.md#ui-performance-profiles) for the exact behavior and remaining device measurements.

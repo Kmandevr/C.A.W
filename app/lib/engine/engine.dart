@@ -91,6 +91,14 @@ class SlotCost {
   final bool armed;
 }
 
+/// Play-ahead's counters (caw_engine_play_ahead_stats, API 49): the tracks ahead now, underruns and dropped rings
+/// since the engine was made, and the ahead thread's render time ([workNs]) for [workFrames] frames, summed over
+/// the tracks.
+class AheadStats {
+  const AheadStats({this.tracks = 0, this.underruns = 0, this.drops = 0, this.workNs = 0, this.workFrames = 0});
+  final int tracks, underruns, drops, workNs, workFrames;
+}
+
 /// Where the transport is (caw_engine_position): its sample, beats, seconds, the tempo there, and the 0-based bar,
 /// the beat within it (quarter notes) and the signature.
 class EnginePosition {
@@ -1145,6 +1153,12 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
   /// Ends every knob touch, so automation lanes rule again without a restart (Touch mode letting go).
   bool releaseTouches() => _b.releaseTouches(_handle) == 1;
 
+  /// Overload shedding (API 51): on, the engine mutes the newest layer while the device can't keep up. The app turns
+  /// it off at start (owner, 2026-12-01: nothing changes on its own for load).
+  void setShedding(bool on) {
+    if (!_nativeDestroyed) _b.setShedding(_handle, on ? 1 : 0);
+  }
+
   /// Play-ahead (docs/engine.md "Play-ahead"): untouched tracks render ahead on the engine's own thread. The app turns
   /// it on at start; exports and offline renders make engines of their own, with it off.
   void setPlayAhead(bool on) {
@@ -1161,6 +1175,21 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
       _b.playAheadIntent(_handle, l, intent.index);
     } finally {
       calloc.free(l);
+    }
+  }
+
+  /// Play-ahead's counters (API 49; null without an engine). Cheap atomics: the Performance page reads them once a
+  /// second while it is open.
+  AheadStats? playAheadStats() {
+    if (_nativeDestroyed) return null;
+    final out = calloc<CawAheadStatsStruct>();
+    try {
+      if (_b.playAheadStats(_handle, out) != 1) return null;
+      final r = out.ref;
+      return AheadStats(tracks: r.tracks, underruns: r.underruns, drops: r.drops, workNs: r.workNs,
+          workFrames: r.workFrames);
+    } finally {
+      calloc.free(out);
     }
   }
 

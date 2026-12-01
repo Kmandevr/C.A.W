@@ -40,14 +40,19 @@ abstract class StressHost {
   void resumeAfterStress();
 }
 
-/// The plans (docs/app.md, "Benchmark"). Every step is DSP (timed on a worker at 256-frame callbacks, as the CI
-/// bench, with the mix pool on Auto as the app plays) unless it says live (the device, muted). The live steps run
-/// with play-ahead on, as the app plays (real time, so its thread has a device's time); the DSP steps without it,
-/// back to back, so their numbers stay comparable with earlier runs. An untimed second
-/// comes first; each DSP run also plays 0.5 s untimed after Play (1.7 s with Auto's decision and settle).
+/// The plans (docs/app.md, "Benchmark"; owner, 2026-12-01: live play first). The headline is live: realistic songs
+/// and every feature that uses the CPU (each built-in instrument and effect, sends, folders, modulation, automation,
+/// samples, voices) played through the device, muted, in real time at the playing buffer, play-ahead off, so every
+/// callback renders its whole mix as live playing does; one song again at Low latency. The DSP steps (timed on a
+/// worker at 256-frame callbacks, as the CI bench, with the mix pool on Auto, no play-ahead) follow, shorter, for
+/// comparison with earlier runs (and H2), with the Extreme scenarios, the ramps and the profiles. A short Play-ahead
+/// check ends the run: a song live with play-ahead on, to find play-ahead's own problems (its numbers stay out of
+/// the live verdict). An untimed second comes first; each run also plays 0.5 s untimed after Play (1.7 s with Auto's
+/// decision and settle; about 4 s with play-ahead, whose tracks go ahead after 3 s and a lead).
 List<StressStep> stressPlan(StressPlanKind kind, List<StressScenarioInfo> scenarios, {String? workDir}) {
   final full = kind == StressPlanKind.full;
-  final plain = full ? 4.0 : 1.5, rampStep = full ? 1.5 : 0.5;
+  final plain = full ? 3.0 : 1.0, rampStep = full ? 1.5 : 0.5;
+  final liveSeconds = full ? 8.0 : 5.0, aheadSeconds = full ? 8.0 : 6.0;
   const warm = 1.7; // the engine's warm-up after Play (stress_run.h, warmupSeconds)
   const aheadWarm = 4.0; // ... with play-ahead on: tracks go ahead after 3 s and a lead
   final first = scenarios.any((s) => s.id == 'song8') ? 'song8' : scenarios.isEmpty ? '' : scenarios.first.id;
@@ -57,30 +62,36 @@ List<StressStep> stressPlan(StressPlanKind kind, List<StressScenarioInfo> scenar
         estimateSeconds: plain + 0.5 + warm);
   }
 
+  StressStep live(String id, {bool lowLatency = false, bool playAhead = false}) {
+    final secs = playAhead ? aheadSeconds : liveSeconds;
+    return StressStep(
+        StressRequest(
+            scenario: id,
+            mode: StressMode.live,
+            seconds: secs,
+            frames: lowLatency ? 0 : StressBuffer.playingFrames,
+            workDir: workDir,
+            playAhead: playAhead),
+        playAhead
+            ? 'Play-ahead check (muted)'
+            : lowLatency
+                ? 'Live at Low latency (muted)'
+                : 'Live: ${scenarios.where((s) => s.id == id).firstOrNull?.name ?? id} (muted)',
+        estimateSeconds: secs + 0.5 + (playAhead ? aheadWarm : warm),
+        buffer: lowLatency ? StressBuffer.lowLatency : StressBuffer.playing);
+  }
+
   // Real-world numbers (owner, 2026-11-20): no pauses to cool between steps, so heat that builds shows in the rows
-  // that follow, as it would in a session. The order puts the light and heavy scenarios first, then the live checks
-  // (the device's own callbacks, the numbers the app plays with), then the Extreme scenarios and the ramps, then the
-  // profiles and the heat test. Each row records its thermal state and core clock as context.
+  // that follow, as it would in a session. Each row records its thermal state and core clock as context.
   return [
     if (first.isNotEmpty)
       StressStep(StressRequest(scenario: first, seconds: 1, workDir: workDir), 'Getting ready',
           estimateSeconds: 1 + warm, warmUp: true),
+    for (final id in full ? liveFullScenarios : liveQuickScenarios)
+      if (listed.contains(id)) live(id),
+    if (listed.contains('song8')) live('song8', lowLatency: true),
     for (final s in scenarios)
       if (s.tier != 'extreme') playing(s),
-    // Live: at the playing buffer (Auto while not recording), then at Low latency (the device's own burst).
-    for (final id in full ? const ['song8', 'song16'] : const ['song8']) ...[
-      StressStep(
-          StressRequest(
-              scenario: id, mode: StressMode.live, seconds: full ? 10 : 5, frames: StressBuffer.playingFrames, workDir: workDir,
-              playAhead: true),
-          'Through the audio device (muted)',
-          estimateSeconds: (full ? 10 : 5) + 0.5 + aheadWarm,
-          buffer: StressBuffer.playing),
-      StressStep(StressRequest(scenario: id, mode: StressMode.live, seconds: full ? 10 : 5, workDir: workDir, playAhead: true),
-          'Through the audio device at Low latency (muted)',
-          estimateSeconds: (full ? 10 : 5) + 0.5 + aheadWarm,
-          buffer: StressBuffer.lowLatency),
-    ],
     for (final s in scenarios)
       if (s.tier == 'extreme') playing(s),
     StressStep(StressRequest(kind: StressKind.rampTracks, seconds: rampStep, workDir: workDir), 'Adding tracks',
@@ -96,7 +107,7 @@ List<StressStep> stressPlan(StressPlanKind kind, List<StressScenarioInfo> scenar
     ])
       StressStep(StressRequest(scenario: id, kind: StressKind.profile, seconds: full ? 3 : 2, workDir: workDir),
           'Finding what takes the time', estimateSeconds: (full ? 3 : 2) + 1.5),
-    // The heat test: live, in real time, at the playing buffer.
+    // The heat test: live, in real time, at the playing buffer, play-ahead off (live load).
     if (full)
       StressStep(
           StressRequest(
@@ -105,13 +116,26 @@ List<StressStep> stressPlan(StressPlanKind kind, List<StressScenarioInfo> scenar
               mode: StressMode.live,
               seconds: 120,
               frames: StressBuffer.playingFrames,
-              workDir: workDir,
-              playAhead: true),
+              workDir: workDir),
           'Holding a heavy song for 2 minutes',
-          estimateSeconds: 120 + 0.5 + aheadWarm,
+          estimateSeconds: 120 + 0.5 + warm,
           buffer: StressBuffer.playing),
+    // The Play-ahead check: its own rows (ahead_*), never in the live verdict.
+    if (listed.contains(full ? 'song16' : 'song8')) live(full ? 'song16' : 'song8', playAhead: true),
   ];
 }
+
+/// The live steps (at the playing buffer, play-ahead off), the run's headline: the realistic songs first, then a
+/// scenario per feature that uses the CPU. Quick takes the songs and the features most projects use; Full adds the
+/// rest. Those the engine doesn't list are left out.
+const liveQuickScenarios = [
+  'song8', 'song16', 'every_instrument', 'every_effect', 'sends_many', 'modulation_dense', 'automation_dense',
+  'sample_stream',
+];
+const liveFullScenarios = [
+  'song8', 'song8_extras', 'song16', 'drums_kit', 'flagship_heavy16', 'every_instrument', 'every_effect',
+  'sends_many', 'folders_deep', 'modulation_dense', 'automation_dense', 'sample_stream',
+];
 
 /// The scenarios a Full run also profiles when the engine lists them (API 30), so the parts' drill-down shows where
 /// each part mattered most: one per feature that has a part of its own.
@@ -312,7 +336,7 @@ class StressRunner extends ChangeNotifier {
         final r = step.request;
         final info = names[r.scenario];
         // Memory: an Extreme scenario that needs more than the work budget is skipped, not run.
-        if (r.kind == StressKind.plain && r.mode == StressMode.dsp && info != null && !step.warmUp) {
+        if (r.kind == StressKind.plain && info != null && !step.warmUp) {
           final budget = memoryBudgetMiB;
           if (info.tier == 'extreme' && budget != null && info.memoryMiB > budget) {
             result.scenarios.add(ScenarioResult(
@@ -322,7 +346,13 @@ class StressRunner extends ChangeNotifier {
           }
           if (info.id == 'song8_extras' && r.workDir == null) {
             result.scenarios.add(ScenarioResult(
-                id: info.id, name: info.name, tier: info.tier, skipped: 'Skipped: no folder for its audio files'));
+                id: info.id,
+                name: info.name,
+                tier: info.tier,
+                live: r.mode == StressMode.live,
+                buffer: r.mode == StressMode.live ? step.buffer : null,
+                playAhead: r.playAhead,
+                skipped: 'Skipped: no folder for its audio files'));
             done += step.estimateSeconds;
             continue;
           }
@@ -363,6 +393,7 @@ class StressRunner extends ChangeNotifier {
                 tier: info.tier,
                 live: r.mode == StressMode.live,
                 buffer: r.mode == StressMode.live ? step.buffer : null,
+                playAhead: r.playAhead,
                 backgrounded: true,
                 skipped: 'Skipped: the app kept leaving the foreground'));
           }
@@ -462,6 +493,7 @@ class StressRunner extends ChangeNotifier {
             name: info?.name ?? r.scenario,
             tier: info?.tier ?? 'normal',
             buffer: step.buffer,
+            playAhead: r.playAhead,
             backgrounded: backgrounded,
             thermalStart: thermalStart,
             thermalEnd: thermalEnd,
