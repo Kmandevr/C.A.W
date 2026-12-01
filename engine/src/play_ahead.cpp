@@ -36,6 +36,8 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
         return true;
     }
     if (stallForTest.load(std::memory_order_relaxed)) return false;
+    // A loop change first, whatever the ring holds (Engine::aheadPostLoop dropped any whose ring it reached).
+    if (!t.loopTaken()) return false;
     // Draining a little later (a staggered hand-back): up to the frame asked, then let go.
     const bool draining = t.drain.load(std::memory_order_acquire);
     const int64_t want = draining ? t.drainAt.load(std::memory_order_relaxed) - t.written.load(std::memory_order_relaxed)

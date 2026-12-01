@@ -219,11 +219,24 @@ TEST(play_ahead_loop_length_keeps_rings_that_still_play) {
         for (int i = 0; i < 100; ++i) {
             if (i == when) CHECK(ok(e.setProject(shorter)));
             e.process(l.data(), r.data(), 1000);
+            if (i == when) CHECK_EQ(cause(e.aheadStats(), Engine::kAheadLoop), uint64_t{3});  // at the change itself
         }
         const Engine::AheadStats s = e.aheadStats();
         printCauses(s);
         CHECK_EQ(cause(s, Engine::kAheadLoop), uint64_t{3});
         CHECK_EQ(cause(s, Engine::kAheadTempo) + cause(s, Engine::kAheadProject) + cause(s, Engine::kAheadSeek), uint64_t{0});
+    }
+    // Longer, with the old end inside the rings: they wrapped there, so every ahead track drops at the change.
+    {
+        AheadScope scope(3000);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> l(1000), r(1000);
+        for (int i = 0; i < 179; ++i) e.process(l.data(), r.data(), 1000);  // 179,000: the end is 1,000 frames on
+        CHECK(ok(e.setProject(longer)));
+        e.process(l.data(), r.data(), 1000);
+        CHECK_EQ(cause(e.aheadStats(), Engine::kAheadLoop), uint64_t{3});
     }
     // A tempo change drops every ring.
     {

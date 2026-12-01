@@ -206,13 +206,30 @@ int Engine::aheadTransportCause(const Cmd& c) const noexcept {
     return g_ >= loopLen ? kAheadLoop : -1;  // Transport: playback past the new end starts over
 }
 
-// Audio thread, after a Transport kept the rings: the loop's new bounds go to every ahead track's producer, which keeps
-// its ring if it still plays as rendered (AheadTrack::takeLoop); one whose last change is still unread drops now.
-void Engine::aheadPostLoop() noexcept {
+// Audio thread, after a Transport kept the rings: a track whose rendered span (from the playhead, plus a chunk the
+// producer may be finishing) reaches the old wrap or the new one, where they differ, drops now (5 ms fade, live at
+// the playhead), so the engine never wraps at the new end while a ring plays the old one. The others' producers take
+// the new bounds before their next chunk (AheadTrack::takeLoop checks again); one whose last change is still unread
+// drops now too.
+void Engine::aheadPostLoop(int64_t oldLen, int64_t oldFrom, int64_t oldTo, bool oldRange) noexcept {
+    TrackClock before, after;
+    before.g = after.g = g_;
+    before.loopLen = oldLen;
+    before.loopFrom = oldFrom;
+    before.loopTo = oldTo;
+    before.loopRange = oldRange;
+    after.loopLen = loopLen_;
+    after.loopFrom = loopFrom_;
+    after.loopTo = loopTo_;
+    after.loopRange = loopRange_;
+    const bool sameWrap = before.wrapAt() == after.wrapAt() &&
+                          (oldRange ? oldFrom : 0) == (loopRange_ ? loopFrom_ : 0);
+    const int64_t nearest = std::min(before.wrapAt(), after.wrapAt()) - g_;
     for (int i = 0; i < PlayAhead::kTracks; ++i) {
         AheadTrack& t = ahead_->track(i);
         if (t.state.load(std::memory_order_acquire) == AheadTrack::Free) continue;
-        if (t.loopSeq.load(std::memory_order_relaxed) != t.loopAck.load(std::memory_order_acquire)) {
+        if ((!sameWrap && nearest <= t.fill() + 2 * kBlock) ||
+            t.loopSeq.load(std::memory_order_relaxed) != t.loopAck.load(std::memory_order_acquire)) {
             aheadRequestDrain(t, true, kAheadLoop);
             continue;
         }

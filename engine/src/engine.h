@@ -583,7 +583,7 @@ private:
     void aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept;
     static int aheadCauseOf(const Cmd& c) noexcept;
     int aheadTransportCause(const Cmd& c) const noexcept;
-    void aheadPostLoop() noexcept;
+    void aheadPostLoop(int64_t oldLen, int64_t oldFrom, int64_t oldTo, bool oldRange) noexcept;
     int aheadWhy(const Slot& s) noexcept;
     void aheadPlayedInto(Slot& s) noexcept;     // why aheadKeep said no (an AheadCause)
     void aheadDiscard(AheadTrack& t, int64_t to) noexcept;

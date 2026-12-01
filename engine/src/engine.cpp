@@ -783,7 +783,7 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 // Play-ahead: tracks still ahead (the timing and the playhead stayed) take the new loop bounds.
                 if (aheadTracks_.load(std::memory_order_relaxed) > 0 &&
                     (len != loopLen_ || from != loopFrom_ || to != loopTo_ || range != loopRange_))
-                    aheadPostLoop();
+                    aheadPostLoop(len, from, to, range);
                 break;
             }
             case Cmd::SetMaster:
