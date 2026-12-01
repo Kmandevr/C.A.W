@@ -177,7 +177,8 @@ RunResult runLive(Job& j) {
     e->engine->play();
     // The warm-up, untimed: as the DSP runs', with Auto's decision and settle (the device's mix pool is on Auto).
     const auto played = Clock::now();
-    const double warmup = warmupSeconds(true);
+    // Play-ahead: tracks go ahead after 3 s untouched and a lead; the timed span starts once they have (as the DSP runs').
+    const double warmup = r.playAhead ? std::max(warmupSeconds(true), 4.0) : warmupSeconds(true);
     while (!cancelled() && std::chrono::duration<double>(Clock::now() - played).count() < warmup)
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     const int32_t xrunsFrom = cawAudioXruns(e);
