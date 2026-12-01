@@ -49,3 +49,42 @@ class _IntentTouchState extends State<IntentTouch> {
       onPointerCancel: _up,
       child: widget.child);
 }
+
+/// [child] with [layerId] held live in play-ahead while it is on screen: a keyboard, pad grid or piano roll that
+/// plays the track, so a key press never meets a track rendered ahead (it would come back by the fast way, a 5 ms dip
+/// and its sounding notes chased). Draws nothing.
+class IntentHold extends StatefulWidget {
+  const IntentHold({super.key, required this.intent, required this.layerId, required this.child});
+  final PlayAheadIntent intent;
+  final String? layerId;  // null: nothing to hold (the roll's notes not heard, say)
+  final Widget child;
+
+  @override
+  State<IntentHold> createState() => _IntentHoldState();
+}
+
+class _IntentHoldState extends State<IntentHold> {
+  void _sync() => widget.intent.holdSet(this, {?widget.layerId});
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(IntentHold old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.intent, widget.intent)) old.intent.release(this);
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    widget.intent.release(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}

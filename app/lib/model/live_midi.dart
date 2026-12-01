@@ -60,6 +60,7 @@ class LiveMidi extends ChangeNotifier {
         _releaseDevices();
       }
       devices = names;
+      _syncHold();
       notifyListeners();
     }));
     _subs.add(i.ports.listen((list) {
@@ -244,8 +245,13 @@ class LiveMidi extends ChangeNotifier {
   String? get armedLayerId => _armedLayerId;
   set armedLayerId(String? id) {
     _armedLayerId = id;
-    state.aheadIntent.holdSet(this, {?id});
+    _syncHold();
   }
+
+  /// Play-ahead: the armed track, and the track a connected keyboard plays into, stay live (a key never meets a
+  /// track rendered ahead).
+  void _syncHold() =>
+      state.aheadIntent.holdSet(this, {?_armedLayerId, if (devices.isNotEmpty) ?targetLayerId});
 
   String? _armedLayerId;
   bool get recording => armedLayerId != null;
@@ -624,6 +630,7 @@ class LiveMidi extends ChangeNotifier {
     if (!state.transportOn && recording) _commit(); // Stop (or a pause) ends the take
     _applyMetronome();
     _applyMidiSettings(); // a new engine takes the MIDI options too
+    _syncHold(); // the selected track (the keyboard's) may have changed
   }
 
   /// Writes the recording on the armed track: one pass is one clip from the bar where recording began; a loop
@@ -734,6 +741,7 @@ class LiveMidi extends ChangeNotifier {
     if (recording) _commit();
     _releaseAll();
     _releaseDevices();
+    state.aheadIntent.release(this);
     for (final t in _commits.values) {
       t.cancel();
     }

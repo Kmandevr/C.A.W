@@ -12,7 +12,10 @@ import 'package:caw/model/mixer_fx.dart' show masterLayerId;
 import 'package:caw/model/play_ahead_intent.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/settings.dart';
+import 'package:caw/engine/stress.dart';
+import 'package:caw/model/stress_runner.dart';
 import 'package:caw/ui/arrange/fx_stack.dart';
+import 'package:caw/ui/intent_touch.dart';
 import 'package:caw/ui/devices/device_editor.dart';
 import 'package:caw/ui/motion.dart';
 import 'package:flutter/material.dart';
@@ -113,6 +116,37 @@ void main() {
     expect(e.holds, isEmpty);
     s.aheadIntent.holdSet(#input, {'a'});  // engine_sync's armed or monitored inputs, after each update
     expect(e.holds, {'a': 1});
+  });
+
+  test('every preview hold ends once no note is held, even one whose off never came', () {
+    final (s, _, e) = _state();
+    addTearDown(s.dispose);
+    s.aheadIntent.hold(('preview', 99), 'a');  // a key whose previewOff was lost
+    s.previewOn('a', 1, 60, 0.8);
+    s.previewOn('a', 2, 64, 0.8);
+    s.previewOff(2);
+    expect(e.holds, {'a': 2}, reason: 'note 1 and the lost one');
+    s.previewOff(1);
+    expect(e.holds, isEmpty);
+  });
+
+  testWidgets('a keyboard, pad grid or roll on screen holds its track (IntentHold)', (tester) async {
+    final e = IntentEngine();
+    final i = PlayAheadIntent(() => e);
+    await tester.pumpWidget(IntentHold(intent: i, layerId: 'a', child: const SizedBox()));
+    expect(e.holds, {'a': 1});
+    await tester.pumpWidget(IntentHold(intent: i, layerId: 'b', child: const SizedBox()));
+    expect(e.holds, {'b': 1}, reason: 'it follows the track it plays');
+    await tester.pumpWidget(const SizedBox());
+    expect(e.holds, isEmpty);
+  });
+
+  test('the Benchmark plays ahead only where it runs in real time (the live steps)', () {
+    final plan = stressPlan(StressPlanKind.full, const [StressScenarioInfo(id: 'song8', name: 'Song 8', tier: 'normal', memoryMiB: 64)]);
+    for (final st in plan) {
+      expect(st.request.playAhead, st.request.mode == StressMode.live, reason: st.label);
+    }
+    expect(plan.where((st) => st.request.playAhead), isNotEmpty);
   });
 
   testWidgets('the device page holds its track while open; a finger on the FX chain while down', (tester) async {

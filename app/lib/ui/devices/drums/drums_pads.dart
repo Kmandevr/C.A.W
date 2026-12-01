@@ -18,6 +18,7 @@ import '../device_scope.dart';
 import '../kit/device_style.dart';
 import '../kit/feel.dart';
 import 'drums_samples.dart';
+import '../../intent_touch.dart';
 
 /// Which pad and bank a Drums device shows, and the pad listening for a note to learn; shared by its inline view
 /// and its full editor.
@@ -140,9 +141,14 @@ class DrumPadGrid extends StatefulWidget {
 class _DrumPadGridState extends State<DrumPadGrid> {
   final Map<int, (String, Widget)> _tiles = {};
 
+  // Play-ahead: the pads' track is held live while they are on screen.
   @override
   Widget build(BuildContext context) {
     final t = DeviceScope.of(context).target;
+    return IntentHold(intent: t.state.aheadIntent, layerId: t.layerId, child: _grid(context, t));
+  }
+
+  Widget _grid(BuildContext context, DeviceTarget t) {
     final layout = drumsLayout(t);
     final sel = DrumsSelection.of(t);
     return ListenableBuilder(listenable: Listenable.merge([sel.bank, sel.pad, sel.learning]), builder: (context, _) {

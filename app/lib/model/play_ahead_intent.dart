@@ -17,6 +17,13 @@ class PlayAheadIntent {
   /// Ends everything [owner] holds; the 3 s before a track may go ahead again start now.
   void release(Object owner) => holdSet(owner, const {});
 
+  /// Ends what every owner [which] names holds (the previews, when every note is off).
+  void releaseWhere(bool Function(Object owner) which) {
+    for (final o in [for (final o in _held.keys) if (which(o)) o]) {
+      release(o);
+    }
+  }
+
   /// [owner] now holds exactly [layerIds]: the new ones are held, the ones it no longer names released.
   void holdSet(Object owner, Set<String> layerIds) {
     if (layerIds.contains(masterLayerId)) layerIds = {...layerIds}..remove(masterLayerId);

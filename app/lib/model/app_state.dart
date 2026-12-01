@@ -467,6 +467,8 @@ class AppState extends ChangeNotifier implements StressHost {
     return pos < 0 ? null : heardStep(project.stepAtLoopFraction(pos / m.loopLength));
   }
 
+  void _releasePreviewHolds() => aheadIntent.releaseWhere((o) => o is (String, int) && o.$1 == 'preview');
+
   void previewOff(int id) {
     final e = engine;
     if (e == null) return;
@@ -475,6 +477,7 @@ class AppState extends ChangeNotifier implements StressHost {
     _heldPreviews.remove(id);
     if (_heldPreviews.isEmpty) {
       e.notesOff(); // a backstop: an off dropped by a full command queue can't leave a note stuck
+      _releasePreviewHolds(); // and no lost off keeps a track held in play-ahead
       _poller.wake(); // the idle countdown starts again
     }
   }
@@ -672,6 +675,8 @@ class AppState extends ChangeNotifier implements StressHost {
     _stressPosition = pausedStep;
     _stressSuspended = true;
     e?.notesOff();
+    _heldPreviews.clear();
+    _releasePreviewHolds();
     e?.stopAudio();
     notifyListeners();
   }

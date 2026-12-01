@@ -49,6 +49,7 @@ import 'feedback.dart';
 import 'view_glide.dart';
 import 'pattern_editor/roll_dialogs.dart';
 import 'pattern_editor/roll_toolbar.dart';
+import 'intent_touch.dart';
 
 part 'pattern_editor/roll_commands.dart';
 part 'pattern_editor/roll_curves.dart';
@@ -1013,8 +1014,11 @@ class _PatternEditorState extends State<PatternEditor> with TickerProviderStateM
     ]));
   }
 
+  // Play-ahead: the roll's track is held live while the roll is on screen (its keys and notes play it).
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => IntentHold(intent: s.aheadIntent, layerId: _hearLayer, child: _editor(context));
+
+  Widget _editor(BuildContext context) {
     final d = _doc;
     if (d == null) {
       return Padding(

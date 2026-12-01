@@ -41,12 +41,15 @@ abstract class StressHost {
 }
 
 /// The plans (docs/app.md, "Benchmark"). Every step is DSP (timed on a worker at 256-frame callbacks, as the CI
-/// bench, with the mix pool on Auto as the app plays) unless it says live (the device, muted). An untimed second
+/// bench, with the mix pool on Auto as the app plays) unless it says live (the device, muted). The live steps run
+/// with play-ahead on, as the app plays (real time, so its thread has a device's time); the DSP steps without it,
+/// back to back, so their numbers stay comparable with earlier runs. An untimed second
 /// comes first; each DSP run also plays 0.5 s untimed after Play (1.7 s with Auto's decision and settle).
 List<StressStep> stressPlan(StressPlanKind kind, List<StressScenarioInfo> scenarios, {String? workDir}) {
   final full = kind == StressPlanKind.full;
   final plain = full ? 4.0 : 1.5, rampStep = full ? 1.5 : 0.5;
   const warm = 1.7; // the engine's warm-up after Play (stress_run.h, warmupSeconds)
+  const aheadWarm = 4.0; // ... with play-ahead on: tracks go ahead after 3 s and a lead
   final first = scenarios.any((s) => s.id == 'song8') ? 'song8' : scenarios.isEmpty ? '' : scenarios.first.id;
   final listed = {for (final s in scenarios) s.id};
   StressStep playing(StressScenarioInfo s) {
@@ -68,13 +71,14 @@ List<StressStep> stressPlan(StressPlanKind kind, List<StressScenarioInfo> scenar
     for (final id in full ? const ['song8', 'song16'] : const ['song8']) ...[
       StressStep(
           StressRequest(
-              scenario: id, mode: StressMode.live, seconds: full ? 10 : 5, frames: StressBuffer.playingFrames, workDir: workDir),
+              scenario: id, mode: StressMode.live, seconds: full ? 10 : 5, frames: StressBuffer.playingFrames, workDir: workDir,
+              playAhead: true),
           'Through the audio device (muted)',
-          estimateSeconds: (full ? 10 : 5) + 0.5 + warm,
+          estimateSeconds: (full ? 10 : 5) + 0.5 + aheadWarm,
           buffer: StressBuffer.playing),
-      StressStep(StressRequest(scenario: id, mode: StressMode.live, seconds: full ? 10 : 5, workDir: workDir),
+      StressStep(StressRequest(scenario: id, mode: StressMode.live, seconds: full ? 10 : 5, workDir: workDir, playAhead: true),
           'Through the audio device at Low latency (muted)',
-          estimateSeconds: (full ? 10 : 5) + 0.5 + warm,
+          estimateSeconds: (full ? 10 : 5) + 0.5 + aheadWarm,
           buffer: StressBuffer.lowLatency),
     ],
     for (final s in scenarios)
@@ -101,9 +105,10 @@ List<StressStep> stressPlan(StressPlanKind kind, List<StressScenarioInfo> scenar
               mode: StressMode.live,
               seconds: 120,
               frames: StressBuffer.playingFrames,
-              workDir: workDir),
+              workDir: workDir,
+              playAhead: true),
           'Holding a heavy song for 2 minutes',
-          estimateSeconds: 120 + 0.5 + warm,
+          estimateSeconds: 120 + 0.5 + aheadWarm,
           buffer: StressBuffer.playing),
   ];
 }

@@ -27,6 +27,7 @@ import '../kit/controls.dart';
 import '../kit/device_style.dart';
 import 'sampler_widgets.dart';
 import '../../crow.dart';
+import '../../intent_touch.dart';
 
 export 'sampler_widgets.dart';
 
@@ -228,6 +229,11 @@ class _SamplerPageState extends State<SamplerPage> {
   Widget build(BuildContext context) {
     final layer = _layer;
     if (layer == null) return const SizedBox.shrink();
+    // Play-ahead: the sampler's keys play its track: held live while the page is on screen.
+    return IntentHold(intent: _state.aheadIntent, layerId: layer.id, child: _page(context, layer));
+  }
+
+  Widget _page(BuildContext context, LayerDoc layer) {
     final s = _working ?? _saved;
     _selected.removeWhere((i) => i >= s.zones.length);
     return LayoutBuilder(builder: (context, box) {
