@@ -55,6 +55,10 @@ void Engine::stallPlayAheadForTest(bool on) noexcept {
     if (PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) a->stallForTest.store(on, std::memory_order_relaxed);
 }
 
+void Engine::stickPlayAheadForTest(bool on) noexcept {
+    if (PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) a->stuckForTest.store(on, std::memory_order_relaxed);
+}
+
 Engine::AheadStats Engine::aheadStats() const noexcept {
     AheadStats st;
     st.tracks = aheadTracks_.load(std::memory_order_relaxed);
@@ -320,12 +324,12 @@ bool Engine::aheadDropAll(int cause) noexcept {
             t.drain.store(true, std::memory_order_release);
             if (st == AheadTrack::Worker) t.state.store(AheadTrack::Released, std::memory_order_relaxed);
             st = AheadTrack::Released;
-        } else if (!heard || ++t.dropWaits > kAheadDropWaitsMost) {
+        } else if (!heard || aheadDropGivesUp(t, cause)) {
             // Stopped (or counting in): no chunk plays the ring, so nothing of it is heard and no fade would ever
             // advance (the 1.1.3-alpha.9 hang: a Stop's drop waited for a fade only playback runs, and every command
             // after it waited too). It is dropped as soon as the producer has let go: the callback's own lead at
-            // once, the thread's at its next chunk (a batch's end at most). Playing, a fade that has not ended
-            // after kAheadDropWaitsMost tries (it ends within a callback or two) is not waited for either.
+            // once, the thread's at its next service() (one chunk). Playing, a fade that has not ended after
+            // kAheadDropWaitsMost tries while nothing of the ring is heard is not waited for either.
             if (st == AheadTrack::Lead) {
                 t.drainAt.store(-1, std::memory_order_relaxed);
             t.drain.store(true, std::memory_order_release);
@@ -352,6 +356,17 @@ bool Engine::aheadDropAll(int cause) noexcept {
         if (!aheadHandBack(slotAt(t.slot), t)) all = false;
     }
     return all;
+}
+
+// Playing: whether a drop stops waiting for its ring's fade. The fast drain (5 ms fade out) is asked first, and a try
+// (about one a callback) counts only while nothing of the ring is heard: the fade has ended, or the slot's chunks no
+// longer play the ring (they would advance the fade). After kAheadDropWaitsMost such tries the drop waits only for
+// the producer to let go, and never cuts a ring still heard.
+bool Engine::aheadDropGivesUp(AheadTrack& t, int cause) noexcept {
+    if (!t.underrun) aheadRequestDrain(t, true, cause);
+    const bool fading = t.fadeLeft > 0 && t.pos != t.dropPos;
+    t.dropPos = t.pos;
+    return !fading && ++t.dropWaits > kAheadDropWaitsMost;
 }
 
 // The ring has played out and its producer let go: the slot is live from this frame. Its parked commands run now,
@@ -431,9 +446,8 @@ void Engine::aheadBegin(int frames) noexcept {
         aheadLeadFrames_ = std::min<int64_t>(a->lead(), std::clamp<int64_t>(2 * frames + fade + kBlock, std::llround(kAheadLeadLeast * sr_),
                                                                            std::llround(kAheadLeadMost * sr_)));
     }
-    if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || countInLeft_ > 0 || stopFade_ > 0 || chunkProfile_ ||
-        previewing_)
-        return;
+    // A slot still previewing (a held preview note, the sample preview) stays live (aheadKeep); the others may go.
+    if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || countInLeft_ > 0 || stopFade_ > 0 || chunkProfile_) return;
     if (a->threaded()) {
         // Once per engine: the callback's scheduling, for the thread's priority (cheap calls, as the mix pool's).
         if (!aheadCallbackNoted_) {

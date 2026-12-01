@@ -79,6 +79,10 @@ void PlayAhead::run() noexcept {
     auto windowStart = steady_clock::now();
     uint64_t windowNs = workNs.load(std::memory_order_relaxed);
     while (!quit_.load(std::memory_order_acquire)) {
+        if (stuckForTest.load(std::memory_order_relaxed)) {
+            std::this_thread::sleep_for(milliseconds(1));
+            continue;
+        }
         // The callback's scheduling, as the mix pool's workers follow it: a priority never above it.
         if (const uint32_t gen = cbGen_.load(std::memory_order_acquire); gen != tunedGen) {
             tunedGen = gen;

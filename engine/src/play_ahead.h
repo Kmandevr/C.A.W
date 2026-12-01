@@ -99,7 +99,8 @@ struct AheadTrack {
     int fadeLeft = 0, fadeLen = 0;
     bool dropped = false;   // a seek, loop, tempo or project change: nothing more from the ring is heard
     bool dropCounted = false;  // counted in the Engine's drops (a threaded drop first fades what the ring holds)
-    int dropWaits = 0;         // the drop's tries while its fade runs (Engine::aheadDropAll; bounded)
+    int dropWaits = 0;         // the drop's tries while nothing of the ring is heard (Engine::aheadDropGivesUp; bounded)
+    int64_t dropPos = -1;      // pos at the drop's last try (a fade heard since moves it)
     bool silentBack = false;   // muted and faded to 0: back live as a silent slot, with no fade or chase
     bool stopBack = false;     // the transport stopped: back with no fade, its notes released and tails rung out
     int64_t lastN0 = 0;     // the last frame heard's place in the layer's loop, and the loop's length
@@ -197,6 +198,7 @@ struct AheadTrack {
         pos = 0;
         underrun = dropped = dropCounted = silentBack = stopBack = causeCounted = false;
         fadeLeft = fadeLen = dropWaits = 0;
+        dropPos = -1;
         loopSeq.store(0, std::memory_order_relaxed);
         loopAck.store(0, std::memory_order_relaxed);
         loopConflict.store(false, std::memory_order_relaxed);
@@ -273,6 +275,7 @@ public:
 
     std::atomic<uint64_t> workNs{0}, workFrames{0};  // the producer's time and the frames it rendered
     std::atomic<bool> stallForTest{false};           // the producer renders nothing while set (underrun tests)
+    std::atomic<bool> stuckForTest{false};           // the thread does nothing at all, not even let go (a stuck producer)
 
 private:
     // A Worker track: let go if asked, else render up to `target` frames ahead in one batch of at most `batch`

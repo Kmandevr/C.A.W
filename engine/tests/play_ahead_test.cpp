@@ -573,6 +573,62 @@ struct ThreadedRun {
 
 }  // namespace
 
+// A drop with the producer stuck (it never lets go meanwhile): the ring fades out over 5 ms and stays silent, never
+// cut while heard (tries count only once nothing of it is heard), and the seek lands within a few callbacks once the
+// producer lets go.
+TEST(play_ahead_thread_drop_never_cuts_a_ring_heard) {
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(dcProject())));
+    CHECK(e.play());
+    ThreadedRun run(e, 256);
+    CHECK(run.untilAhead(48000 * 5 / 256));
+    e.stickPlayAheadForTest(true);
+    const size_t from = run.out.size();
+    CHECK(e.play(4));  // a seek: it waits for the producer
+    run.calls(60);     // past the 32 tries
+    CHECK_EQ(e.aheadStats().tracks, 1);  // still waiting for the producer
+    float step = 0;
+    for (size_t i = from + 1; i < run.out.size(); ++i) step = std::max(step, std::fabs(run.out[i] - run.out[i - 1]));
+    std::printf("     largest step while the producer is stuck: %g, last sample %g\n", step, run.out.back());
+    CHECK(step < 0.01f);  // the 5 ms fade's steps are 0.0015 at this level
+    CHECK(std::fabs(run.out.back()) < 1e-6f);  // faded out
+    e.stickPlayAheadForTest(false);
+    int landed = -1;
+    for (int i = 0; i < 40 && landed < 0; ++i) {
+        run.calls(1);
+        if (e.aheadStats().tracks == 0) landed = i + 1;
+    }
+    std::printf("     the seek landed %d callbacks after the producer could let go\n", landed);
+    CHECK(landed > 0 && landed <= 34);
+    CHECK(e.meters().playing);
+}
+
+// Play during a stop's tail (a pause and a quick resume): the tracks go ahead again at once. The stop's tail kept
+// every track previewing, and so live, for up to 30 s while the song sounded (previewing_).
+TEST(play_ahead_thread_quick_resume_goes_ahead) {
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(dcProject())));
+    CHECK(e.play());
+    ThreadedRun run(e, 256);
+    CHECK(run.untilAhead(48000 * 5 / 256));
+    CHECK(e.stop());
+    run.calls(6);  // the stop's fade (10 ms) and its tail
+    CHECK(e.play());
+    int ahead = -1;
+    for (int i = 0; i < 100 && ahead < 0; ++i) {
+        run.calls(1);
+        if (e.aheadStats().tracks > 0) ahead = i + 1;
+    }
+    std::printf("     ahead again %d callbacks after the resume\n", ahead);
+    CHECK(ahead > 0 && ahead <= 10);
+}
+
 // The 1.1.3-alpha.9 hang: Stop while the ahead thread held a track, then Play. The stop's drop asked the ring to fade
 // out over 5 ms, but only a playing callback consumes that fade, so stopped, the drop never finished and the next
 // Play (and every command queued behind it: a seek, a project load) waited for it for good: the playhead never moved
@@ -590,7 +646,7 @@ TEST(play_ahead_thread_play_after_stop_starts) {
     run.calls(40);  // the stop's fade and a few callbacks stopped
     CHECK(!e.meters().playing);
     CHECK_EQ(e.aheadStats().tracks, 0);  // every track back once stopped
-    run.calls(200);  // the stopped tail rings out (a tail still ringing at Play keeps tracks live: previewing_)
+    run.calls(200);  // the stopped tail rings out
     // Play again: the transport starts within a few callbacks, moves and sounds.
     CHECK(e.play());
     const size_t from = run.out.size();
@@ -948,8 +1004,7 @@ TEST(play_ahead_c_api_pause_and_resume) {
             calls(std::max(2, 20 * 256 / block));
             return ahead() > 0;
         };
-        // Ahead again from a clean stop: a Play while the stop's tail still rings keeps every track live until the
-        // tail ends (previewing_), which a held tone's never does while playing.
+        // Ahead again from a clean stop (a quick resume goes ahead too: play_ahead_thread_quick_resume_goes_ahead).
         auto aheadAgain = [&] {
             CHECK_EQ(caw_engine_stop(e), 1);
             calls(48000 / 2 / block);

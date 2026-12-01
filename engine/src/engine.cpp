@@ -1321,7 +1321,12 @@ void Engine::updatePreviewing(int frames) noexcept {
             s.tailFade = std::max(1, static_cast<int>(kSwapSeconds * sr_));
         const bool fadingOut = s.insertTail && s.tailFade > 0;
         const bool runs = s.bus ? s.insertTail : s.track;
-        const bool live = voices || (!silent && runs && !quiet && s.tailFade >= 0 && (s.previewTail < cap || fadingOut));
+        // Playing (past a count-in and any stop fade), a track plays the song anyway: the last stop's tail needs no
+        // preview of its own, which would keep it, and with it play-ahead's tracks, live for up to 30 s after a quick
+        // pause and resume.
+        const bool playingTrack = playing_ && countInLeft_ == 0 && stopFade_ == 0 && s.track && !s.bus && !voices;
+        const bool live = !playingTrack &&
+                          (voices || (!silent && runs && !quiet && s.tailFade >= 0 && (s.previewTail < cap || fadingOut)));
         if (!live && s.insertTail) {
             s.insertTail = false;
             s.tailFade = 0;

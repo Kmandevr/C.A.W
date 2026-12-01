@@ -173,6 +173,8 @@ public:
     static bool playAheadLeadForTest() noexcept;
     // Tests: the ahead renderer renders nothing while set (an underrun).
     void stallPlayAheadForTest(bool on) noexcept;
+    // Tests: the ahead thread does nothing at all while set, not even let a track go (a producer stuck mid-batch).
+    void stickPlayAheadForTest(bool on) noexcept;
     // Project modulation (#161, modulation_links.h; API 19): a running modulator's knob or bypass, a link's amount
     // while it plays, and what the audio thread last published (a modulator's outputs, 0..1; a link's target's summed
     // offset in normalized travel). The readers never wait: 0 (outputs) or false while a project update runs.
@@ -574,6 +576,7 @@ private:
     enum class AheadRoute { Apply, Park, Wait };
     AheadRoute aheadRoute(const Cmd& c) noexcept;
     bool aheadDropAll(int cause) noexcept;
+    bool aheadDropGivesUp(AheadTrack& t, int cause) noexcept;
     bool aheadStopped() noexcept;
     void endSlotPlayback(Slot& s) noexcept;
     int64_t tailCapOf(const ComponentChain& c) const noexcept;  // the stop fade ended: ahead tracks come back, no fade (engine_ahead.cpp)  // false: a producer has not let go yet (the command waits a callback)
