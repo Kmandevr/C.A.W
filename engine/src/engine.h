@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "audio_input.h"
@@ -119,8 +120,8 @@ public:
     // empty layer id: the master chain; kInstrumentIndex: the layer's instrument). Ramps over the parameter's smoothing. False if there is no
     // such component or parameter. A later project update sets the values it names again.
     bool setComponentParam(const std::string& layerId, uint32_t index, const std::string& param, double value);
-    // Play-ahead (play_ahead.h, docs/engine.md): a track nobody touches is rendered up to a second ahead on its own
-    // thread, and the callback plays it from a ring; off by default. Any edit sends it back to live first (it plays
+    // Play-ahead (play_ahead.h, docs/engine.md): a track nobody touches is rendered up to 300 ms ahead on its own
+    // thread, and the callback plays it from a ring; off on a new Engine (the app turns it on). Any edit sends it back to live first (it plays
     // out what was rendered, then takes the edit); an underrun fades it out over 5 ms and it plays live from then on.
     void setPlayAhead(bool on);
     bool playAhead() const noexcept { return aheadOn_.load(std::memory_order_relaxed); }
@@ -132,11 +133,18 @@ public:
         uint64_t workFrames = 0; // ... for this many frames, summed over the tracks
     };
     AheadStats aheadStats() const noexcept;
+    // The app's intent on a layer (API 50): Hold while a finger is down on one of its controls or its device page is
+    // open (it comes back live, by the drain, and stays live; holds are counted), Release ends one hold (the 3 s quiet
+    // time starts then), Edit is a one-shot touch before an edit. Always true: a layer with no slot yet (or not in the
+    // project yet) keeps its holds for when it gets one. Any thread, never waiting for ctl_; play-ahead on or off.
+    enum class AheadIntent { Release = 0, Hold = 1, Edit = 2 };
+    bool playAheadIntent(const std::string& layerId, AheadIntent intent);
     // Tests: every Engine made after this renders ahead with no thread: its rings are filled on the callback, each
     // chunk, to `extraFrames` past what the chunk plays (-1: off, as made).
     static void setPlayAheadForTest(int extraFrames) noexcept;
     static int playAheadForTest() noexcept;
-    static void setPlayAheadLeadForTest(bool on) noexcept;  // ... and each track starts with a lead, as with the thread
+    static void setPlayAheadLeadForTest(bool on) noexcept;
+    static void setPlayAheadDepthForTest(double seconds) noexcept;  // tools: the rings' depth of Engines made after it (0: the default)  // ... and each track starts with a lead, as with the thread
     static bool playAheadLeadForTest() noexcept;
     // Tests: the ahead renderer renders nothing while set (an underrun).
     void stallPlayAheadForTest(bool on) noexcept;
@@ -540,7 +548,10 @@ private:
     // slot plays from its ring or comes back live at the ring's end (planAhead, aheadPull, aheadHandBack).
     enum class AheadRoute { Apply, Park, Wait };
     AheadRoute aheadRoute(const Cmd& c) noexcept;
-    bool aheadDropAll() noexcept;  // false: a producer has not let go yet (the command waits a callback)
+    bool aheadDropAll() noexcept;
+    bool aheadStopped() noexcept;
+    void endSlotPlayback(Slot& s) noexcept;
+    int64_t tailCapOf(const ComponentChain& c) const noexcept;  // the stop fade ended: ahead tracks come back, no fade (engine_ahead.cpp)  // false: a producer has not let go yet (the command waits a callback)
     void aheadRequestDrain(AheadTrack& t, bool fast) noexcept;
     bool aheadKeep(const Slot& s) noexcept;  // still eligible (and not muted, touched or previewing)
     void aheadBegin(int frames) noexcept;
@@ -905,6 +916,11 @@ private:
     // thread reads aheadPtr_. aheadInbox_: kAheadInbox commands per ahead track, parked until its ring's end.
     static constexpr int kAheadInbox = 16;
     std::unique_ptr<PlayAhead> ahead_;
+    // The app's held intents (playAheadIntent), by layer id, and each layer's slot as the last project update left it;
+    // under aheadIntent_ (never ctl_, so the UI thread never waits for a project update).
+    std::mutex aheadIntent_;
+    std::unordered_map<std::string, int> aheadHolds_;
+    std::unordered_map<std::string, Slot*> aheadSlotOf_;
     std::atomic<PlayAhead*> aheadPtr_{nullptr};
     std::atomic<bool> aheadOn_{false};
     int aheadSyncExtra_ = -1;  // tests: no thread (setPlayAheadForTest)

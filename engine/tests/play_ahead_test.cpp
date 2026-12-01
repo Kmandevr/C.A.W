@@ -1,5 +1,6 @@
 // Play-ahead (play_ahead.h, engine_ahead.cpp): ahead renders match live bit for bit at any buffer, underruns fade and
-// stay live, a drain mid-note, a seek's drop and a parked edit at the ring's end each equal the live render.
+// stay live, a drain mid-note, a seek's drop and a parked edit at the ring's end each equal the live render; the app's
+// intent (API 50) brings a track live before its edit.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -10,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include "caw.h"
 #include "engine.h"
 #include "engine_test_harness.h"
 #include "project.h"
@@ -393,4 +395,142 @@ TEST(play_ahead_lead_renders_the_live_bits) {
         }
         Engine::setPlayAheadLeadForTest(false);
     }
+}
+
+// (h) The app's intent (API 50): a hold before an edit brings the track back live by the drain, so the edit lands on
+// time with the live render's bits; without it the edit waits for the ring's end. Holds are counted, keep the track
+// live while held, and an unknown layer is refused.
+TEST(play_ahead_intent_brings_the_track_live_before_an_edit) {
+    const ProjectSpec p = heavyProject();
+    auto renderWith = [&](int extra, bool intent) {
+        AheadScope scope(extra);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out, l(1000), r(1000);
+        for (int i = 0; i < 120; ++i) {
+            if (intent && i == 30) {
+                CHECK(e.playAheadIntent("pad", Engine::AheadIntent::Hold));  // the device page opens
+                CHECK(e.playAheadIntent("pad", Engine::AheadIntent::Hold));  // a finger down on a knob
+            }
+            if (extra >= 0 && i == 29) CHECK(e.aheadStats().tracks >= 1);  // the pad was ahead
+            if (intent && extra >= 0 && i == 38) CHECK(e.aheadStats().tracks == 2);  // drums, sig; the pad is held live
+            if (i == 40) {
+                if (intent) CHECK(e.playAheadIntent("pad", Engine::AheadIntent::Edit));
+                CHECK(e.setComponentParam("pad", 2, "threshold", -36.0));
+                CHECK(e.setComponentParam("pad", Engine::kInstrumentIndex, "osc1_unison", 1));
+            }
+            if (intent && i == 50) CHECK(e.playAheadIntent("pad", Engine::AheadIntent::Release));  // the finger lifts
+            if (intent && extra >= 0 && i == 60) CHECK(e.aheadStats().tracks == 2);  // still held by the page
+            if (intent && i == 70) CHECK(e.playAheadIntent("pad", Engine::AheadIntent::Release));  // the page closes
+            e.process(l.data(), r.data(), 1000);
+            out.insert(out.end(), l.begin(), l.end());
+        }
+        if (intent && extra >= 0) CHECK(e.aheadStats().tracks == 3);  // released: it goes ahead again (tests: no quiet)
+        return out;
+    };
+    const std::vector<float> live = renderWith(-1, false), ahead = renderWith(3000, true), late = renderWith(3000, false);
+    CHECK(firstDiff(live, ahead) == SIZE_MAX);  // on time, with the live bits
+    CHECK(firstDiff(live, late) != SIZE_MAX);   // without the intent it lands at the ring's end
+}
+
+// The C call (API 50): any layer id, the three intents, nothing for a null engine, layer or unknown intent.
+TEST(play_ahead_intent_c_api) {
+    CHECK_EQ(caw_engine_play_ahead_intent(nullptr, "t", CAW_AHEAD_HOLD), 0);
+    CawEngine* e = caw_engine_create(48000);
+    CHECK(e != nullptr);
+    if (!e) return;
+    char* r = caw_engine_set_project(
+        e, R"({"caw_project":1,"bpm":120,"layers":[{"id":"t","instrument":{"id":"org.caw.test.osc","params":{"level":0.5}}}]})");
+    CHECK(r && std::string(r).find("\"ok\":true") != std::string::npos);
+    caw_free(r);
+    CHECK_EQ(caw_engine_play_ahead_intent(e, "t", CAW_AHEAD_HOLD), 1);
+    CHECK_EQ(caw_engine_play_ahead_intent(e, "t", CAW_AHEAD_EDIT), 1);
+    CHECK_EQ(caw_engine_play_ahead_intent(e, "t", CAW_AHEAD_RELEASE), 1);
+    CHECK_EQ(caw_engine_play_ahead_intent(e, "t", CAW_AHEAD_RELEASE), 1);  // one too many: nothing held, still a touch
+    CHECK_EQ(caw_engine_play_ahead_intent(e, "x", CAW_AHEAD_HOLD), 1);  // kept for when a layer "x" gets a slot
+    CHECK_EQ(caw_engine_play_ahead_intent(e, nullptr, CAW_AHEAD_HOLD), 0);
+    CHECK_EQ(caw_engine_play_ahead_intent(e, "t", 3), 0);
+    caw_engine_destroy(e);
+}
+
+// (i) A preview (an on-screen key or pad) aimed at an ahead track brings it back fast, as a device note does: the
+// ring fades out over 5 ms and the note plays from the next callback, not a ring's depth later.
+TEST(play_ahead_preview_brings_the_track_back_fast) {
+    AheadScope scope(30000);
+    Engine e(48000);
+    CHECK(ok(e.setProject(heavyProject())));
+    e.play();
+    std::vector<float> l(1000), r(1000);
+    for (int i = 0; i < 30; ++i) e.process(l.data(), r.data(), 1000);
+    CHECK_EQ(e.aheadStats().tracks, 3);
+    CHECK_EQ(e.noteOn("pad", 7, 64, 0.8), 1);
+    for (int i = 0; i < 2; ++i) e.process(l.data(), r.data(), 1000);
+    CHECK_EQ(e.aheadStats().tracks, 2);  // the pad is live after 2 callbacks, though its ring was full (300 ms)
+    CHECK_EQ(e.noteOff(7), 1);
+}
+
+// (j) A hold made before the project has the layer (the app's holds sent to a new engine, a track with no instrument
+// yet) applies once a project update gives the layer a slot: the track never goes ahead while held.
+TEST(play_ahead_intent_held_before_the_layer_exists) {
+    AheadScope scope(3000);
+    Engine e(48000);
+    CHECK(e.playAheadIntent("pad", Engine::AheadIntent::Hold));
+    CHECK(ok(e.setProject(heavyProject())));
+    e.play();
+    std::vector<float> l(1000), r(1000);
+    for (int i = 0; i < 40; ++i) {
+        e.process(l.data(), r.data(), 1000);
+        if (i >= 2) CHECK_EQ(e.aheadStats().tracks, 2);  // drums and sig; the pad stays live
+    }
+    CHECK(ok(e.setProject(heavyProject())));  // a project update keeps it held
+    for (int i = 0; i < 10; ++i) e.process(l.data(), r.data(), 1000);
+    CHECK_EQ(e.aheadStats().tracks, 2);
+    CHECK(e.playAheadIntent("pad", Engine::AheadIntent::Release));
+    for (int i = 0; i < 3; ++i) e.process(l.data(), r.data(), 1000);
+    CHECK_EQ(e.aheadStats().tracks, 3);
+}
+
+// (k) Stop while tracks are ahead: they play their rings under the stop fade, as a live track plays through it, so
+// the stop has the live render's bits (no 5 ms dip, no misaligned hand-back mid-fade); once stopped they come back.
+TEST(play_ahead_stop_plays_the_rings_under_the_fade) {
+    const ProjectSpec p = heavyProject();
+    auto renderWith = [&](int extra) {
+        AheadScope scope(extra);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out, l(256), r(256);
+        for (int i = 0; i < 400; ++i) {
+            if (i == 150) {
+                if (extra >= 0) CHECK_EQ(e.aheadStats().tracks, 3);
+                e.stop();
+            }
+            e.process(l.data(), r.data(), 256);
+            out.insert(out.end(), l.begin(), l.end());
+            out.insert(out.end(), r.begin(), r.end());
+        }
+        if (extra >= 0) CHECK_EQ(e.aheadStats().tracks, 0);  // stopped: every track is back
+        return out;
+    };
+    const std::vector<float> live = renderWith(-1), ahead = renderWith(3000);
+    // Through the stop's 10 ms fade (480 frames, interleaved here): the live bits.
+    const size_t fadeEnd = (150 * 256 + 480) * 2;
+    const size_t d = firstDiff(live, ahead);
+    if (d < fadeEnd) std::printf("     first differing sample %zu (stop at %d, fade end %zu)\n", d, 150 * 512, fadeEnd);
+    CHECK(d >= fadeEnd);
+    // The stopped tail (its notes released, its effects ringing from where the producer had got to, up to a ring
+    // ahead, so not the live bits: docs/engine.md): within 3 dB of the live one over its first 0.5 s (+1.9 dB here,
+    // a note the ring had already started), and never a dip to silence after the fade.
+    auto rms = [](const std::vector<float>& v, size_t from, size_t n) {
+        double e = 0;
+        for (size_t i = from; i < from + n; ++i) e += static_cast<double>(v[i]) * v[i];
+        return std::sqrt(e / static_cast<double>(n));
+    };
+    const size_t half = 48000;  // 0.5 s of stereo frames, interleaved
+    const double liveTail = rms(live, fadeEnd, half), aheadTail = rms(ahead, fadeEnd, half);
+    std::printf("     stopped tail rms: live %.5f ahead %.5f\n", liveTail, aheadTail);
+    CHECK(liveTail > 0.001);
+    CHECK(std::fabs(20 * std::log10(aheadTail / liveTail)) < 3.0);
+    for (size_t at = fadeEnd; at + 960 <= fadeEnd + half; at += 960) CHECK(rms(ahead, at, 960) > 0.2 * rms(live, at, 960));
 }

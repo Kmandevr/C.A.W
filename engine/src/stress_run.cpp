@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <thread>
 #include <cmath>
 #include <map>
 
@@ -34,6 +35,22 @@ bool scenarioProject(const std::string& id, const std::string& dir, ProjectSpec&
 // A fresh engine set up as the Benchmark measures: the quality asked, nothing shed, the mix pool as the app's live
 // device has it (Engine::useBenchmarkMixPool: MixPool::defaultWorkers(), Auto) unless `serial` (Profile), the project applied (0.25 s stopped,
 // as caw_bench's suite does), then playing, and the warm-up played untimed (warmUp below).
+// With play-ahead on, each callback waits for its deadline, as a device's does: the ahead thread has the time between
+// callbacks it has on a device (back to back, ring-only callbacks would drain the rings far faster than real time and
+// underrun). Off, callbacks run back to back as before.
+struct RealTime {
+    RealTime(const Engine& e, int frames)
+        : on(e.playAhead()), period(static_cast<int64_t>(1e9 * frames / e.sampleRate())), next(Clock::now()) {}
+    void wait() {
+        if (!on) return;
+        std::this_thread::sleep_until(next);
+        next += period;
+    }
+    bool on;
+    std::chrono::nanoseconds period;
+    Clock::time_point next;
+};
+
 bool prepare(Engine& e, const ProjectSpec& p, const RunRequest& r, bool serial, std::vector<float>& l,
              std::vector<float>& rr, std::string& error) {
     e.setQuality(r.quality);
@@ -59,8 +76,10 @@ bool warmUp(Engine& e, const RunRequest& r, bool pool, std::vector<float>& l, st
     // Play-ahead: tracks go ahead after 3 s untouched and a lead; the timed span starts once they have.
     const double warm = r.playAhead ? std::max(warmupSeconds(pool), 4.0) : warmupSeconds(pool);
     const int64_t calls = std::max<int64_t>(1, static_cast<int64_t>(warm * r.rate / r.frames));
+    RealTime pace(e, r.frames);
     for (int64_t c = 0; c < calls; ++c) {
         if (cancelled(cancel)) return false;
+        pace.wait();
         const auto t0 = Clock::now();
         e.process(l.data(), rr.data(), r.frames);
         const double took = std::chrono::duration<double, std::micro>(Clock::now() - t0).count();
@@ -159,8 +178,10 @@ int64_t timeCallbacks(Engine& e, int frames, int64_t calls, double* us, float* l
     int64_t framesInPoint = 0;
     double usInPoint = 0;
     int64_t c = 0;
+    RealTime pace(e, frames);
     for (; c < calls; ++c) {
         if (cancelled(cancel)) break;
+        pace.wait();
         const auto t0 = Clock::now();
         e.process(l, r, frames);
         const double took = std::chrono::duration<double, std::micro>(Clock::now() - t0).count();
@@ -361,8 +382,22 @@ RunResult run(const RunRequest& r, Progress& progress, LoadHistory* history, con
             step.mixActive = e.mixActiveWorkers();
             progress.step.fetch_add(1, std::memory_order_relaxed);
             if (done < calls) return -1;  // cancelled mid-step
-            const SuiteStats st = stats(us, 0, static_cast<size_t>(done));
-            const bool held = st.p99Us <= out.budgetUs * kHoldP99;
+            SuiteStats st = stats(us, 0, static_cast<size_t>(done));
+            bool held = st.p99Us <= out.budgetUs * kHoldP99;
+            if (!held) {
+                // Over budget: timed once more on the same engine before the count counts as over, so a one-off stall
+                // (another process, an interrupt: a short step's p99 is one or two callbacks) doesn't end the ramp.
+                // A count really over budget is over twice.
+                std::vector<double> again(us.size());
+                const int64_t redo = timeCallbacks(e, r.frames, calls, again.data(), l.data(), rr.data(), &progress, history, cancel);
+                if (redo < calls) return -1;
+                const SuiteStats st2 = stats(again, 0, static_cast<size_t>(redo));
+                if (st2.p99Us <= out.budgetUs * kHoldP99) {
+                    us = std::move(again);
+                    st = st2;
+                    held = true;
+                }
+            }
             if (held) {
                 heldUs = us;
                 heldN = done;

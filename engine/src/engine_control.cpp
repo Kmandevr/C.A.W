@@ -16,6 +16,27 @@ bool Engine::aheadTouchCtl(int slot) noexcept {
     return s.aheadOwned.load(std::memory_order_seq_cst);
 }
 
+// Never under ctl_ (a finger down on the UI thread must not wait for a long project update): the holds are kept by layer
+// id under aheadIntent_, a lock held only for a map update here and for the republish at a project update's end, and
+// they reach whichever slot the layer has then (none yet: they wait for one).
+bool Engine::playAheadIntent(const std::string& layerId, AheadIntent intent) {
+    std::lock_guard<std::mutex> lock(aheadIntent_);
+    int held = 0;
+    if (auto h = aheadHolds_.find(layerId); h != aheadHolds_.end()) held = h->second;
+    if (intent == AheadIntent::Hold) ++held;
+    if (intent == AheadIntent::Release && held > 0) --held;
+    if (held > 0) aheadHolds_[layerId] = held;
+    else aheadHolds_.erase(layerId);
+    auto it = aheadSlotOf_.find(layerId);
+    if (it == aheadSlotOf_.end()) return true;  // no slot yet: the hold applies when it gets one (setProject)
+    Slot& s = *it->second;
+    s.aheadHeld.store(held > 0, std::memory_order_relaxed);
+    // Every form is a touch: the audio thread drains the slot if it is ahead and starts its quiet time again (a release
+    // too, so the 3 s count from it). Nothing is allocated or waited for on the audio thread.
+    s.aheadTouch.fetch_add(1, std::memory_order_seq_cst);
+    return true;
+}
+
 int Engine::aheadEdit(const std::string& layerId, ComponentChain* chain, uint32_t at, int kind, int param, double value,
                       bool flag, const std::string& paramId) {
     if (layerId.empty() || !ahead_ || !ctlTable_) return -1;

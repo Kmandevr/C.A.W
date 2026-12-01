@@ -24,6 +24,7 @@ class StressRequest {
     this.frames = 0,
     this.quality = 1,
     this.workDir,
+    this.playAhead = false,
   });
 
   final String scenario;
@@ -38,6 +39,10 @@ class StressRequest {
 
   /// A folder the run may write two small WAVs into (song8_extras).
   final String? workDir;
+
+  /// Play-ahead on for the run (API 49), as the app plays: the live runs (real time, so the ahead thread has a
+  /// device's time). A DSP run with it on waits for each callback's deadline.
+  final bool playAhead;
 }
 
 /// A scenario as the engine lists it (caw_stress_scenarios).
@@ -157,7 +162,8 @@ class EngineStressJob implements StressJob {
         ..frames = r.frames
         ..threads = 0
         ..quality = r.quality
-        ..workDir = r.workDir == null ? nullptr : dir;
+        ..workDir = r.workDir == null ? nullptr : dir
+        ..playAhead = r.playAhead ? 1 : 0;  // the result reports ahead_tracks, _underruns and _load
       final handle = NativeEngineWorkPool.shared.submitStressRaw(req);
       if (handle == nullptr) return _RefusedJob();
       return EngineStressJob._(b, handle);

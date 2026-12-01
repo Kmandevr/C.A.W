@@ -11,6 +11,7 @@ import '../../theme.dart';
 import '../device_scope.dart';
 import '../kit/feel.dart';
 import '../kit/presets.dart';
+import '../../intent_touch.dart';
 
 /// What the flagship's page shows besides the device's values: the phone's panel, the keys strip and the
 /// "What's modulating?" highlight. One per open editor ([FlagshipUiScope]); the keys strip's choice outlives it.
@@ -254,6 +255,12 @@ class _FlagshipKeysState extends State<FlagshipKeys> {
 
   @override
   Widget build(BuildContext context) {
+    final t = DeviceScope.of(context).target;
+    // Play-ahead: the keys' track is held live while they are on screen.
+    return IntentHold(intent: t.state.aheadIntent, layerId: t.layerId, child: _keys(context));
+  }
+
+  Widget _keys(BuildContext context) {
     final scope = DeviceScope.of(context);
     _t = scope.target;
     final accent = scope.accent;

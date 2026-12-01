@@ -717,13 +717,26 @@ int runSuite(double secs, int argc, char** argv) {
             for (int c = 0; c < kRate / 4 / frames; ++c) e.process(l.data(), r.data(), frames);  // apply the project
             e.play();
             // Play-ahead: untouched tracks go ahead after 3 s and a lead; time from 4 s on.
+            // Paced to real time (each callback at its deadline, as a device's): back to back, ring-only callbacks would
+            // drain the rings far faster than the ahead thread fills them.
+            const auto period = std::chrono::nanoseconds(static_cast<int64_t>(1e9 * frames / kRate));
+            auto next = Clock::now();
+            auto pace = [&] {
+                if (!playAhead) return;
+                std::this_thread::sleep_until(next);
+                next += period;
+            };
             if (playAhead)
-                for (int c = 0; c < 4 * kRate / frames; ++c) e.process(l.data(), r.data(), frames);
+                for (int c = 0; c < 4 * kRate / frames; ++c) {
+                    pace();
+                    e.process(l.data(), r.data(), frames);
+                }
             const Engine::AheadStats aheadFrom = e.aheadStats();
             const int calls = static_cast<int>((sc.tail ? kTailSeconds : secs) * kRate / frames);
             std::vector<double> us(static_cast<size_t>(calls));
             std::vector<float> peak(static_cast<size_t>(calls));
             for (int c = 0; c < calls; ++c) {
+                pace();
                 const auto t0 = Clock::now();
                 e.process(l.data(), r.data(), frames);
                 us[static_cast<size_t>(c)] = std::chrono::duration<double, std::micro>(Clock::now() - t0).count();
