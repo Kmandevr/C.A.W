@@ -382,8 +382,22 @@ RunResult run(const RunRequest& r, Progress& progress, LoadHistory* history, con
             step.mixActive = e.mixActiveWorkers();
             progress.step.fetch_add(1, std::memory_order_relaxed);
             if (done < calls) return -1;  // cancelled mid-step
-            const SuiteStats st = stats(us, 0, static_cast<size_t>(done));
-            const bool held = st.p99Us <= out.budgetUs * kHoldP99;
+            SuiteStats st = stats(us, 0, static_cast<size_t>(done));
+            bool held = st.p99Us <= out.budgetUs * kHoldP99;
+            if (!held) {
+                // Over budget: timed once more on the same engine before the count counts as over, so a one-off stall
+                // (another process, an interrupt: a short step's p99 is one or two callbacks) doesn't end the ramp.
+                // A count really over budget is over twice.
+                std::vector<double> again(us.size());
+                const int64_t redo = timeCallbacks(e, r.frames, calls, again.data(), l.data(), rr.data(), &progress, history, cancel);
+                if (redo < calls) return -1;
+                const SuiteStats st2 = stats(again, 0, static_cast<size_t>(redo));
+                if (st2.p99Us <= out.budgetUs * kHoldP99) {
+                    us = std::move(again);
+                    st = st2;
+                    held = true;
+                }
+            }
             if (held) {
                 heldUs = us;
                 heldN = done;
