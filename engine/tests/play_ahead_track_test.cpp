@@ -8,7 +8,11 @@
 #include <thread>
 #include <vector>
 
+#include "audio_clips.h"
+#include "builtin_components.h"
+#include "component_chain.h"
 #include "engine.h"
+#include "module_registry.h"
 #include "engine_test_harness.h"
 #include "project.h"
 #include "test.h"
@@ -327,4 +331,29 @@ TEST(play_ahead_hand_backs_are_staggered) {
     CHECK_EQ(most, 1);
     CHECK_EQ(landed.size(), size_t{3});
     CHECK(firstDiff(live, ahead) == SIZE_MAX);
+}
+
+// An audio track's clips compare by content, not by the object a parse made: the same clips are no change (its track
+// stays ahead across a project update), another clip is one.
+TEST(play_ahead_audio_track_values_compare_by_content) {
+    ModuleRegistry reg;
+    registerBuiltinComponents(reg);
+    auto spec = [](double start) {
+        ComponentSpec cs;
+        cs.id = kAudioTrackId;
+        auto t = std::make_shared<AudioTrackSpec>();
+        AudioClipSpec c;
+        c.id = "c1";
+        c.path = "/nonexistent/take.wav";
+        c.startSteps = start;
+        t->clips.push_back(c);
+        cs.audioTrack = t;
+        return cs;
+    };
+    std::string error;
+    auto chain = ComponentChain::buildInstrument(reg, spec(0), 48000, error);
+    CHECK(chain != nullptr);
+    if (!chain) return;
+    CHECK(!chain->valuesChange({spec(0)}));  // a new object with the same clips
+    CHECK(chain->valuesChange({spec(4)}));
 }
