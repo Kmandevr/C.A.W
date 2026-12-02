@@ -943,6 +943,7 @@ void Engine::aheadPublishWhy() noexcept {
 void Engine::aheadEnd() noexcept {
     PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
     if (!a) return;
+    aheadCallbacksForTest_.store(aheadCallbacksForTest_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     a->hot.store(playing_ && aheadOn_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || countInLeft_ > 0 || stopFade_ > 0 || chunkProfile_ ||
         routingDirty_)

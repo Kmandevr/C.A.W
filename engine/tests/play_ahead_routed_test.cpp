@@ -1268,8 +1268,9 @@ TEST(play_ahead_rejoining_a_group_is_counted_as_regroup) {
     CHECK_EQ(std::string(Engine::aheadCauseName(Engine::kAheadRegroup)), std::string("regroup"));
 }
 
-// A group just started, and the thread preempted inside the chunk it starts right after a callback (one core: the next
-// callback runs while the thread holds `producing`): the ring carries the next callback by itself, so nothing is cut.
+// A group just started, and the thread preempted inside the chunk it starts right after a callback until the next
+// callback has run (one core: it runs while the thread holds `producing`): the ring carries that callback by itself,
+// so nothing is cut.
 TEST(play_ahead_group_start_survives_a_thread_preempted_after_the_callback) {
     GroupScope cap(1e9);
     AheadScope off(-1);
@@ -1288,11 +1289,11 @@ TEST(play_ahead_group_start_survives_a_thread_preempted_after_the_callback) {
             e.process(l, r, 1024);
             if (formed < 0 && before == 0 && e.aheadStats().tracks > 1) {
                 formed = k;
-                if (preempt) Engine::sleepAheadChunkForTest(30);  // longer than a callback (21 ms): the next one runs meanwhile
+                if (preempt) Engine::holdAheadChunkForTest(1);  // until the next callback has run
             }
             paceAhead(std::chrono::microseconds(21333));  // real time
         }
-        Engine::sleepAheadChunkForTest(0);
+        Engine::holdAheadChunkForTest(0);
         return e.aheadStats();
     };
     for (int attempt = 0; attempt < 3; ++attempt) {

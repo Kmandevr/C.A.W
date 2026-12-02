@@ -24,13 +24,13 @@ Engine::AheadMember& Engine::aheadPlan(const AheadTrack& t) noexcept { return ah
 
 namespace {
 std::atomic<double> gTestGroupCap{-1.0};  // tests: every new Engine's group cap (<0: the default)
-std::atomic<uint32_t> gTestChunkSleepMs{0};  // tests: the ahead thread's next group chunk sleeps this long first (once)
+std::atomic<uint32_t> gTestChunkHold{0};  // tests: the ahead thread's next group chunk waits out this many callbacks (once)
 std::atomic<uint32_t> gAheadSlowChunkMs{0};  // tests: the ahead thread's next group chunk takes this long first
 constexpr double kAheadBusyMostShare = 0.7;  // the thread's share of real time past which no group is added (kAheadBusyMost)
 }  // namespace
 
 void Engine::setAheadGroupCapForTest(double cap) noexcept { gTestGroupCap.store(cap, std::memory_order_relaxed); }
-void Engine::sleepAheadChunkForTest(uint32_t ms) noexcept { gTestChunkSleepMs.store(ms, std::memory_order_relaxed); }
+void Engine::holdAheadChunkForTest(uint32_t callbacks) noexcept { gTestChunkHold.store(callbacks, std::memory_order_relaxed); }
 void Engine::slowAheadChunkForTest(uint32_t ms) noexcept { gAheadSlowChunkMs.store(ms, std::memory_order_relaxed); }
 uint64_t Engine::aheadThreadLoopsForTest() noexcept { return PlayAhead::loopsForTest.load(std::memory_order_relaxed); }
 double Engine::groupCapForTest() noexcept { return gTestGroupCap.load(std::memory_order_relaxed); }
@@ -590,10 +590,13 @@ int Engine::aheadGroupRouting(const AheadTrack& t) noexcept {
 // them (aheadShadow). Each member's pre-fader signal goes to its ring; the members' own tails stay live.
 int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
     if (!t.room()) return 0;
-    // Tests: the thread preempted inside a chunk (it holds `producing`), once.
-    if (gTestChunkSleepMs.load(std::memory_order_relaxed) > 0 && t.producing.load(std::memory_order_relaxed) == 1)
-        if (const uint32_t ms = gTestChunkSleepMs.exchange(0, std::memory_order_relaxed); ms > 0)
-            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    // Tests: the thread preempted inside a chunk (it holds `producing`) while this many callbacks run, once.
+    if (gTestChunkHold.load(std::memory_order_relaxed) > 0 && t.producing.load(std::memory_order_relaxed) == 1)
+        if (const uint32_t n = gTestChunkHold.exchange(0, std::memory_order_relaxed); n > 0) {
+            const uint64_t from = aheadCallbacksForTest_.load(std::memory_order_relaxed);
+            for (int guard = 0; guard < 2000 && aheadCallbacksForTest_.load(std::memory_order_relaxed) < from + n; ++guard)
+                std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
     TrackClock& c = t.clock;
     if (!t.loopTaken()) return 0;  // a loop change moved a wrap it rendered: nothing more (the callback drops it)
     int m = static_cast<int>(std::min<int64_t>({static_cast<int64_t>(most), kBlock, c.wrapAt() - c.g}));

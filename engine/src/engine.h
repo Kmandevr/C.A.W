@@ -1038,7 +1038,7 @@ private:
     int64_t aheadQuietFrames_ = 0;  // audio thread: aheadBegin's quiet time this callback, for aheadEnd
 public:
     static void setAheadGroupCapForTest(double cap) noexcept;  // tests: every new Engine's group cap (<0: default)
-    static void sleepAheadChunkForTest(uint32_t ms) noexcept;
+    static void holdAheadChunkForTest(uint32_t callbacks) noexcept;  // tests: the thread's next group chunk waits out callbacks (once)
     // Tests: the cores play-ahead reads (thread 0: the callback's, 1: the ahead thread's; -1 unknown) come from this
     // instead (null: the real ones).
     using CoreReaderForTest = int (*)(int thread);
@@ -1067,6 +1067,7 @@ private:
     // every callback: the callback's own, the thread's latest batch's), so a chunk the thread starts after a callback
     // can't be preempted by the next one; a group's start then needn't carry the next callback (planAheadGroup).
     bool aheadCoresApart_ = false;
+    std::atomic<uint64_t> aheadCallbacksForTest_{0};  // callbacks ended (holdAheadChunkForTest's clock)
     int64_t aheadApartFrames_ = 0;
     uint64_t aheadApartBatches_ = 0;
     void aheadSpeedDoubt() noexcept {  // a group's underrun or catch-up miss: halfway back to 1
