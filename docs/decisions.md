@@ -6,6 +6,11 @@ updated: 2026-12-02
 
 # Decisions
 
+## 2026-12-02: Play-ahead's device edits in groups (owner's goal, Claude's choices)
+
+- **A group is one stage.** An edit to a member's device lands at the group's next chunk, with the live bits, and the group stays ahead; a held or just-edited device keeps the whole group within 40 ms of the playhead. This is the subset built: it takes the edit off the callback (the owner's complaint) with no new state, since the group's producer renders every member chunk by chunk anyway.
+- **Not built: devices staged inside a group.** Letting the edited member's later devices trail while the rest stays deep needs everything downstream of it to trail too (its folder bus and every bus above, send receivers, keyed effects), and those sum or key several members: a bus's input would have to run each child's fader, pan and latency copy later, in edge order, from the children's rings (the sum's order sets its bits), and a member feeding two destinations at different depths would need its shadow kept for the later one. Claude's assessment: worth it only if held groups underrun on phones; the 40 ms whole-group limit is the simpler first step.
+
 ## 2026-12-02: Play-ahead's per-device stages (owner's goal, Claude's choices)
 
 The owner's decision of 2026-12-01 (only what changed is recalculated, with the live bits; an instrument's shared stage after its voices a stage of its own) is built for a track that plays ahead alone ([engine](engine.md), Per-device stages). Claude's choices under it, each easy to change:
