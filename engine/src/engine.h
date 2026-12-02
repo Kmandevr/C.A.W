@@ -647,6 +647,11 @@ private:
     void aheadBegin(int frames) noexcept;
     bool planAhead(Slot& s, int& m) noexcept;   // false: the slot is live again this chunk
     bool aheadHandBack(Slot& s, AheadTrack& t) noexcept;
+    // The way back after its ring ends (engine_ahead_return.cpp): frames its producer rendered past the playhead, which
+    // its instruments and effects hold, and how many of them the slot or group waits out in silence before it is live.
+    int64_t aheadRanAhead(const AheadTrack& t) const noexcept;
+    int64_t aheadPlayOut(const AheadTrack& t) const noexcept;
+    void aheadForgetAhead(Slot& s) noexcept;  // ... more than that: its instrument and effects start from silence
     void aheadPull(Slot& s, int m, int64_t& n0Last, double& layerLen) noexcept;
     static int aheadRender(void* ctx, AheadTrack& t, int most) noexcept;  // the producer's next chunk
     // A staged track's producer (docs/engine.md, Per-device stages): its later stages' next chunks, then the
