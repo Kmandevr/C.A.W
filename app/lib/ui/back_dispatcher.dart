@@ -28,13 +28,15 @@ enum BackDone {
   background,
 }
 
-/// The app's one Back handler. It follows the navigator's routes ([PageCloserObserver]) and gives every page route a
+/// The app's one Back handler; screens in the frame take part only through [BackStep], never a PopScope of their own
+/// (the frame's route always refuses the system's pop, so a PopScope there would run alongside the dispatcher). It follows the navigator's routes ([PageCloserObserver]) and gives every page route a
 /// pop entry, so Android's system Back reaches [back] whenever a page has a step to take before it pops, and always on
 /// the first page (the frame), where the system would otherwise finish the activity. A Back goes, in order:
 /// 1. a popup route (menu, sheet, dialog) or a local-history entry (a held menu, a drawer) closes;
 /// 2. the newest active [BackStep] in the page in front leaves its mode;
 /// 3. a focused text field in that page lets go of the focus;
-/// 4. a page above the first pops (its own PopScope can still keep it, e.g. to ask about unsaved work);
+/// 4. a page above the first pops (its own PopScope can still keep it, e.g. to ask about unsaved work, and is then
+///    the one that answers);
 /// 5. [root] goes back a section;
 /// 6. the app goes to the background ([AppTask.toBackground]; a desktop window stays).
 class BackDispatcher extends PageCloserObserver {
@@ -95,7 +97,13 @@ class BackDispatcher extends PageCloserObserver {
     final c = node?.context;
     if (node == null || c == null || !c.mounted) return false;
     if (c.widget is! EditableText && c.findAncestorStateOfType<EditableTextState>() == null) return false;
-    if (r != null && ModalRoute.of(c) != r) return false;
+    // In the page in front: under its subtree (a walk up that adds no dependency to the field).
+    if (r is ModalRoute) {
+      final page = r.subtreeContext;
+      var inside = false;
+      c.visitAncestorElements((e) => !(inside = identical(e, page)));
+      if (!inside) return false;
+    }
     node.unfocus();
     return true;
   }
@@ -171,9 +179,12 @@ class _RouteBack extends PopEntry<Object?> {
   @override
   ValueListenable<bool> get canPopNotifier => canPop;
 
+  /// The navigator calls every pop entry on the route; only a refusal of this entry's own is the dispatcher's to
+  /// answer. Another entry's refusal (a page's PopScope) is that page's: answering it too would take a second step,
+  /// or loop forever on a page that keeps refusing.
   @override
   void onPopInvokedWithResult(bool didPop, Object? result) {
-    if (!didPop) dispatcher.back();
+    if (!didPop && !canPop.value) dispatcher.back();
   }
 }
 

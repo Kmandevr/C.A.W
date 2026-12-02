@@ -18,6 +18,9 @@ import 'package:caw/ui/theme.dart';
 import 'package:caw/ui/arranger_screen.dart';
 import 'package:caw/ui/frame/sections.dart';
 import 'package:flutter/gestures.dart';
+import 'package:caw/platform/app_task.dart';
+import 'package:caw/ui/back_dispatcher.dart';
+import 'package:caw/ui/page_closer.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -64,7 +67,11 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final screen = Scaffold(body: ListenableBuilder(listenable: s, builder: (_, _) => ArrangerScreen(state: s)));
+    // Back as the app has it (lib/ui/back_dispatcher.dart), with a desktop's background step (none).
+    final back = BackDispatcher(fixedTask: const StayingAppTask());
     await tester.pumpWidget(MaterialApp(
+        navigatorObservers: [back],
+        builder: (_, child) => PageCloser(observer: back, child: child!),
         home: withSections ? SectionScope(controller: sections, child: screen) : screen));
     await tester.pump();
   }
