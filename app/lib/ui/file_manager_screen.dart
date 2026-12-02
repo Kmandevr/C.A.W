@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'back_dispatcher.dart';
 import '../actions/actions.dart';
 import '../model/app_state.dart';
 import '../model/files_catalog.dart';
@@ -573,9 +574,26 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     return true;
   }
 
+  /// The folder above the one shown, for Back (null at a top-level folder, while searching or in the explorer).
+  String? get _parentPath {
+    if (widget.explorer || _query.trim().isNotEmpty) return null;
+    final trail = state.folderTrail(_path);
+    return trail.length > 1 ? trail[trail.length - 2].path : null;
+  }
+
+  // Back (back_dispatcher.dart) leaves Select mode first, then goes up a folder.
   @override
+  Widget build(BuildContext context) => BackStep(
+        active: _parentPath != null,
+        onBack: () {
+          final up = _parentPath;
+          if (up != null) _go(up);
+        },
+        child: BackStep(active: _selecting && !widget.explorer, onBack: _endSelect, child: _body(context)),
+      );
+
   // Asleep while Files is behind another section (frame_widgets.dart).
-  Widget build(BuildContext context) => AwakeListenableBuilder(
+  Widget _body(BuildContext context) => AwakeListenableBuilder(
         listenable: Listenable.merge([state, state.userPresets, state.samplePacksTick, state.sampleLibrary.foldersTick]),
         builder: (context, _) => LayoutBuilder(builder: (context, c) {
           // A small docked panel in a landscape window still uses the drawer: the tree needs room beside the grid.

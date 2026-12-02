@@ -43,10 +43,38 @@ class SectionController extends ChangeNotifier {
   /// finger; null otherwise.
   final ValueNotifier<double?> barsPull = ValueNotifier(null);
 
+  /// The sections the user came from, oldest first, each at most once (Back's section history).
+  final List<Section> _trail = [];
+
+  /// Moves to [s], remembering where the user was for [back].
+  void _go(Section s) {
+    if (_current == s) return;
+    _trail
+      ..remove(s)
+      ..remove(_current)
+      ..add(_current);
+    _current = s;
+  }
+
   void show(Section s) {
     if (_current == s) return;
-    _current = s;
+    _go(s);
     notifyListeners();
+  }
+
+  /// Back at the frame (`lib/ui/back_dispatcher.dart`): Arrange's focus view goes back to all tracks, else the
+  /// section the user came from comes back, else Arrange, the home section. False in Arrange with nowhere to go.
+  bool back() {
+    if (_current == Section.arrange && _focusedLayer != null) {
+      _focusedLayer = null;
+      notifyListeners();
+      return true;
+    }
+    final to = _trail.isNotEmpty ? _trail.removeLast() : (_current == Section.arrange ? null : Section.arrange);
+    if (to == null) return false;
+    _current = to;
+    notifyListeners();
+    return true;
   }
 
   @override
@@ -60,7 +88,7 @@ class SectionController extends ChangeNotifier {
   void openBuild(BuildTab tab) {
     if (!_tabs.contains(tab)) _tabs.add(tab);
     _activeTab = tab;
-    _current = Section.build;
+    _go(Section.build);
     notifyListeners();
   }
 
@@ -95,7 +123,7 @@ class SectionController extends ChangeNotifier {
   void focusLayer(String? layerId) {
     if (_focusedLayer == layerId && _current == Section.arrange) return;
     _focusedLayer = layerId;
-    _current = Section.arrange;
+    _go(Section.arrange);
     notifyListeners();
   }
 
@@ -106,7 +134,7 @@ class SectionController extends ChangeNotifier {
   void focusClip(String layerId) {
     _clipTab = true;
     _focusedLayer = layerId;
-    _current = Section.arrange;
+    _go(Section.arrange);
     notifyListeners();
   }
 
