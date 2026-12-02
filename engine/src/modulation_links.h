@@ -82,7 +82,7 @@ struct ModulationRuntime;
 // the host's copy of the transport-driven modulators that runs ahead (ModulationHost::aheadCapture). Fixed size, no
 // pointers into a plan: the callback captures it when the group forms and checks it every chunk (aheadStill).
 struct AheadModCapture {
-    static constexpr int kDests = 8, kLinks = 8;
+    static constexpr int kDests = 8, kLinks = 32;  // kLinks: kCpuLinksPerTarget, past which a project warns of its cost
     struct Link {
         uint32_t out = 0;
         bool bipolar = false;
