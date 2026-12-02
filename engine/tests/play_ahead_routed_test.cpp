@@ -1168,6 +1168,7 @@ TEST(play_ahead_thread_held_group_survives_a_slow_chunk) {
 // callback, at 1024 frames.
 TEST(play_ahead_group_start_renders_one_callback_on_the_callback) {
     GroupScope cap(1e9);
+    AheadScope off(-1);  // the real thread, whatever the run's --play-ahead
     const ProjectSpec p = routedSong();
     Engine e(48000);
     e.setPlayAhead(true);
@@ -1194,6 +1195,7 @@ TEST(play_ahead_group_start_renders_one_callback_on_the_callback) {
 // The ahead thread's speed against the callback's is learned from what has gone ahead (a single track too), within
 // its bounds (aheadSpeedRatio_; a phone's fast-core thread beside a slow-core callback reads well under 1).
 TEST(play_ahead_learns_the_threads_speed) {
+    AheadScope off(-1);  // the real thread, whatever the run's --play-ahead
     const ProjectSpec p = routedSong();
     Engine e(48000);
     e.setPlayAhead(true);
