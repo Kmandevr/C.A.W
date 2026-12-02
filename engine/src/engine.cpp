@@ -278,7 +278,7 @@ void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp)
         // the same order, as a scan of the capacity.
         int ringing = 0;
         for (int k = 0; k < liveCount_; ++k)
-            if (ringsAtPlay(slotAt(live_[k]))) ++ringing;
+            if (slotAt(live_[k]).ahead < 0 && ringsAtPlay(slotAt(live_[k]))) ++ringing;
         const int tailLen = ringing > 0 ? std::max(1, kPlayTailBudgetFrames / ringing) : 0;
         updateSolo();  // the loop changes no slot's activity, removal or solo, so once is enough
         for (int k = 0; k < liveCount_; ++k) {
@@ -286,6 +286,11 @@ void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp)
             s.aheadQuiet = 0;  // play-ahead: tracks go ahead a quiet stretch after Play, not all in its first callback
             s.aheadQuietNeed = 0;  // ... the short one, even after notes played into it before
             if (!s.active) continue;
+            if (s.ahead >= 0) {  // play-ahead: playing on from its history (aheadRewind); its producer owns its chains
+                const double target = slotTarget(s);
+                s.gain = target > 0.0 ? (s.automation ? automationValue(s.automation->volume, 0.0, target) : target) : 0.0;
+                continue;
+            }
             s.playTailLen = s.playTailAt = 0;
             if (s.midiOut) {  // a MIDI-out layer (API 47): what it played ends, the new pass starts from silence
                 NoteEvents& notes = s.midiOut->notes();

@@ -11,11 +11,11 @@ namespace caw {
 
 std::atomic<uint64_t> PlayAhead::loopsForTest{0};
 
-PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx)
+PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx, int64_t history)
     : depth_(std::max<int64_t>(depth, 4 * AheadTrack::kBlock)), lead_(std::max<int64_t>(lead, 2 * AheadTrack::kBlock)),
-      render_(render), ctx_(ctx), tracks_(new AheadTrack[kTracks]) {
+      history_(std::max<int64_t>(0, history)), render_(render), ctx_(ctx), tracks_(new AheadTrack[kTracks]) {
     for (int i = 0; i < kTracks; ++i) {
-        tracks_[i].allocate(depth_);
+        tracks_[i].allocate(depth_, history_);
         tracks_[i].index = i;
     }
     if (thread) thread_ = std::thread([this] { run(); });

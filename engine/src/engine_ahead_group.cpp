@@ -671,7 +671,7 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
     const int64_t w = t.written.load(std::memory_order_relaxed);
     for (int k = 0; k < n; ++k) {
         const AheadMember& p = aheadPlan(*t.member[k]);
-        t.member[k]->pushAt(w, p.preL, p.preR, m, p.bus ? 0 : p.s->n0, p.bus ? 1.0 : p.s->layerLen);
+        t.member[k]->pushAt(w, p.preL, p.preR, m, p.bus ? 0 : p.s->n0, p.bus ? 1.0 : p.s->layerLen, c.g);
     }
     t.head.store(w + m, std::memory_order_release);
     t.written.store(w + m, std::memory_order_release);

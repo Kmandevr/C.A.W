@@ -1319,6 +1319,7 @@ TEST(play_ahead_group_start_survives_a_thread_preempted_after_the_callback) {
 // 1.1.3-alpha.15 on the phone: 13 tracks ahead before a seek, 5 for the rest of the window after it.
 TEST(play_ahead_seek_goes_ahead_again_at_once_on_a_slow_callback) {
     AheadScope off(-1);  // the real thread, the default group cap
+    Engine::setAheadMemoryBudgetForTest(0);  // no history: the jump drops the group, which then goes ahead again
     const ProjectSpec p = routedSong();
     for (int attempt = 0; attempt < 3; ++attempt) {
         Engine e(48000);
@@ -1348,4 +1349,5 @@ TEST(play_ahead_seek_goes_ahead_again_at_once_on_a_slow_callback) {
         CHECK(back >= 0 && back <= 8);
         break;
     }
+    Engine::setAheadMemoryBudgetForTest(-1);
 }

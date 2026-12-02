@@ -138,7 +138,9 @@ public:
         uint64_t discardedFrames = 0;
         uint64_t handBacks = 0;    // tracks back live (each drain, drop or stop's end)
         uint64_t catchUps = 0;     // callbacks that rendered a group's shortfall (its thread behind)
-        uint64_t catchUpFrames = 0;  // ... the frames they rendered (each group's once, whatever its members)
+        uint64_t catchUpFrames = 0;
+        uint64_t rewinds = 0;        // tracks that played on from their history through a jump (none rendered again)
+        uint64_t rewoundFrames = 0;  // ... the frames of history they played again (each group's once)  // ... the frames they rendered (each group's once, whatever its members)
         uint64_t catchUpMisses = 0;  // ... or could not, the thread in a chunk: the group came back the fast way
         uint64_t stageEdits = 0;     // device edits a track ahead with stages took at that device's frontier (no drain)
     };
@@ -189,6 +191,12 @@ public:
     bool playAheadDeviceIntent(const std::string& layerId, uint32_t component, AheadIntent intent);
     // Tests and tools: whether Engines made after this split an ahead track into per-device stages (on by default).
     static void setPlayAheadStagesForTest(bool on) noexcept;
+    // Play-ahead's memory (docs/engine.md, "History"): its rings, their history behind the playhead (at most 20 s a
+    // ring) and their chunk records, in bytes; 256 MB by default. Read when play-ahead is first turned on (later
+    // changes take effect with the next Engine). Pages are used only by the rings of tracks that play ahead.
+    void setAheadMemoryBudget(uint64_t bytes);
+    static void setAheadMemoryBudgetForTest(int64_t bytes) noexcept;  // tests: every new Engine's (-1: its own)
+    uint64_t aheadHistoryFrames() const noexcept;  // each ring's history in frames (0: none, or play-ahead never on)
     double aheadSpeedRatioForTest() const noexcept { return aheadSpeedRatio_.load(std::memory_order_relaxed); }
     // Tests: frames past the playhead at which an edit to the layer's device (as setComponentParam takes it) made now
     // would land, if the layer plays ahead with stages and nothing renders before the next callback (no thread); -1
@@ -1075,6 +1083,7 @@ private:
     // every callback: the callback's own, the thread's latest batch's), so a chunk the thread starts after a callback
     // can't be preempted by the next one; a group's start then needn't carry the next callback (planAheadGroup).
     bool aheadCoresApart_ = false;
+    uint64_t aheadBudget_ = 256ull << 20;  // control thread: setAheadMemoryBudget
     std::atomic<uint64_t> aheadCallbacksForTest_{0};  // callbacks ended (holdAheadChunkForTest's clock)
     int64_t aheadApartFrames_ = 0;
     uint64_t aheadApartBatches_ = 0;
@@ -1086,6 +1095,12 @@ private:
     bool mixAheadOn_ = false;         // audio thread: the pool was turned on for a returning track, its load not seen yet
     void aheadStagger(AheadTrack& t) noexcept;
     void aheadKeepThreadShare(const AheadTrack& t, Slot& s, double part) noexcept;
+    void aheadForgetHistory(AheadTrack& t) noexcept;
+    int64_t aheadHistoryAt(const AheadTrack& t, int64_t g, int64_t& metaIndex) const noexcept;
+    int64_t aheadPlayFrame(const Cmd& c) const noexcept;
+    void aheadRewindMark(const Cmd& c) noexcept;
+    bool aheadRewind(const Cmd& c) noexcept;
+    std::atomic<uint64_t> aheadRewinds_{0}, aheadRewoundFrames_{0};
     void mixAutoOnAhead() noexcept;
     void mixAutoOn(bool byPeaks) noexcept;   // the mix pool's Auto mode on now (a heavy track is coming back live)
     int64_t aheadLeadFrames_ = 0;     // audio thread: the lead a track needs before the thread takes it (aheadBegin)
