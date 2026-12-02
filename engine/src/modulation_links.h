@@ -185,6 +185,11 @@ public:
     static constexpr int kTwinOuts = 64;     // the copy's outputs at most
     static constexpr int kTwinCells = 4096;  // the blocks it keeps: 65,536 frames, 1.4 s at 48 kHz
     void setAheadSpan(int64_t frames) noexcept { aheadSpan_ = frames; }  // audio thread
+    // Audio thread, each callback: whether a slot reads the copy or may soon (a modulated slot ahead, or one that may go
+    // ahead but for its modulation). A copy not wanted for a second stops (out of step until the next Play).
+    void setAheadWanted(bool wanted) noexcept { aheadWanted_ = wanted; }
+    // Control thread: play-ahead is on (Engine::setPlayAhead): the next new set of modulators builds the copy.
+    void setAheadEnabled(bool on) noexcept { aheadEnabled_.store(on, std::memory_order_relaxed); }
     void aheadDirty() noexcept { twinDirty_.store(true, std::memory_order_release); }  // any thread
     int64_t clock() const noexcept { return clockNext_; }  // audio thread: the modulation clock at the playhead
     // Audio thread: whether `slot`'s instrument and inserts modulation can be worked out ahead now (every link into
@@ -215,11 +220,15 @@ private:
     bool twinValid_ = false;   // audio thread: in step with the live modulators since the last Play
     int64_t twinNextCell_ = 0;
     int64_t aheadSpan_ = 0;
+    bool aheadWanted_ = false;
+    int64_t twinIdleFrames_ = 0;  // audio thread: frames the copy ran with nothing wanting it
+    std::atomic<bool> aheadEnabled_{false};
+    void twinStop() noexcept;  // audio thread: out of step until the next Play
     std::vector<ParameterValue> aheadValues_;  // the producer's chain modulation scratch
     std::vector<double> aheadSamples_;
     void runTwin(ModulationPlan& p, uint32_t m, int64_t clock0, int64_t songSample, double stepLength, double tempo,
                  uint32_t beatsPerBar, uint64_t playEpoch, int64_t chunk, const SongTime* song, int64_t wrap,
-                 int64_t wrapTo, int64_t wrapEach) noexcept;
+                 int64_t wrapTo, int64_t wrapEach, ChainProfile* profile) noexcept;
     // Audio thread: the grid's clock (frames since the last Play) and the Play it counts from.
     int64_t clockNext_ = 0;
     uint64_t epoch_ = 0;

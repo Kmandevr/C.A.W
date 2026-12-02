@@ -66,6 +66,9 @@ struct AheadTrack {
     // track, produces into it and holds the group's state (Engine::aheadForm).
     enum State : int { Free, Lead, Worker, Released, Member };
     std::atomic<int> state{Free};
+    // Who renders the group's next chunk (0 nobody, 1 the thread, 2 the callback): a group starting with too little
+    // in its ring has the callback render the shortfall itself (Engine::planAheadGroup), never at once with the thread.
+    std::atomic<int> producing{0};
     std::atomic<bool> drain{false};  // the callback asks the producer to stop and let go ...
     // ... once its ring has this many frames written (-1: at once): hand-backs staggered a callback apart
     // (Engine::aheadRequestDrain), so tracks never come back live on the same callback. Stored before drain.
@@ -341,6 +344,8 @@ public:
     // otherwise), so a group formed at a callback's end has its first frames before the next (Engine::aheadEnd).
     std::atomic<bool> hot{false};
     std::atomic<bool> stuckForTest{false};           // the thread does nothing at all, not even let go (a stuck producer)
+    // Tests: every ahead thread's turns of its loop, together (a test tells a starved thread from a slow command).
+    static std::atomic<uint64_t> loopsForTest;
 
 private:
     // A Worker track: let go if asked, else render up to `target` frames ahead in one batch of at most `batch`

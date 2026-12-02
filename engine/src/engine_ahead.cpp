@@ -53,6 +53,7 @@ void Engine::makePlayAhead(bool thread) {
 
 void Engine::setPlayAhead(bool on) {
     std::lock_guard<std::mutex> lock(ctl_);
+    modulation_->setAheadEnabled(on);  // its next new set of modulators builds play-ahead's copy
     if (on) makePlayAhead(aheadSyncExtra_ < 0);
     aheadOn_.store(on, std::memory_order_release);
 }
@@ -74,6 +75,7 @@ Engine::AheadStats Engine::aheadStats() const noexcept {
     st.leads = aheadLeads_.load(std::memory_order_relaxed);
     st.discardedFrames = aheadDiscarded_.load(std::memory_order_relaxed);
     st.handBacks = aheadHandBacks_.load(std::memory_order_relaxed);
+    st.catchUps = aheadCatchUps_.load(std::memory_order_relaxed);
     if (const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) {
         st.workNs = a->workNs.load(std::memory_order_relaxed);
         st.workFrames = a->workFrames.load(std::memory_order_relaxed);
@@ -206,7 +208,8 @@ void Engine::aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept {
     // Back now: what the ring holds fades out over 5 ms. A ring holding nothing past the playhead (the producer is where
     // the playhead is: a test's ring filled chunk by chunk) has nothing to fade and comes back as it is, with no fade
     // or chase (aheadHandBack: aligned).
-    if (fast && !t.underrun && t.fill() == 0 && t.pos == t.written.load(std::memory_order_acquire)) return;
+    if (fast && !t.underrun && !ahead_->threaded() && t.fill() == 0 && t.pos == t.written.load(std::memory_order_acquire))
+        return;
     if (fast && !t.underrun) {
         t.underrun = true;
         t.fadeLen = t.fadeLeft = static_cast<int>(std::min<int64_t>(
@@ -564,6 +567,7 @@ void Engine::aheadBegin(int frames) noexcept {
     if (!a) return;
     // Stopped while a producer still held a track (aheadStopped): it comes back now.
     if (!playing_ && stopFade_ == 0 && aheadTracks_.load(std::memory_order_relaxed) > 0) aheadStopped();
+    bool modWanted = false;  // a slot reads play-ahead's modulator copy, or could go ahead but for it
     // Edits seen: a slot's quiet time starts again (control-thread edits bump aheadTouch).
     for (int k = 0; k < liveCount_; ++k) {
         Slot& s = slotAt(live_[k]);
@@ -585,8 +589,10 @@ void Engine::aheadBegin(int frames) noexcept {
         // Why it is not ahead (a diagnostic, aheadReasons): its own eligibility, then aheadBegin's own tests.
         if (aheadOn_.load(std::memory_order_relaxed)) {
             int why = kWhyOk;
+            if (s.ahead >= 0 && modulation_->modulatesChains(s.index)) modWanted = true;
             if (s.ahead < 0) {
                 why = held ? kWhyHeld : aheadBaseBlock(s);
+                if (why == kWhyModulated) modWanted = true;  // it could go ahead but for its modulation
                 if (why == kWhyOk && s.aheadBanLeft > 0) why = kWhyBanned;
                 if (why == kWhyOk && s.aheadQuiet < s.aheadQuietNeed) why = kWhyQuiet;
             }
@@ -602,6 +608,7 @@ void Engine::aheadBegin(int frames) noexcept {
         aheadPoolSlot_ = -1;
     }
     aheadCallback_ = frames;
+    modulation_->setAheadWanted(modWanted);
     // Play-ahead's copy of the transport-driven modulators keeps a ring's depth (and a few chunks) ahead while on.
     modulation_->setAheadSpan(aheadOn_.load(std::memory_order_relaxed) ? a->depth() + 4 * kBlock : 0);
     aheadLeadBudget_ = std::max(kBlock / 4, frames / 4);
@@ -847,6 +854,22 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
         int64_t fadeFrames = std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_));
         if (!a.threaded()) fadeFrames = std::min<int64_t>(fadeFrames, std::max(0, aheadSyncExtra_));
         if (fill >= t.size / 4) t.grown = true;
+        // Starting (the ring not yet a quarter full) and short of this chunk and 5 ms: the thread has not caught up
+        // (a short buffer, a slow or busy core), so the callback renders the shortfall itself, never at once with
+        // the thread (`producing`), rather than play a gap. Once the ring has grown the thread keeps it.
+        if (!t.grown && a.threaded() && fill < m + fadeFrames) {
+            int idle = 0;
+            if (t.producing.compare_exchange_strong(idle, 2, std::memory_order_acq_rel)) {
+                const int64_t want = std::min<int64_t>(t.size, m + fadeFrames);
+                while (fill < want) {
+                    const int n = aheadRenderGroup(t, static_cast<int>(std::min<int64_t>(kBlock, want - fill)));
+                    if (n <= 0) break;
+                    fill += n;
+                }
+                t.producing.store(0, std::memory_order_release);
+                aheadCatchUps_.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
         if (!t.grown) fadeFrames = 0;
         if (fill < m + fadeFrames) {
             aheadUnderruns_.fetch_add(1, std::memory_order_relaxed);

@@ -192,6 +192,7 @@ Engine::Engine(double sampleRate, EngineResourceBudget resourceBudget)
         aheadSyncExtra_ = extra;
         aheadLeadForTest_ = playAheadLeadForTest();
         makePlayAhead(false);
+        modulation_->setAheadEnabled(true);
         aheadOn_.store(true, std::memory_order_relaxed);
     }
     ctlSr_ = sampleRate;

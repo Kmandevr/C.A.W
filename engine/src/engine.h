@@ -137,6 +137,7 @@ public:
         uint64_t leads = 0;
         uint64_t discardedFrames = 0;
         uint64_t handBacks = 0;    // tracks back live (each drain, drop or stop's end)
+        uint64_t catchUps = 0;     // callbacks that rendered a starting group's shortfall (its thread behind)
     };
     // Why an ahead track goes back live (AheadStats::causes; the stress JSON's "ahead_causes" keys: aheadCauseName).
     enum AheadCause : int {
@@ -1010,11 +1011,13 @@ private:
     int64_t aheadQuietFrames_ = 0;  // audio thread: aheadBegin's quiet time this callback, for aheadEnd
 public:
     static void setAheadGroupCapForTest(double cap) noexcept;  // tests: every new Engine's group cap (<0: default)
+    static uint64_t aheadThreadLoopsForTest() noexcept;  // tests: every ahead thread's loop turns, together
 private:
     std::atomic<int> aheadTracks_{0};
     std::atomic<uint64_t> aheadUnderruns_{0}, aheadDrops_{0};
     std::atomic<uint64_t> aheadCauses_[kAheadCauses] = {};
     std::atomic<uint64_t> aheadLeads_{0}, aheadDiscarded_{0}, aheadHandBacks_{0};
+    std::atomic<uint64_t> aheadCatchUps_{0};  // a starting group's chunks the callback rendered (the thread behind)
     void aheadCount(int cause) noexcept { aheadCauses_[cause].fetch_add(1, std::memory_order_relaxed); }
     int64_t aheadLeadBudget_ = 0;     // audio thread: the lead's extra frames left this callback
     int64_t aheadNow_ = 0;            // audio thread: frames called back since the Engine was made (staggered hand-backs)

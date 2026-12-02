@@ -25,6 +25,7 @@ constexpr double kAheadBusyMostShare = 0.7;  // the thread's share of real time 
 }  // namespace
 
 void Engine::setAheadGroupCapForTest(double cap) noexcept { gTestGroupCap.store(cap, std::memory_order_relaxed); }
+uint64_t Engine::aheadThreadLoopsForTest() noexcept { return PlayAhead::loopsForTest.load(std::memory_order_relaxed); }
 double Engine::groupCapForTest() noexcept { return gTestGroupCap.load(std::memory_order_relaxed); }
 
 // Which slots may go ahead and how they group: each live slot on its own (aheadBaseBlock, held, banned, quiet), then
@@ -69,6 +70,15 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
         g.aheadWhy[x] = static_cast<uint8_t>(why);
         mix(static_cast<uint64_t>(x) << 8 | static_cast<uint64_t>(why) << 2 | g.aheadOk[x]);
         mix(static_cast<uint64_t>(s.ahead + 1));
+        // What decides whether it may feed another (feedBlock, latency): a latency crossfade, a VCA, modulation of its
+        // fader, pan or sends; none of them moves routingSeq_ when it ends.
+        uint64_t feed = (s.delayFading || s.delayFadeLeft > 0 ? 1u : 0u) | (s.vcaOn || s.vcaOffset != 0.0 ? 2u : 0u) |
+                        (vca_ && vca_->bits(x).level != 0 ? 4u : 0u) | (modulation_->volume(x) ? 8u : 0u) |
+                        (modulation_->pan(x) ? 16u : 0u);
+        if (s.sends)
+            for (int k = 0; k < s.sends->count; ++k)
+                if (modulation_->send(x, k)) feed |= 32u << k;
+        mix(feed);
     }
     if (!any) return false;
     int freeRings = 0;
@@ -324,6 +334,18 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
             return false;
         }
     }
+    // Modulated members' captures first (aheadReady said they could be): one that fails keeps the group from going
+    // ahead (never ahead unmodulated).
+    for (int k = 0; k < count; ++k) {
+        Slot& s = slotAt(slots[k]);
+        AheadModCapture& cap = aheadMembers_[static_cast<size_t>(rings[k])].mod;
+        if (!modulation_->aheadCapture(s.index, s.instrument, s.inserts, cap) ||
+            (modulation_->modulatesChains(s.index) && cap.dests == 0)) {
+            for (int j = 0; j < count; ++j) slotAt(slots[j]).aheadOwned.store(false, std::memory_order_seq_cst);
+            for (int j = 0; j < count; ++j) g.aheadWhy[slots[j]] = kWhyModulated;
+            return false;
+        }
+    }
     AheadTrack& lead0 = a.track(rings[0]);
     auto memberOf = [&](int x) noexcept {
         for (int k = 0; k < count; ++k)
@@ -375,7 +397,6 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
                 p.keys = p.keys || r.key >= 0;
             }
         p.shadow = p.parent >= 0 || p.routes > 0;
-        if (!modulation_->aheadCapture(s.index, s.instrument, s.inserts, p.mod)) p.mod.dests = 0;  // aheadReady said yes
         // Latency compensation on what it feeds: the producer's copies start from the lines' state now (cleared, as
         // the live node will clear them, when they hold audio from before a stop or a silence).
         p.delay = p.parent >= 0 ? s.delay : nullptr;

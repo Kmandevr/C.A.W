@@ -261,8 +261,8 @@ TEST(play_ahead_loop_length_keeps_rings_that_still_play) {
 // callback builds a little at a time, which the thread then grows to the ring's depth: no 3 s live first.
 TEST(play_ahead_thread_restarts_go_ahead_at_once) {
     // A busy machine (the CI's shards side by side) can starve the ahead thread past its busy gate or into an
-    // underrun no device would see: the scenario runs again on a fresh engine, three times at most; one must pass whole.
-    for (int attempt = 1; attempt <= 3; ++attempt) {
+    // underrun no device would see: the scenario runs again on a fresh engine, twice at most (one retry); the second must pass whole.
+    for (int attempt = 1; attempt <= 2; ++attempt) {
     AheadScope off(-1);
     Engine e(48000);
     e.setPlayAhead(true);
@@ -313,7 +313,7 @@ TEST(play_ahead_thread_restarts_go_ahead_at_once) {
     const Engine::AheadStats st = e.aheadStats();
     printCauses(st);
     clean = clean && wentLive && back > 0 && st.underruns == 0 && st.leads >= 7;
-    if (!clean && attempt < 3) continue;
+    if (!clean && attempt < 2) continue;
     for (int k = 0; k < 2; ++k) {
         CHECK_EQ(zeros[k], 0);
         CHECK(firsts[k] >= 1 && firsts[k] <= 3);
@@ -482,8 +482,8 @@ TEST(play_ahead_underrun_while_starting_is_no_strike) {
 // later end first (draining tracks are served before the others), with no underrun.
 TEST(play_ahead_thread_staggered_hand_backs_never_run_dry) {
     // A busy machine (the CI's shards side by side) can starve the ahead thread into an underrun no device would see:
-    // the scenario runs again on a fresh engine, three times at most; one must pass whole.
-    for (int attempt = 1; attempt <= 3; ++attempt) {
+    // the scenario runs again on a fresh engine, twice at most (one retry); the second must pass whole.
+    for (int attempt = 1; attempt <= 2; ++attempt) {
     AheadScope off(-1);
     Engine e(48000);
     e.setPlayAhead(true);
@@ -514,7 +514,7 @@ TEST(play_ahead_thread_staggered_hand_backs_never_run_dry) {
     const bool clean = ahead == 4 && landed == 4 && most == 1 && e.aheadStats().underruns == 0;
     std::printf("     attempt %d: %d ahead, %d landed, %d at most a callback, %llu underruns\n", attempt, ahead, landed, most,
                 static_cast<unsigned long long>(e.aheadStats().underruns));
-    if (!clean && attempt < 3) continue;
+    if (!clean && attempt < 2) continue;
     CHECK_EQ(ahead, 4);
     CHECK_EQ(landed, 4);
     CHECK_EQ(most, 1);

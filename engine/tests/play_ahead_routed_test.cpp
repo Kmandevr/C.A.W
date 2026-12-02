@@ -416,8 +416,8 @@ TEST(play_ahead_routed_group_underrun_is_no_strike) {
     GroupScope cap(1e9);  // no cost gate before the underrun: the group forms on a slow (sanitizer) build too
     const ProjectSpec p = routedSong();
     // A busy machine (the CI's shards side by side) can starve the thread into further underruns (each halves the
-    // cap again): the scenario runs again on a fresh engine, three times at most; one must pass whole.
-    for (int attempt = 1; attempt <= 3; ++attempt) {
+    // cap again): the scenario runs again on a fresh engine, twice at most (one retry); the second must pass whole.
+    for (int attempt = 1; attempt <= 2; ++attempt) {
         AheadScope off(-1);
         Engine e(48000);
         e.setPlayAhead(true);
@@ -430,6 +430,7 @@ TEST(play_ahead_routed_group_underrun_is_no_strike) {
         };
         for (int k = 0; k < 2000 && e.aheadStats().tracks < static_cast<int>(p.layers.size()); ++k) call();
         const int before = e.aheadStats().tracks;
+        for (int k = 0; k < 200; ++k) call();  // its ring grown (a starting group's shortfall the callback renders)
         e.stallPlayAheadForTest(true);
         for (int i = 0; i < 200 && e.aheadStats().underruns == 0; ++i) call();
         e.stallPlayAheadForTest(false);
@@ -444,7 +445,7 @@ TEST(play_ahead_routed_group_underrun_is_no_strike) {
                     attempt, before, static_cast<unsigned long long>(underruns), back,
                     static_cast<unsigned long long>(e.aheadStats().underruns));
         const bool clean = e.aheadStats().underruns == underruns;  // none after the stall's (a busy machine's)
-        if ((before != static_cast<int>(p.layers.size()) || back < 0 || !clean) && attempt < 3) continue;
+        if ((before != static_cast<int>(p.layers.size()) || back < 0 || !clean) && attempt < 2) continue;
         CHECK_EQ(before, static_cast<int>(p.layers.size()));
         CHECK(underruns >= 1);
         CHECK(back > 0 && back < 600);  // within about 3 s of audio, not a strike's 30 s
@@ -606,7 +607,7 @@ TEST(play_ahead_modulated_tracks_go_ahead_with_the_live_bits) {
 // way within a callback or two, and stay live until the next Play brings the copy back in step.
 TEST(play_ahead_modulator_edit_brings_its_tracks_back_at_once) {
     const ProjectSpec p = modulatedSong();
-    std::vector<int> tracksAt(700, 0);
+    std::vector<int> tracksAt(1100, 0);
     std::map<std::string, std::string> before, after;
     auto at = [&](Engine& e, int k) {
         tracksAt[static_cast<size_t>(k)] = e.aheadStats().tracks;
@@ -617,16 +618,16 @@ TEST(play_ahead_modulator_edit_brings_its_tracks_back_at_once) {
         if (k == 650) after = reasons(e);
         if (k == 660) CHECK(e.play(0));
     };
-    std::vector<float> ahead = render(p, 3000, 700, at);
+    std::vector<float> ahead = render(p, 3000, 1100, at);
     CHECK_EQ(tracksAt[500], static_cast<int>(p.layers.size()));
     int back = -1;
-    for (int k = 501; k < 700 && back < 0; ++k)
+    for (int k = 501; k < 1100 && back < 0; ++k)
         if (tracksAt[static_cast<size_t>(k)] < static_cast<int>(p.layers.size())) back = k - 500;
     std::printf("     back %d callbacks after the edit; pad then: %s\n", back, after["pad"].c_str());
     CHECK(back > 0 && back <= 3);
     CHECK(after["pad"] == "modulated");
     CHECK(after["echo"] == "live_dependency");
-    CHECK(tracksAt[699] == static_cast<int>(p.layers.size()));  // in step again after Play
+    CHECK(tracksAt[1099] == static_cast<int>(p.layers.size()));  // in step again after Play (it catches up at twice real time)
 }
 
 // A follower (a modulator hearing a track) keeps the tracks it moves live: its copy would need the live one's state.
@@ -676,4 +677,43 @@ TEST(play_ahead_modulated_thread_plays_the_live_bits) {
     std::printf("     %d tracks ahead at most, %llu underruns\n", st.tracks, static_cast<unsigned long long>(st.underruns));
     CHECK_EQ(st.tracks, static_cast<int>(p.layers.size()));
     if (st.underruns == 0) CHECK(firstDiff(live, ahead) == SIZE_MAX);
+}
+
+// A group starts with no lead: the thread renders its first frames before the next callback. With the thread starved
+// (stalled from the start: a weak device, a short buffer) the callback renders a starting group's shortfall itself,
+// a chunk and 5 ms, so nothing is cut: no underrun, the live render's bits; once the thread runs it takes over.
+TEST(play_ahead_group_start_with_a_starved_thread_never_cuts) {
+    GroupScope cap(1e9);
+    const ProjectSpec p = routedSong();
+    auto run = [&](bool on, Engine::AheadStats& st) {
+        AheadScope off(-1);
+        Engine e(48000);
+        if (on) e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        if (on) e.stallPlayAheadForTest(true);
+        e.play();
+        std::vector<float> out;
+        float l[96], r[96];  // a phone's short buffer
+        for (int k = 0; k < 1500; ++k) {
+            if (on && k == 1000) e.stallPlayAheadForTest(false);
+            e.process(l, r, 96);
+            out.insert(out.end(), l, l + 96);
+            if (on && k >= 1000) std::this_thread::sleep_for(std::chrono::microseconds(1000));  // twice real time
+            if (on && e.aheadStats().tracks > st.tracks) st.tracks = e.aheadStats().tracks;
+        }
+        if (on) {
+            const Engine::AheadStats now = e.aheadStats();
+            st.underruns = now.underruns;
+            st.catchUps = now.catchUps;
+        }
+        return out;
+    };
+    Engine::AheadStats none, st;
+    const std::vector<float> live = run(false, none), ahead = run(true, st);
+    std::printf("     %d ahead at most, %llu underruns, %llu callback catch-ups\n", st.tracks,
+                static_cast<unsigned long long>(st.underruns), static_cast<unsigned long long>(st.catchUps));
+    CHECK_EQ(st.tracks, static_cast<int>(p.layers.size()));
+    CHECK_EQ(st.underruns, uint64_t{0});
+    CHECK(st.catchUps > 0);
+    CHECK(firstDiff(live, ahead) == SIZE_MAX);
 }

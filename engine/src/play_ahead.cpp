@@ -9,6 +9,8 @@
 
 namespace caw {
 
+std::atomic<uint64_t> PlayAhead::loopsForTest{0};
+
 PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx)
     : depth_(std::max<int64_t>(depth, 4 * AheadTrack::kBlock)), lead_(std::max<int64_t>(lead, 2 * AheadTrack::kBlock)),
       render_(render), ctx_(ctx), tracks_(new AheadTrack[kTracks]) {
@@ -52,7 +54,10 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
     // The drain flag is read before every chunk, so the callback gets the track back within one chunk's render.
     while (done < batch && t.room() && (draining || !t.drain.load(std::memory_order_acquire)) && !t.letGo() &&
            !stallForTest.load(std::memory_order_relaxed)) {
+        int idle = 0;
+        if (!t.producing.compare_exchange_strong(idle, 1, std::memory_order_acq_rel)) break;  // the callback renders it
         const int n = render_(ctx_, t, static_cast<int>(std::min<int64_t>(batch - done, AheadTrack::kBlock)));
+        t.producing.store(0, std::memory_order_release);
         if (n <= 0) break;
         done += n;
     }
@@ -88,6 +93,7 @@ void PlayAhead::run() noexcept {
     auto windowStart = steady_clock::now();
     uint64_t windowNs = workNs.load(std::memory_order_relaxed);
     while (!quit_.load(std::memory_order_acquire)) {
+        loopsForTest.fetch_add(1, std::memory_order_relaxed);
         if (stuckForTest.load(std::memory_order_relaxed)) {
             std::this_thread::sleep_for(milliseconds(1));
             continue;

@@ -560,12 +560,17 @@ struct ThreadedRun {
     }
     // Calls until `done` holds, at most `most` (a busy machine starves the ahead thread for a while: the waits are
     // bounded, the checks after them unchanged).
+    // Each callback it waits past the test's own count is allowed only while the ahead thread is starved (fewer turns
+    // of its loop than callbacks: it turns about every millisecond, two or more a callback here).
     template <typename Done>
     bool until(Done done, int most) {
-        for (int i = 0; i < most; ++i) {
-            if (done()) return true;
-            calls(1);
-        }
+        const uint64_t loops = Engine::aheadThreadLoopsForTest();
+        int waited = 0;
+        for (; waited < most && !done(); ++waited) calls(1);
+        const uint64_t turns = Engine::aheadThreadLoopsForTest() - loops;
+        if (waited > 0) std::printf("     waited %d more callbacks (the ahead threads turned %llu times)\n", waited,
+                                    static_cast<unsigned long long>(turns));
+        CHECK(waited == 0 || turns < static_cast<uint64_t>(waited));
         return done();
     }
     bool untilAhead(int most) {
@@ -624,8 +629,8 @@ TEST(play_ahead_thread_drop_never_cuts_a_ring_heard) {
 // every track previewing, and so live, for up to 30 s while the song sounded (previewing_).
 TEST(play_ahead_thread_quick_resume_goes_ahead) {
     // A busy machine (the CI's shards side by side) can starve the ahead thread past its 70 % busy gate, and no track
-    // goes ahead meanwhile: the scenario runs again on a fresh engine, three times at most; one must pass whole.
-    for (int attempt = 1; attempt <= 3; ++attempt) {
+    // goes ahead meanwhile: the scenario runs again on a fresh engine, twice at most (one retry); the second must pass whole.
+    for (int attempt = 1; attempt <= 2; ++attempt) {
     const int failuresBefore = cawtest::failureCount();
     {
     AheadScope off(-1);
@@ -645,7 +650,7 @@ TEST(play_ahead_thread_quick_resume_goes_ahead) {
         if (e.aheadStats().tracks > 0) ahead = i + 1;
     }
     std::printf("     ahead again %d callbacks after the resume (attempt %d)\n", ahead, attempt);
-    if (!(ahead > 0 && ahead <= 10) && attempt < 3) continue;
+    if (!(ahead > 0 && ahead <= 10) && attempt < 2) continue;
     CHECK(ahead > 0 && ahead <= 10);
     }
     if (cawtest::failureCount() == failuresBefore) break;
@@ -773,12 +778,20 @@ TEST(play_ahead_c_api_app_sequence_plays_every_project) {
     auto playsFor = [&](int n) {
         // A busy machine (the CI's shards side by side) may starve the ahead thread for a while before it lets go:
         // the command lands once it does, within a second here (a hang never does).
-        for (int w = 0; w < 48000 / 256; ++w) {
+        int waited = 0;
+        const uint64_t loops = Engine::aheadThreadLoopsForTest();
+        for (; waited < 48000 / 256; ++waited) {
             CawMeters mm{};
             caw_engine_meters(e, &mm);
             if (mm.playing == 1) break;
             calls(1);
         }
+        // A few callbacks, unless the ahead thread was starved meanwhile (fewer turns of its loop than callbacks: it
+        // turns about every millisecond, two or more a callback here).
+        const uint64_t turns = Engine::aheadThreadLoopsForTest() - loops;
+        if (waited > 4) std::printf("     the command took %d callbacks (the ahead threads turned %llu times)\n", waited,
+                                    static_cast<unsigned long long>(turns));
+        CHECK(waited <= 4 || turns < static_cast<uint64_t>(waited));
         CawMeters m0{};
         caw_engine_meters(e, &m0);
         calls(n);
@@ -913,12 +926,19 @@ TEST(play_ahead_c_api_project_switch_at_every_ahead_state) {
             // A busy machine (the CI's shards side by side) may starve the ahead thread for a while before it lets
             // go: the Play lands once it does, within a second here (a hang never does).
             auto untilPlaying = [&] {
-                for (int w = 0; w < 48000 / block; ++w) {
+                int waited = 0;
+                const uint64_t loops = Engine::aheadThreadLoopsForTest();
+                for (; waited < 48000 / block; ++waited) {
                     CawMeters mm{};
                     caw_engine_meters(e, &mm);
-                    if (mm.playing == 1) return;
+                    if (mm.playing == 1) break;
                     calls(1);
                 }
+                // A few callbacks, unless the ahead thread was starved meanwhile (fewer loop turns than callbacks).
+                const uint64_t turns = Engine::aheadThreadLoopsForTest() - loops;
+                if (waited > 4) std::printf("     the command took %d callbacks (the ahead threads turned %llu times)\n",
+                                            waited, static_cast<unsigned long long>(turns));
+                CHECK(waited <= 4 || turns < static_cast<uint64_t>(waited));
             };
             untilPlaying();
             CawMeters m0{}, m1{};
