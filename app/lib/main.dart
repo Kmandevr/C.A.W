@@ -38,6 +38,7 @@ import 'ui/frame_rate.dart';
 import 'ui/glass.dart';
 import 'ui/haptics.dart';
 import 'ui/keyboard/keyboard_layer.dart';
+import 'ui/back_dispatcher.dart';
 import 'ui/page_closer.dart';
 import 'ui/shell.dart';
 import 'ui/startup_screen.dart';
@@ -142,8 +143,8 @@ class CawApp extends StatefulWidget {
 class _CawAppState extends State<CawApp> with WidgetsBindingObserver {
   AppState get state => widget.state;
 
-  // Which route is in front, for Esc and the mouse's Back button on closable pages.
-  final PageCloserObserver _closer = PageCloserObserver();
+  // Which route is in front (Esc closes closable pages) and the one Back handler (back_dispatcher.dart).
+  final BackDispatcher _closer = BackDispatcher();
 
   // The theme with what it was made from: a change that leaves the look alone keeps the same theme, so nothing that
   // reads the theme rebuilds for it.

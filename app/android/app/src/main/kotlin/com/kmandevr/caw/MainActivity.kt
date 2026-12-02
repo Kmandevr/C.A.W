@@ -180,6 +180,12 @@ class MainActivity : FlutterActivity() {
         micPermission = mic
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PERMISSIONS_METHOD_CHANNEL).setMethodCallHandler(mic)
 
+        // Back at the app's root (lib/platform/app_task.dart): the task goes behind the others, never finished, so
+        // the project and background playback carry on.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "caw/app_task").setMethodCallHandler { call, result ->
+            if (call.method == "toBackground") result.success(moveTaskToBack(true)) else result.notImplemented()
+        }
+
         // Background playback: the foreground service and its notification's buttons (PlaybackService.kt).
         val playbackChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PLAYBACK_METHOD_CHANNEL)
         val pb = PlaybackChannel(this, playbackChannel)

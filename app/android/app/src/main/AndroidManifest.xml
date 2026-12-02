@@ -42,6 +42,9 @@
         android:icon="@mipmap/ic_launcher"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules">
+        <!-- Back (lib/ui/back_dispatcher.dart): Android 13+ sends it through OnBackInvokedCallback, so the predictive
+             gesture animates a page back while Flutter has one to go back to, and Flutter answers every other Back
+             itself (it reports that it handles Back on its first page, so the system never closes the app). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -50,6 +53,7 @@
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
+            android:enableOnBackInvokedCallback="true"
             android:windowSoftInputMode="adjustResize">
             <!-- Specifies an Android theme to apply to this Activity as soon as
                  the Android process has started. This theme is visible to the user

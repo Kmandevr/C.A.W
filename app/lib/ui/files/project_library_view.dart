@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../back_dispatcher.dart';
 import '../../model/app_state.dart';
 import '../../model/easter_eggs.dart' show isMurderName;
 import '../../model/project_library.dart';
@@ -459,8 +460,9 @@ class _ProjectLibraryViewState extends State<ProjectLibraryView> {
 
   // ---------- the list ----------
 
+  // Back (back_dispatcher.dart) leaves Select mode before the page closes.
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => BackStep(active: _selecting, onBack: _endSelect, child: ListenableBuilder(
         listenable: state,
         builder: (context, _) {
           final l = lib;
@@ -554,7 +556,7 @@ class _ProjectLibraryViewState extends State<ProjectLibraryView> {
             ),
           ]);
         },
-      );
+      ));
 }
 
 /// A folder of projects: tap opens it, a long press (or right-click) opens its menu, and a project held over it

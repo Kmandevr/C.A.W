@@ -37,6 +37,7 @@ Implemented UI/workflow foundations include:
 - The frame (`lib/ui/shell.dart`, `lib/ui/frame/`): Build, Files and Arrange as sections on phones (bottom transport and section bar in portrait, a rail in landscape), and docking panels that can float on desktop and tablets ([app](app.md), Frame). The frame shows the crow logo, which is also the launcher icon. Moving parts (playhead, meters, scopes, device motion, a pinch, which lays the lanes out at its zoom on every frame since 2026-11-18) are kept cheap enough for 240 Hz frames, and device motion asks for none while the engine is stopped and silent and nothing is touched (beta plan B3–B4, 2026-11-12; [performance](performance.md#frames-at-240-hz-2026-11-12)). Every main screen and sheet is checked for fit at 360 dp, 412 dp with large text and tablet size (`test/layout_fit_test.dart`).
 
 The owner's UI redesign (2026-11-04) is specified in the private UI plan, with steps U0–U8.
+- Back (2026-12-02): one handler for Android's Back button and gesture, the mouse's Back button and Alt+Left (`lib/ui/back_dispatcher.dart`; [app](app.md), Back); not yet tried on a phone.
 - Play-ahead intent (2026-12-02): `DeviceEditor` holds its own device and `IntentTouch` on `FxStack` the first effect's stage (API 52); nothing is drawn.
 
 ## Verified UI/workflow gaps
