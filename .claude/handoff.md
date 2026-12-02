@@ -1,34 +1,32 @@
 # Handoff
 
-Commit: d7d3587 on Main. 1.1.3 maintenance and groundwork merged on 2026-11-27: #288 changelog per change, #289
-`scripts/worktree-tidy.js`, #290 and #293 per-build reference suites (`nightingale_overlap`, `curlew_tails`,
-`stress_chaotic`; `x64_clang` for the ThreadSanitizer job), #291 `caw_collab` (G3), #292 stable instance ids (G1, G2);
-Hub #34 marks G1-G3 built. 1.1.3-alpha.7 released 2026-11-27 (#294; app.yml run 46013321866). This branch: the release's log line. The owner (2026-11-26): Claude merges and
-releases when ready, and takes its own recommended option for any question (docs/decisions.md). A 5-hourly
-scheduled wake-up resumes this session. Standing rules: `.claude/rules/done.md`, docs/decisions.md 2026-11-25.
-This session may push only `ccr-bd7ac4df-86w0bh` (in both repositories): bring agents' worktree commits onto it.
+Commit: dada249
+Branch: ccr-bd7ac4df-86w0bh (the only branch this session may push, in both repositories)
 
 ## Goal
-Finish 1.1.3, then 1.1.4 (automation choices and VCA groups #210, receives/parallel/multi-out #217, MIDI out and
-clock #211).
+C.A.W to 1.2.0, performance first (owner, 2026-11-27): every instrument and effect cheaper, same sound; play-ahead
+that sounds and behaves like live, recomputing only what changed; nothing changes on its own for load (suggestions on
+the Performance page instead). Claude merges and releases; asks the owner only about UI looks, one question at a time.
 
 ## Done and verified
-- alpha.6: Curlew variants 6-8 (piccolo G5-A7, oboe B3-F6, tuba B1-D4), bassoon not built (decisions.md); all CI
-  green on dd8846b and a10b18d.
+- 1.1.3-alpha.11 (#309): play-ahead per track, the live pass. alpha.12 (#310): Performance page, live-first
+  Benchmark, shedding off (C API 51); every check on the PR green; release v1.1.3-alpha.12 has its APK and Windows zip.
+- Owner decisions of 2026-12-01 are in AutoStacc-Hub docs/caw/decisions.md (per track, jumps, mute, behind-playhead
+  cache, Performance page, Benchmark live first, modulators read the tempo map: yes).
 
 ## Open
-- Owner: Hub #33 (rear Antiphonal stops, where the rock organ lives); otherwise my recommendations stand.
+- Routed/keyed/modulated play-ahead: worktree `.claude/worktrees/pa-routed` (branch pa-routed, from 7034e29), audio
+  review fixes in 0b07520, modulators on the tempo map b3adb4b, transport LFOs ahead fdb9653, TSan 1ae194b; the agent
+  is finishing (followers, full ctest). Backed up to the Hub branch caw-wip/in-flight/pa-routed.diff.
+- Owner: the underrun hold-off (Hub open-questions), Benchmark details (dropout = over budget? Quick length).
+- Phone data: the owner's next Benchmark and Medusa run on alpha.12.
 
 ## Next
-1. **Performance first (owner, 2026-11-27).** Done and released: the speed pass (1.1.3-alpha.8, #302) and play-ahead,
-   on by default (1.1.3-alpha.9, #304, #305; docs/engine.md Play-ahead, A10). Next: the owner runs the Benchmark and
-   Medusa unfrozen on the S22+ with alpha.9 (read ahead_underruns, ahead_load, mix_pooled_pct, util_clamp). Open:
-   the Stop tail after the fade (not bit-exact), the 30/60 s underrun hold-off for the owner to confirm (Hub
-   open-questions), the two-part CPU meter's look (UI, owner), adaptive ring depth, folders ahead, and tightening the
-   provisional Arm64/Windows cost ceilings from CI's bench numbers.
-2. **Paused (resume after the performance pass), saved for good as patches in AutoStacc-Hub `main`, `caw-wip/` (its README names each base commit; also local WIP commits in worktrees):** G5 op undo
-   (`.claude/worktrees/collab-g5`, the review's seven fixes half done on 3ea0c4f), receives/@none/Split rack
-   (`routing-receives-split`, started), drum multi-out (`drum-multi-out`, not started). #217 design: receives are a
-   view over sends, `output: "@none"`, an `org.caw.rack.split` rack, drum out2..9 as route taps with a child layer
-   `source`; choices taken: split modes full/LR/MS, children pre the drum fader, child latency compensated.
-3. 1.1.4 screens wait on Hub #35 questions 1-9. Then G6, #217, 1.1.4 release.
+1. When pa-routed reports: merge Main into it, audio-reviewer + code-reviewer, PR, release alpha.13.
+2. Then from AutoStacc-Hub docs/caw/play-ahead-plan.md: per-device stages, parked copies and jumps, behind-playhead
+   cache, third-party plug-ins ahead, MIDI out ahead, Undo-delete restore; restart/edit in the Benchmark's check.
+3. Paused work saved in the Hub's caw-wip/: G5 op undo, receives/Split rack, drum multi-out; 1.1.4 screens wait on
+   Hub #35.
+
+## Read first
+- `docs/engine.md` (Play-ahead), `docs/decisions.md`, `docs/app.md` (Performance page, Benchmark)
