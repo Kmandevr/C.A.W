@@ -11,6 +11,7 @@
 
 #include "engine.h"
 #include "engine_test_harness.h"
+#include "modulation_links.h"
 #include "project.h"
 #include "test.h"
 #include "test_signal.h"
@@ -796,4 +797,57 @@ TEST(play_ahead_modulated_start_forms_its_groups_once) {
     CHECK(first > 0 && first < 60);
     CHECK(again > 0 && again < 60);
     CHECK_EQ(projectAt.back(), uint64_t{0});
+}
+
+namespace {
+struct TwinSpin {  // every block of play-ahead's modulator copy costs this much more (a heavy user modulator)
+    explicit TwinSpin(int64_t ns) { ModulationHost::twinBlockSpinNsForTest.store(ns); }
+    ~TwinSpin() { ModulationHost::twinBlockSpinNsForTest.store(0); }
+};
+}  // namespace
+
+// Heavy transport-driven modulators: the copy's catch-up after Play stops for a chunk once its run there passes
+// kTwinCatchUpShare of the chunk's real time, so the callback after Play carries real time plus a block a chunk, not
+// the whole 0.3 s span (16 chunks of 37 blocks in a 1024-frame callback: at 50 us a block, 30 ms). It still gains, and
+// the modulated tracks go ahead once it is there.
+TEST(play_ahead_modulator_copy_catch_up_is_bounded_by_its_cost) {
+    AheadScope scope(3000);
+    TwinSpin spin(50000);  // 4 blocks of real time a 64-frame chunk: 200 us of 1333, 15 %
+    const ProjectSpec p = modulatedSong();
+    Engine e(48000);
+    CHECK(ok(e.setProject(p)));
+    float l[1024], r[1024];
+    e.play();
+    const uint64_t before = ModulationHost::twinBlocksForTest.load();
+    e.process(l, r, 1024);
+    const uint64_t first = ModulationHost::twinBlocksForTest.load() - before;
+    std::printf("     the copy ran %llu blocks in the first 1024-frame callback after Play\n", static_cast<unsigned long long>(first));
+    CHECK(first >= 16 * 5);       // real time (4 blocks a chunk) and a block of progress a chunk
+    CHECK(first <= 16 * 5 + 16);  // ... and not the 37 a chunk an unbounded catch-up runs
+    int all = -1;
+    for (int k = 1; k < 120 && all < 0; ++k) {
+        e.process(l, r, 1024);
+        if (e.aheadStats().tracks == static_cast<int>(p.layers.size())) all = k;
+    }
+    std::printf("     every track ahead after %d callbacks\n", all);
+    CHECK(all > 0);
+}
+
+// While the copy catches up, only what it moves (and what that connects to) waits: a track routed to nothing
+// modulated goes ahead at once.
+TEST(play_ahead_unmodulated_single_goes_ahead_while_the_copy_catches_up) {
+    AheadScope scope(3000);
+    TwinSpin spin(50000);  // a slow catch-up: about a second
+    ProjectSpec p = modulatedSong();
+    p.layers.push_back(cawtest::testSignalNotesLayer("alone", cawtest::Shape::Sine, "beat", {{"level", 0.1}}));
+    Engine e(48000);
+    CHECK(ok(e.setProject(p)));
+    float l[256], r[256];
+    e.play();
+    std::map<std::string, std::string> why;
+    for (int k = 0; k < 6; ++k) e.process(l, r, 256);
+    why = reasons(e);
+    std::printf("     after 6 callbacks: alone %s, pad %s\n", why["alone"].c_str(), why["pad"].c_str());
+    CHECK(why["alone"] == "ahead");
+    CHECK(why["pad"] == "modulated");
 }

@@ -31,8 +31,10 @@ constexpr int kCpuModulators = 64, kCpuModLinks = 256, kCpuLinksPerTarget = 32, 
 constexpr uint32_t kModGridFrames = 16;
 constexpr uint32_t kModLookBehindFrames = 96;
 // Play-ahead's copy of the transport-driven modulators (ModulationHost::runTwin): the blocks it may run past real
-// time in a chunk while it catches up to its span (32 blocks: 512 frames).
+// time in a chunk while it catches up to its span (32 blocks: 512 frames), and the share of the chunk's real time its
+// whole run may take before the catch-up stops for that chunk (it always makes a block of progress past real time).
 constexpr int kTwinCatchUpBlocks = 32;
+constexpr double kTwinCatchUpShare = 0.12;
 
 // Parses "modulators" and "modulation" (docs/engine.md). `entry` parses a component entry as the project's own
 // lists do. Refuses unknown sources, duplicate ids, budgets, and loops between modulators.
@@ -203,6 +205,9 @@ public:
         return cur_ && twinValid_ && aheadSpan_ > 0 && !twinDirty_.load(std::memory_order_relaxed) &&
                twinFront_.load(std::memory_order_relaxed) < clockNext_ + aheadSpan_;
     }
+    // Tests: each block of the copy also spins this long (a heavy modulator), and the copy's blocks run so far.
+    static std::atomic<int64_t> twinBlockSpinNsForTest;
+    static std::atomic<uint64_t> twinBlocksForTest;
     bool aheadCapture(int slot, const ComponentChain* instrument, const ComponentChain* inserts, AheadModCapture& out) const noexcept;
     bool aheadStill(AheadModCapture& cap, const ComponentChain* instrument, const ComponentChain* inserts) const noexcept;
     // Producer: whether the copy has reached a chunk of m frames from modulation clock t0; then the chain's modulation.

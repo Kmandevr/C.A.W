@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -974,6 +975,23 @@ TEST(stress_ahead_script_reports_each_event) {
             }
         }
         caw_job_release(job);
+    }
+    // An API 49-52 host's struct (its size ends before `reserved`; its padding may hold anything): no script.
+    {
+        CawStressRequest old = q;
+        old.struct_size = static_cast<uint32_t>((offsetof(CawStressRequest, play_ahead) + sizeof(int32_t) + alignof(CawStressRequest) - 1) /
+                                                alignof(CawStressRequest) * alignof(CawStressRequest));
+        old.seconds = 0.2;
+        old.ahead_script = 1;  // stale padding
+        CawJob* oj = caw_worker_pool_submit_stress(pool, &old, CAW_JOB_FOREGROUND);
+        CHECK(oj != nullptr);
+        if (oj) {
+            CHECK_EQ(caw_job_wait(oj, 120000), 0);
+            char* text = caw_job_result(oj);
+            CHECK(text && std::strstr(text, "ahead_events") == nullptr);
+            caw_free(text);
+            caw_job_release(oj);
+        }
     }
     // Without the script (or play-ahead) there are no events.
     q.ahead_script = 0;

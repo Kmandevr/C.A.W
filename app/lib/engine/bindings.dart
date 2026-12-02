@@ -168,6 +168,8 @@ final class CawStressRequestStruct extends Struct {
   external int playAhead;  // API 49
   @Int32()
   external int aheadScript;  // API 53
+  @Int32()
+  external int reserved;  // API 53: 0 (the struct grows past API 49-52's, whose padding held ahead_script's place)
 }
 
 /// CawComponentBenchRequest (API 30, #197): one plug-in benchmark (caw_worker_pool_submit_component_bench).

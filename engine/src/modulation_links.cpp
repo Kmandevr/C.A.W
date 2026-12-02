@@ -2,6 +2,7 @@
 #include "modulation_links.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -1163,14 +1164,26 @@ void ModulationHost::runTwin(ModulationPlan& p, uint32_t m, int64_t clock0, int6
         return;
     }
     const int64_t target = clock0 + static_cast<int64_t>(m) + aheadSpan_;
-    // Its blocks this chunk: what real time needs, plus kTwinCatchUpBlocks to catch up. At Play or a jump the copy
-    // starts a span behind (0.3 s of play-ahead's depth): at twice real time it took a quarter of a second, while the
-    // tracks it moves stayed live and a group without them went ahead, only to be drained and formed again with them
-    // (a re-render of the whole group on every start). At 512 frames a chunk it is there within about 40 ms.
+    // Its blocks this chunk: what real time needs, plus up to kTwinCatchUpBlocks to catch up. At Play or a jump the
+    // copy starts a span behind (0.3 s of play-ahead's depth): at twice real time it took a quarter of a second, while
+    // the tracks it moves stayed live. Cheap modulators (LFOs) are there within about 40 ms; costly ones (a user's
+    // C++ modulator) catch up only while the copy's run this chunk stays within kTwinCatchUpShare of the chunk's real
+    // time, so the callback after Play or a jump never carries the whole span at once (one block past real time at
+    // least, so it always gains). The outputs are the same whatever the pace.
     const int due = static_cast<int>((m + kModGridFrames - 1) / kModGridFrames);
     int budget = due + 1 + kTwinCatchUpBlocks;
+    const int64_t sliceNs = static_cast<int64_t>(kTwinCatchUpShare * 1e9 * m / p.sampleRate);
+    const auto started = std::chrono::steady_clock::now();
+    const int64_t spinNs = twinBlockSpinNsForTest.load(std::memory_order_relaxed);
+    int ran = 0;
     float scratch[ComponentChain::kMaxModulatorOutputs][kModGridFrames];
-    for (; budget > 0 && twinNextCell_ + static_cast<int64_t>(kModLookBehindFrames) <= target; --budget) {
+    for (; budget > 0 && twinNextCell_ + static_cast<int64_t>(kModLookBehindFrames) <= target; --budget, ++ran) {
+        if (ran > due && std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count() > sliceNs)
+            break;  // past real time and a block: the rest of the catch-up waits for the next chunk
+        if (spinNs > 0)
+            for (const auto until = std::chrono::steady_clock::now() + std::chrono::nanoseconds(spinNs); std::chrono::steady_clock::now() < until;) {
+            }
+        twinBlocksForTest.fetch_add(1, std::memory_order_relaxed);
         const int64_t g = twinNextCell_, tA = g + kModLookBehindFrames;
         ChainTime ct;
         ct.start = songAt(songSample + (tA - clock0), wrap, wrapTo, wrapEach);
@@ -1211,6 +1224,9 @@ void ModulationHost::runTwin(ModulationPlan& p, uint32_t m, int64_t clock0, int6
     }
     twinFront_.store(twinNextCell_ + static_cast<int64_t>(kModLookBehindFrames), std::memory_order_release);
 }
+
+std::atomic<int64_t> ModulationHost::twinBlockSpinNsForTest{0};
+std::atomic<uint64_t> ModulationHost::twinBlocksForTest{0};
 
 bool ModulationHost::aheadReady(int slot) const noexcept {
     if (!cur_ || !twinValid_ || aheadSpan_ <= 0 || twinDirty_.load(std::memory_order_relaxed)) return false;

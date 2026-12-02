@@ -1220,7 +1220,10 @@ typedef struct CawStressRequest {
     int32_t ahead_script;  /* API 53: non-zero (PLAIN with play_ahead only) scripts the Play-ahead check: at a third of
                               the timed span Stop, then Play from the start 0.25 s later; at half an effect's value
                               moved on a track ahead (with CAW_AHEAD_EDIT) and another track muted, unmuted 0.5 s
-                              later; at two thirds a jump to the loop's middle (read only when struct_size covers it) */
+                              later; at two thirds a jump to the loop's middle (read only when struct_size covers
+                              `reserved` too: it sits where API 49-52's struct had padding) */
+    int32_t reserved;      /* API 53: 0; makes the struct larger than API 49-52's, so their struct_size never covers
+                              ahead_script */
 } CawStressRequest;
 /* NULL if the request is refused (struct_size, kind, mode, seconds, frames, threads, quality) or the pool closes.
    caw_job_result is the run's JSON when it succeeds: {"ok", "mode": "dsp"|"live", "kind", "scenario", "frames",

@@ -452,7 +452,13 @@ std::shared_ptr<Job> makeJob(const CawStressRequest* q, std::string& error) {
     j->request.quality = q->quality;
     j->request.workDir = q->work_dir ? std::string(q->work_dir).substr(0, 4096) : std::string();
     if (q->struct_size >= offsetof(CawStressRequest, play_ahead) + sizeof(int32_t)) j->request.playAhead = q->play_ahead != 0;
-    if (q->struct_size >= offsetof(CawStressRequest, ahead_script) + sizeof(int32_t)) j->request.aheadScript = q->ahead_script != 0;
+    // API 49-52's struct ended at play_ahead plus its tail padding; `reserved` must lie past that size.
+    static_assert((offsetof(CawStressRequest, play_ahead) + sizeof(int32_t) + alignof(CawStressRequest) - 1) /
+                          alignof(CawStressRequest) * alignof(CawStressRequest) <
+                      offsetof(CawStressRequest, reserved) + sizeof(int32_t),
+                  "an API 49-52 struct_size must not cover ahead_script");
+    // ahead_script lies in API 49-52's tail padding: read only from a struct that reaches past it (`reserved`).
+    if (q->struct_size >= offsetof(CawStressRequest, reserved) + sizeof(int32_t)) j->request.aheadScript = q->ahead_script != 0;
     j->mode = q->mode;
     return j;
 }
