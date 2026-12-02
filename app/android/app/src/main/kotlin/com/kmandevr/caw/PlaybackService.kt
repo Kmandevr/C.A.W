@@ -1,5 +1,6 @@
 // Background playback: a foreground service of type mediaPlayback (plus microphone while recording) that keeps the app
-// running while it plays or records behind other apps, with a notification whose Play/Pause and Stop drive the transport.
+// running while it plays or records behind other apps, with a media notification (MediaControls.kt's session) whose
+// Previous, Play/Pause, Next and Stop drive the transport.
 package com.kmandevr.caw
 
 import android.Manifest
@@ -45,7 +46,7 @@ class PlaybackService : Service() {
                     running = false
                 }
             }
-            ACTION_PLAY_PAUSE, ACTION_STOP -> {
+            ACTION_PLAY_PAUSE, ACTION_STOP, ACTION_NEXT, ACTION_PREVIOUS -> {
                 val l = listener
                 if (l == null) {
                     // The app's engine is gone: nothing to drive, so the notification goes too.
@@ -53,7 +54,12 @@ class PlaybackService : Service() {
                     stopSelf()
                     running = false
                 } else {
-                    l(if (intent.action == ACTION_STOP) "stop" else "playPause")
+                    l(when (intent.action) {
+                        ACTION_STOP -> "stop"
+                        ACTION_NEXT -> "next"
+                        ACTION_PREVIOUS -> "previous"
+                        else -> "playPause"
+                    })
                 }
             }
             else -> {
@@ -109,6 +115,10 @@ class PlaybackService : Service() {
             Intent(this, PlaybackService::class.java).setAction(ACTION_PLAY_PAUSE), flags)
         val stop = PendingIntent.getService(this, 2,
             Intent(this, PlaybackService::class.java).setAction(ACTION_STOP), flags)
+        val previous = PendingIntent.getService(this, 3,
+            Intent(this, PlaybackService::class.java).setAction(ACTION_PREVIOUS), flags)
+        val next = PendingIntent.getService(this, 4,
+            Intent(this, PlaybackService::class.java).setAction(ACTION_NEXT), flags)
         val title = when {
             recording -> "C.A.W is recording"
             playing -> "C.A.W is playing"
@@ -119,6 +129,10 @@ class PlaybackService : Service() {
         } else {
             Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_media_play), "Play", playPause)
         }
+        // Media style on the app's session (MediaControls.kt): Android 13+ draws the controls from the session's state;
+        // before that, from these actions (Previous, Play/Pause and Next in the compact view).
+        val style = Notification.MediaStyle().setShowActionsInCompactView(0, 1, 2)
+        MediaControls.token?.let { style.setMediaSession(it) }
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(if (recording) android.R.drawable.ic_btn_speak_now else android.R.drawable.ic_media_play)
             .setContentTitle(title)
@@ -128,7 +142,10 @@ class PlaybackService : Service() {
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setStyle(style)
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_media_previous), "Previous", previous).build())
             .addAction(toggle.build())
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_media_next), "Next", next).build())
             .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), "Stop", stop).build())
             .build()
     }
@@ -153,6 +170,8 @@ class PlaybackService : Service() {
         private const val ACTION_SHOW = "com.kmandevr.caw.playback.SHOW"
         private const val ACTION_PLAY_PAUSE = "com.kmandevr.caw.playback.PLAY_PAUSE"
         private const val ACTION_STOP = "com.kmandevr.caw.playback.STOP"
+        private const val ACTION_NEXT = "com.kmandevr.caw.playback.NEXT"
+        private const val ACTION_PREVIOUS = "com.kmandevr.caw.playback.PREVIOUS"
         private const val EXTRA_PLAYING = "playing"
         private const val EXTRA_RECORDING = "recording"
 

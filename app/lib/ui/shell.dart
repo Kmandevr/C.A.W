@@ -50,6 +50,7 @@ import 'frame/record_tools.dart';
 import 'frame/sections.dart';
 import 'frame/strain.dart';
 import 'adaptive_sheet.dart';
+import 'back_dispatcher.dart';
 import 'app_prompts.dart';
 import 'arrange/templates_ui.dart';
 import '../model/templates.dart';
@@ -235,8 +236,21 @@ class _ShellState extends State<Shell> {
     );
   }
 
+  /// The app's Back handler: at the frame, Back goes back a section before the app goes to the background.
+  BackDispatcher? _back;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final d = BackScope.maybeOf(context);
+    if (d == _back) return;
+    if (_back?.root == _sections.back) _back?.root = null;
+    _back = d?..root = _sections.back;
+  }
+
   @override
   void dispose() {
+    if (_back?.root == _sections.back) _back?.root = null;
     s.removeListener(_privacyCheck);
     Telemetry.active.removeListener(_privacyCheck);
     AppPrompts.changes.removeListener(_privacyCheck);

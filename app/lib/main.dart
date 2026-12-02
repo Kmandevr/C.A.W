@@ -14,6 +14,7 @@ import 'model/companion/companion_updates.dart';
 import 'model/automation_writer.dart';
 import 'model/av_sync.dart';
 import 'model/background_playback.dart';
+import 'model/media_transport.dart';
 import 'model/component_bench.dart';
 import 'model/live_midi.dart';
 import 'model/midi_out_routing.dart';
@@ -29,6 +30,7 @@ import 'platform/display_rate.dart';
 import 'platform/haptics_device.dart';
 import 'platform/mic_permission.dart';
 import 'platform/update_installer.dart';
+import 'platform/media_controls.dart';
 import 'platform/playback_service.dart';
 import 'platform/midi_input.dart';
 import 'platform/midi_output.dart';
@@ -36,6 +38,7 @@ import 'ui/frame_rate.dart';
 import 'ui/glass.dart';
 import 'ui/haptics.dart';
 import 'ui/keyboard/keyboard_layer.dart';
+import 'ui/back_dispatcher.dart';
 import 'ui/page_closer.dart';
 import 'ui/shell.dart';
 import 'ui/startup_screen.dart';
@@ -119,7 +122,11 @@ Future<void> main(List<String> args) async {
   unawaited(startAppTelemetry(state, startup: startup, companion: companion));
   // Background playback: Android's foreground service while playing or recording, its notification driving the
   // transport (background_playback.dart).
-  BackgroundPlayback.current = BackgroundPlayback(state, platformPlaybackService());
+  final background = BackgroundPlayback(state, platformPlaybackService());
+  BackgroundPlayback.current = background;
+  // Other apps' audio and the media buttons: the audio focus while playing, and the media session's buttons drive the
+  // transport through the same handling as the notification's (media_transport.dart).
+  MediaTransport.current = MediaTransport(state, platformMediaControls(), act: background.act);
 
   runApp(CawApp(state: state));
   state.init();
@@ -136,8 +143,8 @@ class CawApp extends StatefulWidget {
 class _CawAppState extends State<CawApp> with WidgetsBindingObserver {
   AppState get state => widget.state;
 
-  // Which route is in front, for Esc and the mouse's Back button on closable pages.
-  final PageCloserObserver _closer = PageCloserObserver();
+  // Which route is in front (Esc closes closable pages) and the one Back handler (back_dispatcher.dart).
+  final BackDispatcher _closer = BackDispatcher();
 
   // The theme with what it was made from: a change that leaves the look alone keeps the same theme, so nothing that
   // reads the theme rebuilds for it.

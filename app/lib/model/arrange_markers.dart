@@ -262,5 +262,16 @@ extension ArrangeMarkers on AppState {
     seekTo(to.toDouble());
     return true;
   }
+
+  /// A media button's Next or Previous (headset, car, watch, the playback notification): [next] goes to the next
+  /// marker or region start ([jumpToMarker]), else to the start of the next bar; previous goes to the marker or region
+  /// start before the playhead, else to the transport's ⏮ ([backToStart]: the loop start, or the song start).
+  void mediaSkip({required bool next}) {
+    if (jumpToMarker(next: next)) return;
+    if (!next) return backToStart();
+    final bars = project.bars;
+    final to = (bars.beatOfBar(bars.barAt(editStep / 4) + 1) * 4).round();
+    seekTo(to.toDouble());
+  }
 }
 

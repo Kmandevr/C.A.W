@@ -25,6 +25,7 @@ import '../model/project.dart';
 import '../model/tempo_map.dart';
 import '../model/record_modes.dart';
 import '../model/settings.dart';
+import 'back_dispatcher.dart';
 import 'pointer_input.dart';
 import 'arrange/audio_clip_view.dart';
 import 'arrange/audio_input_ui.dart';
@@ -601,7 +602,14 @@ class _ArrangerScreenState extends State<ArrangerScreen> with TickerProviderStat
     // A header's quick second tap where its first was counts even when the first moved the track away (the focus
     // view pins it on top) and the panel or a lane is there now: it opens that track's effects (owner, 2026-11-11).
     // A press on another header is a first tap there (its own handler counted it).
-    return Listener(behavior: HitTestBehavior.translucent, onPointerDown: (e) {
+    // Back (back_dispatcher.dart) closes the track cards, then leaves Select mode as Esc does: the clip and time
+    // selections clear.
+    return BackStep(active: _selectMode || cardsView, onBack: () {
+      if (cardsView) return setState(() => cardsView = false);
+      s.clearClipSelection();
+      s.clearTimeSelection();
+      setState(() => _selectMode = false);
+    }, child: Listener(behavior: HitTestBehavior.translucent, onPointerDown: (e) {
       if (!_headerTaps.secondHere(e)) return;
       final l = s.project.layers.where((x) => x.id == _headerTaps.lastTarget).firstOrNull;
       if (l != null) _openTrack(l, tab: FocusTab.fx);
@@ -616,7 +624,7 @@ class _ArrangerScreenState extends State<ArrangerScreen> with TickerProviderStat
           Expanded(child: TrackCardsScreen(state: s, onOpenModule: widget.onOpenModule ?? s.selectModule,
               onBack: () => setState(() => cardsView = false))),
         ])))),
-    ]));
+    ])));
   }
 
   /// The track whose focus panel is on its way out, and the one shown last (owner, 2026-11-11: the panel leaves as

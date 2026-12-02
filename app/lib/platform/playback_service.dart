@@ -1,12 +1,22 @@
 // Background playback: Android's foreground service of type mediaPlayback (PlaybackService.kt) with its notification
-// ("C.A.W is playing" or "recording", Play/Pause and Stop) and the battery choice, over "caw/playback_service"; others have none.
+// ("C.A.W is playing" or "recording": Previous, Play/Pause, Next and Stop) and the battery choice, over
+// "caw/playback_service"; others have none.
 import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 
-/// What the notification's buttons ask for.
-enum PlaybackAction { playPause, stop }
+/// What the notification's buttons, and the media buttons (lib/platform/media_controls.dart), ask the transport for.
+/// [next] and [previous] skip by marker or bar (`AppState.mediaSkip`).
+enum PlaybackAction { play, pause, playPause, stop, next, previous }
+
+/// [PlaybackAction] from its name on a platform channel; null for anything else.
+PlaybackAction? playbackActionNamed(Object? name) {
+  for (final a in PlaybackAction.values) {
+    if (a.name == name) return a;
+  }
+  return null;
+}
 
 abstract class PlaybackService {
   /// Starts the service, or updates its notification: [playing] (else paused) and [recording] (the microphone is
@@ -57,7 +67,7 @@ class AndroidPlaybackService implements PlaybackService {
   AndroidPlaybackService({MethodChannel? channel}) : _channel = channel ?? const MethodChannel('caw/playback_service') {
     _channel.setMethodCallHandler((call) async {
       if (call.method != 'action') return null;
-      final a = switch (call.arguments) { 'playPause' => PlaybackAction.playPause, 'stop' => PlaybackAction.stop, _ => null };
+      final a = playbackActionNamed(call.arguments);
       if (a != null) _actions.add(a);
       return null;
     });

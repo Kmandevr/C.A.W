@@ -1234,7 +1234,7 @@ typedef struct CawStressRequest {
    "core_khz_start", "core_khz_end", "core_max_khz", "mix_workers", "mix_active_workers", "ahead_tracks", "ahead_underruns", "ahead_load" (play-ahead, API 49: tracks
    ahead at the end, underruns while timed, the ahead thread's microseconds per second of audio played),
    "ahead_causes" {"seek", "loop", "tempo", "project", "stop", "mute", "underrun", "inbox_full", "hold", "edit",
-   "preview", "touches", "other"}, "ahead_leads", "ahead_discarded_frames", "ahead_hand_backs" (while timed: why
+   "preview", "touches", "other", "regroup" (since 2026-12-02: a track coming back to join a larger group; additive)}, "ahead_leads", "ahead_discarded_frames", "ahead_hand_backs" (while timed: why
    tracks went back live, leads started on the callback, frames rendered ahead and never heard, tracks back live),
    "ahead_live" {layer id: why it is not ahead at the end: "held", "live_dependency", "modulated", "keys_out", "starting", ...},
    "ahead_events" (API 53, ahead_script only): [{"event": "restart"|"edit"|"seek", "at_s" (into the timed span),

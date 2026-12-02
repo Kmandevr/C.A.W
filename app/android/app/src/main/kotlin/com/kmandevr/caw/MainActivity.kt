@@ -1,7 +1,7 @@
 // The Android host: thermal and battery-saver signals for the resource adapter, the C++ compiler channel, MIDI
 // devices and the Bluetooth MIDI scan, saving exports, the music video's encoder, haptics, the display's refresh rate
 // (DisplayRate.kt), the microphone permission, the audio route (AudioRoute.kt), installing updates (UpdateInstaller.kt) and
-// background playback (PlaybackService.kt).
+// background playback (PlaybackService.kt) with the audio focus and media buttons (MediaControls.kt).
 package com.kmandevr.caw
 
 import android.app.ActivityManager
@@ -28,6 +28,7 @@ class MainActivity : FlutterActivity() {
     private var micPermission: MicPermission? = null
     private var updateInstaller: UpdateInstaller? = null
     private var playback: PlaybackChannel? = null
+    private var mediaControls: MediaControls? = null
     private var companion: CompanionClient? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -179,11 +180,22 @@ class MainActivity : FlutterActivity() {
         micPermission = mic
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PERMISSIONS_METHOD_CHANNEL).setMethodCallHandler(mic)
 
+        // Back at the app's root (lib/platform/app_task.dart): the task goes behind the others, never finished, so
+        // the project and background playback carry on.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "caw/app_task").setMethodCallHandler { call, result ->
+            if (call.method == "toBackground") result.success(moveTaskToBack(true)) else result.notImplemented()
+        }
+
         // Background playback: the foreground service and its notification's buttons (PlaybackService.kt).
         val playbackChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PLAYBACK_METHOD_CHANNEL)
         val pb = PlaybackChannel(this, playbackChannel)
         playback = pb
         playbackChannel.setMethodCallHandler(pb)
+        // Other apps' audio and the media buttons: the audio focus and the media session (MediaControls.kt).
+        val mediaChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "caw/media_controls")
+        val media = MediaControls(this, mediaChannel)
+        mediaControls = media
+        mediaChannel.setMethodCallHandler(media)
 
         // MIDI devices (MidiInput.kt) and the in-app Bluetooth LE MIDI scan (BluetoothMidi.kt).
         val midi = MidiInput(applicationContext)
@@ -383,6 +395,8 @@ class MainActivity : FlutterActivity() {
         companion = null
         playback?.close(isFinishing)
         playback = null
+        mediaControls?.close()
+        mediaControls = null
         super.onDestroy()
     }
 

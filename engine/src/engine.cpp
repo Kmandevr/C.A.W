@@ -3278,6 +3278,7 @@ void Engine::process(float* left, float* right, int frames) noexcept {
                 previewChunk_ = true;
                 midiChunkFrom_ = i;
                 tapAt_ = i;
+                aheadCallbackLeft_ = frames - i;
                 done = processChunk(left + i, right + i, m);
                 previewChunk_ = false;
             } else {
@@ -3312,6 +3313,7 @@ void Engine::process(float* left, float* right, int frames) noexcept {
             previewChunk_ = true;
             midiChunkFrom_ = i;
             tapAt_ = i;
+            aheadCallbackLeft_ = frames - i;
             const int m = processChunk(left + i, right + i, std::min(frames - i, kBlock));
             previewChunk_ = false;
             i += m;
@@ -3322,6 +3324,7 @@ void Engine::process(float* left, float* right, int frames) noexcept {
         const int maxM = static_cast<int>(std::min<int64_t>({static_cast<int64_t>(frames - i), kBlock, wrap - g_}));
         midiChunkFrom_ = i;
         tapAt_ = i;
+        aheadCallbackLeft_ = frames - i;
         const int m = processChunk(left + i, right + i, maxM);
         if (clockPorts_) clockChunk(i, m);  // MIDI clock out (API 47): this chunk's ticks
         if (stopEnded_) {

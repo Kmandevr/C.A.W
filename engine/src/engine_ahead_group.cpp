@@ -1,5 +1,8 @@
 // Play-ahead's groups (docs/engine.md, Play-ahead): routed tracks (folder buses, send receivers, keyed effects) and
 // everything that feeds them, formed together and rendered ahead by one producer in routing order.
+#include <chrono>
+#include <thread>
+
 #include "engine_impl.h"
 #include "params.h"
 
@@ -21,11 +24,13 @@ Engine::AheadMember& Engine::aheadPlan(const AheadTrack& t) noexcept { return ah
 
 namespace {
 std::atomic<double> gTestGroupCap{-1.0};  // tests: every new Engine's group cap (<0: the default)
+std::atomic<uint32_t> gTestChunkHold{0};  // tests: the ahead thread's next group chunk waits out this many callbacks (once)
 std::atomic<uint32_t> gAheadSlowChunkMs{0};  // tests: the ahead thread's next group chunk takes this long first
 constexpr double kAheadBusyMostShare = 0.7;  // the thread's share of real time past which no group is added (kAheadBusyMost)
 }  // namespace
 
 void Engine::setAheadGroupCapForTest(double cap) noexcept { gTestGroupCap.store(cap, std::memory_order_relaxed); }
+void Engine::holdAheadChunkForTest(uint32_t callbacks) noexcept { gTestChunkHold.store(callbacks, std::memory_order_relaxed); }
 void Engine::slowAheadChunkForTest(uint32_t ms) noexcept { gAheadSlowChunkMs.store(ms, std::memory_order_relaxed); }
 uint64_t Engine::aheadThreadLoopsForTest() noexcept { return PlayAhead::loopsForTest.load(std::memory_order_relaxed); }
 double Engine::groupCapForTest() noexcept { return gTestGroupCap.load(std::memory_order_relaxed); }
@@ -198,7 +203,8 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
             if (slotAt(y).ahead >= 0) ++held;
             load += slotAt(y).aheadCost * 1e-9 * sr_;
         }
-        return size <= AheadTrack::kMembers && freeRings + held >= size && (!threaded || load <= room);
+        // (its live cost as the ahead thread will see it: aheadSpeedRatio_, a fast core's thread beside a slow callback)
+        return size <= AheadTrack::kMembers && freeRings + held >= size && (!threaded || load * aheadSpeedRatio_.load(std::memory_order_relaxed) <= room);
     };
     // A group that does not fit: what receives stays live, its sources without inputs may go ahead alone.
     auto split = [&](int root) noexcept {
@@ -262,7 +268,7 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
                 const int y = g.slotOrder[o2];
                 if (!g.aheadOk[y] || slotAt(y).ahead < 0 || find(y) != root) continue;
                 AheadTrack& t = a.track(slotAt(y).ahead);
-                if (!t.drain.load(std::memory_order_relaxed)) aheadRequestDrain(t, false, kAheadProject);
+                if (!t.drain.load(std::memory_order_relaxed)) aheadRequestDrain(t, false, kAheadRegroup);
             }
             went = true;
             continue;
@@ -308,6 +314,7 @@ bool Engine::aheadFormSingle(Slot& s, bool lead) noexcept {
     t.clock.previewChunk = false;
     t.clock.chunk = -2;  // no key is ever stamped with it: a keyed effect hears silence, as with no key routed
     t.clock.steps = t.steps;
+    t.groupLoad = s.aheadCost * 1e-9 * sr_;  // its live cost (aheadSpeedRatio_)
     // Per-device stages (aheadRenderStaged): the instrument and each insert run on their own frontier, so an edit to
     // one device lands there and the track stays ahead. Not with a chain crossfade or a reset still due (they run the
     // chain whole), nor with more inserts than the stages hold.
@@ -583,6 +590,13 @@ int Engine::aheadGroupRouting(const AheadTrack& t) noexcept {
 // them (aheadShadow). Each member's pre-fader signal goes to its ring; the members' own tails stay live.
 int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
     if (!t.room()) return 0;
+    // Tests: the thread preempted inside a chunk (it holds `producing`) while this many callbacks run, once.
+    if (gTestChunkHold.load(std::memory_order_relaxed) > 0 && t.producing.load(std::memory_order_relaxed) == 1)
+        if (const uint32_t n = gTestChunkHold.exchange(0, std::memory_order_relaxed); n > 0) {
+            const uint64_t from = aheadCallbacksForTest_.load(std::memory_order_relaxed);
+            for (int guard = 0; guard < 2000 && aheadCallbacksForTest_.load(std::memory_order_relaxed) < from + n; ++guard)
+                std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
     TrackClock& c = t.clock;
     if (!t.loopTaken()) return 0;  // a loop change moved a wrap it rendered: nothing more (the callback drops it)
     int m = static_cast<int>(std::min<int64_t>({static_cast<int64_t>(most), kBlock, c.wrapAt() - c.g}));

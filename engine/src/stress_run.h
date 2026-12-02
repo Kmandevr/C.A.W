@@ -18,7 +18,7 @@ struct ChainProfile;
 
 namespace caw::stress {
 
-constexpr int kAheadCauseCount = 13;  // Engine::kAheadCauses (checked in stress_run.cpp)
+constexpr int kAheadCauseCount = 14;  // Engine::kAheadCauses (checked in stress_run.cpp)
 
 // What a run does (CAW_STRESS_* in caw.h keep these numbers).
 enum class Kind : int32_t { Plain = 0, RampTracks = 1, RampVoices = 2, RampEffects = 3, Sustained = 4, Profile = 5 };

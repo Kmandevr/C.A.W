@@ -114,11 +114,10 @@ extension _ArrangeLayout on _ArrangerScreenState {
       ]);
     });
 
-    return PopScope(
-      // Android Back closes the browser, then leaves the focus view (owner, 2026-11-09).
-      canPop: focused == null && !_browser,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
+    return BackStep(
+      // Back closes the browser, then leaves the focus view (owner, 2026-11-09; back_dispatcher.dart).
+      active: focused != null || _browser,
+      onBack: () {
         if (_browser) {
           setState(() => _browser = false);
         } else if (focused != null) {
