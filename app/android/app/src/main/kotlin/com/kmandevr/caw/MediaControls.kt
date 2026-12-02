@@ -59,16 +59,13 @@ class MediaControls(activity: Activity, private val channel: MethodChannel) : Me
         channel.invokeMethod("command", name)
     }
 
+    // Every loss pauses (permanent, transient, or a duck the request turned into a callback) and gives the request up:
+    // there is no resume on a later gain (owner, 2026-12-02), and the next play asks again.
     private fun onFocusChange(change: Int) {
         when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                // Permanent: no gain comes back, so the request is given up; the next play asks again.
-                focus = false
-                audio?.abandonAudioFocusRequest(focusRequest)
-                channel.invokeMethod("focusLost", change)
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                // A call or a short sound: pause, and no resume on the gain that follows (owner, 2026-12-02).
+            AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                abandon()
                 channel.invokeMethod("focusLost", change)
             }
         }
