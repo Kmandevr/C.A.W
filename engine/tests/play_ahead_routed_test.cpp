@@ -1312,3 +1312,40 @@ TEST(play_ahead_group_start_survives_a_thread_preempted_after_the_callback) {
         CHECK(control.underruns > 0);
     }
 }
+
+// After a seek a group goes ahead again at once even where the callback's live cost reads far above what the ahead
+// thread pays (a phone's little-core callback beside big-core threads; here every live node's cost read 200 times
+// its time): the group's fit reads what each track cost the thread when it was last ahead (Slot::aheadThreadShare).
+// 1.1.3-alpha.15 on the phone: 13 tracks ahead before a seek, 5 for the rest of the window after it.
+TEST(play_ahead_seek_goes_ahead_again_at_once_on_a_slow_callback) {
+    AheadScope off(-1);  // the real thread, the default group cap
+    const ProjectSpec p = routedSong();
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        Engine e(48000);
+        e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        float l[1024], r[1024];
+        auto calls = [&](int n) {
+            for (int k = 0; k < n; ++k) {
+                e.process(l, r, 1024);
+                paceAhead(std::chrono::microseconds(10667));  // twice real time
+            }
+        };
+        calls(150);  // 3.2 s: the group ahead long enough to know its thread cost
+        const int before = e.aheadStats().tracks;
+        Engine::setLiveCostScaleForTest(200.0);
+        CHECK(e.play(8));  // a jump
+        int back = -1;
+        for (int k = 0; k < 60 && back < 0; ++k) {
+            calls(1);
+            if (k > 1 && e.aheadStats().tracks >= before) back = k;
+        }
+        Engine::setLiveCostScaleForTest(1.0);
+        std::printf("     %d ahead before the jump; all ahead again %d callbacks after it\n", before, back);
+        if (before < static_cast<int>(p.layers.size()) && attempt < 2) continue;  // a busy machine: not all ahead yet
+        CHECK_EQ(before, static_cast<int>(p.layers.size()));
+        CHECK(back >= 0 && back <= 8);
+        break;
+    }
+}

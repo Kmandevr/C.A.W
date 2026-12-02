@@ -728,6 +728,15 @@ bool Engine::aheadDropGivesUp(AheadTrack& t, int cause) noexcept {
 // The ring has played out and its producer let go: the slot is live from this frame. Its parked commands run now,
 // in order; a track that went silent (an underrun) or whose instrument ran ahead of the playhead (a drop) picks up
 // the notes at the playhead (as after a loop back) and fades in over 5 ms.
+// Back live: what the track (its `part` of the group t) cost the ahead thread, if t rendered long enough to tell
+// (a quarter second: its average, preemptions included), for the next group fit (Slot::aheadThreadShare).
+void Engine::aheadKeepThreadShare(const AheadTrack& t, Slot& s, double part) noexcept {
+    const uint64_t frames = t.costFrames.load(std::memory_order_relaxed);
+    if (frames < static_cast<uint64_t>(sr_ / 4)) return;
+    const double share = static_cast<double>(t.costNs.load(std::memory_order_relaxed)) * 1e-9 / (static_cast<double>(frames) / sr_);
+    s.aheadThreadShare = share * part;
+}
+
 bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
     if (t.group) return aheadHandBackGroup(t);
     const size_t base = static_cast<size_t>(s.ahead) * kAheadInbox;
@@ -744,6 +753,7 @@ bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
     const bool aligned = t.silentBack || stopBack || (t.pos == written && written == t.head.load(std::memory_order_acquire));
     const bool fade = !t.silentBack && !stopBack && (t.underrun || !aligned);
     if (!aligned && aheadRanAhead(t) > 0) aheadForgetAhead(s);  // what it holds would be heard twice
+    aheadKeepThreadShare(t, s, 1.0);
     t.state.store(AheadTrack::Free, std::memory_order_release);
     s.aheadOwned.store(false, std::memory_order_seq_cst);
     s.aheadStaged.store(false, std::memory_order_seq_cst);
@@ -1361,9 +1371,12 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
     const bool forget = !aligned && aheadRanAhead(t) > 0;  // what its members hold would be heard twice
     const int n = t.members;
     int slots[AheadTrack::kMembers];
+    double liveSum = 0;  // the members' live costs now: each takes its share of the group's thread cost by them
+    for (int k = 0; k < n; ++k) liveSum += slotAt(t.member[k]->slot).aheadCost;
     for (int k = 0; k < n; ++k) {
         AheadTrack& e = *t.member[k];
         Slot& s = slotAt(e.slot);
+        aheadKeepThreadShare(t, s, liveSum > 0 ? s.aheadCost / liveSum : 1.0 / n);
         slots[k] = e.slot;
         s.aheadOwned.store(false, std::memory_order_seq_cst);
         s.aheadStaged.store(false, std::memory_order_seq_cst);

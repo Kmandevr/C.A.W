@@ -57,7 +57,11 @@ std::string aheadEventsJson(const caw::stress::RunResult& r, double budgetUs) {
         out += "},\"leads\":" + u(ev.leads) + ",\"hand_backs\":" + u(ev.handBacks) + ",\"underruns\":" + u(ev.underruns) +
                ",\"discarded_frames\":" + u(ev.discarded) + ",\"tracks_before\":" + std::to_string(ev.tracksBefore) +
                ",\"tracks_after\":" + std::to_string(ev.tracksAfter) + ",\"worst_us\":" + n(ev.worstUs) +
-               ",\"worst_pct\":" + n(budgetUs > 0 ? 100 * ev.worstUs / budgetUs : 0) + ",\"worst_after_ms\":" + n(ev.worstAfterMs) + "}";
+               ",\"worst_pct\":" + n(budgetUs > 0 ? 100 * ev.worstUs / budgetUs : 0) + ",\"worst_after_ms\":" + n(ev.worstAfterMs) +
+               ",\"live_after\":{";
+        for (size_t j = 0; j < ev.liveAfter.size(); ++j)
+            out += std::string(j ? "," : "") + "\"" + caw::jsonEscape(ev.liveAfter[j].first) + "\":" + std::to_string(ev.liveAfter[j].second);
+        out += "}}";
     }
     return out + "]";
 }

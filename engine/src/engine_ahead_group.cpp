@@ -201,10 +201,13 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
             const int y = g.slotOrder[o];
             if (!g.aheadOk[y] || find(y) != root) continue;
             if (slotAt(y).ahead >= 0) ++held;
-            load += slotAt(y).aheadCost * 1e-9 * sr_;
+            // What it cost the thread when last ahead; else its live cost as the thread will see it (aheadSpeedRatio_:
+            // a fast core's thread beside a slow callback).
+            const Slot& u = slotAt(y);
+            load += u.aheadThreadShare >= 0 ? u.aheadThreadShare
+                                            : u.aheadCost * 1e-9 * sr_ * aheadSpeedRatio_.load(std::memory_order_relaxed);
         }
-        // (its live cost as the ahead thread will see it: aheadSpeedRatio_, a fast core's thread beside a slow callback)
-        return size <= AheadTrack::kMembers && freeRings + held >= size && (!threaded || load * aheadSpeedRatio_.load(std::memory_order_relaxed) <= room);
+        return size <= AheadTrack::kMembers && freeRings + held >= size && (!threaded || load <= room);
     };
     // A group that does not fit: what receives stays live, its sources without inputs may go ahead alone.
     auto split = [&](int root) noexcept {

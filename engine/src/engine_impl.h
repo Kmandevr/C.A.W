@@ -190,6 +190,10 @@ struct Engine::Slot {
     int ahead = -1;
     int aheadMember = 0;      // its place in its group (the AheadTrack `ahead` leads; 0 for a single track)
     double aheadCost = 0;     // its live node's time per frame, ns (smoothed; play-ahead on: Engine::aheadForm)
+    // What it cost the ahead thread when it last was ahead, a share of real time (its own render or its share of its
+    // group's, by live cost; -1: never measured): a group's fit after a seek or Play reads it before the live cost,
+    // which a slow-core callback inflates and a seek's first live callbacks (chased notes) inflate more.
+    double aheadThreadShare = -1;
     int aheadStrikes = 0;     // underruns since installed (play-ahead): each keeps it live for a while
     int64_t aheadBanLeft = 0; // frames it stays live after an underrun (INT64_MAX: for good, after the third)
     int aheadFadeIn = 0, aheadFadeLen = 0;

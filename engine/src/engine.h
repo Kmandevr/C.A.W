@@ -1047,7 +1047,10 @@ public:
     // Tests: the cores play-ahead reads (thread 0: the callback's, 1: the ahead thread's; -1 unknown) come from this
     // instead (null: the real ones).
     using CoreReaderForTest = int (*)(int thread);
-    static void setCoreReaderForTest(CoreReaderForTest reader) noexcept;  // tests: the thread's next group chunk sleeps first (once)
+    static void setCoreReaderForTest(CoreReaderForTest reader) noexcept;
+    // Tests: every live node's measured cost (Slot::aheadCost) reads as this many times its time (1: off): a phone's
+    // slow-core callback beside a fast ahead thread, as the group fit sees it.
+    static void setLiveCostScaleForTest(double scale) noexcept;  // tests: the thread's next group chunk sleeps first (once)
     static void slowAheadChunkForTest(uint32_t ms) noexcept;   // tests: groups' chunk time reads this many ms (0: off)
     static uint64_t aheadThreadLoopsForTest() noexcept;  // tests: every ahead thread's loop turns, together
 private:
@@ -1082,6 +1085,7 @@ private:
     int aheadPoolSlot_ = -1;          // audio thread: a heavy track back live last callback (-1: none)
     bool mixAheadOn_ = false;         // audio thread: the pool was turned on for a returning track, its load not seen yet
     void aheadStagger(AheadTrack& t) noexcept;
+    void aheadKeepThreadShare(const AheadTrack& t, Slot& s, double part) noexcept;
     void mixAutoOnAhead() noexcept;
     void mixAutoOn(bool byPeaks) noexcept;   // the mix pool's Auto mode on now (a heavy track is coming back live)
     int64_t aheadLeadFrames_ = 0;     // audio thread: the lead a track needs before the thread takes it (aheadBegin)
