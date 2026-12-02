@@ -60,7 +60,9 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
             g.aheadOk[x] = 2;  // ahead already (alone or in a group): it may join a larger group, and comes back first
         } else {
             why = aheadBaseBlock(s);
-            if (why == kWhyOk && s.aheadHeld.load(std::memory_order_relaxed)) why = kWhyHeld;
+            if (why == kWhyOk && (s.aheadHeld.load(std::memory_order_relaxed) ||
+                                  (s.aheadHeldStage.load(std::memory_order_relaxed) >= 0 && !aheadStageable(s))))
+                why = kWhyHeld;
             if (why == kWhyOk && s.aheadBanLeft > 0) why = kWhyBanned;
             if (why == kWhyOk && s.aheadQuiet < (threaded ? std::max(quiet, s.aheadQuietNeed) : quiet)) why = kWhyQuiet;
             if (why == kWhyOk && s.mode != (s.bus ? Slot::Mode::Bus : Slot::Mode::Play)) why = kWhyInactive;
@@ -294,6 +296,19 @@ bool Engine::aheadFormSingle(Slot& s, bool lead) noexcept {
     t.clock.previewChunk = false;
     t.clock.chunk = -2;  // no key is ever stamped with it: a keyed effect hears silence, as with no key routed
     t.clock.steps = t.steps;
+    // Per-device stages (aheadRenderStaged): the instrument and each insert run on their own frontier, so an edit to
+    // one device lands there and the track stays ahead. Not with a chain crossfade or a reset still due (they run the
+    // chain whole), nor with more inserts than the stages hold.
+    {
+        const ComponentChain* ins = s.inserts;
+        const size_t n = ins ? ins->audioEntries() : 0;
+        t.staged = aheadStagesOn_ && !s.insertsIdle && !s.insertsFading && s.insertsFadeLeft == 0 &&
+                   (!ins || ins->size() == n) && n <= static_cast<size_t>(AheadTrack::kStages);
+        t.stages = t.staged ? static_cast<int>(n) : 0;
+        t.limitFrames.store(aheadStageFrames_, std::memory_order_relaxed);
+        t.limitStage.store(std::min(s.aheadStageLimit, AheadTrack::kStages + 1), std::memory_order_relaxed);
+        s.aheadStaged.store(t.staged, std::memory_order_seq_cst);
+    }
     s.ahead = free;
     s.aheadMember = 0;
     aheadTracks_.fetch_add(1, std::memory_order_relaxed);
@@ -592,11 +607,12 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
         const AheadMember& p = aheadPlan(*t.member[k]);
         t.member[k]->pushAt(w, p.preL, p.preR, m, p.bus ? 0 : p.s->n0, p.bus ? 1.0 : p.s->layerLen);
     }
+    t.head.store(w + m, std::memory_order_release);
     t.written.store(w + m, std::memory_order_release);
     const int64_t wrap = c.wrapAt(), epoch = c.epoch;
     c.advance(m);
     c.modClock += m;
-    if (c.epoch != epoch) t.noteWrap(t.written.load(std::memory_order_relaxed), wrap, c.g);
+    if (c.epoch != epoch) t.noteWrap(t.head.load(std::memory_order_relaxed), wrap, c.g);
     return m;
 }
 

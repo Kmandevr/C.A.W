@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
-const int cawApiVersion = 51;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
+const int cawApiVersion = 52;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
 
 /// caw_engine_load_component_ex and caw_engine_scan_component flags (caw.h, API 37).
 const int cawLoadLegacyGrace = 1;
@@ -337,6 +337,8 @@ class Bindings {
             'caw_engine_set_play_ahead'),
         playAheadIntent = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Utf8>, Int32),
             int Function(Pointer<Void>, Pointer<Utf8>, int)>('caw_engine_play_ahead_intent'),
+        playAheadDeviceIntent = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32, Int32),
+            int Function(Pointer<Void>, Pointer<Utf8>, int, int)>('caw_engine_play_ahead_device_intent'),
         playAheadStats = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<CawAheadStatsStruct>),
             int Function(Pointer<Void>, Pointer<CawAheadStatsStruct>)>('caw_engine_play_ahead_stats'),
         setSend = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32, Double, Int32, Int32),
@@ -667,6 +669,8 @@ class Bindings {
   /// caw_engine_set_play_ahead (API 49) and caw_engine_play_ahead_intent (API 50, CAW_AHEAD_RELEASE/HOLD/EDIT).
   final void Function(Pointer<Void>, int) setPlayAhead;
   final int Function(Pointer<Void>, Pointer<Utf8>, int) playAheadIntent;
+  /// caw_engine_play_ahead_device_intent (API 52): the same for one device (its component index).
+  final int Function(Pointer<Void>, Pointer<Utf8>, int, int) playAheadDeviceIntent;
   /// caw_engine_play_ahead_stats (API 49): 0 for a null engine or out.
   final int Function(Pointer<Void>, Pointer<CawAheadStatsStruct>) playAheadStats;
   final int Function(Pointer<Void>, Pointer<Utf8>, int, double, int, int) setSend;

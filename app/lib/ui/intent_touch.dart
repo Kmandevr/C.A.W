@@ -6,9 +6,12 @@ import '../model/play_ahead_intent.dart';
 /// [child] with every pointer down on it holding [layerId] live in play-ahead until that pointer is up again.
 /// It draws nothing and takes no gesture (a plain [Listener]), so the controls under it work as before.
 class IntentTouch extends StatefulWidget {
-  const IntentTouch({super.key, required this.intent, required this.layerId, required this.child});
+  const IntentTouch({super.key, required this.intent, required this.layerId, this.component, required this.child});
   final PlayAheadIntent intent;
   final String? layerId;  // null (the master): nothing to hold
+  /// Set: the finger holds this device's stage (and those after it) near the playhead instead of the whole track live
+  /// (API 52; a track ahead alone stays ahead). [Engine.setComponentParam]'s index.
+  final int? component;
   final Widget child;
 
   @override
@@ -19,7 +22,11 @@ class _IntentTouchState extends State<IntentTouch> {
   final Set<int> _down = {};
 
   void _sync() {
-    final id = widget.layerId;
+    final id = widget.layerId, c = widget.component;
+    if (c != null) {
+      widget.intent.holdDevice(this, _down.isEmpty ? null : id, c);
+      return;
+    }
     widget.intent.holdSet(this, _down.isEmpty || id == null ? const {} : {id});
   }
 

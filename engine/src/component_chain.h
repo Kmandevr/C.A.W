@@ -255,6 +255,9 @@ public:
     // Control thread: whether setValues(specs) would change anything (a value, bypass, auto gain, samples or host
     // data): play-ahead re-renders a kept chain's track only when it does.
     bool valuesChange(const std::vector<ComponentSpec>& specs) const noexcept;
+    // ... and where: -1 nothing, -2 samples or host data (the chain as a whole), else the first entry whose values,
+    // bypass or auto gain differ (play-ahead's stages: only it and the entries after it re-run).
+    int firstValueChange(const std::vector<ComponentSpec>& specs) const noexcept;
     // Control thread: a knob move. It overrides the parameter's automation lane until the next Play.
     // False for an index or parameter id the chain does not have, or a non-finite value.
     bool setValue(std::size_t index, const std::string& parameterId, double value) noexcept;
@@ -329,7 +332,17 @@ public:
     // is not run at all. A component that says it has fallen silent (ModuleProcessor::quiet()) sleeps (is
     // not run) until an event or input that is not silent; a declared tail alone never puts one to sleep, so
     // the output doesn't depend on the block size. An instrument's input is its notes: no events, none held.
-    void process(float* left, float* right, uint32_t m, double sampleRate, const ChainTime* time) noexcept;
+    void process(float* left, float* right, uint32_t m, double sampleRate, const ChainTime* time) noexcept {
+        processRange(left, right, m, sampleRate, time, 0, SIZE_MAX);
+    }
+    // Audio thread (or play-ahead's producer, which owns the chain while a track is ahead), an effect chain: process()
+    // for entries [first, last) only. Each entry keeps its own Play, values and state, so running each entry over the
+    // same chunks at different times (play-ahead's stages: docs/engine.md) has the bits of running the chain at once.
+    // An instrument (or a chain with MIDI effects) runs whole: [first, last) must cover it.
+    void processRange(float* left, float* right, uint32_t m, double sampleRate, const ChainTime* time, std::size_t first,
+                      std::size_t last) noexcept;
+    // The entries process() runs (an instrument's MIDI effects run before them, runMidiEffects).
+    std::size_t audioEntries() const noexcept { return entries_.size() - midiCount_; }
     // Audio thread: clears every component's running state (tails, delay lines), as after activate; a no-op when
     // nothing has run since the last reset (an instrument is reset once when built, A3).
     void reset() noexcept;
@@ -379,10 +392,12 @@ private:
         // The slot's output meter (readSlotMeter): peaks since the last read, raised by the audio thread.
         mutable std::atomic<float> peakL{0.0f}, peakR{0.0f};
         mutable std::atomic<bool> clipped{false};
+        uint64_t playEpoch = ~0ull;  // audio thread: the Play its values last saw (a new one ends touches)
         ArmedVersion* armedIf = nullptr;  // its armed version (null: none), cached at build
         // Per-slot cost (readSlotCost): process time the audio thread added while watched (single writer), and what
         // the reader saw last (the reader's own, under the Engine's lock).
         std::atomic<uint64_t> cpuNs{0};
+        std::atomic<uint64_t> cpuFrames{0};  // ... over these frames (an entry may run on its own: processRange)
         mutable uint64_t cpuNsSeen = 0, cpuFramesSeen = 0;
         mutable double cpuShare = -1.0;
     };

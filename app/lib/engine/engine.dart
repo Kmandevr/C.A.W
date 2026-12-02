@@ -1178,6 +1178,18 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
     }
   }
 
+  /// The same for one device of [layerId] (API 52; [component] as [setComponentParam] takes it): a track playing
+  /// ahead alone stays ahead, with that device and those after it kept near the playhead while held or just edited.
+  void playAheadDeviceIntent(String layerId, int component, AheadIntent intent) {
+    if (_nativeDestroyed) return;
+    final l = layerId.toNativeUtf8();
+    try {
+      _b.playAheadDeviceIntent(_handle, l, component, intent.index);
+    } finally {
+      calloc.free(l);
+    }
+  }
+
   /// Play-ahead's counters (API 49; null without an engine). Cheap atomics: the Performance page reads them once a
   /// second while it is open.
   AheadStats? playAheadStats() {

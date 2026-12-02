@@ -970,7 +970,10 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
             } else if (wantsInserts && ls.inserts) {
                 // Play-ahead: new values are intent (the track comes back live); the same values are not.
                 // An armed effect (ArmedVersion) sounds different armed: a change is an edit too.
-                if (ls.inserts->valuesChange(*w.components) || ls.inserts->armed() != w.armed) aheadTouchCtl(ls.slot, true);
+                // A track ahead with stages re-runs only the first changed device and those after it (aheadStageTouchCtl).
+                const int first = ls.inserts->firstValueChange(*w.components);
+                if (ls.inserts->armed() != w.armed || first == -2 || (first >= 0 && !aheadStageTouchCtl(ls.slot, first + 1)))
+                    aheadTouchCtl(ls.slot, true);
                 ls.inserts->setValues(*w.components);
                 updateAutomation(ls.slot, *ls.inserts, w.id, ls.insertsAutomationKey);
                 ls.inserts->setArmed(w.armed);  // updateCompensation below follows its latency
@@ -995,7 +998,8 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
                 }
             } else if (pl.track && ls.instrument) {
                 const std::vector<ComponentSpec> specs = instrumentSpecs(*w.instrument, w.midi);
-                if (ls.instrument->valuesChange(specs)) aheadTouchCtl(ls.slot, true);
+                const int first = ls.instrument->firstValueChange(specs);
+                if (first == -2 || (first >= 0 && !aheadStageTouchCtl(ls.slot, 0))) aheadTouchCtl(ls.slot, true);
                 ls.instrument->setValues(specs);
                 updateAutomation(ls.slot, *ls.instrument, w.id, ls.instrumentAutomationKey);
             }
@@ -1177,8 +1181,19 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
             aheadSlotOf_[id] = slot;
             if (aheadHolds_.count(id)) held.push_back(slot);
         }
-        for (auto& slot : slotStore_)
+        for (auto& slot : slotStore_) {
             slot->aheadHeld.store(std::find(held.begin(), held.end(), slot.get()) != held.end(), std::memory_order_relaxed);
+            slot->aheadHeldStage.store(-1, std::memory_order_relaxed);
+        }
+        // Device holds (playAheadDeviceIntent): each layer's first held stage.
+        for (const auto& [id, holds] : aheadDeviceHolds_) {
+            auto at = aheadSlotOf_.find(id);
+            if (at == aheadSlotOf_.end()) continue;
+            int first = -1;
+            for (const auto& [k, n] : holds)
+                if (first < 0 || k < first) first = k;
+            at->second->aheadHeldStage.store(first, std::memory_order_relaxed);
+        }
         for (Slot* slot : held) slot->aheadTouch.fetch_add(1, std::memory_order_seq_cst);
     }
 

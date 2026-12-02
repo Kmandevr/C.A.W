@@ -491,7 +491,14 @@ std::unique_ptr<ComponentChain> ComponentChain::make(const ModuleRegistry& regis
 }
 
 bool ComponentChain::valuesChange(const std::vector<ComponentSpec>& specs) const noexcept {
+    return firstValueChange(specs) != -1;
+}
+
+int ComponentChain::firstValueChange(const std::vector<ComponentSpec>& specs) const noexcept {
+    int first = -1;
     for (std::size_t i = 0; i < specs.size() && i < entries_.size(); ++i) {
+        if (entries_[i]->hostSig != hostSignature(specs[i])) return -2;  // samples or host data: the whole chain
+        if (first >= 0) continue;
         const Entry& e = *entries_[i];
         const ModuleDescriptor& d = e.processor->descriptor();
         try {  // each value as setValues would store it (the last one named wins)
@@ -506,18 +513,17 @@ bool ComponentChain::valuesChange(const std::vector<ComponentSpec>& specs) const
                         if (d.parameters[k].id == name) values[k] = v;
                 }
             }
-            for (uint32_t k = 0; k < d.parameterCount; ++k)
+            for (uint32_t k = 0; k < d.parameterCount && first < 0; ++k)
                 if (e.held[k].load(std::memory_order_relaxed) != toBits(constrainParameter(d.parameters[k], values[k])))
-                    return true;
+                    first = static_cast<int>(i);
         } catch (...) {
-            return true;
+            return -2;
         }
         if (e.bypass.load(std::memory_order_relaxed) != specs[i].bypass ||
-            e.autoGain.load(std::memory_order_relaxed) != (specs[i].autoGain && effectChain()) ||
-            e.hostSig != hostSignature(specs[i]))
-            return true;
+            e.autoGain.load(std::memory_order_relaxed) != (specs[i].autoGain && effectChain()))
+            first = static_cast<int>(i);
     }
-    return false;
+    return first;
 }
 
 bool ComponentChain::sameComponents(const std::vector<ComponentSpec>& specs, double sampleRate) const noexcept {
@@ -753,7 +759,9 @@ bool ComponentChain::readSlotCost(std::size_t index, double& share, uint32_t& la
     if (index >= entries_.size()) return false;
     cpuAsked_.fetch_add(1, std::memory_order_relaxed);  // keep (or start) timing
     const Entry& e = *entries_[index];
-    const uint64_t ns = e.cpuNs.load(std::memory_order_relaxed), frames = cpuFrames_.load(std::memory_order_relaxed);
+    const uint64_t ns = e.cpuNs.load(std::memory_order_relaxed);
+    const uint64_t frames = index < audioEntries() ? e.cpuFrames.load(std::memory_order_relaxed)
+                                                   : cpuFrames_.load(std::memory_order_relaxed);
     const uint64_t dn = ns - e.cpuNsSeen, df = frames - e.cpuFramesSeen;
     if (df > 0 && sampleRate_ > 0) {
         const double now = static_cast<double>(dn) * 1e-9 / (static_cast<double>(df) / sampleRate_);
@@ -998,8 +1006,10 @@ void ComponentChain::meterSlot(Entry& e, const float* left, const float* right, 
     if (l > 1.0f || r > 1.0f) e.clipped.store(true, std::memory_order_relaxed);
 }
 
-void ComponentChain::process(float* left, float* right, uint32_t m, double sampleRate, const ChainTime* time) noexcept {
+void ComponentChain::processRange(float* left, float* right, uint32_t m, double sampleRate, const ChainTime* time,
+                                  std::size_t first, std::size_t last) noexcept {
     if (m == 0 || m > kMaxFrames) return;
+    assert((!notes_ || first == 0) && "an instrument runs whole");
     clean_ = false;  // processors run below (see reset())
     if (notes_) {  // an instrument makes its sound from silence: bypassed, it crossfades to silence
         std::fill_n(left, m, 0.0f);
@@ -1009,7 +1019,6 @@ void ComponentChain::process(float* left, float* right, uint32_t m, double sampl
         notes_->sort();
     }
     const bool playing = time && time->playing;
-    const bool newPlay = playing && time->playEpoch != playEpoch_;
     if (playing) playEpoch_ = time->playEpoch;
     Transport transport;  // what each component sees of the song: the tempo always, the position while playing
     if (time) transport = time->transportAt(playing);
@@ -1028,9 +1037,13 @@ void ComponentChain::process(float* left, float* right, uint32_t m, double sampl
         timing = (++cpuPhase_ & 3u) == 0;
         if (timing) cpuFrames_.store(cpuFrames_.load(std::memory_order_relaxed) + m, std::memory_order_relaxed);
     }
-    for (std::size_t index = 0; index < audioEntries; ++index) {
+    for (std::size_t index = first; index < audioEntries && index < last; ++index) {
         Entry& e = *entries_[index];
+        // Each entry's own Play: a range run later than the one before it still sees the Play once (processRange).
+        const bool newPlay = playing && time->playEpoch != e.playEpoch;
+        if (playing) e.playEpoch = time->playEpoch;
         ProfileScope scope(profile, e.processor.get(), &e.id);
+        if (timing) e.cpuFrames.store(e.cpuFrames.load(std::memory_order_relaxed) + m, std::memory_order_relaxed);
         const CostScope cost(timing ? &e.cpuNs : nullptr);
         // The Benchmark's parts: a sample player's time is Samples (the rest stays the caller's part, Devices or
         // Master), and resolving its values (lanes, ramps, modulation) is Automation.

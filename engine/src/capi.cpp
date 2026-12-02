@@ -650,6 +650,14 @@ extern "C" int32_t caw_engine_play_ahead_intent(CawEngine* e, const char* layer_
     return 0;
 }
 
+extern "C" int32_t caw_engine_play_ahead_device_intent(CawEngine* e, const char* layer_id, uint32_t component,
+                                                       int32_t intent) try {
+    if (!e || !e->engine || !layer_id || intent < CAW_AHEAD_RELEASE || intent > CAW_AHEAD_EDIT) return 0;
+    return e->engine->playAheadDeviceIntent(layer_id, component, static_cast<caw::Engine::AheadIntent>(intent)) ? 1 : 0;
+} catch (...) {
+    return 0;
+}
+
 extern "C" int32_t caw_engine_play_ahead_stats(CawEngine* e, CawAheadStats* out) {
     if (!e || !e->engine || !out) return 0;
     const caw::Engine::AheadStats st = e->engine->aheadStats();

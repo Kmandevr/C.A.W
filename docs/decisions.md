@@ -1,10 +1,19 @@
 ---
 title: Decisions
 summary: Dated record of what was chosen and why, newest first.
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # Decisions
+
+## 2026-12-02: Play-ahead's per-device stages (owner's goal, Claude's choices)
+
+The owner's decision of 2026-12-01 (only what changed is recalculated, with the live bits; an instrument's shared stage after its voices a stage of its own) is built for a track that plays ahead alone ([engine](engine.md), Per-device stages). Claude's choices under it, each easy to change:
+
+- **No re-render: stages trail instead.** Re-rendering device N from a stored input needs devices N.. as they were at the edit's frame, and no device can hand its running state over (built-in or loaded). So the ring holds each frame in place as far as its stages have taken it, and each device runs on its own frontier: an edit to device N lands where device N has got to, the instrument and the devices before it go on untouched, and nothing rendered is ever thrown away or rendered twice. The bits are a live render's with the edit at that frame (each device sees the same chunks, in the same order, as in one pass; `processRange` keeps each entry's own Play).
+- **How soon an edit lands:** the first edit to a device lands at that device's frontier (at most the ring's 300 ms, where today's drain landed it); it then keeps that device and those after it within about the lead (20–50 ms, at least two callbacks) of the playhead for 3 s after the last edit, or while the app holds that device (API 52's device intent: the device page open holds its device, a finger on the FX chain the instrument's stage, so the whole chain), so the next edits land within tens of ms. The devices before it keep the ring's depth. A held or just-edited stage's underrun is no strike (a short ring, as at a start).
+- **Memory:** no second ring. The stages share the track's ring; each chunk's meta keeps the clock it was rendered on (56 bytes instead of 24; about 1.6 MB for the 32 rings at 48 kHz, 0.9 MB more than before).
+- **Kept as before:** groups (routed, keyed or modulated tracks), a chain swap, samples or host data changing, the whole-track hold (keys, a pad grid or roll on screen, an armed input, an automation write) and notes still bring a track back by the drain or the fast way. Instrument-internal stages (Kestrel's drive, chorus, delay, reverb and EQ after its voices; Rook's bus) are not built: they need each instrument's process split at its voice sum, and the instrument stage is one stage until then.
 
 ## 2026-12-01: The Performance page (owner)
 
