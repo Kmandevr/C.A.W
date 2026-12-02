@@ -1018,15 +1018,12 @@ TEST(stress_ahead_script_reports_each_event) {
 }
 
 // A probe, not a check (it does nothing unless CAW_PROBE_SCENARIO is set): the Play-ahead check's script on a scenario
-// as a DSP run paced to real time, with every callback CAW_PROBE_SLOWDOWN times as long as it takes here (a phone's
-// little core beside a fast ahead thread), printing its events. CAW_PROBE_FRAMES and CAW_PROBE_SECONDS set the rest.
+// as a DSP run paced to real time, printing its events. CAW_PROBE_FRAMES and CAW_PROBE_SECONDS set the rest.
 TEST(stress_ahead_script_probe) {
     const char* scenario = std::getenv("CAW_PROBE_SCENARIO");
     if (!scenario) return;
     const char* frames = std::getenv("CAW_PROBE_FRAMES");
     const char* seconds = std::getenv("CAW_PROBE_SECONDS");
-    const char* slow = std::getenv("CAW_PROBE_SLOWDOWN");
-    Engine::setCallbackSlowdownForTest(slow ? std::atof(slow) : 1.0);
     CawWorkerPool* pool = caw_worker_pool_create(1);
     CawStressRequest q{};
     q.struct_size = sizeof q;
@@ -1051,7 +1048,6 @@ TEST(stress_ahead_script_probe) {
         caw_job_release(job);
     }
     caw_worker_pool_destroy(pool);
-    Engine::setCallbackSlowdownForTest(1.0);
 }
 
 // A probe, not a check (nothing unless CAW_TRACE_SCENARIO is set): the Play-ahead check's script on an Engine driven
@@ -1075,10 +1071,14 @@ TEST(stress_ahead_script_trace) {
     CHECK(e.setProject(p).find("\"ok\":true") != std::string::npos);
     std::vector<float> l(frames), r(frames);
     e.play();
-    Engine::setCallbackSlowdownForTest(slow ? std::atof(slow) : 1.0);
+    const double slowdown = slow ? std::atof(slow) : 1.0;
     auto call = [&]() {
         const auto t0 = std::chrono::steady_clock::now();
         e.process(l.data(), r.data(), frames);
+        // A slow core's callback: spin until it has taken `slowdown` times its own time (the ahead thread runs on).
+        const auto spent = std::chrono::steady_clock::now() - t0;
+        while (std::chrono::steady_clock::now() - t0 < spent * slowdown) {
+        }
         const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
         std::this_thread::sleep_until(t0 + std::chrono::microseconds(frames * 1000000LL / rate));
         return us;
@@ -1114,5 +1114,4 @@ TEST(stress_ahead_script_trace) {
             if (us[static_cast<size_t>(c)] > 2 * median || notes[static_cast<size_t>(c)].find("[action]") != std::string::npos)
                 std::printf("     %5.2f s  %6.0f us%s\n", static_cast<double>(c) * frames / rate, us[static_cast<size_t>(c)],
                             notes[static_cast<size_t>(c)].c_str());
-    Engine::setCallbackSlowdownForTest(1.0);
 }

@@ -189,10 +189,7 @@ public:
     bool playAheadDeviceIntent(const std::string& layerId, uint32_t component, AheadIntent intent);
     // Tests and tools: whether Engines made after this split an ahead track into per-device stages (on by default).
     static void setPlayAheadStagesForTest(bool on) noexcept;
-    // Tools and tests: every Engine's process() takes this many times its own time (1: off), as a slow core's callback
-    // does beside a fast ahead thread (the Benchmark's Play-ahead check on a phone's little core).
-    static void setCallbackSlowdownForTest(double factor) noexcept;
-    double aheadSpeedRatioForTest() const noexcept { return aheadSpeedRatio_; }  // tests: aheadSpeedRatio_ (racy read)
+    double aheadSpeedRatioForTest() const noexcept { return aheadSpeedRatio_.load(std::memory_order_relaxed); }
     // Tests: frames past the playhead at which an edit to the layer's device (as setComponentParam takes it) made now
     // would land, if the layer plays ahead with stages and nothing renders before the next callback (no thread); -1
     // otherwise.
@@ -1041,6 +1038,7 @@ private:
     int64_t aheadQuietFrames_ = 0;  // audio thread: aheadBegin's quiet time this callback, for aheadEnd
 public:
     static void setAheadGroupCapForTest(double cap) noexcept;  // tests: every new Engine's group cap (<0: default)
+    static void sleepAheadChunkForTest(uint32_t ms) noexcept;  // tests: the thread's next group chunk sleeps first (once)
     static void slowAheadChunkForTest(uint32_t ms) noexcept;   // tests: groups' chunk time reads this many ms (0: off)
     static uint64_t aheadThreadLoopsForTest() noexcept;  // tests: every ahead thread's loop turns, together
 private:
@@ -1060,7 +1058,11 @@ private:
     // Audio thread: the ahead thread's render time against the same members' live time (a group's thread cost over
     // its live cost when it formed; 1 until measured): a phone's callback runs on a slow core, its ahead thread on a
     // fast one, so a group's live cost overstates what it costs the thread (aheadForm's fit).
-    double aheadSpeedRatio_ = 1.0;
+    std::atomic<double> aheadSpeedRatio_{1.0};  // written by the audio thread only; tests read it
+    void aheadSpeedDoubt() noexcept {  // a group's underrun or catch-up miss: halfway back to 1
+        const double now = aheadSpeedRatio_.load(std::memory_order_relaxed);
+        if (now < 1.0) aheadSpeedRatio_.store(now + (1.0 - now) * 0.5, std::memory_order_relaxed);
+    }
     int aheadPoolSlot_ = -1;          // audio thread: a heavy track back live last callback (-1: none)
     bool mixAheadOn_ = false;         // audio thread: the pool was turned on for a returning track, its load not seen yet
     void aheadStagger(AheadTrack& t) noexcept;

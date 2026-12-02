@@ -1161,11 +1161,9 @@ TEST(play_ahead_thread_held_group_survives_a_slow_chunk) {
     }
 }
 
-// A group starting with its thread not rendering (a slow or starved thread, the phone's first callback after a seek):
-// the callback renders what this callback plays and a margin, never a second callback's worth (1.1.3-alpha.15 on the
-// phone: each chunk asked for a whole callback and the margin ahead, so a 16-track group's start cost two callbacks of
-// it on the little core, 167 % of the budget). Measured as the frames the callback rendered for the group, per
-// callback, at 1024 frames.
+// A group starting with its thread not rendering (a slow or starved thread): the callback renders what this callback
+// plays and, at its last chunk, the next callback and a margin (1.1.3-alpha.15 asked for a whole callback and the
+// margin ahead at every chunk). Measured as the frames the callback rendered for the group, per callback, at 1024.
 TEST(play_ahead_group_start_renders_one_callback_on_the_callback) {
     GroupScope cap(1e9);
     AheadScope off(-1);  // the real thread, whatever the run's --play-ahead
@@ -1188,7 +1186,9 @@ TEST(play_ahead_group_start_renders_one_callback_on_the_callback) {
     std::printf("     %d callbacks rendered for the group, at most %llu frames in one\n", withFrames,
                 static_cast<unsigned long long>(most));
     CHECK(withFrames > 10);
-    CHECK(most <= 1024 + 240 + 3 * 64);  // this callback, the 5 ms margin, a chunk's rounding and the next chunk
+    // This callback, and at its last chunk the next one (a chunk the thread starts after it may be preempted by the
+    // next callback), the 5 ms margin, a chunk's rounding and a chunk more: two callbacks, never more.
+    CHECK(most <= 2 * 1024 + 240 + 3 * 64);
     CHECK_EQ(e.aheadStats().underruns, uint64_t{0});
 }
 
@@ -1245,4 +1245,37 @@ TEST(play_ahead_rejoining_a_group_is_counted_as_regroup) {
     CHECK_EQ(st.causes[Engine::kAheadProject], uint64_t{0});
     CHECK_EQ(st.tracks, all);
     CHECK_EQ(std::string(Engine::aheadCauseName(Engine::kAheadRegroup)), std::string("regroup"));
+}
+
+// A group just started, and the thread preempted inside the chunk it starts right after a callback (one core: the next
+// callback runs while the thread holds `producing`): the ring carries the next callback by itself, so nothing is cut.
+TEST(play_ahead_group_start_survives_a_thread_preempted_after_the_callback) {
+    GroupScope cap(1e9);
+    AheadScope off(-1);
+    const ProjectSpec p = routedSong();
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        Engine e(48000);
+        e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        float l[1024], r[1024];
+        int formed = -1;
+        for (int k = 0; k < 200; ++k) {
+            const int before = e.aheadStats().tracks;
+            e.process(l, r, 1024);
+            if (formed < 0 && before == 0 && e.aheadStats().tracks > 1) {
+                formed = k;
+                Engine::sleepAheadChunkForTest(30);  // longer than a callback (21 ms): the next one runs meanwhile
+            }
+            paceAhead(std::chrono::microseconds(21333));  // real time
+        }
+        Engine::sleepAheadChunkForTest(0);
+        const Engine::AheadStats st = e.aheadStats();
+        std::printf("     formed at callback %d, %d ahead, %llu underruns, %llu misses\n", formed, st.tracks,
+                    static_cast<unsigned long long>(st.underruns), static_cast<unsigned long long>(st.catchUpMisses));
+        if (formed < 0 && attempt < 2) continue;
+        CHECK(formed >= 0);
+        CHECK_EQ(st.underruns, uint64_t{0});
+        break;
+    }
 }

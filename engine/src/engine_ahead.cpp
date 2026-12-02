@@ -22,6 +22,10 @@ constexpr double kAheadQuietLongSeconds = 3.0;
 // within 20..50 ms; the thread grows the ring to its depth from there.
 constexpr double kAheadLeadLeast = 0.02, kAheadLeadMost = 0.05;
 constexpr double kAheadFadeSeconds = 0.005; // an underrun's fade out, and the fade back in live
+// The ahead thread's speed against the callback's (Engine::aheadSpeedRatio_): never taken below this (a group may cost
+// the thread at most twice what its live cost allows), learned only from tracks or groups costing at least this share
+// of real time live, and raised halfway back to 1 by a group's underrun or catch-up miss.
+constexpr double kAheadSpeedLeast = 0.5, kAheadSpeedLoadLeast = 0.01;
 // A held or just-edited stage (per-device stages) stays at least this near the playhead (more with long callbacks):
 // its edits land this soon, and the thread has this much slack for it.
 constexpr double kAheadStageSeconds = 0.04;
@@ -857,12 +861,16 @@ void Engine::aheadBegin(int frames) noexcept {
     for (int i = 0; i < PlayAhead::kTracks; ++i) {
         AheadTrack& t = a->track(i);
         const int st = t.state.load(std::memory_order_relaxed);
-        if (t.speedSeen || t.groupLoad <= 0 || st == AheadTrack::Free || st == AheadTrack::Member) continue;
-        const uint64_t least = t.costLeast.load(std::memory_order_relaxed);
-        if (least == UINT64_MAX || t.costFrames.load(std::memory_order_relaxed) < static_cast<uint64_t>(sr_ / 10)) continue;
+        // (a track too cheap to measure, a silent one, says nothing: its ratio is noise)
+        if (t.speedSeen || t.groupLoad < kAheadSpeedLoadLeast || st == AheadTrack::Free || st == AheadTrack::Member) continue;
+        const uint64_t frames = t.costFrames.load(std::memory_order_relaxed);
+        if (frames < static_cast<uint64_t>(sr_ / 2)) continue;  // half a second rendered: its average, not a quiet batch
         t.speedSeen = true;
-        const double ratio = std::clamp(static_cast<double>(least) * 1e-9 / 1024.0 * sr_ / t.groupLoad, 0.1, 4.0);
-        aheadSpeedRatio_ += (ratio - aheadSpeedRatio_) * 0.5;
+        // Its average thread cost (wall time on the thread, preemptions included), not its fastest batch.
+        const double share = static_cast<double>(t.costNs.load(std::memory_order_relaxed)) * 1e-9 / (static_cast<double>(frames) / sr_);
+        const double ratio = std::clamp(share / t.groupLoad, kAheadSpeedLeast, 4.0);
+        const double now = aheadSpeedRatio_.load(std::memory_order_relaxed);
+        aheadSpeedRatio_.store(now + (ratio - now) * 0.2, std::memory_order_relaxed);
     }
     // The lead's extra frames this callback (planAhead): at most a quarter of the callback, so a lead is spread over
     // several callbacks instead of doubling a track's cost in one.
@@ -1145,9 +1153,13 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
         if (a.threaded()) {
             const double chunkFrames = static_cast<double>(t.chunkNsMost.load(std::memory_order_relaxed)) * 1e-9 * sr_;
             const int64_t margin = std::max<int64_t>(fadeFrames, static_cast<int64_t>(2.0 * chunkFrames) + 1);
-            // (what is left of this callback: at its first chunk all of it, at its last one chunk; a full callback
-            // at every chunk had the callback render a second callback's worth of the group on a group's start)
-            low = std::min<int64_t>(t.size / 2, std::max<int64_t>(m, aheadCallbackLeft_) + margin);
+            // What is left of this callback (at its first chunk all of it; a full callback at every chunk had the
+            // callback render a second callback's worth at each, 2.2 callbacks of the group on a group's start), and
+            // at its last chunk the next callback too: a chunk the thread starts after this callback may be preempted
+            // by the next one (one core), so the ring must carry it whole by itself.
+            const int64_t left = std::max<int64_t>(m, aheadCallbackLeft_);
+            const int64_t cover = left <= m ? m + std::max<int64_t>(aheadCallback_, m) : left;
+            low = std::min<int64_t>(t.size / 2, cover + margin);
         }
         int64_t high = low + std::max<int64_t>(m, kBlock);
         // A member's device held close: the thread stops at the limit (aheadRenderGroup), so `low` and the catch-up's
@@ -1167,7 +1179,10 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
             int idle = 0;
             const bool mine = t.producing.compare_exchange_strong(idle, 2, std::memory_order_acq_rel);
             // The thread in a chunk and the ring lacking this one: the fast way back below (as an underrun), counted.
-            if (!mine && fill < m) aheadCatchUpMisses_.fetch_add(1, std::memory_order_relaxed);
+            if (!mine && fill < m) {
+                aheadCatchUpMisses_.fetch_add(1, std::memory_order_relaxed);
+                aheadSpeedDoubt();
+            }
             if (mine) {
                 const int64_t want = std::min<int64_t>(t.size, high);
                 while (fill < want) {
@@ -1182,7 +1197,7 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
                 // Eight such chunks once its ring grew (before, the thread may still be starting).
                 // (Not counted while held close: its short ring is the hold's, not the group's cost.)
                 if (t.grown && !heldClose && ++t.behind >= 8 && !t.drain.load(std::memory_order_relaxed)) {
-                    aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad * aheadSpeedRatio_) * 0.5);
+                    aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad * aheadSpeedRatio_.load(std::memory_order_relaxed)) * 0.5);
                     for (int k = 0; k < t.members; ++k) {
                         Slot& u = slotAt(t.member[k]->slot);
                         u.aheadBanLeft = std::max<int64_t>(u.aheadBanLeft, static_cast<int64_t>(kAheadStartBanSeconds * sr_));
@@ -1197,12 +1212,13 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
         if (a.threaded()) fadeFrames = 0;
         if (fill < m + fadeFrames) {
             aheadUnderruns_.fetch_add(1, std::memory_order_relaxed);
+            aheadSpeedDoubt();  // it may have been let in too big
             // The group's size is taken as the cause (one thread renders all its members): the next group may cost
             // half as much (back at Play), and its members wait a second, with no strike against any of them; once
             // split, a track that underruns alone takes its strikes. With a member's device held close (a short ring)
             // the group stays live until that ends instead (aheadStageMiss), its cost not taken as the cause.
             const bool heldClose = t.staged && t.limitStage.load(std::memory_order_relaxed) == 0;
-            if (!heldClose) aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad * aheadSpeedRatio_) * 0.5);
+            if (!heldClose) aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad * aheadSpeedRatio_.load(std::memory_order_relaxed)) * 0.5);
             for (int k = 0; k < t.members; ++k) {
                 Slot& u = slotAt(t.member[k]->slot);
                 if (heldClose) u.aheadStageMiss = u.aheadStageLimit < (1 << 30) || u.aheadStageMiss;
