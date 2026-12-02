@@ -234,7 +234,15 @@ bool Engine::aheadStageable(const Slot& s) noexcept {
     // more inserts than the stages hold (alone).
     if (s.insertsFading || s.insertsFadeLeft > 0) return false;
     const ComponentChain* ins = s.inserts;
-    return !ins || (ins->audioEntries() == ins->size() && ins->size() <= static_cast<size_t>(AheadTrack::kStages));
+    if (!ins || (ins->audioEntries() == ins->size() && ins->size() <= static_cast<size_t>(AheadTrack::kStages))) return true;
+    // More inserts than a single track's stages hold: still one stage in a group (anything routed to or from it).
+    if (aheadBlock(s) != kWhyOk) return true;
+    const MixGraph& g = *mixGraph_;
+    if (const int p = g.target[s.index]; p >= 0 && p != g.master) return true;
+    if (s.sends)
+        for (int k = 0; k < s.sends->count; ++k)
+            if (s.sends->routes[k].ok) return true;
+    return false;
 }
 
 // Automation tables the producer swapped out (2: its old one waits here): retired now. `owner`: the callback owns the
@@ -838,6 +846,7 @@ void Engine::aheadBegin(int frames) noexcept {
         bool held = false;
         for (int k = 0; k < t.members; ++k)
             if (const AheadTrack* e = t.member[k]; e->slotRef) held = held || static_cast<const Slot*>(e->slotRef)->aheadStageLimit < (1 << 30);
+        if (!held && t.limitStage.load(std::memory_order_relaxed) == 0) t.behind = 0;  // the hold ended: count afresh
         t.limitStage.store(held ? 0 : AheadTrack::kStages + 1, std::memory_order_relaxed);
     }
     // The lead's extra frames this callback (planAhead): at most a quarter of the callback, so a lead is spread over
@@ -1123,13 +1132,22 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
             const int64_t margin = std::max<int64_t>(fadeFrames, static_cast<int64_t>(2.0 * chunkFrames) + 1);
             low = std::min<int64_t>(t.size / 2, std::max<int64_t>(m, aheadCallback_) + margin);
         }
-        const int64_t high = low + std::max<int64_t>(m, kBlock);
+        int64_t high = low + std::max<int64_t>(m, kBlock);
+        // A member's device held close: the thread stops at the limit (aheadRenderGroup), so `low` and the catch-up's
+        // `high` stay under it (else a slow thread's margin would put them above, and the callback render the group
+        // every callback of the hold), and edits land within it.
+        const bool heldClose = t.staged && t.limitStage.load(std::memory_order_relaxed) == 0;
+        if (heldClose) {
+            const int64_t lim = t.limitFrames.load(std::memory_order_relaxed);
+            // (the ring falls by up to a callback within it, the thread idle meanwhile: under the limit by that and a chunk)
+            low = std::max<int64_t>(m, std::min<int64_t>(low, lim - std::max<int64_t>(m, aheadCallback_) - kBlock));
+            high = low + std::max<int64_t>(m, kBlock);
+        }
         if (a.threaded()) {
             t.callbackWants.store(fill < low, std::memory_order_release);
         }
         if (a.threaded() && fill < low) {
             int idle = 0;
-            const bool heldClose = t.staged && t.limitStage.load(std::memory_order_relaxed) == 0;
             const bool mine = t.producing.compare_exchange_strong(idle, 2, std::memory_order_acq_rel);
             // The thread in a chunk and the ring lacking this one: the fast way back below (as an underrun), counted.
             if (!mine && fill < m) aheadCatchUpMisses_.fetch_add(1, std::memory_order_relaxed);
@@ -1141,9 +1159,11 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
                     fill = t.fill();
                 }
                 t.producing.store(0, std::memory_order_release);
+                t.callbackWants.store(fill < low, std::memory_order_release);  // caught up: the thread may go on
                 aheadCatchUps_.fetch_add(1, std::memory_order_relaxed);
                 // Eight such chunks once its ring grew (before, the thread may still be starting).
-                if (t.grown && ++t.behind >= 8 && !t.drain.load(std::memory_order_relaxed) && !heldClose) {
+                // (Not counted while held close: its short ring is the hold's, not the group's cost.)
+                if (t.grown && !heldClose && ++t.behind >= 8 && !t.drain.load(std::memory_order_relaxed)) {
                     aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad) * 0.5);
                     for (int k = 0; k < t.members; ++k) {
                         Slot& u = slotAt(t.member[k]->slot);

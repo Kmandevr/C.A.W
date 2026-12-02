@@ -21,10 +21,12 @@ Engine::AheadMember& Engine::aheadPlan(const AheadTrack& t) noexcept { return ah
 
 namespace {
 std::atomic<double> gTestGroupCap{-1.0};  // tests: every new Engine's group cap (<0: the default)
+std::atomic<uint32_t> gAheadSlowChunkMs{0};  // tests: the ahead thread's next group chunk takes this long first
 constexpr double kAheadBusyMostShare = 0.7;  // the thread's share of real time past which no group is added (kAheadBusyMost)
 }  // namespace
 
 void Engine::setAheadGroupCapForTest(double cap) noexcept { gTestGroupCap.store(cap, std::memory_order_relaxed); }
+void Engine::slowAheadChunkForTest(uint32_t ms) noexcept { gAheadSlowChunkMs.store(ms, std::memory_order_relaxed); }
 uint64_t Engine::aheadThreadLoopsForTest() noexcept { return PlayAhead::loopsForTest.load(std::memory_order_relaxed); }
 double Engine::groupCapForTest() noexcept { return gTestGroupCap.load(std::memory_order_relaxed); }
 
@@ -592,6 +594,9 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
         t.producing.load(std::memory_order_relaxed) != 2 &&
         t.head.load(std::memory_order_relaxed) >= t.read.load(std::memory_order_acquire) + t.limitFrames.load(std::memory_order_relaxed))
         return 0;
+    // Tests: the thread's chunk time reads this long while set (a slow or preempted core).
+    if (const uint32_t ms = gAheadSlowChunkMs.load(std::memory_order_relaxed); ms > 0)
+        t.chunkNsMost.store(static_cast<uint64_t>(ms) * 1000000u, std::memory_order_relaxed);
     // Automation tables handed over (aheadRoute): each member's in before this chunk (its devices read them from here).
     for (int k = 0; k < n; ++k) {
         AheadTrack& e = *t.member[k];

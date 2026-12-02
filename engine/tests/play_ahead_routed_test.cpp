@@ -1040,12 +1040,10 @@ TEST(play_ahead_group_device_hold_and_automation) {
     }
 }
 
-// The real thread: a folder of six tracks (two Kestrels with effects, four test signals) with one child's effect page
-// held and its knob turned every 50 ms. With stages the group stays ahead (its device edits land at its next chunk);
-// without, the hold brings the whole group back live. Prints the callback's and the thread's time both ways; an
-// attempt starved into an underrun (a busy machine) is tried again.
-TEST(play_ahead_thread_group_moving_knob_stays_ahead) {
-    GroupScope cap(1e9);
+namespace {
+
+// A folder of six tracks: two Kestrels with three effects each, four test signals; the folder bus compresses.
+ProjectSpec folderSix() {
     ProjectSpec p = cawtest::testSignalProject({}, 128, 2);
     p.modules.push_back({"pad", "---\nkind: pattern\nlength: 12\n---\n0 C3 3.5 0.9\n0 G3 3.5 0.8\n4.3 D#3 2 0.7\n7.1 A#3 4.4 1\n"});
     p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n4 D2 1 0.8\n8 C2 1 1\n12 D2 1 0.8\n"});
@@ -1068,6 +1066,18 @@ TEST(play_ahead_thread_group_moving_knob_stays_ahead) {
         s.parentId = "f";
         p.layers.push_back(s);
     }
+    return p;
+}
+
+}  // namespace
+
+// The real thread: a folder of six tracks (two Kestrels with effects, four test signals) with one child's effect page
+// held and its knob turned every 50 ms. With stages the group stays ahead (its device edits land at its next chunk);
+// without, the hold brings the whole group back live. Prints the callback's and the thread's time both ways; an
+// attempt starved into an underrun (a busy machine) is tried again.
+TEST(play_ahead_thread_group_moving_knob_stays_ahead) {
+    GroupScope cap(1e9);
+    const ProjectSpec p = folderSix();
     for (int attempt = 0; attempt < 3; ++attempt) {
         bool clean = true;
         for (bool stages : {true, false}) {
@@ -1112,5 +1122,41 @@ TEST(play_ahead_thread_group_moving_knob_stays_ahead) {
         }
         Engine::setPlayAheadStagesForTest(true);
         if (clean) break;
+    }
+}
+
+// A member's device held (the group within 40 ms of the playhead) and a slow thread (its chunk time reads high): the
+// callback's catch-up margin stays under the limit, so the thread keeps rendering the group and the
+// callback catches up only now and then, not every callback of the hold (the audio review, 2026-12-02).
+TEST(play_ahead_thread_held_group_survives_a_slow_chunk) {
+    GroupScope cap(1e9);
+    const ProjectSpec p = folderSix();
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        Engine e(48000);
+        e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        float l[256], r[256];
+        auto calls = [&](int n) {
+            for (int i = 0; i < n; ++i) {
+                e.process(l, r, 256);
+                paceAhead(std::chrono::microseconds(5333));  // real time
+            }
+        };
+        e.playAheadDeviceIntent("pad0", 1, Engine::AheadIntent::Hold);
+        calls(300);  // 1.6 s: the group ahead, held close
+        const Engine::AheadStats before = e.aheadStats();
+        Engine::slowAheadChunkForTest(60);  // its margin (twice a chunk) far over the limit's 40 ms, all along
+        calls(375);  // 2 s
+        Engine::slowAheadChunkForTest(0);
+        const Engine::AheadStats after = e.aheadStats();
+        const uint64_t ups = after.catchUps - before.catchUps;
+        std::printf("     %d tracks ahead, %llu catch-ups in 375 callbacks after the slow chunk, %llu underruns, %llu hand-backs\n",
+                    after.tracks, static_cast<unsigned long long>(ups), static_cast<unsigned long long>(after.underruns),
+                    static_cast<unsigned long long>(after.handBacks));
+        if (after.underruns != before.underruns && attempt < 2) continue;  // a busy machine starved it: again
+        CHECK(after.tracks >= 7);
+        CHECK(ups < 375 / 4);
+        break;
     }
 }
