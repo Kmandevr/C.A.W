@@ -19,18 +19,23 @@ class EdgeFade extends StatefulWidget {
   /// The opacity right at an edge (0 fades out fully; the default keeps a hint of what is there).
   final double floor;
 
-  /// The keys the fade's mask shows under, for tests: `edge-fade-start` and `edge-fade-end` mark which edges fade.
-  static const startKey = ValueKey('edge-fade-start'), endKey = ValueKey('edge-fade-end');
-
   @override
-  State<EdgeFade> createState() => _EdgeFadeState();
+  State<EdgeFade> createState() => EdgeFadeState();
 }
 
-class _EdgeFadeState extends State<EdgeFade> {
+class EdgeFadeState extends State<EdgeFade> {
   bool _start = false, _end = false;
+
+  /// Whether the start (top or left) and the end edge fade now.
+  bool get start => _start && _masked;
+  bool get end => _end && _masked;
+
+  // Once the content has run past an edge the mask stays in the tree (opaque where nothing fades), so the scroll view
+  // under it isn't moved again as the edges change.
+  bool _masked = false;
   Axis _axis = Axis.vertical;
 
-  // The scroll view keeps its state (its position, its children's) as the mask comes and goes around it.
+  // The scroll view keeps its state (its position, its children's) as the mask first comes in around it.
   final _childKey = GlobalKey();
 
   bool _onMetrics(ScrollMetrics m, int depth) {
@@ -48,10 +53,12 @@ class _EdgeFadeState extends State<EdgeFade> {
   @override
   Widget build(BuildContext context) {
     Widget body = KeyedSubtree(key: _childKey, child: widget.child);
-    if ((_start || _end) && Neon.performanceMode < 2) {
-      final opaque = const Color(0xFFFFFFFF), soft = opaque.withValues(alpha: widget.floor);
+    if ((_start || _end) && Neon.performanceMode < 2) _masked = true;
+    if (_masked) {
+      const opaque = Color(0xFFFFFFFF);
+      final soft = opaque.withValues(alpha: widget.floor);
+      final light = Neon.performanceMode < 2;
       body = ShaderMask(
-        key: _start && _end ? null : (_start ? EdgeFade.startKey : EdgeFade.endKey),
         blendMode: BlendMode.dstIn,
         shaderCallback: (rect) {
           final length = _axis == Axis.vertical ? rect.height : rect.width;
@@ -59,13 +66,12 @@ class _EdgeFadeState extends State<EdgeFade> {
           return LinearGradient(
             begin: _axis == Axis.vertical ? Alignment.topCenter : Alignment.centerLeft,
             end: _axis == Axis.vertical ? Alignment.bottomCenter : Alignment.centerRight,
-            colors: [_start ? soft : opaque, opaque, opaque, _end ? soft : opaque],
+            colors: [_start && light ? soft : opaque, opaque, opaque, _end && light ? soft : opaque],
             stops: [0, f, 1 - f, 1],
           ).createShader(rect);
         },
         child: body,
       );
-      if (_start && _end) body = KeyedSubtree(key: const ValueKey('edge-fade-both'), child: body);
     }
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: (n) => _onMetrics(n.metrics, n.depth),

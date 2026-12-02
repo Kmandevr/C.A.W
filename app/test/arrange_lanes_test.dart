@@ -168,21 +168,24 @@ void main() {
       expect(s.folderDepth(named('Bass')), 2);
     });
 
-    testWidgets('headers indent per level with a guide per folder; collapse and expand from the arrow', (tester) async {
+    testWidgets('headers indent per level with a guide per folder; collapse and expand from the folder button', (tester) async {
       nest();
       await pumpArranger(tester, const Size(412, 900));
       double nameX(String n) => tester.getTopLeft(find.text(n)).dx;
       expect(nameX('Mid'), greaterThan(nameX('Outer')));
       expect(nameX('Inner'), greaterThan(nameX('Mid')));
-      expect(find.byKey(const ValueKey('folder-guide-a-2')), findsOneWidget);
-      await tester.tap(find.descendant(of: find.byKey(ValueKey('track-header-${named('Mid').id}')),
-          matching: find.byIcon(Icons.expand_more)));
-      await tester.pump();
+      // The folders above draw thin guides; its own folder's (cut corners) is the angled colour edge.
+      expect(find.byKey(const ValueKey('folder-guide-a-1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('folder-edge-a')), findsOneWidget);
+      final button = find.byKey(ValueKey('folder-button-${named('Mid').id}'));
+      await tester.tap(button); // small
+      await tester.pumpAndSettle();
+      await tester.tap(button); // collapsed
+      await tester.pumpAndSettle();
       expect(find.text('Inner'), findsNothing);
       expect(find.text('Keys'), findsNothing);
-      await tester.tap(find.descendant(of: find.byKey(ValueKey('track-header-${named('Mid').id}')),
-          matching: find.byIcon(Icons.chevron_right)));
-      await tester.pump();
+      await tester.tap(button); // open
+      await tester.pumpAndSettle();
       expect(find.text('Inner'), findsOneWidget);
       await tester.pump(const Duration(seconds: 2));
     });

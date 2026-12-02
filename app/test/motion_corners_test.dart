@@ -145,17 +145,22 @@ void main() {
       // The scroll view reports its size after its first frame, and the fade follows a frame later.
       await tester.pump();
       await tester.pump();
-      expect(find.byKey(EdgeFade.endKey), findsOneWidget);
-      expect(find.byKey(EdgeFade.startKey), findsNothing);
+      EdgeFadeState fade() => tester.state<EdgeFadeState>(find.byType(EdgeFade));
+      expect(fade().end, isTrue);
+      expect(fade().start, isFalse);
+      final position = tester.state<ScrollableState>(find.byType(Scrollable)).position;
       ctl.jumpTo(200);
       await tester.pump();
       await tester.pump();
-      expect(find.byKey(const ValueKey('edge-fade-both')), findsOneWidget);
+      expect(fade().start && fade().end, isTrue);
+      expect(tester.state<ScrollableState>(find.byType(Scrollable)).position, same(position),
+          reason: 'the mask stays in the tree, so the scroll view is not moved');
       expect(find.text('5'), findsOneWidget, reason: 'the list keeps its place as the mask changes');
       ctl.jumpTo(ctl.position.maxScrollExtent);
       await tester.pump();
       await tester.pump();
-      expect(find.byKey(EdgeFade.startKey), findsOneWidget);
+      expect(fade().start, isTrue);
+      expect(fade().end, isFalse);
     });
   });
 
