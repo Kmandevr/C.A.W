@@ -103,7 +103,9 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
     const double room = threaded && aheadGroupCap_ <= 1.0 ? std::min(aheadGroupCap_, kAheadBusyMostShare - a.busy()) : 1e9;
     mix(static_cast<uint64_t>(freeRings));
     mix(static_cast<uint64_t>(std::max(0.0, room) * 20.0));
-    if (hash == aheadFormHashes_[groups]) {  // nothing changed since a pass that did nothing: its reasons still hold
+    // Nothing changed since a pass that did nothing: its reasons still hold (unless a group waiting on a ring deeper
+    // than its depth may go now).
+    if (hash == aheadFormHashes_[groups] && !(groups && aheadFormDeepAt_ > 0 && aheadNow_ >= aheadFormDeepAt_)) {
         for (int k = 0; k < liveCount_; ++k) {
             const int x = live_[k];
             if (slotAt(x).ahead < 0 && g.routable[x]) g.aheadWhy[x] = slotAt(x).aheadWhyFormed;
@@ -231,6 +233,7 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
         }
     };
     bool went = false;
+    int64_t deepWait = 0;  // the soonest a root held back by a deep ring may be fitted again (frames)
     for (int o = 0; o < g.orderCount; ++o) {
         const int x = g.slotOrder[o];
         if (!g.aheadOk[x] || slotAt(x).ahead >= 0) continue;
@@ -268,13 +271,19 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
         if (held > 0) {  // tracks or groups ahead in it come back first (staggered, with their bits)
             // ... not while one plays on from its history (deeper than its depth, aheadDeep): played out exactly it
             // would come back seconds later, so the group waits (a pass a callback meanwhile).
-            bool deep = false;
-            for (int o2 = 0; o2 < g.orderCount && !deep; ++o2) {
+            // The pass is retried once the deepest has played down to its depth (aheadFormDeepAt_), not every callback:
+            // the rest of the pass is the same until then.
+            int64_t deepFor = 0;
+            for (int o2 = 0; o2 < g.orderCount; ++o2) {
                 const int y = g.slotOrder[o2];
-                deep = g.aheadOk[y] && slotAt(y).ahead >= 0 && find(y) == root && aheadDeep(a.track(slotAt(y).ahead));
+                if (!g.aheadOk[y] || slotAt(y).ahead < 0 || find(y) != root) continue;
+                const AheadTrack& t = a.track(slotAt(y).ahead);
+                if (aheadDeep(t))
+                    deepFor = std::max<int64_t>(deepFor, t.head.load(std::memory_order_acquire) -
+                                                             t.read.load(std::memory_order_relaxed) - t.size);
             }
-            if (deep) {
-                went = true;
+            if (deepFor > 0) {
+                deepWait = deepWait > 0 ? std::min(deepWait, deepFor) : deepFor;
                 continue;
             }
             for (int o2 = 0; o2 < g.orderCount; ++o2) {
@@ -292,6 +301,7 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
         }
     }
     aheadFormHashes_[groups] = went ? 0 : hash;
+    if (groups) aheadFormDeepAt_ = deepWait > 0 && !went ? aheadNow_ + deepWait : 0;
     for (int k = 0; k < liveCount_; ++k) slotAt(live_[k]).aheadWhyFormed = g.aheadWhy[live_[k]];
     return went;
 }

@@ -1048,6 +1048,7 @@ private:
     double aheadGroupCap_ = 0.5;
     double aheadGroupCapDefault_ = 0.5;
     uint64_t aheadFormHashes_[2] = {};  // audio thread: per pass (singles, groups), what aheadForm last found nothing to do with
+    int64_t aheadFormDeepAt_ = 0;       // audio thread: aheadNow_ when a group waiting on a deep ring is fitted again (0: none)
     static double groupCapForTest() noexcept;
     int64_t aheadQuietFrames_ = 0;  // audio thread: aheadBegin's quiet time this callback, for aheadEnd
 public:

@@ -398,7 +398,7 @@ struct AheadTrack {
         return !loopConflict.load(std::memory_order_relaxed);
     }
     bool causeCounted = false;  // why it goes back live is counted (Engine::aheadCauses_), once
-    int backCause = -1;         // ... and that first cause (Engine::aheadKeepThreadShare)
+    bool starvedBack = false;   // an underrun or missed catch-up among its causes (Engine::aheadKeepThreadShare)
     bool grown = false;         // its ring has held a quarter of its depth: an underrun from then on is a strike
 
     // `history`: frames kept behind the playhead. No page is touched here: the thread writes the first 2 x depth
@@ -444,7 +444,7 @@ struct AheadTrack {
         recentFrames.store(0, std::memory_order_relaxed);
         xfadeLeft = xfadeLen = xfadeStart = 0;
         heavyBack = false;
-        backCause = -1;
+        starvedBack = false;
         landAt = -1;
         pos = 0;
         underrun = dropped = dropCounted = silentBack = stopBack = causeCounted = grown = false;

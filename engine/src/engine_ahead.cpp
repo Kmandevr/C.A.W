@@ -414,9 +414,9 @@ void Engine::aheadDiscard(AheadTrack& t, int64_t to) noexcept {
 void Engine::aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept {
     // A ring deeper than its depth (it played on from its history): played out, the edit would be heard seconds late.
     if (!fast && aheadDeep(t)) fast = true;
+    if (cause == kAheadUnderrun) t.starvedBack = true;  // whatever came first (aheadKeepThreadShare)
     if (!t.causeCounted) {  // the first reason it goes back live
         t.causeCounted = true;
-        t.backCause = cause;
         aheadCount(cause);
     }
     // A staged track's stages first reach the instrument's frontier (the live bits) only for a drain that keeps them:
@@ -706,6 +706,7 @@ bool Engine::aheadDropAll(int cause) noexcept {
         if (t.keepThroughSeek) continue;  // its history holds the jump (aheadRewind)
         if (!t.dropCounted) {
             t.dropCounted = true;
+            if (cause == kAheadUnderrun) t.starvedBack = true;
             if (!t.causeCounted) {
                 t.causeCounted = true;
                 aheadCount(cause);
@@ -872,10 +873,10 @@ bool Engine::aheadRewind(const Cmd& c) noexcept {
 // Back live: what the track (its `part` of the group t) cost the ahead thread over about its last second, if t
 // rendered long enough to tell (a quarter second, preemptions included), for the next group fit
 // (Slot::aheadThreadShare, aheadFitShare).
-// Back for an underrun or a catch-up the thread missed: its last second was the thread starved, not the track's cost,
-// so the lesser of that and its average since it went ahead.
+// Back for an underrun or a catch-up the thread missed, first or later (a regroup's drain the thread then missed): its
+// last second was the thread starved, not the track's cost, so the lesser of that and its average since it went ahead.
 void Engine::aheadKeepThreadShare(const AheadTrack& t, Slot& s, double part) noexcept {
-    const double share = aheadRingShare(t, t.backCause == kAheadUnderrun);
+    const double share = aheadRingShare(t, t.starvedBack);
     if (share < 0) return;
     s.aheadThreadShare = share * part;
     s.aheadThreadShareAt = aheadNow_;
@@ -902,10 +903,20 @@ double Engine::aheadSlotShare(const Slot& u) const noexcept {
         const AheadTrack& t = ahead_->track(u.ahead);
         const double share = aheadRingShare(t, false);
         if (share >= 0) {
+            // Split by the members' live costs from when they went ahead (frozen while ahead); evenly when one was
+            // never measured (0), and never below a hand-back share u measured within the last few seconds (never its
+            // frozen live cost): a member quiet then and heavy now would otherwise count for nothing in a smaller group.
             double sum = 0;
+            bool unmeasured = false;
             for (int k = 0; k < t.members; ++k)
-                if (const Slot* m = static_cast<const Slot*>(t.member[k]->slotRef)) sum += m->aheadCost;
-            return share * (sum > 0 ? u.aheadCost / sum : 1.0 / t.members);
+                if (const Slot* m = static_cast<const Slot*>(t.member[k]->slotRef)) {
+                    sum += m->aheadCost;
+                    unmeasured = unmeasured || m->aheadCost <= 0;
+                }
+            const double part = sum > 0 && !unmeasured ? u.aheadCost / sum : 1.0 / t.members;
+            const double age = static_cast<double>(aheadNow_ - u.aheadThreadShareAt) / sr_;
+            const double fresh = u.aheadThreadShare >= 0 && age <= kAheadShareFreshSeconds ? u.aheadThreadShare : 0.0;
+            return std::max(share * part, fresh);
         }
     }
     return aheadFitShare(u.aheadThreadShare, static_cast<double>(aheadNow_ - u.aheadThreadShareAt) / sr_, live);

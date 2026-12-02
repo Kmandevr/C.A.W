@@ -85,6 +85,8 @@ bool Engine::playAheadDeviceIntent(const std::string& layerId, uint32_t componen
     return true;
 }
 
+// Tests, with the engine quiet (stopped, or no group forming or dissolving): it reads the slot's ring and group members
+// from this thread, unsynchronised with the callback.
 double Engine::aheadFitShareForTest(const std::string& layerId) {
     std::lock_guard<std::mutex> lock(ctl_);
     auto it = layers_.find(layerId);
