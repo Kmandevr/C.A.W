@@ -431,7 +431,7 @@ class _BenchmarkScreenState extends State<BenchmarkScreen> {
   Widget _scenarioRow(ScenarioResult s, MotionLevel level) {
     final key = s.key;
     final open = _open == key;
-    final t = s.ran ? StressTier.of(s.p99Pct) : null;
+    final t = s.ran ? s.rowTier : null;
     return Card(
       key: ValueKey('bench-row-$key'),
       color: Neon.panel.withValues(alpha: 0.5),

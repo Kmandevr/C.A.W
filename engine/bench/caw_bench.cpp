@@ -683,7 +683,8 @@ int runSuite(double secs, int argc, char** argv) {
     const double budgetUs = 1e6 * frames / kRate;
     const std::string dir = (std::filesystem::temp_directory_path() / "caw_bench_suite").string();
     std::filesystem::create_directories(dir);
-    std::vector<SuiteScenario> all = suiteScenarios();
+    // --only may name the Benchmark's feature scenarios too (they are not in the default suite).
+    std::vector<SuiteScenario> all = only.empty() ? suiteScenarios() : benchmarkScenarios();
     std::vector<SuiteRow> rows;
     std::map<std::string, size_t> rowOf;
     auto row = [&](const std::string& id, const std::string& name) -> SuiteRow& {
@@ -752,6 +753,10 @@ int runSuite(double secs, int argc, char** argv) {
                 std::fprintf(stderr, "%s: ahead_tracks %d ahead_underruns %llu ahead_load %.1f us/s\n", sc.id, st.tracks,
                              static_cast<unsigned long long>(st.underruns - aheadFrom.underruns),
                              rendered > 0 ? static_cast<double>(st.workNs - aheadFrom.workNs) / 1000.0 / rendered : 0.0);
+                std::string live;
+                for (const auto& [layer, why] : e.aheadReasons())
+                    if (why != "ahead") live += " " + layer + "=" + why;
+                if (!live.empty()) std::fprintf(stderr, "%s: live:%s\n", sc.id, live.c_str());
             }
             if (autoMode && e.mixTailFallbacks() > 0)  // the pool's late callbacks outnumbered serial's
                 std::fprintf(stderr, "%s: Auto's tail guard went serial %u times\n", sc.id, e.mixTailFallbacks());

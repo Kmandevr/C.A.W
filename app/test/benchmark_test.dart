@@ -292,6 +292,23 @@ void main() {
     expect(unknown.toJson().containsKey('p99_pct_at_top_clock'), isFalse);
   });
 
+  test('a live row that dropped out is over budget whatever its p99, and sets its tier', () {
+    final res = StressResult(plan: 'quick', startedAt: DateTime(2026, 12, 2));
+    final clean = ScenarioResult(id: 'song8', name: 'Typical song', tier: 'normal', live: true,
+        buffer: StressBuffer.playing, callbacks: 100, meanPct: 10, p99Pct: 20);
+    final dropped = ScenarioResult(id: 'song16', name: 'Song, 16 tracks', tier: 'normal', live: true,
+        buffer: StressBuffer.playing, callbacks: 100, meanPct: 10, p99Pct: 20, dropouts: 1);
+    final dsp = ScenarioResult(id: 'three_tracks', name: 'Three tracks', tier: 'normal', callbacks: 100, p99Pct: 20);
+    expect(clean.rowTier, StressTier.comfortable);
+    expect(dropped.rowTier, StressTier.over);
+    expect(dsp.rowTier, StressTier.comfortable);
+    res.scenarios.addAll([clean, dsp]);
+    expect(res.tier('normal'), StressTier.comfortable);
+    res.scenarios.add(dropped);
+    expect(res.tier('normal'), StressTier.over);
+    expect(scenarioNumbers(dropped), startsWith('Over budget'));
+  });
+
   test('a playing-buffer run that took the device\'s own sizes says so (Android 11 and older)', () async {
     final res = await StressRunner(backend: FakeStress(extra: {'device_sizes': true})).run(StressPlanKind.quick);
     final live = res.scenarios.firstWhere((s) => s.live && s.buffer == StressBuffer.playing);

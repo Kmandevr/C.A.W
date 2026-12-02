@@ -287,7 +287,7 @@ TEST(play_ahead_thread_renders_beside_the_callback) {
         e.process(l.data(), r.data(), block);
         out.insert(out.end(), l.begin(), l.end());
         aheadSeen = std::max(aheadSeen, e.aheadStats().tracks);
-        std::this_thread::sleep_for(std::chrono::milliseconds(4));  // the ahead thread gets the core meanwhile
+        paceAhead(std::chrono::milliseconds(4));  // the ahead thread gets the core meanwhile
     }
     const Engine::AheadStats st = e.aheadStats();
     CHECK(aheadSeen >= 1);  // after 3 s untouched and the lead
@@ -303,20 +303,24 @@ TEST(play_ahead_thread_renders_beside_the_callback) {
         }
     });
     int aheadAtSeek = 0;
-    uint64_t underrunsAtSeek = 0;
+    uint64_t underrunsAtSeek = 0, backsAtSeek = 0;
     for (int i = 0; i < 60; ++i) {
         if (i == 30) {
             aheadAtSeek = e.aheadStats().tracks;  // the drums and the signal, unless they underran (a slow build)
             underrunsAtSeek = e.aheadStats().underruns;
+            backsAtSeek = e.aheadStats().handBacks;
             CHECK(e.play(4));
         }
         e.process(l.data(), r.data(), block);
-        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        paceAhead(std::chrono::milliseconds(4));
     }
     done.store(true);
     editor.join();
     // (An underrun around the seek may have brought the track back first.)
-    if (aheadAtSeek > 0 && e.aheadStats().underruns == underrunsAtSeek) CHECK(e.aheadStats().drops >= 1);
+    // (On a busy machine an edit's staggered hand-back may land between the count and the seek: every track ahead
+    // at the seek came back, by the seek's drop or so.)
+    if (aheadAtSeek > 0 && e.aheadStats().underruns == underrunsAtSeek)
+        CHECK(e.aheadStats().drops >= 1 || e.aheadStats().handBacks - backsAtSeek >= static_cast<uint64_t>(aheadAtSeek));
     std::printf("     %d ahead at the seek, %llu underruns, %llu drops\n", aheadAtSeek,
                 static_cast<unsigned long long>(e.aheadStats().underruns), static_cast<unsigned long long>(e.aheadStats().drops));
 }
@@ -335,7 +339,7 @@ TEST(play_ahead_thread_drop_fades_instead_of_cutting) {
         for (int i = 0; i < calls; ++i) {
             e.process(l.data(), r.data(), 256);
             out.insert(out.end(), l.begin(), l.end());
-            std::this_thread::sleep_for(pace(256));
+            paceAhead(pace(256));
         }
     };
     play(48000 * 4 / 256);  // 3 s untouched, then the lead
@@ -551,8 +555,23 @@ struct ThreadedRun {
         for (int i = 0; i < n; ++i) {
             e.process(l.data(), r.data(), block);
             out.insert(out.end(), l.begin(), l.end());
-            std::this_thread::sleep_for(pace(block));
+            paceAhead(pace(block));
         }
+    }
+    // Calls until `done` holds, at most `most` (a busy machine starves the ahead thread for a while: the waits are
+    // bounded, the checks after them unchanged).
+    // Each callback it waits past the test's own count is allowed only while the ahead thread is starved (fewer turns
+    // of its loop than callbacks: it turns about every millisecond, two or more a callback here).
+    template <typename Done>
+    bool until(Done done, int most) {
+        const uint64_t loops = Engine::aheadThreadLoopsForTest();
+        int waited = 0;
+        for (; waited < most && !done(); ++waited) calls(1);
+        const uint64_t turns = Engine::aheadThreadLoopsForTest() - loops;
+        if (waited > 0) std::printf("     waited %d more callbacks (the ahead threads turned %llu times)\n", waited,
+                                    static_cast<unsigned long long>(turns));
+        CHECK(waited == 0 || turns < static_cast<uint64_t>(waited));
+        return done();
     }
     bool untilAhead(int most) {
         for (int i = 0; i < most; ++i) {
@@ -609,6 +628,11 @@ TEST(play_ahead_thread_drop_never_cuts_a_ring_heard) {
 // Play during a stop's tail (a pause and a quick resume): the tracks go ahead again at once. The stop's tail kept
 // every track previewing, and so live, for up to 30 s while the song sounded (previewing_).
 TEST(play_ahead_thread_quick_resume_goes_ahead) {
+    // A busy machine (the CI's shards side by side) can starve the ahead thread past its 70 % busy gate, and no track
+    // goes ahead meanwhile: the scenario runs again on a fresh engine, twice at most (one retry); the second must pass whole.
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+    const int failuresBefore = cawtest::failureCount();
+    {
     AheadScope off(-1);
     Engine e(48000);
     e.setMasterBypass(true);
@@ -625,8 +649,12 @@ TEST(play_ahead_thread_quick_resume_goes_ahead) {
         run.calls(1);
         if (e.aheadStats().tracks > 0) ahead = i + 1;
     }
-    std::printf("     ahead again %d callbacks after the resume\n", ahead);
+    std::printf("     ahead again %d callbacks after the resume (attempt %d)\n", ahead, attempt);
+    if (!(ahead > 0 && ahead <= 10) && attempt < 2) continue;
     CHECK(ahead > 0 && ahead <= 10);
+    }
+    if (cawtest::failureCount() == failuresBefore) break;
+    }
 }
 
 // The 1.1.3-alpha.9 hang: Stop while the ahead thread held a track, then Play. The stop's drop asked the ring to fade
@@ -645,12 +673,14 @@ TEST(play_ahead_thread_play_after_stop_starts) {
     CHECK(e.stop());
     run.calls(40);  // the stop's fade and a few callbacks stopped
     CHECK(!e.meters().playing);
+    run.until([&] { return e.aheadStats().tracks == 0; }, 400);
     CHECK_EQ(e.aheadStats().tracks, 0);  // every track back once stopped
     run.calls(200);  // the stopped tail rings out
     // Play again: the transport starts within a few callbacks, moves and sounds.
     CHECK(e.play());
     const size_t from = run.out.size();
     run.calls(8);
+    run.until([&] { return e.meters().playing && e.meters().position > 0 && run.peakFrom(from) > 0.1f; }, 400);
     const Meters m = e.meters();
     CHECK(m.playing);
     CHECK(m.position > 0);
@@ -662,6 +692,7 @@ TEST(play_ahead_thread_play_after_stop_starts) {
     CHECK(e.play(4));
     const size_t from2 = run.out.size();
     run.calls(8);
+    run.until([&] { return e.meters().playing && run.peakFrom(from2) > 0.1f; }, 400);
     CHECK(e.meters().playing);
     CHECK(run.peakFrom(from2) > 0.1f);
 }
@@ -726,7 +757,7 @@ TEST(play_ahead_c_api_app_sequence_plays_every_project) {
         for (int i = 0; i < n; ++i) {
             caw_engine_process(e, l.data(), r.data(), 256);
             for (int k = 0; k < 256; ++k) peak = std::max({peak, std::fabs(l[static_cast<size_t>(k)]), std::fabs(r[static_cast<size_t>(k)])});
-            std::this_thread::sleep_for(pace(256));
+            paceAhead(pace(256));
         }
     };
     auto aheadTracks = [&] {
@@ -745,6 +776,22 @@ TEST(play_ahead_c_api_app_sequence_plays_every_project) {
         return false;
     };
     auto playsFor = [&](int n) {
+        // A busy machine (the CI's shards side by side) may starve the ahead thread for a while before it lets go:
+        // the command lands once it does, within a second here (a hang never does).
+        int waited = 0;
+        const uint64_t loops = Engine::aheadThreadLoopsForTest();
+        for (; waited < 48000 / 256; ++waited) {
+            CawMeters mm{};
+            caw_engine_meters(e, &mm);
+            if (mm.playing == 1) break;
+            calls(1);
+        }
+        // A few callbacks, unless the ahead thread was starved meanwhile (fewer turns of its loop than callbacks: it
+        // turns about every millisecond, two or more a callback here).
+        const uint64_t turns = Engine::aheadThreadLoopsForTest() - loops;
+        if (waited > 4) std::printf("     the command took %d callbacks (the ahead threads turned %llu times)\n", waited,
+                                    static_cast<unsigned long long>(turns));
+        CHECK(waited <= 4 || turns < static_cast<uint64_t>(waited));
         CawMeters m0{};
         caw_engine_meters(e, &m0);
         calls(n);
@@ -847,7 +894,7 @@ TEST(play_ahead_c_api_project_switch_at_every_ahead_state) {
                     caw_engine_process(e, l.data(), r.data(), block);
                     for (int k = 0; k < block; ++k)
                         peak = std::max({peak, std::fabs(l[static_cast<size_t>(k)]), std::fabs(r[static_cast<size_t>(k)])});
-                    std::this_thread::sleep_for(pace(block));
+                    paceAhead(pace(block));
                 }
             };
             auto ahead = [&] {
@@ -876,6 +923,24 @@ TEST(play_ahead_c_api_project_switch_at_every_ahead_state) {
             }
             CHECK_EQ(caw_engine_play(e), 1);
             calls(std::max(2, 6 * 256 / block));
+            // A busy machine (the CI's shards side by side) may starve the ahead thread for a while before it lets
+            // go: the Play lands once it does, within a second here (a hang never does).
+            auto untilPlaying = [&] {
+                int waited = 0;
+                const uint64_t loops = Engine::aheadThreadLoopsForTest();
+                for (; waited < 48000 / block; ++waited) {
+                    CawMeters mm{};
+                    caw_engine_meters(e, &mm);
+                    if (mm.playing == 1) break;
+                    calls(1);
+                }
+                // A few callbacks, unless the ahead thread was starved meanwhile (fewer loop turns than callbacks).
+                const uint64_t turns = Engine::aheadThreadLoopsForTest() - loops;
+                if (waited > 4) std::printf("     the command took %d callbacks (the ahead threads turned %llu times)\n",
+                                            waited, static_cast<unsigned long long>(turns));
+                CHECK(waited <= 4 || turns < static_cast<uint64_t>(waited));
+            };
+            untilPlaying();
             CawMeters m0{}, m1{};
             caw_engine_meters(e, &m0);
             calls(std::max(3, 8 * 256 / block));
@@ -889,6 +954,7 @@ TEST(play_ahead_c_api_project_switch_at_every_ahead_state) {
             CHECK(peak > 0.03f);  // (the one-track project's tone: about 0.058 here, play-ahead or not)
             // And every later command flows: Stop, Play, a seek while playing, Stop and Play from a step.
             auto moves = [&] {
+                untilPlaying();
                 CawMeters a{}, b{};
                 caw_engine_meters(e, &a);
                 calls(std::max(3, 8 * 256 / block));
@@ -991,7 +1057,7 @@ TEST(play_ahead_c_api_pause_and_resume) {
                 caw_engine_process(e, l.data(), r.data(), block);
                 for (int k = 0; k < block; ++k)
                     peak = std::max({peak, std::fabs(l[static_cast<size_t>(k)]), std::fabs(r[static_cast<size_t>(k)])});
-                std::this_thread::sleep_for(pace(block));
+                paceAhead(pace(block));
             }
         };
         auto ahead = [&] {

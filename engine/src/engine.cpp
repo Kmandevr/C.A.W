@@ -19,6 +19,23 @@ double automationValue(const std::vector<AutomationPointSpec>& points, double at
     return automationLaneValue(points.data(), points.size(), at, fallback);  // the one lane rule (params.h)
 }
 
+// Play-ahead: a live slot's node time per frame (Slot::aheadCost, smoothed), what a group of it would cost the ahead
+// thread (Engine::aheadForm caps a group by it). Only with play-ahead on: two clock reads a node.
+struct AheadCostScope {
+    double* cost;
+    int m;
+    std::chrono::steady_clock::time_point t0;
+    AheadCostScope(double* c, int frames) noexcept : cost(c), m(frames) {
+        if (cost) t0 = std::chrono::steady_clock::now();
+    }
+    ~AheadCostScope() {
+        if (!cost || m <= 0) return;
+        const double per = static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::steady_clock::now() - t0).count()) / m;
+        *cost = *cost == 0.0 ? per : 0.95 * *cost + 0.05 * per;
+    }
+};
+
 void storeMax(std::atomic<float>& a, float v) {
     float cur = a.load(std::memory_order_relaxed);
     while (v > cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {
@@ -219,6 +236,7 @@ void Engine::mixToneOnly(float* left, float* right, int frames, bool previewTake
 
 void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp) noexcept {
     playing_ = true;
+    aheadGroupCap_ = aheadGroupCapDefault_;  // play-ahead: a group underrun's smaller cap lasts until Play
     // Ringing tails play on into the new pass (state kept), as the effects would have.
     masterTailLeft_ = 0;
     masterTailFade_ = 0;
@@ -756,18 +774,24 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 s.automation = nullptr;
                 break;
             }
-            case Cmd::SetSong:
+            case Cmd::SetSong: {
+                const SongTime* was = song_;
                 takeSong(c.song, c.flag);
                 updateTiming();
                 keepInRange();
                 if (g_ >= loopLen_) g_ = 0;
                 loopLenFlag_.store(loopLen_, std::memory_order_relaxed);
+                if (song_ != was) modulation_->aheadDirty();  // play-ahead's modulators ran ahead on the old timing
                 break;
+            }
             case Cmd::Transport:
                 // A tempo change moves every note in time: takeSong lets held notes go so none is left hanging.
             {
                 const int64_t len = loopLen_, from = loopFrom_, to = loopTo_;
                 const bool range = loopRange_;
+                const SongTime* was = song_;
+                const double stepWas = stepLen_, bpmWas = bpm_;
+                const int barWas = beatsPerBar_;
                 takeSong(c.song);
                 beatsPerBar_ = c.beatsPerBar;
                 loopSteps_ = c.loopSteps;
@@ -782,6 +806,10 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 keepInRange();
                 if (g_ >= loopLen_) g_ = 0;
                 loopLenFlag_.store(loopLen_, std::memory_order_relaxed);
+                // Play-ahead's modulators ran ahead on the old loop or timing.
+                if (len != loopLen_ || from != loopFrom_ || to != loopTo_ || range != loopRange_ || song_ != was ||
+                    stepLen_ != stepWas || bpm_ != bpmWas || beatsPerBar_ != barWas)
+                    modulation_->aheadDirty();
                 // Play-ahead: tracks still ahead (the timing and the playhead stayed) take the new loop bounds.
                 if (aheadTracks_.load(std::memory_order_relaxed) > 0 &&
                     (len != loopLen_ || from != loopFrom_ || to != loopTo_ || range != loopRange_))
@@ -1687,7 +1715,8 @@ void Engine::runInstrument(Slot& s, int m, const TrackClock& c) noexcept {
     ChainTime time{c.g, c.stepLen, c.touchEpoch, c.bpm, static_cast<uint32_t>(c.beatsPerBar), c.playing && !c.previewChunk};
     time.song = c.song;  // the tempo map at the playhead (1.0.3)
     time.steps = c.timeConstant ? nullptr : c.steps;  // the chunk's song steps (from c.g)
-    time.modulation = c.ahead ? nullptr : modulation_->forChain(s.index, ModChainKind::Instrument, s.instrument, 0);  // #161
+    time.modulation = c.ahead ? (c.aheadMod ? aheadModulation(s, ModChainKind::Instrument, c, m) : nullptr)
+                              : modulation_->forChain(s.index, ModChainKind::Instrument, s.instrument, 0);  // #161
     time.profile = c.profile;  // the Benchmark (setProfile)
     if (s.instrumentIdle) {
         // It stopped running while silent: what it held is stale, so it starts from silence.
@@ -1839,6 +1868,9 @@ int Engine::planChunk(int maxFrames) noexcept {
         // their effects, mix, folder buses and master. Removals wait for playback, as they do while stopped.
         for (int k = 0; k < liveCount_; ++k) {
             Slot& s = slotAt(live_[k]);
+            // Still ahead after the stop (its producer has not let go yet, aheadStopped): silent, its chains the
+            // producer's until it comes back.
+            if (s.ahead >= 0) { s.mode = Slot::Mode::Silent; continue; }
             if (!s.active || (!s.bus && !s.track)) { s.mode = Slot::Mode::Idle; continue; }
             if (s.bus) { s.mode = Slot::Mode::Bus; continue; }
             s.target = slotTarget(s);
@@ -1960,6 +1992,7 @@ int Engine::processChunk(float* l, float* r, int maxFrames) noexcept {
     previewTaken_.store(false, std::memory_order_relaxed);  // a track node that plays the sample preview sets it
     syncClock();
     const int m = planChunk(maxFrames);
+    if (ahead_) aheadPreGraph(m);  // play-ahead groups: what each member's node takes from its ring
     if (!timeConstant_) {  // the song step at each of the chunk's frames, for per-sample lanes (songStep)
         song_->tempo.stepsAt(g_, m, chunkSteps_);
         chunkStepsAt_ = g_;
@@ -1974,7 +2007,8 @@ int Engine::processChunk(float* l, float* r, int maxFrames) noexcept {
     {
         const PartScope automation(parts(), Part::Automation);
         modulation_->beginChunk(static_cast<uint32_t>(m), g_, stepLen_, bpm_, static_cast<uint32_t>(beatsPerBar_),
-                                playing_ && !previewChunk_, modPlays_, chunkId_, chunkProfile_, song_);
+                                playing_ && !previewChunk_, modPlays_, chunkId_, chunkProfile_, song_, wrapAt(),
+                                loopRange_ ? loopFrom_ : 0, loopRange_ ? loopTo_ : loopLen_);
     }
     {
         const PartScope voices(parts(), Part::Voices);
@@ -2018,6 +2052,7 @@ int Engine::processChunk(float* l, float* r, int maxFrames) noexcept {
     }
     if (mixGraph_->executor.parallelLevelsRun() != 0) poolUsed_ = true;
     routeFrame_ += m;  // the route clock: feedback sends' rings move on by the frames just run
+    if (ahead_) aheadPostGraph(m);  // ... and the groups' rings move on
     flushRetires();  // what the nodes handed back, now that nothing in the graph reads it
     // MIDI-out layers' bytes (API 47), in slot order, now that no node writes them.
     for (int k = 0; k < liveCount_; ++k)
@@ -2121,6 +2156,8 @@ void Engine::updateRouting() noexcept {
     g.position[master] = UINT32_MAX;
     for (int k = 0; k < count; ++k) g.position[g.slotOrder[k]] = static_cast<uint32_t>(k);
     g.position[master] = static_cast<uint32_t>(count);
+    g.orderCount = count;
+    ++routingSeq_;  // play-ahead groups check their routing (aheadGroupCheck)
     for (int j = 0; j < liveCount_; ++j) {
         const int i = live_[j];
         Slot& s = slotAt(i);
@@ -2251,7 +2288,8 @@ void Engine::runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c)
                    c.chunk};
     time.song = c.song;  // the tempo map at the playhead (1.0.3)
     time.steps = c.timeConstant ? nullptr : c.steps;  // the chunk's song steps (from c.g)
-    time.modulation = c.ahead ? nullptr : modulation_->forChain(s.index, ModChainKind::Inserts, inserts, 0);  // #161
+    time.modulation = c.ahead ? (c.aheadMod ? aheadModulation(s, ModChainKind::Inserts, c, m) : nullptr)
+                              : modulation_->forChain(s.index, ModChainKind::Inserts, inserts, 0);  // #161
     time.profile = c.profile;  // the Benchmark (setProfile)
     const ChainTime* t = &time;
     if (fading) {
@@ -2497,9 +2535,15 @@ bool Engine::pullRoutes(Slot& d, int m) noexcept {
 // each on sent, with the on's id and key: a note that slides on sends none (the slide carries it), and a slide's end
 // sends its first note's. At one frame an off comes before the ons, so a ratchet's next repeat is not let go.
 uint32_t Engine::keyNotes(const Slot& s, int m, Event* out, uint32_t max) const noexcept {
-    if (s.mode != Slot::Mode::Play || previewChunk_ || !s.pat) return 0;
+    if (s.mode != Slot::Mode::Play || previewChunk_) return 0;
+    return keyNotesAt(s, m, out, max, clock_);
+}
+
+// keyNotes on a clock (a play-ahead group's producer: its member plays, on the group's clock).
+uint32_t Engine::keyNotesAt(const Slot& s, int m, Event* out, uint32_t max, const TrackClock& c) const noexcept {
+    if (!s.pat) return 0;
     const Pattern& pat = *s.pat;
-    auto sampleOf = [this, &s](double step) { return passFrame(s, step, clock_); };
+    auto sampleOf = [this, &s, &c](double step) { return passFrame(s, step, c); };
     // The note whose on the key path sent for note k's sound (a slide's chain back to its first note), or -1 when
     // none was sent; bounded by the pattern's notes.
     auto voiceOf = [&](size_t k) noexcept -> int64_t {
@@ -2561,6 +2605,7 @@ uint32_t Engine::keyNotes(const Slot& s, int m, Event* out, uint32_t max) const 
 void Engine::runTrackNode(int slot, float* outL, float* outR, int m) noexcept {
     const NodeMark node(parts());  // the Benchmark's parts: the graph's work after this node is the next node's
     Slot& s = slotAt(slot);
+    const AheadCostScope cost(s.mode == Slot::Mode::Play && aheadOn_.load(std::memory_order_relaxed) ? &s.aheadCost : nullptr, m);
     if (s.mode != Slot::Mode::Play && s.mode != Slot::Mode::Ahead) {
         std::fill_n(outL, m, 0.0f);
         std::fill_n(outR, m, 0.0f);
@@ -2725,7 +2770,9 @@ void Engine::runTrackNode(int slot, float* outL, float* outR, int m) noexcept {
 void Engine::runBusNode(int slot, const float* inL, const float* inR, float* outL, float* outR, int m) noexcept {
     const NodeMark node(parts());  // the Benchmark's parts: the graph's work after this node is the next node's
     Slot& s = slotAt(slot);
-    if (s.mode != Slot::Mode::Bus) {
+    const AheadCostScope cost(s.mode == Slot::Mode::Bus && aheadOn_.load(std::memory_order_relaxed) ? &s.aheadCost : nullptr, m);
+    const bool ahead = s.mode == Slot::Mode::Ahead;  // a play-ahead group's member: its pre-fader half ran ahead
+    if (s.mode != Slot::Mode::Bus && !ahead) {
         std::fill_n(outL, m, 0.0f);
         std::fill_n(outR, m, 0.0f);
         return;
@@ -2733,9 +2780,17 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
     // A folder bus (engine_parts.h), with its children's sum into its input; its effects, sends and meters apart.
     const PartScope routing(parts(), Part::Routing, true);
     const double target = slotTarget(s);
-    const bool received = pullRoutes(s, m);  // sends into its input, keys into its inserts
+    const bool received = !ahead && pullRoutes(s, m);  // sends into its input, keys into its inserts
     const bool inserts = s.inserts || s.insertsFadeLeft > 0;
-    if (received || inserts) {
+    if (ahead) {
+        int64_t n0Last = 0;
+        double layerLen = 1;
+        aheadPull(s, m, n0Last, layerLen);  // its children, sends and inserts ran ahead (engine_ahead_group.cpp)
+        for (int j = 0; j < m; ++j) {
+            s.outL[j] = s.insL[j];
+            s.outR[j] = s.insR[j];
+        }
+    } else if (received || inserts) {
         for (int j = 0; j < m; ++j) {
             s.insL[j] = received ? routeSample(static_cast<double>(inL[j]) + s.recvL[j]) : inL[j];
             s.insR[j] = received ? routeSample(static_cast<double>(inR[j]) + s.recvR[j]) : inR[j];
@@ -2751,8 +2806,15 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
             s.outR[j] = inR[j];
         }
     }
+    if (s.aheadFadeIn > 0) {  // back from a play-ahead group's fast return: in over 5 ms
+        for (int j = 0; j < m && s.aheadFadeIn > 0; ++j, --s.aheadFadeIn) {
+            const double w = static_cast<double>(s.aheadFadeLen - s.aheadFadeIn + 1) / static_cast<double>(s.aheadFadeLen + 1);
+            s.outL[j] *= w;
+            s.outR[j] *= w;
+        }
+    }
     const bool routes = s.sends && s.sends->count > 0;
-    if (routes && !received && !inserts) {  // the pre tap, when it isn't in insL already
+    if (routes && !received && !inserts && !ahead) {  // the pre tap, when it isn't in insL already
         std::copy_n(inL, m, s.insL);
         std::copy_n(inR, m, s.insR);
     }
@@ -2812,7 +2874,8 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
     }
     if (modulation_->listens(slot)) {  // a modulator hears this bus (#161)
         const PartScope automation(parts(), Part::Automation);
-        modulation_->tapAudio(slot, received || inserts || routes ? s.insL : inL, received || inserts || routes ? s.insR : inR,
+        const bool inIns = ahead || received || inserts || routes;
+        modulation_->tapAudio(slot, inIns ? s.insL : inL, inIns ? s.insR : inR,
                               outL, outR, static_cast<uint32_t>(m));
     }
     {
@@ -2825,7 +2888,7 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
     if (routes) runRoutes(s, s.insL, s.insR, outL, outR, m, !(target > 0.0), true);
     if (s.delay || s.delayFadeLeft > 0) runDelay(s, outL, outR, m);  // in time where it meets the others
     if (s.tapL) {  // an offline stem: the bus's output, as it meets the others (or after its effects, pre-fader)
-        const bool inIns = received || inserts || routes;
+        const bool inIns = ahead || received || inserts || routes;
         std::copy_n(!s.tapPre ? outL : inIns ? s.insL : inL, m, s.tapL + tapAt_);
         std::copy_n(!s.tapPre ? outR : inIns ? s.insR : inR, m, s.tapR + tapAt_);
     }
@@ -3269,6 +3332,7 @@ void Engine::process(float* left, float* right, int frames) noexcept {
         }
         i += m;
     }
+    aheadEnd();  // play-ahead: groups go ahead at a callback's end, so the thread renders their first frames
     if (midiPendingCount_ > 0) endDeviceMidi(frames);
     if (previewing_) updatePreviewing(frames);
     toneActive_.store(toneLeft_ > 0, std::memory_order_release);

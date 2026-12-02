@@ -99,6 +99,10 @@ class ScenarioResult {
   final double meanPct, p99Pct, worstPct, meanUs, p99Us, worstUs, budgetUs;
   final int callbacks, overBudget, dropouts, frames;
 
+  /// The row's tier: from its p99, except that a live row the device heard drop out is over budget whatever its p99
+  /// (2026-12-01: a dropout is what a player hears).
+  StressTier get rowTier => live && dropouts > 0 ? StressTier.over : StressTier.of(p99Pct);
+
   /// Live: the platform's underruns (null where it reports none).
   final int? xruns;
 
@@ -587,11 +591,11 @@ class StressResult {
 
   static StressTier? _tierOf(Iterable<ScenarioResult> rows) {
     if (rows.isEmpty) return null;
-    var worst = 0.0;
+    var worst = StressTier.comfortable;
     for (final s in rows) {
-      if (s.p99Pct > worst) worst = s.p99Pct;
+      if (s.rowTier.index > worst.index) worst = s.rowTier;
     }
-    return StressTier.of(worst);
+    return worst;
   }
 
   /// The tier's headline from its scenarios' worst p99: its live rows ([liveRows]) when any of the tier ran live,

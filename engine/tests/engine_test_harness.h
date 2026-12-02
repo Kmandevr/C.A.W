@@ -2,9 +2,11 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "engine.h"
@@ -13,6 +15,20 @@
 namespace engine_test {
 
 using namespace caw;
+
+// Threaded play-ahead tests: a callback's pace (`d`, as a device calls back), and never ahead of the ahead thread: it
+// also waits (at most 100 ms) until the thread has finished a whole turn of its loop since the last callback (its
+// count moved on twice: one turn began and the next), so a platform whose naps are coarse (Windows' 15.6 ms timer
+// period without a high-resolution timer) is not called back faster than its thread wakes and renders. The engine
+// never waits; only the test's stand-in for the device does.
+inline void paceAhead(std::chrono::microseconds d) {
+    static uint64_t last = 0;
+    std::this_thread::sleep_for(d);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    while (Engine::aheadThreadLoopsForTest() < last + 2 && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    last = Engine::aheadThreadLoopsForTest();
+}
 
 using cawtest::Shape;
 

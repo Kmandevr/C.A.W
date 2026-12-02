@@ -137,6 +137,8 @@ public:
         uint64_t leads = 0;
         uint64_t discardedFrames = 0;
         uint64_t handBacks = 0;    // tracks back live (each drain, drop or stop's end)
+        uint64_t catchUps = 0;     // callbacks that rendered a group's shortfall (its thread behind)
+        uint64_t catchUpMisses = 0;  // ... or could not, the thread in a chunk: the group came back the fast way
     };
     // Why an ahead track goes back live (AheadStats::causes; the stress JSON's "ahead_causes" keys: aheadCauseName).
     enum AheadCause : int {
@@ -157,6 +159,17 @@ public:
     };
     static_assert(kAheadCauses == 13, "AheadStats::causes and the stress result's hold every cause");
     static const char* aheadCauseName(int cause) noexcept;
+    // Why a track is not ahead (Engine::aheadReasons; the Benchmark's per-track report): kWhyOk while it is.
+    enum AheadWhy : int {
+        kWhyOk = 0, kWhyOff, kWhyProfiling, kWhyClock, kWhyInactive, kWhyBus, kWhyShed, kWhyPreviewing, kWhyMidiOut,
+        kWhyNoInstrument, kWhyLiveInput, kWhyForeign, kWhyFading, kWhyAudition, kWhyKeysOut, kWhyInputs, kWhyNoteFx,
+        kWhyListened, kWhyModulated, kWhyStem, kWhyMuted, kWhyHeld, kWhyBanned, kWhyQuiet, kWhyNoRing, kWhyLiveDependency,
+        kWhyLatency, kWhyVca, kWhyFeedback, kWhyRoutes,
+        kWhyCount
+    };
+    static const char* aheadBlockName(int why) noexcept;
+    // Control thread: each layer's last AheadWhy (a diagnostic: the audio thread writes it every callback), by id.
+    std::vector<std::pair<std::string, std::string>> aheadReasons();
     AheadStats aheadStats() const noexcept;
     // The app's intent on a layer (API 50): Hold while a finger is down on one of its controls or its device page is
     // open (it comes back live, by the drain, and stays live; holds are counted), Release ends one hold (the 3 s quiet
@@ -533,6 +546,7 @@ private:
     struct SlotTable;  // the slots, their mix graph and order list at one capacity (engine.cpp)
     struct DelayLine;  // a track's latency-compensation delay (engine.cpp)
     struct SendTable;  // where a slot's sends and keys go, with their delays (engine.cpp)
+    struct AheadMember;  // play-ahead: one member of a group of routed tracks (engine_impl.h)
 
     void drainRetired();
     size_t retireRoom() const noexcept;  // audio thread: entries the retired queue and its overflow can still take
@@ -565,6 +579,7 @@ private:
     void runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c) noexcept;
     // A slot's sends and keys: pre taps after its effects, post taps after volume and pan (before its delay).
     uint32_t keyNotes(const Slot& s, int m, Event* out, uint32_t max) const noexcept;
+    uint32_t keyNotesAt(const Slot& s, int m, Event* out, uint32_t max, const TrackClock& c) const noexcept;
     void runRoutes(Slot& s, const float* preL, const float* preR, const float* postL, const float* postR, int m,
                    bool silenced, bool bus) noexcept;
     // A destination's sends and keys when it runs, summed from its sources' route outputs; true if a send arrived.
@@ -588,6 +603,31 @@ private:
     void aheadPlayedInto(Slot& s) noexcept;     // why aheadKeep said no (an AheadCause)
     void aheadDiscard(AheadTrack& t, int64_t to) noexcept;
     bool aheadKeep(const Slot& s) noexcept;  // still eligible (and not muted, touched or previewing)
+    int aheadBlock(const Slot& s) noexcept;  // why not (an AheadWhy; kWhyOk: eligible)
+    int aheadBaseBlock(const Slot& s) noexcept;  // ... its own state only (a group's member: tracks and buses)
+    // Groups of routed tracks (docs/engine.md, Play-ahead): formed at a callback's start, rendered in routing order by
+    // one producer, checked every chunk, played from each member's ring, handed back together.
+    // Singles at a callback's start (with a lead), groups at its end (the thread renders their first frames): true
+    // once one went ahead; false: none could.
+    bool aheadForm(bool groups, bool lead, int64_t quiet) noexcept;
+    void aheadEnd() noexcept;
+    void aheadPublishWhy() noexcept;
+    bool aheadFormGroup(int comp, int size, bool lead) noexcept;
+    bool aheadFormSingle(Slot& s, bool lead) noexcept;
+    // -1, or why the group must come back live (an AheadCause); `fast`: at once (5 ms fade, chased), as live hears it.
+    int aheadGroupCheck(AheadTrack& t, bool& fast) noexcept;
+    int aheadGroupRouting(const AheadTrack& t) noexcept;  // 0 the same, 1 its order moved, 2 its routing changed
+    bool planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept;
+    bool aheadHandBackGroup(AheadTrack& t) noexcept;
+    void aheadPullMember(Slot& s, int m, int64_t& n0Last, double& layerLen) noexcept;
+    void aheadPreGraph(int m) noexcept;   // the chunk's frames each group member takes
+    void aheadPostGraph(int m) noexcept;  // ... and the groups' rings move on by them
+    int aheadRenderGroup(AheadTrack& t, int most) noexcept;
+    void aheadShadow(AheadMember& p, AheadTrack& t, int m, const TrackClock& c) noexcept;
+    void aheadShadowRoutes(AheadMember& p, AheadTrack& t, int m, const TrackClock& c) noexcept;
+    AheadMember& aheadPlan(const AheadTrack& t) noexcept;
+    // A group member's chain modulation on its producer, from the modulators run ahead (ModulationHost::aheadForChain).
+    const ChainModulation* aheadModulation(Slot& s, ModChainKind kind, const TrackClock& c, int m) noexcept;
     void aheadBegin(int frames) noexcept;
     bool planAhead(Slot& s, int& m) noexcept;   // false: the slot is live again this chunk
     bool aheadHandBack(Slot& s, AheadTrack& t) noexcept;
@@ -959,10 +999,27 @@ private:
     std::atomic<bool> aheadOn_{false};
     int aheadSyncExtra_ = -1;  // tests: no thread (setPlayAheadForTest)
     std::unique_ptr<Cmd[]> aheadInbox_;
+    std::unique_ptr<AheadMember[]> aheadMembers_;  // one per PlayAhead track: its plan when a group's member
+    uint64_t routingSeq_ = 0;     // audio thread: routing updates (a group checks its routing when it moves)
+    int64_t aheadKeyTag_ = 0;     // audio thread: groups formed, for their producers' key tags
+    int aheadGroups_ = 0;         // audio thread: groups ahead now
+    // Audio thread: the largest share of real time a new group may cost the ahead thread (its members' live cost);
+    // halved after a group's underrun (its size is taken as the cause), back to the default at Play.
+    double aheadGroupCap_ = 0.5;
+    double aheadGroupCapDefault_ = 0.5;
+    uint64_t aheadFormHashes_[2] = {};  // audio thread: per pass (singles, groups), what aheadForm last found nothing to do with
+    static double groupCapForTest() noexcept;
+    int64_t aheadQuietFrames_ = 0;  // audio thread: aheadBegin's quiet time this callback, for aheadEnd
+public:
+    static void setAheadGroupCapForTest(double cap) noexcept;  // tests: every new Engine's group cap (<0: default)
+    static uint64_t aheadThreadLoopsForTest() noexcept;  // tests: every ahead thread's loop turns, together
+private:
     std::atomic<int> aheadTracks_{0};
     std::atomic<uint64_t> aheadUnderruns_{0}, aheadDrops_{0};
     std::atomic<uint64_t> aheadCauses_[kAheadCauses] = {};
     std::atomic<uint64_t> aheadLeads_{0}, aheadDiscarded_{0}, aheadHandBacks_{0};
+    std::atomic<uint64_t> aheadCatchUps_{0};  // a starting group's chunks the callback rendered (the thread behind)
+    std::atomic<uint64_t> aheadCatchUpMisses_{0};  // ... and those it could not: the thread in a chunk (the fast way back)
     void aheadCount(int cause) noexcept { aheadCauses_[cause].fetch_add(1, std::memory_order_relaxed); }
     int64_t aheadLeadBudget_ = 0;     // audio thread: the lead's extra frames left this callback
     int64_t aheadNow_ = 0;            // audio thread: frames called back since the Engine was made (staggered hand-backs)

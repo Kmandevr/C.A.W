@@ -1215,6 +1215,7 @@ typedef struct CawStressRequest {
    "ahead_causes" {"seek", "loop", "tempo", "project", "stop", "mute", "underrun", "inbox_full", "hold", "edit",
    "preview", "touches", "other"}, "ahead_leads", "ahead_discarded_frames", "ahead_hand_backs" (while timed: why
    tracks went back live, leads started on the callback, frames rendered ahead and never heard, tracks back live),
+   "ahead_live" {layer id: why it is not ahead at the end: "held", "live_dependency", "modulated", "keys_out", ...},
    "mix_pooled_pct" (the timed callbacks that
    ran a mix level on the pool, %), "warmup_xruns",
    "device_sizes", "budget_basis", "costs": [{"id", "ns", "pct", "ran_pct", "instances", "modulator"}]}. After Play an untimed

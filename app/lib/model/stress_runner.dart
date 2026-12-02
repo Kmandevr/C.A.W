@@ -10,8 +10,8 @@ import 'stress_result.dart';
 
 /// Quick (about a minute) or Full (about five).
 enum StressPlanKind {
-  quick('Quick', 'About 1 minute'),
-  full('Full', 'About 5 minutes');
+  quick('Quick', 'About 4 minutes'),
+  full('Full', 'About 10 minutes');
 
   const StressPlanKind(this.label, this.duration);
   final String label, duration;

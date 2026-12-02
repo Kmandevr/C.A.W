@@ -9,10 +9,15 @@
 
 namespace caw {
 
+std::atomic<uint64_t> PlayAhead::loopsForTest{0};
+
 PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx)
     : depth_(std::max<int64_t>(depth, 4 * AheadTrack::kBlock)), lead_(std::max<int64_t>(lead, 2 * AheadTrack::kBlock)),
       render_(render), ctx_(ctx), tracks_(new AheadTrack[kTracks]) {
-    for (int i = 0; i < kTracks; ++i) tracks_[i].allocate(depth_);
+    for (int i = 0; i < kTracks; ++i) {
+        tracks_[i].allocate(depth_);
+        tracks_[i].index = i;
+    }
     if (thread) thread_ = std::thread([this] { run(); });
 }
 
@@ -49,7 +54,17 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
     // The drain flag is read before every chunk, so the callback gets the track back within one chunk's render.
     while (done < batch && t.room() && (draining || !t.drain.load(std::memory_order_acquire)) && !t.letGo() &&
            !stallForTest.load(std::memory_order_relaxed)) {
+        int idle = 0;
+        if (t.callbackWants.load(std::memory_order_acquire) ||
+            !t.producing.compare_exchange_strong(idle, 1, std::memory_order_acq_rel))
+            break;  // the callback renders it
+        const auto chunkStart = std::chrono::steady_clock::now();
         const int n = render_(ctx_, t, static_cast<int>(std::min<int64_t>(batch - done, AheadTrack::kBlock)));
+        const auto chunkNs = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - chunkStart).count());
+        const uint64_t most = t.chunkNsMost.load(std::memory_order_relaxed);
+        t.chunkNsMost.store(std::max(chunkNs, most - most / 16), std::memory_order_relaxed);
+        t.producing.store(0, std::memory_order_release);
         if (n <= 0) break;
         done += n;
     }
@@ -79,12 +94,14 @@ void PlayAhead::run() noexcept {
     using namespace std::chrono;
     const ScopedFlushDenormals flush;  // as the callback renders (fp_mode.h): the same bits
     tuning::WorkerState tuning;
+    tuning::Napper* const napper = tuning::napOpen();
     uint32_t tunedGen = 0;
     // A batch is worth starting once a ring has room for 1/16 of its depth (or a request to let go).
     const int64_t minBatch = std::max<int64_t>(AheadTrack::kBlock, depth_ / 16);
     auto windowStart = steady_clock::now();
     uint64_t windowNs = workNs.load(std::memory_order_relaxed);
     while (!quit_.load(std::memory_order_acquire)) {
+        loopsForTest.fetch_add(1, std::memory_order_relaxed);
         if (stuckForTest.load(std::memory_order_relaxed)) {
             std::this_thread::sleep_for(milliseconds(1));
             continue;
@@ -144,8 +161,10 @@ void PlayAhead::run() noexcept {
         }
         // Nothing to do: a short sleep. The callback never wakes this thread (no system call on the audio thread);
         // a ring has at least its lead (up to 85 ms) and a 300 ms depth, so 1 ms is far inside it.
-        if (!did) std::this_thread::sleep_for(milliseconds(active > 0 ? 1 : 5));
+        // (tuning::nap: on time on Windows too, where a 1 ms sleep_for lasts the system timer's ~15.6 ms.)
+        if (!did) tuning::nap(napper, (active > 0 || hot.load(std::memory_order_relaxed) ? 1 : 5) * 1000000LL);
     }
+    tuning::napClose(napper);
     tuning::untuneWorker(tuning);
 }
 
