@@ -6,6 +6,7 @@ updated: 2026-12-02
 
 # Log
 
+- 2026-12-02: Startup screen smoother and slower (owner): the reveal takes 3.4 s on its own clock, started two frames in; the loading steps show one at a time a pace apart, never ahead of loading; a launch slower than the reveal idles the waveform behind the crow; the screen leaves at rest in a 420 ms eased fade. Loading itself stalls the UI isolate under 5 ms, so the stutter was the screen ([app](app.md)).
 - 2026-12-02: 1.1.3-alpha.17: the small-room fix, a group's start costing one callback where the thread runs on another core, regroup counted apart, the thread's speed in the group fit, and Android audio focus with a media session.
 - 2026-12-02: Android: the audio focus (playing pauses other apps' media; their playing or a call pauses C.A.W) and a media session, so headset, car and watch buttons and the media notification drive the transport, Next and Previous by marker or bar ([app](app.md), [decisions](decisions.md)); Windows media keys are a follow-up.
 - 2026-12-02: Play-ahead after the phone's alpha.15 check: a group's start renders one callback on the callback (it rendered two), the group fit uses the ahead thread's measured speed, re-forming is counted as "regroup"; probes for the check on x86 with a slowed callback ([engine](engine.md), [decisions](decisions.md)).
