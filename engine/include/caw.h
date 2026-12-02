@@ -1219,7 +1219,7 @@ typedef struct CawStressRequest {
     int32_t play_ahead;    /* API 49: non-zero turns play-ahead on for the run (read only when struct_size covers it) */
     int32_t ahead_script;  /* API 53: non-zero (PLAIN with play_ahead only) scripts the Play-ahead check: at a third of
                               the timed span Stop, then Play from the start 0.25 s later; at half an effect's value
-                              moved on a track ahead (with CAW_AHEAD_EDIT) and another track muted, unmuted 0.5 s
+                              moved on a track ahead (a device edit, as the app sends) and another track muted, unmuted 0.5 s
                               later; at two thirds a jump to the loop's middle (read only when struct_size covers
                               `reserved` too: it sits where API 49-52's struct had padding) */
     int32_t reserved;      /* API 53: 0; makes the struct larger than API 49-52's, so their struct_size never covers
@@ -1238,8 +1238,8 @@ typedef struct CawStressRequest {
    tracks went back live, leads started on the callback, frames rendered ahead and never heard, tracks back live),
    "ahead_live" {layer id: why it is not ahead at the end: "held", "live_dependency", "modulated", "keys_out", ...},
    "ahead_events" (API 53, ahead_script only): [{"event": "restart"|"edit"|"seek", "at_s" (into the timed span),
-   "track", "muted" (edit: the layer edited, the layer muted), "re_rendered" (tracks taken off their rings until the
-   next event), "causes" {only those seen}, "leads", "hand_backs", "underruns", "discarded_frames", "tracks_before",
+   "track", "muted" (edit: the layer edited, the layer muted), "track_ahead" (edit: the layer was ahead), "re_rendered"
+   (tracks taken off their rings until the next event), "staged" (edits a track ahead with stages took at the device), "causes" {only those seen}, "leads", "hand_backs", "underruns", "discarded_frames", "tracks_before",
    "tracks_after", "worst_us", "worst_pct", "worst_after_ms" (the worst callback in the second after it)}],
    "mix_pooled_pct" (the timed callbacks that
    ran a mix level on the pool, %), "warmup_xruns",

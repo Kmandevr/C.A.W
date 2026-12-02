@@ -34,7 +34,7 @@ std::string aheadLiveJson(const caw::stress::RunResult& r) {
 }
 
 // The Play-ahead check's scripted events (API 53, RunRequest::aheadScript): "ahead_events" [{"event", "at_s", "track",
-// "muted", "re_rendered", "causes" {only those seen}, "leads", "hand_backs", "underruns", "discarded_frames",
+// "muted", "track_ahead", "re_rendered", "staged" (edits a track ahead with stages took at the device), "causes" {only those seen}, "leads", "hand_backs", "underruns", "discarded_frames",
 // "tracks_before", "tracks_after", "worst_us", "worst_pct", "worst_after_ms"}]; absent without the script.
 std::string aheadEventsJson(const caw::stress::RunResult& r, double budgetUs) {
     if (r.aheadEvents.empty()) return std::string();
@@ -44,7 +44,8 @@ std::string aheadEventsJson(const caw::stress::RunResult& r, double budgetUs) {
     for (size_t k = 0; k < r.aheadEvents.size(); ++k) {
         const caw::stress::AheadEvent& ev = r.aheadEvents[k];
         out += std::string(k ? "," : "") + "{\"event\":\"" + ev.name + "\",\"at_s\":" + n(ev.atS) + ",\"track\":\"" +
-               caw::jsonEscape(ev.track) + "\",\"muted\":\"" + caw::jsonEscape(ev.muted) + "\",\"re_rendered\":" + u(ev.reRendered) +
+               caw::jsonEscape(ev.track) + "\",\"muted\":\"" + caw::jsonEscape(ev.muted) + "\",\"track_ahead\":" + (ev.trackAhead ? "true" : "false") +
+               ",\"re_rendered\":" + u(ev.reRendered) + ",\"staged\":" + u(ev.staged) +
                ",\"causes\":{";
         bool first = true;
         for (int c = 0; c < caw::stress::kAheadCauseCount; ++c)

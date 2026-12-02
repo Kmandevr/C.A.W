@@ -83,6 +83,7 @@ Engine::AheadStats Engine::aheadStats() const noexcept {
     st.handBacks = aheadHandBacks_.load(std::memory_order_relaxed);
     st.catchUps = aheadCatchUps_.load(std::memory_order_relaxed);
     st.catchUpMisses = aheadCatchUpMisses_.load(std::memory_order_relaxed);
+    st.stageEdits = aheadStageEdits_.load(std::memory_order_relaxed);
     if (const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) {
         st.workNs = a->workNs.load(std::memory_order_relaxed);
         st.workFrames = a->workFrames.load(std::memory_order_relaxed);
@@ -781,6 +782,7 @@ void Engine::aheadBegin(int frames) noexcept {
         // and those after it near the playhead (3 s after the last edit, or while held); nothing drains.
         if (const uint32_t st = s.aheadStageTouch.load(std::memory_order_acquire); st != s.aheadStageTouchSeen) {
             s.aheadStageTouchSeen = st;
+            if (s.ahead >= 0 && a->track(s.ahead).staged) aheadStageEdits_.fetch_add(1, std::memory_order_relaxed);
             s.aheadStageLimit = std::min(s.aheadStageLimit, s.aheadStageFirst.exchange(1 << 30, std::memory_order_relaxed));
             s.aheadStageQuiet = 0;
         }

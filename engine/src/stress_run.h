@@ -93,6 +93,8 @@ struct AheadEvent {
     double atS = 0;            // into the timed span
     uint64_t causes[kAheadCauseCount] = {};
     uint64_t reRendered = 0, leads = 0, handBacks = 0, underruns = 0, discarded = 0;
+    uint64_t staged = 0;      // device edits a track ahead with stages took at the device, with no drain (edit)
+    bool trackAhead = false;  // edit: the edited track was ahead when it was edited (else it was live: nothing to redo)
     int32_t tracksBefore = 0, tracksAfter = 0;
     double worstUs = 0, worstAfterMs = 0;  // the worst callback in [the event, 1 s after], and when after it
 };
@@ -164,7 +166,7 @@ bool rampCapRefusal(const std::string& why);
 struct AheadMark {
     uint64_t underruns = 0, workNs = 0, workFrames = 0;
     uint64_t causes[kAheadCauseCount] = {};
-    uint64_t leads = 0, discarded = 0, handBacks = 0;
+    uint64_t leads = 0, discarded = 0, handBacks = 0, stageEdits = 0;
 };
 AheadMark aheadMark(const Engine& e) noexcept;
 void aheadDelta(Engine& e, const AheadMark& from, RunResult& out, double playedSeconds);
