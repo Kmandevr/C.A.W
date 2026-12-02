@@ -89,6 +89,7 @@ void PlayAhead::run() noexcept {
     using namespace std::chrono;
     const ScopedFlushDenormals flush;  // as the callback renders (fp_mode.h): the same bits
     tuning::WorkerState tuning;
+    tuning::Napper* const napper = tuning::napOpen();
     uint32_t tunedGen = 0;
     // A batch is worth starting once a ring has room for 1/16 of its depth (or a request to let go).
     const int64_t minBatch = std::max<int64_t>(AheadTrack::kBlock, depth_ / 16);
@@ -155,8 +156,10 @@ void PlayAhead::run() noexcept {
         }
         // Nothing to do: a short sleep. The callback never wakes this thread (no system call on the audio thread);
         // a ring has at least its lead (up to 85 ms) and a 300 ms depth, so 1 ms is far inside it.
-        if (!did) std::this_thread::sleep_for(milliseconds(active > 0 || hot.load(std::memory_order_relaxed) ? 1 : 5));
+        // (tuning::nap: on time on Windows too, where a 1 ms sleep_for lasts the system timer's ~15.6 ms.)
+        if (!did) tuning::nap(napper, (active > 0 || hot.load(std::memory_order_relaxed) ? 1 : 5) * 1000000LL);
     }
+    tuning::napClose(napper);
     tuning::untuneWorker(tuning);
 }
 

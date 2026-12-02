@@ -115,6 +115,16 @@ UtilClamp probeUtilMin(int32_t tid, bool realtime, bool clamped) noexcept;
 // never on the callback or a worker: the callback only stores numbers (hintReport: each callback's own duration,
 // all of them reported in order, at most the newest 64 between two of the hint thread's turns). Where the system
 // refuses the group, the callback alone is asked for. Null where there is none.
+// A worker thread's short naps at about the time asked (play-ahead's thread, PlayAhead::run). On Windows a plain
+// Sleep or sleep_for of 1 ms lasts the system timer's period, about 15.6 ms unless something raised its resolution;
+// there a high-resolution waitable timer (CreateWaitableTimerExW with CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, Windows
+// 10 version 1803 and later, as platform/midi_out_windows.cpp uses) wakes on time without changing the system's
+// timer for every process. Elsewhere (and on older Windows) it is sleep_for. Opened and used on the thread itself.
+struct Napper;
+Napper* napOpen() noexcept;               // null: sleep_for
+void nap(Napper* napper, int64_t ns) noexcept;
+void napClose(Napper* napper) noexcept;
+
 struct Hint;
 Hint* hintOpen() noexcept;                    // control thread: starts the hint's thread (the session comes later)
 void hintClose(Hint* hint) noexcept;          // control thread: closes the session and joins its thread

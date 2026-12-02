@@ -76,6 +76,7 @@ Engine::AheadStats Engine::aheadStats() const noexcept {
     st.discardedFrames = aheadDiscarded_.load(std::memory_order_relaxed);
     st.handBacks = aheadHandBacks_.load(std::memory_order_relaxed);
     st.catchUps = aheadCatchUps_.load(std::memory_order_relaxed);
+    st.catchUpMisses = aheadCatchUpMisses_.load(std::memory_order_relaxed);
     if (const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) {
         st.workNs = a->workNs.load(std::memory_order_relaxed);
         st.workFrames = a->workFrames.load(std::memory_order_relaxed);
@@ -853,28 +854,30 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
         // the ring first holds a quarter of its depth a chunk's frames are enough (no fade's margin yet).
         int64_t fadeFrames = std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_));
         if (!a.threaded()) fadeFrames = std::min<int64_t>(fadeFrames, std::max(0, aheadSyncExtra_));
-        if (fill >= t.size / 4) t.grown = true;
-        // Short of this chunk and 5 ms: the thread has not caught up (starting on a short buffer, or behind: a slow
-        // or busy core). The callback renders the shortfall itself, never at once with the thread (`producing`),
-        // rather than play a gap, at any speed. While the thread renders a chunk and the ring lacks this one, the
-        // callback waits for that chunk (it starts no other meanwhile, `callbackWants`), at most a quarter of a
-        // callback. A group whose thread falls behind after its ring grew is brought back (its rings play out, with
-        // the callback rendering what they lack): it is taken as too big, as an underrun would be.
-        if (a.threaded() && fill < m + fadeFrames) {
+        if (fill >= t.size / 4 && !t.grown) {
+            t.grown = true;
+            t.behind = 0;  // its start's catch-ups do not count once it has grown
+        }
+        // Short of this chunk and 5 ms (`low`): the thread has not caught up (starting on a short buffer, or behind:
+        // a slow or busy core, a coarse nap). The callback renders the shortfall itself, up to twice that (`high`),
+        // never at once with the thread (`producing`), rather than play a gap, at any speed. It never waits for the
+        // thread: under `low` it asks the thread to start no chunk (`callbackWants`); a chunk the thread is in then
+        // lands before the next (the 5 ms margin), and only a ring that lacks this very chunk while the thread is in
+        // one (a thread that rendered almost nothing since the group formed) comes back the fast way (as an
+        // underrun, below; the miss counted). A group whose thread falls
+        // behind after its ring grew is brought back (its rings play out, with the callback rendering what they
+        // lack): it is taken as too big, as an underrun would be.
+        const int64_t low = m + fadeFrames, high = 2 * low;
+        if (a.threaded()) {
+            t.callbackWants.store(fill < low, std::memory_order_release);
+        }
+        if (a.threaded() && fill < low) {
             int idle = 0;
-            bool mine = t.producing.compare_exchange_strong(idle, 2, std::memory_order_acq_rel);
-            if (!mine && fill < m) {
-                t.callbackWants.store(true, std::memory_order_release);
-                const auto until = std::chrono::steady_clock::now() +
-                                   std::chrono::nanoseconds(static_cast<int64_t>(2.5e8 * std::max<int64_t>(kBlock, aheadCallback_) / sr_));
-                while (!mine && std::chrono::steady_clock::now() < until) {
-                    idle = 0;
-                    mine = t.producing.compare_exchange_weak(idle, 2, std::memory_order_acq_rel);
-                }
-                t.callbackWants.store(false, std::memory_order_release);
-            }
+            const bool mine = t.producing.compare_exchange_strong(idle, 2, std::memory_order_acq_rel);
+            // The thread in a chunk and the ring lacking this one: the fast way back below (as an underrun), counted.
+            if (!mine && fill < m) aheadCatchUpMisses_.fetch_add(1, std::memory_order_relaxed);
             if (mine) {
-                const int64_t want = std::min<int64_t>(t.size, m + fadeFrames);
+                const int64_t want = std::min<int64_t>(t.size, high);
                 while (fill < want) {
                     const int n = aheadRenderGroup(t, static_cast<int>(std::min<int64_t>(kBlock, want - fill)));
                     if (n <= 0) break;
@@ -882,6 +885,7 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
                 }
                 t.producing.store(0, std::memory_order_release);
                 aheadCatchUps_.fetch_add(1, std::memory_order_relaxed);
+                // Eight such chunks once its ring grew (before, the thread may still be starting).
                 if (t.grown && ++t.behind >= 8 && !t.drain.load(std::memory_order_relaxed)) {
                     aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad) * 0.5);
                     for (int k = 0; k < t.members; ++k) {
@@ -893,6 +897,9 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
             }
         }
         if (!t.grown) fadeFrames = 0;
+        // Threaded, the callback renders what the ring lacks whenever it can: only a chunk it could not cover (the
+        // thread in a chunk) is an underrun; short of the fade's margin only, the thread's chunk lands before the next.
+        if (a.threaded()) fadeFrames = 0;
         if (fill < m + fadeFrames) {
             aheadUnderruns_.fetch_add(1, std::memory_order_relaxed);
             // The group's size is taken as the cause (one thread renders all its members): the next group may cost

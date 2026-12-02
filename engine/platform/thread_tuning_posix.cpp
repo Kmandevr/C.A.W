@@ -1,6 +1,9 @@
 // Speed phase 5d on Linux and Android: core kinds from sysfs, worker priority and affinity, ADPF hints (Android 13+).
 #include "thread_tuning.h"
 
+#include <chrono>
+#include <thread>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -529,5 +532,10 @@ HintState hintState(const Hint*) noexcept { return HintState::None; }
 HintDiagnostics hintDiagnostics(const Hint*) noexcept { return {}; }
 
 #endif
+
+// Naps (thread_tuning.h): sleep_for, which wakes about on time here.
+Napper* napOpen() noexcept { return nullptr; }
+void nap(Napper*, int64_t ns) noexcept { std::this_thread::sleep_for(std::chrono::nanoseconds(ns)); }
+void napClose(Napper*) noexcept {}
 
 }  // namespace caw::tuning

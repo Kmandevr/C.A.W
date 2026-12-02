@@ -333,12 +333,14 @@ TEST(play_ahead_routed_thread_plays_the_live_bits) {
         for (int k = 0; k < 600; ++k) {
             e.process(l, r, 256);
             out.insert(out.end(), l, l + 256);
-            if (on) std::this_thread::sleep_for(std::chrono::microseconds(2667));  // twice real time
+            if (on) paceAhead(std::chrono::microseconds(2667));  // twice real time
             if (on && e.aheadStats().tracks > st.tracks) st = e.aheadStats();
         }
         if (on) {
             st.underruns = e.aheadStats().underruns;
             st.catchUps = e.aheadStats().catchUps;
+            st.catchUpMisses = e.aheadStats().catchUpMisses;
+            for (int k = 0; k < Engine::kAheadCauses; ++k) st.causes[k] = e.aheadStats().causes[k];
             why = reasons(e);
         }
         return out;
@@ -347,8 +349,13 @@ TEST(play_ahead_routed_thread_plays_the_live_bits) {
     const std::vector<float> live = run(false, none), ahead = run(true, st);
     std::printf("     %d tracks ahead at most, %llu underruns, %llu catch-ups\n", st.tracks,
                 static_cast<unsigned long long>(st.underruns), static_cast<unsigned long long>(st.catchUps));
-    if (st.tracks != static_cast<int>(p.layers.size()))
+    if (st.tracks != static_cast<int>(p.layers.size()) || st.underruns != 0) {
+        std::printf("     %llu catch-up misses; causes:", static_cast<unsigned long long>(st.catchUpMisses));
+        for (int k = 0; k < Engine::kAheadCauses; ++k)
+            if (st.causes[k]) std::printf(" %s %llu", Engine::aheadCauseName(k), static_cast<unsigned long long>(st.causes[k]));
+        std::printf("\n");
         for (const auto& [id, w] : why) std::printf("     %s: %s\n", id.c_str(), w.c_str());
+    }
     CHECK_EQ(st.tracks, static_cast<int>(p.layers.size()));
     // No underrun whatever the thread's speed or wake-up granularity (the callback renders what a ring lacks), so
     // the bits are the live render's.
@@ -410,7 +417,7 @@ TEST(play_ahead_routed_group_over_its_cost_splits) {
     float l[256], r[256];
     for (int k = 0; k < 900; ++k) {
         e.process(l, r, 256);
-        std::this_thread::sleep_for(std::chrono::microseconds(2667));  // twice real time
+        paceAhead(std::chrono::microseconds(2667));  // twice real time
     }
     std::map<std::string, std::string> why = reasons(e);
     for (const auto& [id, w] : why) std::printf("     %s: %s\n", id.c_str(), w.c_str());
@@ -436,7 +443,7 @@ TEST(play_ahead_routed_group_behind_comes_back_with_no_strike) {
     float l[256], r[256];
     auto call = [&] {
         e.process(l, r, 256);
-        std::this_thread::sleep_for(std::chrono::microseconds(2667));
+        paceAhead(std::chrono::microseconds(2667));
     };
     for (int k = 0; k < 2000 && e.aheadStats().tracks < static_cast<int>(p.layers.size()); ++k) call();
     const int before = e.aheadStats().tracks;
@@ -683,12 +690,14 @@ TEST(play_ahead_modulated_thread_plays_the_live_bits) {
         for (int k = 0; k < 700; ++k) {
             e.process(l, r, 256);
             out.insert(out.end(), l, l + 256);
-            if (on) std::this_thread::sleep_for(std::chrono::microseconds(2667));  // twice real time
+            if (on) paceAhead(std::chrono::microseconds(2667));  // twice real time
             if (on && e.aheadStats().tracks > st.tracks) st = e.aheadStats();
         }
         if (on) {
             st.underruns = e.aheadStats().underruns;
             st.catchUps = e.aheadStats().catchUps;
+            st.catchUpMisses = e.aheadStats().catchUpMisses;
+            for (int k = 0; k < Engine::kAheadCauses; ++k) st.causes[k] = e.aheadStats().causes[k];
             why = reasons(e);
         }
         return out;
@@ -697,8 +706,13 @@ TEST(play_ahead_modulated_thread_plays_the_live_bits) {
     const std::vector<float> live = run(false, none), ahead = run(true, st);
     std::printf("     %d tracks ahead at most, %llu underruns, %llu catch-ups\n", st.tracks,
                 static_cast<unsigned long long>(st.underruns), static_cast<unsigned long long>(st.catchUps));
-    if (st.tracks != static_cast<int>(p.layers.size()))
+    if (st.tracks != static_cast<int>(p.layers.size()) || st.underruns != 0) {
+        std::printf("     %llu catch-up misses; causes:", static_cast<unsigned long long>(st.catchUpMisses));
+        for (int k = 0; k < Engine::kAheadCauses; ++k)
+            if (st.causes[k]) std::printf(" %s %llu", Engine::aheadCauseName(k), static_cast<unsigned long long>(st.causes[k]));
+        std::printf("\n");
         for (const auto& [id, w] : why) std::printf("     %s: %s\n", id.c_str(), w.c_str());
+    }
     CHECK_EQ(st.tracks, static_cast<int>(p.layers.size()));
     // No underrun whatever the thread's speed or wake-up granularity (the callback renders what a ring lacks), so
     // the bits are the live render's.
@@ -726,20 +740,22 @@ TEST(play_ahead_group_start_with_a_starved_thread_never_cuts) {
             if (on && k == 1000) e.stallPlayAheadForTest(false);
             e.process(l, r, 96);
             out.insert(out.end(), l, l + 96);
-            if (on && k >= 1000) std::this_thread::sleep_for(std::chrono::microseconds(1000));  // twice real time
+            if (on && k >= 1000) paceAhead(std::chrono::microseconds(1000));  // twice real time
             if (on && e.aheadStats().tracks > st.tracks) st.tracks = e.aheadStats().tracks;
         }
         if (on) {
             const Engine::AheadStats now = e.aheadStats();
             st.underruns = now.underruns;
             st.catchUps = now.catchUps;
+            st.catchUpMisses = now.catchUpMisses;
         }
         return out;
     };
     Engine::AheadStats none, st;
     const std::vector<float> live = run(false, none), ahead = run(true, st);
-    std::printf("     %d ahead at most, %llu underruns, %llu callback catch-ups\n", st.tracks,
-                static_cast<unsigned long long>(st.underruns), static_cast<unsigned long long>(st.catchUps));
+    std::printf("     %d ahead at most, %llu underruns, %llu callback catch-ups (%llu missed)\n", st.tracks,
+                static_cast<unsigned long long>(st.underruns), static_cast<unsigned long long>(st.catchUps),
+                static_cast<unsigned long long>(st.catchUpMisses));
     CHECK_EQ(st.tracks, static_cast<int>(p.layers.size()));
     CHECK_EQ(st.underruns, uint64_t{0});
     CHECK(st.catchUps > 0);
