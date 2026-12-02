@@ -734,6 +734,7 @@ bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
     // at the playhead, chased, as any track whose instrument ran ahead of it.
     const bool aligned = t.silentBack || stopBack || (t.pos == written && written == t.head.load(std::memory_order_acquire));
     const bool fade = !t.silentBack && !stopBack && (t.underrun || !aligned);
+    if (!aligned && aheadRanAhead(t) > 0) aheadForgetAhead(s);  // what it holds would be heard twice
     t.state.store(AheadTrack::Free, std::memory_order_release);
     s.aheadOwned.store(false, std::memory_order_seq_cst);
     s.aheadStaged.store(false, std::memory_order_seq_cst);
@@ -958,7 +959,11 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
             return true;
         }
         if (fill == 0) {
-            if (aheadHandBack(s, t)) return false;
+            if (const int64_t wait = aheadPlayOut(t); wait > 0) {
+                m = static_cast<int>(std::min<int64_t>(m, wait));  // silent until the playhead reaches its producer
+            } else if (aheadHandBack(s, t)) {
+                return false;
+            }
         } else {
             m = static_cast<int>(std::min<int64_t>(m, fill));  // the handover lands on a chunk boundary
         }
@@ -1097,7 +1102,9 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
         }
         if (!(t.dropCounted && a.threaded() && fill == 0)) {
             if (fill == 0) {
-                if (aheadHandBackGroup(t)) {
+                if (const int64_t wait = aheadPlayOut(t); wait > 0) {
+                    m = static_cast<int>(std::min<int64_t>(m, wait));  // silent until the playhead reaches its producer
+                } else if (aheadHandBackGroup(t)) {
                     t.plannedAhead = false;
                     return false;
                 }
@@ -1295,6 +1302,7 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
     const bool stopBack = t.stopBack;
     const bool aligned = stopBack || t.pos == written;
     const bool fade = !stopBack && (t.underrun || !aligned);
+    const bool forget = !aligned && aheadRanAhead(t) > 0;  // what its members hold would be heard twice
     const int n = t.members;
     int slots[AheadTrack::kMembers];
     for (int k = 0; k < n; ++k) {
@@ -1306,6 +1314,7 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
         s.ahead = -1;
         s.aheadMember = 0;
         s.mode = s.bus ? Slot::Mode::Bus : Slot::Mode::Play;
+        if (forget) aheadForgetAhead(s);
         if (!s.bus) {
             if (!aligned) s.epoch = -1;  // planTrack starts the pass over at the playhead: held notes go, the rest chased
             if (fade) s.aheadFadeLen = s.aheadFadeIn = std::max(1, static_cast<int>(std::llround(kAheadFadeSeconds * sr_)));
