@@ -431,6 +431,18 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
     }
     lead0.members = count;
     lead0.group = true;
+    // Device edits (docs/engine.md, Per-device stages): a member's device takes an edit at the group's next chunk, with
+    // no drain; while one of its devices is held or just edited the whole group stays within aheadStageFrames_ of the
+    // playhead (the group is one stage: its members feed each other chunk by chunk).
+    lead0.staged = aheadStagesOn_;
+    lead0.stages = 0;
+    lead0.limitFrames.store(aheadStageFrames_, std::memory_order_relaxed);
+    {
+        bool held = false;
+        for (int k = 0; k < count; ++k) held = held || slotAt(slots[k]).aheadStageLimit < (1 << 30);
+        lead0.limitStage.store(held ? 0 : AheadTrack::kStages + 1, std::memory_order_relaxed);
+    }
+    for (int k = 0; k < count; ++k) slotAt(slots[k]).aheadStaged.store(lead0.staged, std::memory_order_seq_cst);
     lead0.routingSeq = routingSeq_;
     lead0.groupLoad = 0;
     for (int k = 0; k < count; ++k) lead0.groupLoad += slotAt(slots[k]).aheadCost * 1e-9 * sr_;
@@ -574,6 +586,24 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
     int m = static_cast<int>(std::min<int64_t>({static_cast<int64_t>(most), kBlock, c.wrapAt() - c.g}));
     if (m <= 0) return 0;
     const int n = t.members;
+    // A member's device held or just edited: the thread keeps the group within its limit of the playhead (the
+    // callback's catch-up renders what the ring lacks whatever the limit).
+    if (t.staged && t.limitStage.load(std::memory_order_relaxed) == 0 && !t.drain.load(std::memory_order_relaxed) &&
+        t.producing.load(std::memory_order_relaxed) != 2 &&
+        t.head.load(std::memory_order_relaxed) >= t.read.load(std::memory_order_acquire) + t.limitFrames.load(std::memory_order_relaxed))
+        return 0;
+    // Automation tables handed over (aheadRoute): each member's in before this chunk (its devices read them from here).
+    for (int k = 0; k < n; ++k) {
+        AheadTrack& e = *t.member[k];
+        for (int i = 0; i < 2; ++i)
+            if (e.autoState[i].load(std::memory_order_acquire) == 1) {
+                Slot& s = *aheadPlan(e).s;
+                ComponentChain* chain = i == 0 ? s.instrument : s.inserts;
+                void* next = e.autoPtr[i];
+                e.autoPtr[i] = chain ? chain->swapAutomation(static_cast<ComponentAutomation*>(next)) : next;
+                e.autoState[i].store(2, std::memory_order_release);
+            }
+    }
     if (c.aheadMod)  // the modulators run ahead have not reached this chunk yet: wait (the callback keeps them ahead)
         for (int k = 0; k < n; ++k)
             if (!modulation_->aheadCovers(aheadPlan(*t.member[k]).mod, c.modClock, static_cast<uint32_t>(m))) return 0;
