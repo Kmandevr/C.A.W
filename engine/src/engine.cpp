@@ -584,6 +584,10 @@ void Engine::applyCommands() noexcept {
         if (aheadTracks_.load(std::memory_order_relaxed) > 0) {
             route = aheadRoute(c);
             if (route == AheadRoute::Wait) break;
+            if (route == AheadRoute::Taken) {  // its producer took it (a staged track's automation)
+                cmds_->pop(c);
+                continue;
+            }
             if (route == AheadRoute::Park) {
                 AheadTrack& t = ahead_->track(slotAt(c.slot).ahead);
                 if (t.parked == kAheadInbox) {  // full: the track comes back now, with a 5 ms fade

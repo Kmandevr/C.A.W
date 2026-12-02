@@ -101,6 +101,31 @@ std::string Engine::audioThreadsJson() const {
          std::string(stabilizerStateName(static_cast<StabilizerState>(stabilizerState_.load(std::memory_order_relaxed)))) +
          "\",\"stabilizer_share\":" + std::to_string(stabilizerShare_.load(std::memory_order_relaxed)) +
          ",\"stabilizer_work\":" + std::to_string(stabilizerWork_.load(std::memory_order_relaxed));
+    // Play-ahead's render thread (thread_tuning.h AheadMode): the mode asked for, whether a thread runs and has tuned
+    // itself, its policy, priority, nice and what the platform granted, the core of its latest batch with that core's
+    // kind and clock now, and the share of its batches that ran on a fast core.
+    {
+        const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
+        const tuning::AheadReport* r = a && a->threaded() ? &a->report : nullptr;
+        const bool tuned = r && r->mode.load(std::memory_order_acquire) >= 0;
+        j += ",\"ahead\":{\"mode\":\"" + std::string(tuning::aheadModeName(tuning::aheadMode())) + "\",\"running\":" +
+             (tuned ? "true" : "false");
+        if (tuned) {
+            const int acpu = r->cpu.load(std::memory_order_relaxed);
+            const tuning::CoreClock ac = tuning::coreClock(acpu);
+            const uint64_t n = r->batches.load(std::memory_order_relaxed);
+            const uint64_t fast = r->fastBatches.load(std::memory_order_relaxed);
+            j += ",\"policy\":" + std::to_string(r->policy.load(std::memory_order_relaxed)) +
+                 ",\"priority\":" + std::to_string(r->priority.load(std::memory_order_relaxed)) +
+                 ",\"nice\":" + std::to_string(r->nice.load(std::memory_order_relaxed)) +
+                 ",\"tuning\":" + flags(r->applied.load(std::memory_order_relaxed)) + ",\"cpu\":" + std::to_string(acpu) +
+                 ",\"core_kind\":\"" + tuning::coreKindName(tuning::coreKind(acpu)) + "\",\"clock_khz\":" +
+                 std::to_string(ac.currentKHz) + ",\"max_khz\":" + std::to_string(ac.maxKHz) +
+                 ",\"batches\":" + std::to_string(n) + ",\"fast_share\":" +
+                 std::to_string(n ? static_cast<double>(fast) / static_cast<double>(n) : 0.0);
+        }
+        j += "}";
+    }
     j += ",\"cores\":" + std::to_string(t.cores) + ",\"fast_cores\":" + std::to_string(t.fast);
     j += ",\"hybrid\":" + std::string(t.hybrid ? "true" : "false") + ",\"core_source\":\"" + t.source + "\"}";
     return j;

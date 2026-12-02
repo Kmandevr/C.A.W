@@ -1,10 +1,26 @@
 ---
 title: Decisions
 summary: Dated record of what was chosen and why, newest first.
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # Decisions
+
+## 2026-12-02: Play-ahead's per-device stages (owner's goal, Claude's choices)
+
+The owner's decision of 2026-12-01 (only what changed is recalculated, with the live bits; an instrument's shared stage after its voices a stage of its own) is built for a track that plays ahead alone ([engine](engine.md), Per-device stages). Claude's choices under it, each easy to change:
+
+- **No re-render: stages trail instead.** Re-rendering device N from a stored input needs devices N.. as they were at the edit's frame, and no device can hand its running state over (built-in or loaded). So the ring holds each frame in place as far as its stages have taken it, and each device runs on its own frontier: an edit to device N lands where device N has got to, the instrument and the devices before it go on untouched, and nothing rendered is ever thrown away or rendered twice. The bits are a live render's with the edit at that frame (each device sees the same chunks, in the same order, as in one pass; `processRange` keeps each entry's own Play).
+- **How soon an edit lands:** the first edit to a device lands at that device's frontier (at most the ring's 300 ms, where today's drain landed it); it then keeps that device and those after it within 40 ms of the playhead (or two callbacks and a margin, if longer) for 3 s after the last edit, or while the app holds that device (API 52's device intent: the device page open holds its device, a finger on the FX chain the first effect's stage, so every effect while the instrument keeps its depth), so the next edits land within tens of ms. The devices before it keep the ring's depth. A held stage's underrun is no strike: the track stays live until the hold and its 3 s end, then goes ahead again (never a dropout every few seconds, never banned for good by it).
+- **Memory:** no second ring. The stages share the track's ring; each chunk's meta keeps the clock it was rendered on (56 bytes instead of 24; about 1.6 MB for the 32 rings at 48 kHz, 0.9 MB more than before).
+- **Kept as before:** groups (routed, keyed or modulated tracks), a chain swap, samples or host data changing, the whole-track hold (keys, a pad grid or roll on screen, an armed input, an automation write) and notes still bring a track back by the drain or the fast way. Instrument-internal stages (Kestrel's drive, chorus, delay, reverb and EQ after its voices; Rook's bus) are not built: they need each instrument's process split at its voice sum, and the instrument stage is one stage until then.
+
+## 2026-12-02: Play-ahead's thread is tuned for throughput (Claude, from the S22+ Benchmark)
+
+- **The evidence** (the owner's S22+ Benchmark on 1.1.3-alpha.12, 2026-12-02): live steps, on AAudio's `SCHED_FIFO` callback (nice −16), ran on little (A510) or A710 cores at 1.1–1.8 GHz, and song8 cost 556 µs per 64 frames live against 157 µs in the DSP step, whose time-sharing thread ran on the X2 at 2.99 GHz (3.5×; Kestrel heavy 6×); no hint sessions, the utilization clamp refused for the workers (EPERM). No row had a track ahead, so where the ahead thread ran is not yet measured.
+- **Chosen:** the ahead thread is time-sharing at nice −10 by default (`AheadMode::Throughput`), whatever the callback's policy: its rings are 300 ms deep, so it needs throughput, and **[Fact, docs.kernel.org "Energy Aware Scheduling" and "Capacity Aware Scheduling", read 2026-12-02]** only time-sharing tasks are placed by their utilization and moved up when they outgrow a core; a real-time one is placed by its `uclamp_min` alone. −10 rather than the workers' −19 so the threads that serve the callback's deadline win a shared core. On Android this changes only the nice (an app never got `SCHED_FIFO` there, so the thread was already time-sharing, at −19); on Linux desktops it drops the real-time step below a real-time callback; on Windows it leaves MMCSS for above-normal priority. Its scheduling, core, clock and share of batches on fast cores are now in `caw_audio_threads`' `"ahead"`, so the next Benchmark shows where it runs ([engine](engine.md)).
+- **Not chosen yet:** pinning it to the fast cores on Android (`CAW_AHEAD_THREAD=fast` builds it): Google's advice is against app affinity (1.1.2's decision) and nothing shows the thread on slow cores; decide from `"ahead"`'s `fast_share` and `ahead_underruns` in a play-ahead Benchmark. Adding it to the hint session: the S22+ has none, and its work is not per callback period. `CAW_AHEAD_THREAD=callback` is the way back.
+- **The mix pool's workers stay as they are** (recommendation): they finish inside the callback's own period, so their nice −19 and the callback-matched rules stand; on Android they are already time-sharing, and their cores are not reported yet. Reporting the workers' cores as `"ahead"` does is the next measurement before any change.
 
 ## 2026-12-01: The Performance page (owner)
 

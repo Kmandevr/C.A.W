@@ -118,7 +118,9 @@ CoreClock coreClock(int cpu) noexcept {
 
 int32_t currentThreadId() noexcept { return tidNow(); }
 
-CallbackThread describeCallbackThread() noexcept {
+CallbackThread describeCallbackThread() noexcept { return describeThread(); }
+
+CallbackThread describeThread() noexcept {
     CallbackThread t;
     t.known = true;
     t.tid = tidNow();
@@ -191,6 +193,53 @@ uint32_t tuneWorker(const CallbackThread& cb, WorkerState& state) noexcept {
 }
 
 void untuneWorker(WorkerState& state) noexcept { state.applied = 0; }
+
+uint32_t applyAheadPlan(const AheadPlan& plan, WorkerState& state) noexcept {
+    const id_t self = static_cast<id_t>(tidNow());
+    // Time-sharing, whatever an earlier mode (or the thread that made this one) left: EAS places only these by
+    // utilization (thread_tuning.h). Leaving real time is always allowed.
+    const int policy = sched_getscheduler(0) & ~SCHED_RESET_ON_FORK;
+    if (policy == SCHED_FIFO || policy == SCHED_RR) {
+        sched_param p{};
+        sched_setscheduler(0, SCHED_OTHER, &p);
+    }
+    state.applied &= ~(kAppliedRealtime | kAppliedPriority);
+    errno = 0;
+    int now = getpriority(PRIO_PROCESS, self);
+    if (errno != 0) now = 0;
+    if (now < plan.nice) {
+        setpriority(PRIO_PROCESS, self, plan.nice);  // raising a nice is always allowed (Callback mode's -19)
+        errno = 0;
+        now = getpriority(PRIO_PROCESS, self);
+        if (errno != 0) now = 0;
+    } else if (now > plan.nice) {
+        // The plan's nice, else the nearest the system allows (RLIMIT_NICE; Android apps may go to -20).
+        for (int n : {plan.nice, -8, -4, -2}) {
+            if (n < plan.nice || n >= now) continue;
+            if (setpriority(PRIO_PROCESS, self, n) == 0) {
+                now = n;
+                break;
+            }
+        }
+    }
+    if (now < 0) state.applied |= kAppliedPriority;
+    // A mask of the fast cores, never one core (the kernel still moves the thread among them); off again when
+    // this mode does not want it.
+    const Topology& t = topology();
+    if (plan.fastCores && !(state.applied & kAppliedAffinity)) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        for (int cpu = 0; cpu < 64; ++cpu)
+            if (t.fastMask & (uint64_t{1} << cpu)) CPU_SET(cpu, &set);
+        if (sched_setaffinity(0, sizeof set, &set) == 0) state.applied |= kAppliedAffinity;
+    } else if (!plan.fastCores && (state.applied & kAppliedAffinity)) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        if (sched_getaffinity(::getpid(), sizeof set, &set) == 0 && sched_setaffinity(0, sizeof set, &set) == 0)
+            state.applied &= ~kAppliedAffinity;
+    }
+    return state.applied;
+}
 
 // ---- the utilization clamp ----
 

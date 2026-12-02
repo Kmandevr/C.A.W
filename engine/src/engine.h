@@ -177,6 +177,18 @@ public:
     // project yet) keeps its holds for when it gets one. Any thread, never waiting for ctl_; play-ahead on or off.
     enum class AheadIntent { Release = 0, Hold = 1, Edit = 2 };
     bool playAheadIntent(const std::string& layerId, AheadIntent intent);
+    // The same for one device of the layer (API 52; `component` as setComponentParam takes it: kInstrumentIndex, an
+    // insert's index, or a MIDI effect's). A layer ahead alone keeps playing ahead: a Hold keeps that device's stage and
+    // those after it near the playhead (its edits land within tens of ms, the stages before it keep the ring's depth),
+    // an Edit does so for a few seconds; a layer that could only go ahead with others (a group) takes it as the whole
+    // layer's. A per-note component (kNoteComponentFlag) is the whole layer's.
+    bool playAheadDeviceIntent(const std::string& layerId, uint32_t component, AheadIntent intent);
+    // Tests and tools: whether Engines made after this split an ahead track into per-device stages (on by default).
+    static void setPlayAheadStagesForTest(bool on) noexcept;
+    // Tests: frames past the playhead at which an edit to the layer's device (as setComponentParam takes it) made now
+    // would land, if the layer plays ahead with stages and nothing renders before the next callback (no thread); -1
+    // otherwise.
+    int64_t aheadLandsInForTest(const std::string& layerId, uint32_t component);
     // Tests: every Engine made after this renders ahead with no thread: its rings are filled on the callback, each
     // chunk, to `extraFrames` past what the chunk plays (-1: off, as made).
     static void setPlayAheadForTest(int extraFrames) noexcept;
@@ -577,6 +589,8 @@ private:
     void runBusNode(int slot, const float* inL, const float* inR, float* outL, float* outR, int m) noexcept;
     // A slot's native inserts over L/R in place, with the crossfade of a chain change (tracks and buses).
     void runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c) noexcept;
+    // ... its devices [first, last) only, with no chain crossfade running (play-ahead's stages).
+    void runInsertsRange(Slot& s, float* L, float* R, int m, const TrackClock& c, size_t first, size_t last) noexcept;
     // A slot's sends and keys: pre taps after its effects, post taps after volume and pan (before its delay).
     uint32_t keyNotes(const Slot& s, int m, Event* out, uint32_t max) const noexcept;
     uint32_t keyNotesAt(const Slot& s, int m, Event* out, uint32_t max, const TrackClock& c) const noexcept;
@@ -588,7 +602,7 @@ private:
     void updateRouting() noexcept;
     // Play-ahead (play_ahead.h), audio thread: tracks go ahead at a callback's start (aheadBegin); each chunk an ahead
     // slot plays from its ring or comes back live at the ring's end (planAhead, aheadPull, aheadHandBack).
-    enum class AheadRoute { Apply, Park, Wait };
+    enum class AheadRoute { Apply, Park, Wait, Taken };
     AheadRoute aheadRoute(const Cmd& c) noexcept;
     bool aheadDropAll(int cause) noexcept;
     bool aheadDropGivesUp(AheadTrack& t, int cause) noexcept;
@@ -633,6 +647,13 @@ private:
     bool aheadHandBack(Slot& s, AheadTrack& t) noexcept;
     void aheadPull(Slot& s, int m, int64_t& n0Last, double& layerLen) noexcept;
     static int aheadRender(void* ctx, AheadTrack& t, int most) noexcept;  // the producer's next chunk
+    // A staged track's producer (docs/engine.md, Per-device stages): its later stages' next chunks, then the
+    // instrument's with the stages level with it; stage k > 0's next chunk from the ring (aheadStage).
+    int aheadRenderStaged(AheadTrack& t, int most) noexcept;
+    int aheadStage(Slot& s, AheadTrack& t, int k) noexcept;
+    void aheadStagesLevel(AheadTrack& t) noexcept;  // the callback, the producer: every stage to the instrument's frontier
+    bool aheadStageable(const Slot& s) noexcept;     // a device hold or edit may keep it ahead (it goes ahead alone)
+    bool aheadAutomationBack(AheadTrack& t, bool owner) noexcept;  // automation tables the producer handed back
     static size_t retirementNeed(const Cmd& c) noexcept;
     void applyCommand(Cmd& c) noexcept;
     double slotTarget(const Slot& s) const noexcept;
@@ -1035,6 +1056,14 @@ private:
     std::atomic<bool> aheadLatency_{false};  // a parked value edit landed: the control thread re-runs compensation
     void makePlayAhead(bool thread);  // control thread
     bool aheadTouchCtl(int slot, bool project = false) noexcept;  // control thread (engine_control.cpp)
+    // Control thread: an edit to stage `stage` (0 the instrument, k > 0 insert k - 1) of a staged ahead track: true if
+    // it takes the stage way (applied directly, it lands at the device's frontier; no drain).
+    bool aheadStageTouchCtl(int slot, int stage) noexcept;
+    static bool stageTouch(Slot& s, int stage) noexcept;
+    static int stageOf(uint32_t component) noexcept;
+    int64_t aheadStageFrames_ = 0;    // audio thread: how near the playhead a held stage stays (aheadBegin)
+    bool aheadStagesOn_ = true;       // stages for single ahead tracks (setPlayAheadStagesForTest)
+    std::unordered_map<std::string, std::unordered_map<int, int>> aheadDeviceHolds_;  // layer: stage -> holds (aheadIntent_)
     int aheadEdit(const std::string& layerId, ComponentChain* chain, uint32_t at, int kind, int param, double value,
                   bool flag, const std::string& paramId);  // control thread: a value edit for an ahead track (engine_control.cpp)
     std::vector<std::unique_ptr<Slot>> slotStore_;

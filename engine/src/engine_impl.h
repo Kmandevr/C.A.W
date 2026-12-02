@@ -210,6 +210,16 @@ struct Engine::Slot {
     // The app's held intent (Engine::playAheadIntent): while set, the slot stays live and its quiet time stays 0.
     // Written on the control thread (its layer's hold count, under ctl_), read by the audio thread.
     std::atomic<bool> aheadHeld{false};
+    // Per-device stages (docs/engine.md): an edit to a device of a track ahead alone with stages lands at that
+    // device's frontier and keeps its stage and those after it near the playhead for a while, with no drain.
+    std::atomic<bool> aheadStaged{false};          // audio thread: ahead alone with stages (control reads it)
+    std::atomic<int> aheadStageFirst{1 << 30};     // control thread: the first stage edited since the audio thread looked
+    std::atomic<uint32_t> aheadStageTouch{0};      // ... bumped after it
+    uint32_t aheadStageTouchSeen = 0;
+    std::atomic<int> aheadHeldStage{-1};           // the app's device holds: the first stage held (-1: none)
+    int aheadStageLimit = 1 << 30;                 // audio thread: stages from here on stay near the playhead
+    int64_t aheadStageQuiet = 0;                   // audio thread: frames since a stage edit or device hold
+    bool aheadStageMiss = false;                   // audio thread: underran with a stage held close: live until it ends
     // Audio thread, every callback with play-ahead on: why it is not ahead (Engine::AheadWhy; read by aheadReasons).
     std::atomic<uint8_t> aheadWhyNot{0};
     uint8_t aheadWhyFormed = 0;  // audio thread: its reason at aheadForm's last full pass (a skipped pass keeps it)

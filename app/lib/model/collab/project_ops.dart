@@ -882,7 +882,12 @@ extension ProjectOps on AppState {
         },
     };
     if (index == null) return;
-    aheadIntent.edit(layerId);  // play-ahead: the track is live before the value changes
+    // Play-ahead: the device's stage is near the playhead before the value lands (a per-note one: the track's touch).
+    if (spot.chain == DeviceChain.noteComponents) {
+      aheadIntent.edit(layerId);
+    } else {
+      aheadIntent.editDevice(layerId, index);
+    }
     if (param != null) {
       engine?.setComponentParam(layerId, index, param, use.params[param] ?? 0);
     } else if (field == OpField.bypass) {

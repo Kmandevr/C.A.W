@@ -17,6 +17,30 @@ bool Engine::aheadTouchCtl(int slot, bool project) noexcept {
     return s.aheadOwned.load(std::memory_order_seq_cst);
 }
 
+// A stage edit on a staged ahead track (aheadStageTouchCtl, the device intent): its first stage touched, then the touch
+// the audio thread reads. False: the slot is not ahead with stages.
+bool Engine::stageTouch(Slot& s, int stage) noexcept {
+    if (!s.aheadStaged.load(std::memory_order_seq_cst)) return false;
+    int cur = s.aheadStageFirst.load(std::memory_order_relaxed);
+    while (stage < cur && !s.aheadStageFirst.compare_exchange_weak(cur, stage, std::memory_order_relaxed)) {
+    }
+    s.aheadStageTouch.fetch_add(1, std::memory_order_release);
+    return true;
+}
+// The stage a component index (as setComponentParam takes it) runs in: 0 the instrument and its MIDI effects, k > 0
+// insert k - 1; -1 a per-note component (the whole layer's).
+int Engine::stageOf(uint32_t component) noexcept {
+    if (component == kInstrumentIndex) return 0;
+    if (component & kNoteComponentFlag) return -1;
+    if (component & kMidiComponentFlag) return 0;
+    return component < (1u << 20) ? static_cast<int>(component) + 1 : -1;
+}
+
+bool Engine::aheadStageTouchCtl(int slot, int stage) noexcept {
+    if (!ahead_ || !ctlTable_ || slot < 0 || slot >= ctlTable_->capacity) return false;
+    return stageTouch(*ctlTable_->slots[slot], stage);
+}
+
 // Never under ctl_ (a finger down on the UI thread must not wait for a long project update): the holds are kept by layer
 // id under aheadIntent_, a lock held only for a map update here and for the republish at a project update's end, and
 // they reach whichever slot the layer has then (none yet: they wait for one).
@@ -38,11 +62,49 @@ bool Engine::playAheadIntent(const std::string& layerId, AheadIntent intent) {
     return true;
 }
 
+bool Engine::playAheadDeviceIntent(const std::string& layerId, uint32_t component, AheadIntent intent) {
+    const int stage = stageOf(component);
+    if (stage < 0) return playAheadIntent(layerId, intent);
+    std::lock_guard<std::mutex> lock(aheadIntent_);
+    std::unordered_map<int, int>& holds = aheadDeviceHolds_[layerId];
+    int& held = holds[stage];
+    if (intent == AheadIntent::Hold) ++held;
+    if (intent == AheadIntent::Release && held > 0) --held;
+    if (held == 0) holds.erase(stage);
+    int first = -1;
+    for (const auto& [k, n] : holds)
+        if (first < 0 || k < first) first = k;
+    if (holds.empty()) aheadDeviceHolds_.erase(layerId);
+    auto it = aheadSlotOf_.find(layerId);
+    if (it == aheadSlotOf_.end()) return true;  // no slot yet: the hold applies when it gets one (setProject)
+    Slot& s = *it->second;
+    s.aheadHeldStage.store(first, std::memory_order_relaxed);
+    // An Edit on a track ahead with stages keeps that stage near the playhead a while; elsewhere it is the layer's
+    // touch (a hold or release is read by the audio thread from aheadHeldStage).
+    if (intent == AheadIntent::Edit && !stageTouch(s, stage)) s.aheadTouch.fetch_add(1, std::memory_order_seq_cst);
+    return true;
+}
+
+int64_t Engine::aheadLandsInForTest(const std::string& layerId, uint32_t component) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    const int stage = stageOf(component);
+    auto it = layers_.find(layerId);
+    if (stage < 0 || !ahead_ || ahead_->threaded() || it == layers_.end() || it->second.slot < 0) return -1;
+    const Slot& s = *ctlTable_->slots[it->second.slot];
+    if (s.ahead < 0) return -1;
+    const AheadTrack& t = ahead_->track(s.ahead);
+    if (!t.staged || stage > t.stages) return -1;
+    return t.front[stage] - t.read.load(std::memory_order_relaxed);
+}
+
 int Engine::aheadEdit(const std::string& layerId, ComponentChain* chain, uint32_t at, int kind, int param, double value,
                       bool flag, const std::string& paramId) {
     if (layerId.empty() || !ahead_ || !ctlTable_) return -1;
     auto it = layers_.find(layerId);
     if (it == layers_.end() || it->second.slot < 0 || it->second.slot >= ctlTable_->capacity) return -1;
+    // A track ahead with stages takes the edit directly: its device reads it at its own frontier (no drain).
+    const int stage = chain == it->second.inserts ? static_cast<int>(at) + 1 : chain == it->second.instrument ? 0 : -1;
+    if (stage >= 0 && aheadStageTouchCtl(it->second.slot, stage)) return -1;
     if (!aheadTouchCtl(it->second.slot)) return -1;
     // A bypass or an auto-gain switch goes the direct way (an atomic the renderer reads at its next chunk, so it lands
     // within a chunk of the ring's end, and reads back at once); the touch sends the track live.
