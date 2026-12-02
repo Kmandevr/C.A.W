@@ -219,6 +219,7 @@ struct Engine::Slot {
     std::atomic<int> aheadHeldStage{-1};           // the app's device holds: the first stage held (-1: none)
     int aheadStageLimit = 1 << 30;                 // audio thread: stages from here on stay near the playhead
     int64_t aheadStageQuiet = 0;                   // audio thread: frames since a stage edit or device hold
+    bool aheadStageMiss = false;                   // audio thread: underran with a stage held close: live until it ends
     // Audio thread, every callback with play-ahead on: why it is not ahead (Engine::AheadWhy; read by aheadReasons).
     std::atomic<uint8_t> aheadWhyNot{0};
     uint8_t aheadWhyFormed = 0;  // audio thread: its reason at aheadForm's last full pass (a skipped pass keeps it)

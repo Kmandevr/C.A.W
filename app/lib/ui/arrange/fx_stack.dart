@@ -227,9 +227,9 @@ class _FxStackState extends State<FxStack> {
         textAlign: TextAlign.center, style: TextStyle(color: Neon.dim))));
     }
     // A frozen track's devices dim and ask to unfreeze when touched (freeze, 1.0.5). A finger down on its controls
-    // keeps the whole chain near the playhead in play-ahead (its instrument's stage on: a track ahead alone stays
-    // ahead; elsewhere the track is held live).
-    return IntentTouch(intent: s.aheadIntent, layerId: layer.id, component: ProjectDoc.instrumentIndex, child: FrozenDevices(state: s, layer: layer, child: DragTarget<AssetDrag>(
+    // keeps its effects near the playhead in play-ahead (the first insert's stage on: a track ahead alone stays ahead
+    // and its instrument keeps the ring's depth; elsewhere the track is held live).
+    return IntentTouch(intent: s.aheadIntent, layerId: layer.id, component: 0, child: FrozenDevices(state: s, layer: layer, child: DragTarget<AssetDrag>(
       onWillAcceptWithDetails: (d) => d.data.kind != AssetKind.pattern && d.data.kind != AssetKind.midiFile && d.data.kind != AssetKind.audioFile,
       onAcceptWithDetails: (d) => dropOnTrack(context, s, layer, d.data),
       builder: (context, hovering, _) => DecoratedBox(

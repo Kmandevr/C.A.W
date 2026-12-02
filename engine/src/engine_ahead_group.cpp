@@ -63,7 +63,7 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
             if (why == kWhyOk && (s.aheadHeld.load(std::memory_order_relaxed) ||
                                   (s.aheadHeldStage.load(std::memory_order_relaxed) >= 0 && !aheadStageable(s))))
                 why = kWhyHeld;
-            if (why == kWhyOk && s.aheadBanLeft > 0) why = kWhyBanned;
+            if (why == kWhyOk && (s.aheadBanLeft > 0 || s.aheadStageMiss)) why = kWhyBanned;
             if (why == kWhyOk && s.aheadQuiet < (threaded ? std::max(quiet, s.aheadQuietNeed) : quiet)) why = kWhyQuiet;
             if (why == kWhyOk && s.mode != (s.bus ? Slot::Mode::Bus : Slot::Mode::Play)) why = kWhyInactive;
             g.aheadOk[x] = why == kWhyOk;

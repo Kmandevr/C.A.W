@@ -370,12 +370,16 @@ void Engine::aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept {
         t.causeCounted = true;
         aheadCount(cause);
     }
+    // A staged track's stages first reach the instrument's frontier (the live bits) only for a drain that keeps them:
+    // an edit, a hold, a mute, a project change. One for a producer behind (an underrun, a full inbox), a note, a loop
+    // or anything else lets go at once, and a later such cause cancels an earlier exact drain.
+    const bool keepsBits = !fast && (cause == kAheadEdit || cause == kAheadHold || cause == kAheadMute || cause == kAheadProject);
+    if (!keepsBits) t.exact.store(false, std::memory_order_relaxed);
     if (fast) {
         t.drainAt.store(-1, std::memory_order_relaxed);  // now (a fast drain cancels a staggered one)
-        t.exact.store(false, std::memory_order_relaxed);
     } else if (!t.drain.load(std::memory_order_relaxed)) {
         aheadStagger(t);
-        t.exact.store(true, std::memory_order_relaxed);  // a staged track's stages level first: the live bits
+        if (keepsBits) t.exact.store(true, std::memory_order_relaxed);
     }
     t.drain.store(true, std::memory_order_release);
     // Back now: what the ring holds fades out over 5 ms. A ring holding nothing past the playhead (the producer is where
@@ -787,6 +791,7 @@ void Engine::aheadBegin(int frames) noexcept {
         } else if (s.aheadStageLimit < (1 << 30) && (s.aheadStageQuiet += frames) >= static_cast<int64_t>(kAheadQuietLongSeconds * sr_)) {
             s.aheadStageLimit = 1 << 30;
         }
+        if (s.aheadStageLimit >= (1 << 30)) s.aheadStageMiss = false;  // the hold and its 3 s ended: it may go ahead
         if (s.ahead >= 0)
             if (AheadTrack& t = a->track(s.ahead); t.staged) {
                 t.limitFrames.store(aheadStageFrames_, std::memory_order_relaxed);
@@ -815,7 +820,7 @@ void Engine::aheadBegin(int frames) noexcept {
             if (s.ahead < 0) {
                 why = held ? kWhyHeld : aheadBaseBlock(s);
                 if (why == kWhyModulated) modWanted = true;  // it could go ahead but for its modulation
-                if (why == kWhyOk && s.aheadBanLeft > 0) why = kWhyBanned;
+                if (why == kWhyOk && (s.aheadBanLeft > 0 || s.aheadStageMiss)) why = kWhyBanned;
                 if (why == kWhyOk && s.aheadQuiet < s.aheadQuietNeed) why = kWhyQuiet;
             }
             s.aheadWhyNot.store(static_cast<uint8_t>(why), std::memory_order_relaxed);
@@ -941,7 +946,7 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
         while (fill < want) {
             const int n = aheadRender(this, t, static_cast<int>(std::min<int64_t>(kBlock, want - fill)));
             if (n <= 0) break;
-            fill += n;
+            fill = t.fill();  // what the callback may play (a staged track's stages may trail what it rendered)
         }
         if (fill < m) m = static_cast<int>(std::max<int64_t>(1, fill));  // [Assumption] a full ring never starts short
         if (fill - m >= aheadLeadFrames_) t.state.store(AheadTrack::Worker, std::memory_order_release);
@@ -955,12 +960,16 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
             aheadUnderruns_.fetch_add(1, std::memory_order_relaxed);
             // Before its ring first grew to a quarter of its depth (a 20 ms start on a slow core) the first underrun is
             // no strike; a second such one within 10 s is (a core that misses every start would drop out every second).
-            // A stage held near the playhead (the app works on a device) is a start too: its short ring may miss.
-            const bool startMiss = !t.grown || (t.staged && t.limitStage.load(std::memory_order_relaxed) <= t.stages);
+            // A stage held near the playhead (the app works on a device) is no strike either: the track stays live
+            // until that hold and its 3 s after the last edit end (aheadStageMiss), then goes ahead as any track.
+            const bool heldClose = t.staged && t.limitStage.load(std::memory_order_relaxed) <= t.stages;
+            const bool startMiss = !t.grown;
             const bool again = startMiss && s.aheadStartMissAt >= 0 &&
                                aheadNow_ - s.aheadStartMissAt < static_cast<int64_t>(kAheadStartAgainSeconds * sr_);
-            if (startMiss) s.aheadStartMissAt = aheadNow_;
-            if (!startMiss || again) {
+            if (startMiss && !heldClose) s.aheadStartMissAt = aheadNow_;
+            if (heldClose) {
+                s.aheadStageMiss = true;
+            } else if (!startMiss || again) {
                 // Live for a while (30 s, then 60 s), for good after the third (until the slot is installed again).
                 ++s.aheadStrikes;
                 s.aheadBanLeft = s.aheadStrikes >= 3 ? INT64_MAX : static_cast<int64_t>(kAheadBanSeconds * s.aheadStrikes * sr_);

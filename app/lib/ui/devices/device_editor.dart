@@ -195,6 +195,8 @@ class _DeviceEditorState extends State<DeviceEditor> {
   }
 
   Widget _build(BuildContext context) {
+    // A device added or removed before this one moves its engine index: the hold follows it (a no-op when unchanged).
+    _holdIntent();
     final use = t.use, layer = t.layer;
     if (use == null || layer == null) {
       return _frame(context, title: 'Device', color: Neon.dim, body: const Center(child: Text(

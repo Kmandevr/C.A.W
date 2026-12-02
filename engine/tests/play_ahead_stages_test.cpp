@@ -337,3 +337,35 @@ TEST(play_ahead_thread_moving_knob_keeps_the_instrument_ahead) {
         }
     }
 }
+
+// An underrun while a stage is held near the playhead is no strike: the track stays live until the hold (and its 3 s)
+// ends, then goes ahead again; three such underruns never keep it live for good.
+TEST(play_ahead_held_stage_underrun_is_no_strike) {
+    const ProjectSpec p = kestrelFour();
+    AheadScope scope(3000);
+    Engine e(48000);
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    std::vector<float> l(512), r(512);
+    auto calls = [&](int n) {
+        for (int i = 0; i < n; ++i) e.process(l.data(), r.data(), 512);
+    };
+    for (int round = 0; round < 3; ++round) {
+        calls(60);  // ahead (the first round: from Play; later: after the hold's 3 s ended)
+        CHECK(e.aheadStats().tracks >= 1);
+        CHECK(e.playAheadDeviceIntent("pad", 1, Engine::AheadIntent::Hold));
+        calls(30);
+        CHECK(e.aheadLandsInForTest("pad", 1) >= 0);  // still ahead, its stage held close
+        const uint64_t before = e.aheadStats().underruns;
+        e.stallPlayAheadForTest(true);
+        calls(4);
+        e.stallPlayAheadForTest(false);
+        CHECK_EQ(e.aheadStats().underruns, before + 1);
+        calls(400);  // 4 s held: live all along
+        CHECK_EQ(e.aheadLandsInForTest("pad", 1), int64_t{-1});
+        CHECK(e.playAheadDeviceIntent("pad", 1, Engine::AheadIntent::Release));
+        calls(320);  // the 3 s after the hold
+    }
+    calls(60);
+    CHECK(e.aheadLandsInForTest("pad", 1) >= 0);  // ahead again: never banned for good
+}
