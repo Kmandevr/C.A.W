@@ -633,7 +633,10 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
 const ChainModulation* Engine::aheadModulation(Slot& s, ModChainKind kind, const TrackClock& c, int m) noexcept {
     AheadTrack& t = *static_cast<AheadTrack*>(c.group);  // never ahead_ (it is reset while the thread stops)
     AheadMember& p = aheadPlan(*t.member[s.aheadMember]);
-    return p.mod.dests ? modulation_->aheadForChain(p.mod, kind, c.modClock, static_cast<uint32_t>(m)) : nullptr;
+    // Whoever renders the group now (`producing`: 1 the thread, 2 the callback's catch-up; 0 a test's sync fill, on the
+    // callback with no thread) writes its own scratch.
+    const int producer = t.producing.load(std::memory_order_relaxed) == 2 ? 1 : 0;
+    return p.mod.dests ? modulation_->aheadForChain(p.mod, kind, c.modClock, static_cast<uint32_t>(m), producer) : nullptr;
 }
 
 // A member feeding another, after its pre-fader half: its fader and pan as its node's tail works them out
