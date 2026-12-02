@@ -624,6 +624,8 @@ private:
     void aheadShadow(AheadMember& p, AheadTrack& t, int m, const TrackClock& c) noexcept;
     void aheadShadowRoutes(AheadMember& p, AheadTrack& t, int m, const TrackClock& c) noexcept;
     AheadMember& aheadPlan(const AheadTrack& t) noexcept;
+    // A group member's chain modulation on its producer, from the modulators run ahead (ModulationHost::aheadForChain).
+    const ChainModulation* aheadModulation(Slot& s, ModChainKind kind, const TrackClock& c, int m) noexcept;
     void aheadBegin(int frames) noexcept;
     bool planAhead(Slot& s, int& m) noexcept;   // false: the slot is live again this chunk
     bool aheadHandBack(Slot& s, AheadTrack& t) noexcept;

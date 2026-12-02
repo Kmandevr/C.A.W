@@ -208,6 +208,14 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
                 if (size == 1) g.aheadWhy[x] = kWhyBus;  // a folder with nothing ahead in it: nothing to render ahead
                 continue;
             }
+            if (modulation_->modulatesChains(x)) {  // its modulation is worked out ahead in a group: of one
+                if (size == 1 && groups && aheadFormGroup(root, 1, false)) {
+                    went = true;
+                    break;
+                }
+                if (size == -2) g.aheadWhy[x] = kWhyModulated;
+                continue;
+            }
             if (!groups && aheadFormSingle(slotAt(x), lead)) {
                 went = true;
                 if (lead) break;
@@ -366,6 +374,7 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
                 p.keys = p.keys || r.key >= 0;
             }
         p.shadow = p.parent >= 0 || p.routes > 0;
+        if (!modulation_->aheadCapture(s.index, s.instrument, s.inserts, p.mod)) p.mod.dests = 0;  // aheadReady said yes
         // Latency compensation on what it feeds: the producer's copies start from the lines' state now (cleared, as
         // the live node will clear them, when they hold audio from before a stop or a silence).
         p.delay = p.parent >= 0 ? s.delay : nullptr;
@@ -386,6 +395,9 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
     lead0.keyTag = kAheadKeyTagBase + (++aheadKeyTag_ << 32);
     lead0.clock.chunk = lead0.keyTag;
     lead0.clock.steps = lead0.steps;
+    lead0.clock.modClock = modulation_->clock();
+    lead0.clock.aheadMod = false;
+    for (int k = 0; k < count; ++k) lead0.clock.aheadMod = lead0.clock.aheadMod || aheadMembers_[static_cast<size_t>(rings[k])].mod.dests > 0;
     for (int k = 0; k < count; ++k) {
         Slot& s = slotAt(slots[k]);
         s.ahead = rings[0];
@@ -429,7 +441,12 @@ int Engine::aheadGroupCheck(AheadTrack& t, bool& fast) noexcept {
             return kAheadPreview;
         }
         if (why == kWhyInactive) return kAheadProject;
-        if (why != kWhyOk) return kAheadOther;
+        if (why != kWhyOk && why != kWhyModulated) return kAheadOther;
+        // Its modulation (aheadStill: the copy in step, the same links and amounts), as live hears it: at once.
+        if (!modulation_->aheadStill(aheadPlan(*t.member[k]).mod, s.instrument, s.inserts)) {
+            fast = true;
+            return kAheadEdit;
+        }
         if (!p.shadow) continue;
         if (slotTarget(s) != p.target || bitsToDouble(s.vol.load(std::memory_order_relaxed)) != p.vol ||
             bitsToDouble(s.pan.load(std::memory_order_relaxed)) != p.pan || s.vcaOn || s.vcaOffset != 0.0 ||
@@ -505,6 +522,9 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
     int m = static_cast<int>(std::min<int64_t>({static_cast<int64_t>(most), kBlock, c.wrapAt() - c.g}));
     if (m <= 0) return 0;
     const int n = t.members;
+    if (c.aheadMod)  // the modulators run ahead have not reached this chunk yet: wait (the callback keeps them ahead)
+        for (int k = 0; k < n; ++k)
+            if (!modulation_->aheadCovers(aheadPlan(*t.member[k]).mod, c.modClock, static_cast<uint32_t>(m))) return 0;
     for (int k = 0; k < n; ++k)
         if (AheadMember& p = aheadPlan(*t.member[k]); !p.bus) planTrack(*p.s, m, c);  // cut at its pass's end
     if (!c.timeConstant) c.song->tempo.stepsAt(c.g, m, t.steps);
@@ -552,8 +572,15 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
     t.written.store(w + m, std::memory_order_release);
     const int64_t wrap = c.wrapAt(), epoch = c.epoch;
     c.advance(m);
+    c.modClock += m;
     if (c.epoch != epoch) t.noteWrap(t.written.load(std::memory_order_relaxed), wrap, c.g);
     return m;
+}
+
+const ChainModulation* Engine::aheadModulation(Slot& s, ModChainKind kind, const TrackClock& c, int m) noexcept {
+    AheadTrack& t = ahead_->track(s.ahead);
+    AheadMember& p = aheadPlan(*t.member[s.aheadMember]);
+    return p.mod.dests ? modulation_->aheadForChain(p.mod, kind, c.modClock, static_cast<uint32_t>(m)) : nullptr;
 }
 
 // A member feeding another, after its pre-fader half: its fader and pan as its node's tail works them out

@@ -36,6 +36,10 @@ struct TrackClock {
     // On the ahead renderer: no project modulation, per-note FX, device MIDI or Benchmark parts (an ahead track has
     // none of them, Engine::aheadEligible).
     bool ahead = false;
+    // A group with modulated members (Engine::aheadModulation): the modulation clock of the chunk's first frame (frames
+    // since Play, as ModulationHost counts them), and that its members read modulation worked out ahead.
+    int64_t modClock = 0;
+    bool aheadMod = false;
     PartProfile* parts() const noexcept;  // the Benchmark's parts (null: none); engine.h
     // Where playback from g goes back (Engine::wrapAt).
     int64_t wrapAt() const noexcept { return loopRange && g < loopTo ? loopTo : loopLen; }

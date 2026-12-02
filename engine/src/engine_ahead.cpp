@@ -123,6 +123,7 @@ int Engine::aheadBlock(const Slot& s) noexcept {
     if (!s.track || s.bus) return kWhyBus;
     if (s.sends && s.sends->keys) return kWhyKeysOut;  // it keys another track's effect
     if (mixGraph_->inCount[s.index] > 0) return kWhyInputs;  // sends or keys arrive into it
+    if (modulation_->modulatesChains(s.index)) return kWhyModulated;  // its modulation is read ahead only in a group
     return kWhyOk;
 }
 
@@ -146,9 +147,11 @@ int Engine::aheadBaseBlock(const Slot& s) noexcept {
     if (s.index == auditionSlot_ || samplePreview_->route() == s.index) return kWhyAudition;
     if (noteFx_->forSlot(s.index)) return kWhyNoteFx;
     if (modulation_->listens(s.index)) return kWhyListened;
-    if (modulation_->modulatesChains(s.index)) return kWhyModulated;
     if (s.tapL) return kWhyStem;  // an offline stem render
-    return slotTarget(s) > 0.0 ? kWhyOk : kWhyMuted;
+    if (!(slotTarget(s) > 0.0)) return kWhyMuted;
+    // Modulated: only by the modulators play-ahead's copy runs (the transport-driven ones), the copy far enough ahead.
+    if (modulation_->modulatesChains(s.index) && !modulation_->aheadReady(s.index)) return kWhyModulated;
+    return kWhyOk;
 }
 
 const char* Engine::aheadBlockName(int why) noexcept {
@@ -599,6 +602,8 @@ void Engine::aheadBegin(int frames) noexcept {
         aheadPoolSlot_ = -1;
     }
     aheadCallback_ = frames;
+    // Play-ahead's copy of the transport-driven modulators keeps a ring's depth (and a few chunks) ahead while on.
+    modulation_->setAheadSpan(aheadOn_.load(std::memory_order_relaxed) ? a->depth() + 4 * kBlock : 0);
     aheadLeadBudget_ = std::max(kBlock / 4, frames / 4);
     {
         const int64_t fade = std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_));

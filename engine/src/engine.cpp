@@ -774,18 +774,24 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 s.automation = nullptr;
                 break;
             }
-            case Cmd::SetSong:
+            case Cmd::SetSong: {
+                const SongTime* was = song_;
                 takeSong(c.song, c.flag);
                 updateTiming();
                 keepInRange();
                 if (g_ >= loopLen_) g_ = 0;
                 loopLenFlag_.store(loopLen_, std::memory_order_relaxed);
+                if (song_ != was) modulation_->aheadDirty();  // play-ahead's modulators ran ahead on the old timing
                 break;
+            }
             case Cmd::Transport:
                 // A tempo change moves every note in time: takeSong lets held notes go so none is left hanging.
             {
                 const int64_t len = loopLen_, from = loopFrom_, to = loopTo_;
                 const bool range = loopRange_;
+                const SongTime* was = song_;
+                const double stepWas = stepLen_, bpmWas = bpm_;
+                const int barWas = beatsPerBar_;
                 takeSong(c.song);
                 beatsPerBar_ = c.beatsPerBar;
                 loopSteps_ = c.loopSteps;
@@ -800,6 +806,10 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 keepInRange();
                 if (g_ >= loopLen_) g_ = 0;
                 loopLenFlag_.store(loopLen_, std::memory_order_relaxed);
+                // Play-ahead's modulators ran ahead on the old loop or timing.
+                if (len != loopLen_ || from != loopFrom_ || to != loopTo_ || range != loopRange_ || song_ != was ||
+                    stepLen_ != stepWas || bpm_ != bpmWas || beatsPerBar_ != barWas)
+                    modulation_->aheadDirty();
                 // Play-ahead: tracks still ahead (the timing and the playhead stayed) take the new loop bounds.
                 if (aheadTracks_.load(std::memory_order_relaxed) > 0 &&
                     (len != loopLen_ || from != loopFrom_ || to != loopTo_ || range != loopRange_))
@@ -1705,7 +1715,8 @@ void Engine::runInstrument(Slot& s, int m, const TrackClock& c) noexcept {
     ChainTime time{c.g, c.stepLen, c.touchEpoch, c.bpm, static_cast<uint32_t>(c.beatsPerBar), c.playing && !c.previewChunk};
     time.song = c.song;  // the tempo map at the playhead (1.0.3)
     time.steps = c.timeConstant ? nullptr : c.steps;  // the chunk's song steps (from c.g)
-    time.modulation = c.ahead ? nullptr : modulation_->forChain(s.index, ModChainKind::Instrument, s.instrument, 0);  // #161
+    time.modulation = c.ahead ? (c.aheadMod ? aheadModulation(s, ModChainKind::Instrument, c, m) : nullptr)
+                              : modulation_->forChain(s.index, ModChainKind::Instrument, s.instrument, 0);  // #161
     time.profile = c.profile;  // the Benchmark (setProfile)
     if (s.instrumentIdle) {
         // It stopped running while silent: what it held is stale, so it starts from silence.
@@ -2274,7 +2285,8 @@ void Engine::runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c)
                    c.chunk};
     time.song = c.song;  // the tempo map at the playhead (1.0.3)
     time.steps = c.timeConstant ? nullptr : c.steps;  // the chunk's song steps (from c.g)
-    time.modulation = c.ahead ? nullptr : modulation_->forChain(s.index, ModChainKind::Inserts, inserts, 0);  // #161
+    time.modulation = c.ahead ? (c.aheadMod ? aheadModulation(s, ModChainKind::Inserts, c, m) : nullptr)
+                              : modulation_->forChain(s.index, ModChainKind::Inserts, inserts, 0);  // #161
     time.profile = c.profile;  // the Benchmark (setProfile)
     const ChainTime* t = &time;
     if (fading) {

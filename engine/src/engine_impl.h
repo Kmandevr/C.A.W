@@ -426,6 +426,7 @@ struct Engine::AheadMember {
     float outL[kBlock] = {}, outR[kBlock] = {};    // after its fader (what reaches its bus and post sends)
     Event keyEvents[ComponentChain::kMaxKeyEvents] = {};
     uint32_t keyEventCount = 0;
+    AheadModCapture mod;  // its instrument's and inserts' modulation, worked out ahead (none: no dests)
 };
 
 // Helpers and state more than one of the engine's .cpp files use.

@@ -545,3 +545,104 @@ TEST(play_ahead_routed_reorder_brings_the_group_back) {
                 static_cast<unsigned long long>(after.handBacks));
     CHECK(after.handBacks > before.handBacks);
 }
+
+namespace {
+
+ModulatorSpec lfo(const std::string& id, std::vector<std::pair<std::string, double>> params) {
+    ModulatorSpec m;
+    m.id = m.name = id;
+    m.component = comp("org.caw.mod.lfo", std::move(params));
+    return m;
+}
+
+ModLinkSpec modLink(uint32_t id, const std::string& source, const std::string& type, const std::string& layer, int index,
+                    const std::string& param, double amount, bool bipolar = true) {
+    ModLinkSpec l;
+    l.id = id;
+    l.source = source;
+    l.target.type = type;
+    l.target.layer = layer;
+    l.target.index = index;
+    l.target.param = param;
+    l.amount = amount;
+    l.bipolar = bipolar;
+    return l;
+}
+
+// routedSong with transport-driven modulators (the Benchmark songs' kind): a free LFO on the pad's drive, a song-locked
+// one on the lead's level and the low folder's saturator, a second LFO moving the first's rate, and a one-bar loop so
+// the locked one crosses wraps.
+ProjectSpec modulatedSong() {
+    ProjectSpec p = routedSong();
+    p.loopBars = 1;
+    p.modulators = {lfo("free", {{"rate", 2.7}, {"shape", 1}}), lfo("locked", {{"sync", 13.0}, {"mode", 2.0}}),
+                    lfo("slow", {{"rate", 0.4}})};
+    p.modulation = {modLink(1, "free", "component", "pad", 0, "drive", 0.4), modLink(2, "locked", "instrument", "lead", -1, "level", 0.3),
+                    modLink(3, "locked", "component", "low", 1, "drive", 0.5), modLink(4, "slow", "modulator", "free", -1, "rate", 0.3)};
+    return p;
+}
+
+}  // namespace
+
+// Tracks moved by transport-driven modulators go ahead with their groups, the modulators run again ahead of the
+// playhead (ModulationHost's copy), with the live render's bits at buffers of any size.
+TEST(play_ahead_modulated_tracks_go_ahead_with_the_live_bits) {
+    const ProjectSpec p = modulatedSong();
+    const std::vector<float> live = render(p, -1, 900);
+    Engine::AheadStats most;
+    std::map<std::string, std::string> why;
+    const std::vector<float> ahead = render(p, 3000, 900, [&](Engine& e, int k) { if (k == 800) why = reasons(e); }, &most);
+    const size_t d = firstDiff(live, ahead);
+    if (d != SIZE_MAX) std::printf("     first differing sample %zu of %zu\n", d, live.size());
+    CHECK(d == SIZE_MAX);
+    for (const auto& [id, w] : why) std::printf("     %s: %s\n", id.c_str(), w.c_str());
+    std::printf("     %d ahead at most (of %zu)\n", most.tracks, p.layers.size());
+    CHECK_EQ(most.tracks, static_cast<int>(p.layers.size()));
+}
+
+// A modulator moved while it plays (a knob of it): live hears it at once, so the modulated groups come back the fast
+// way within a callback or two, and stay live until the next Play brings the copy back in step.
+TEST(play_ahead_modulator_edit_brings_its_tracks_back_at_once) {
+    const ProjectSpec p = modulatedSong();
+    std::vector<int> tracksAt(700, 0);
+    std::map<std::string, std::string> before, after;
+    auto at = [&](Engine& e, int k) {
+        tracksAt[static_cast<size_t>(k)] = e.aheadStats().tracks;
+        if (k == 500) {
+            before = reasons(e);
+            CHECK(e.setModulatorParam("free", "rate", 5.0));
+        }
+        if (k == 650) after = reasons(e);
+        if (k == 660) CHECK(e.play(0));
+    };
+    std::vector<float> ahead = render(p, 3000, 700, at);
+    CHECK_EQ(tracksAt[500], static_cast<int>(p.layers.size()));
+    int back = -1;
+    for (int k = 501; k < 700 && back < 0; ++k)
+        if (tracksAt[static_cast<size_t>(k)] < static_cast<int>(p.layers.size())) back = k - 500;
+    std::printf("     back %d callbacks after the edit; pad then: %s\n", back, after["pad"].c_str());
+    CHECK(back > 0 && back <= 3);
+    CHECK(after["pad"] == "modulated");
+    CHECK(after["echo"] == "live_dependency");
+    CHECK(tracksAt[699] == static_cast<int>(p.layers.size()));  // in step again after Play
+}
+
+// A follower (a modulator hearing a track) keeps the tracks it moves live: its copy would need the live one's state.
+TEST(play_ahead_follower_keeps_its_targets_live) {
+    ProjectSpec p = modulatedSong();
+    ModulatorSpec follower;
+    follower.id = follower.name = "follow";
+    follower.input = "drums";
+    follower.hearsAudio = true;
+    follower.hearsNotes = false;
+    follower.component = comp("org.caw.mod.follower");
+    p.modulators.push_back(follower);
+    p.modulation.push_back(modLink(5, "follow", "component", "pad", 1, "mix", 0.4));
+    std::map<std::string, std::string> why;
+    const std::vector<float> live = render(p, -1, 600);
+    const std::vector<float> ahead = render(p, 3000, 600, [&](Engine& e, int k) { if (k == 500) why = reasons(e); });
+    CHECK(firstDiff(live, ahead) == SIZE_MAX);
+    std::printf("     pad: %s, drums: %s\n", why["pad"].c_str(), why["drums"].c_str());
+    CHECK(why["pad"] == "modulated");
+    CHECK(why["drums"] == "listened");
+}
