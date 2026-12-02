@@ -85,6 +85,13 @@ bool Engine::playAheadDeviceIntent(const std::string& layerId, uint32_t componen
     return true;
 }
 
+double Engine::aheadFitShareForTest(const std::string& layerId) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    auto it = layers_.find(layerId);
+    if (!ahead_ || it == layers_.end() || it->second.slot < 0) return -1;
+    return aheadSlotShare(*ctlTable_->slots[it->second.slot]);
+}
+
 int64_t Engine::aheadLandsInForTest(const std::string& layerId, uint32_t component) {
     std::lock_guard<std::mutex> lock(ctl_);
     const int stage = stageOf(component);

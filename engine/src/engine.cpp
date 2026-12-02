@@ -21,6 +21,7 @@ double automationValue(const std::vector<AutomationPointSpec>& points, double at
 
 // Play-ahead: a live slot's node time per frame (Slot::aheadCost, smoothed), what a group of it would cost the ahead
 // thread (Engine::aheadForm caps a group by it). Only with play-ahead on: two clock reads a node.
+std::atomic<double> gLiveCostScale{1.0};  // tests: live node costs read as this many times their time
 struct AheadCostScope {
     double* cost;
     int m;
@@ -31,7 +32,8 @@ struct AheadCostScope {
     ~AheadCostScope() {
         if (!cost || m <= 0) return;
         const double per = static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                               std::chrono::steady_clock::now() - t0).count()) / m;
+                               std::chrono::steady_clock::now() - t0).count()) / m *
+                           gLiveCostScale.load(std::memory_order_relaxed);
         *cost = *cost == 0.0 ? per : 0.95 * *cost + 0.05 * per;
     }
 };
@@ -234,6 +236,8 @@ void Engine::mixToneOnly(float* left, float* right, int frames, bool previewTake
     }
 }
 
+void Engine::setLiveCostScaleForTest(double scale) noexcept { gLiveCostScale.store(scale, std::memory_order_relaxed); }
+
 void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp) noexcept {
     playing_ = true;
     aheadGroupCap_ = aheadGroupCapDefault_;  // play-ahead: a group underrun's smaller cap lasts until Play
@@ -274,7 +278,7 @@ void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp)
         // the same order, as a scan of the capacity.
         int ringing = 0;
         for (int k = 0; k < liveCount_; ++k)
-            if (ringsAtPlay(slotAt(live_[k]))) ++ringing;
+            if (slotAt(live_[k]).ahead < 0 && ringsAtPlay(slotAt(live_[k]))) ++ringing;
         const int tailLen = ringing > 0 ? std::max(1, kPlayTailBudgetFrames / ringing) : 0;
         updateSolo();  // the loop changes no slot's activity, removal or solo, so once is enough
         for (int k = 0; k < liveCount_; ++k) {
@@ -282,6 +286,11 @@ void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp)
             s.aheadQuiet = 0;  // play-ahead: tracks go ahead a quiet stretch after Play, not all in its first callback
             s.aheadQuietNeed = 0;  // ... the short one, even after notes played into it before
             if (!s.active) continue;
+            if (s.ahead >= 0) {  // play-ahead: playing on from its history (aheadRewind); its producer owns its chains
+                const double target = slotTarget(s);
+                s.gain = target > 0.0 ? (s.automation ? automationValue(s.automation->volume, 0.0, target) : target) : 0.0;
+                continue;
+            }
             s.playTailLen = s.playTailAt = 0;
             if (s.midiOut) {  // a MIDI-out layer (API 47): what it played ends, the new pass starts from silence
                 NoteEvents& notes = s.midiOut->notes();
@@ -648,6 +657,7 @@ void Engine::applyCommand(Cmd& c) noexcept {
                     setShed(s, false);
                     s.restoreDelay = 0;
                     s.aheadStrikes = 0;  // a new layer here may go ahead again
+                    s.aheadThreadShare = -1;  // ... at a cost not known yet
                     s.aheadStartMissAt = -1;
                     s.aheadBanLeft = 0;
                     s.bus = false;
@@ -906,6 +916,7 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 break;
             }
             case Cmd::SetInserts: {
+                if (c.slot >= 0) slotAt(c.slot).aheadThreadShare = -1;  // play-ahead: a new chain, a new cost
                 Slot& s = slotAt(c.slot);
                 // A swap still crossfading: keep whichever side is heard more now, so nothing is cut short.
                 const int fadeLen = std::max(1, static_cast<int>(kSwapSeconds * sr_));
@@ -923,6 +934,7 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 break;
             }
             case Cmd::SetInstrument: {
+                if (c.slot >= 0) slotAt(c.slot).aheadThreadShare = -1;  // play-ahead: a new chain, a new cost
                 Slot& s = slotAt(c.slot);
                 const int fadeLen = std::max(1, static_cast<int>(kSwapSeconds * sr_));
                 ComponentChain* next = c.masterChain;

@@ -201,10 +201,12 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
             const int y = g.slotOrder[o];
             if (!g.aheadOk[y] || find(y) != root) continue;
             if (slotAt(y).ahead >= 0) ++held;
-            load += slotAt(y).aheadCost * 1e-9 * sr_;
+            // Ahead: what its ring costs the thread now; live: what it cost when last ahead while that is recent, else
+            // its live cost as the thread will see it (aheadSpeedRatio_: a fast core's thread beside a slow callback);
+            // aheadSlotShare.
+            load += aheadSlotShare(slotAt(y));
         }
-        // (its live cost as the ahead thread will see it: aheadSpeedRatio_, a fast core's thread beside a slow callback)
-        return size <= AheadTrack::kMembers && freeRings + held >= size && (!threaded || load * aheadSpeedRatio_.load(std::memory_order_relaxed) <= room);
+        return size <= AheadTrack::kMembers && freeRings + held >= size && (!threaded || load <= room);
     };
     // A group that does not fit: what receives stays live, its sources without inputs may go ahead alone.
     auto split = [&](int root) noexcept {
@@ -264,6 +266,17 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
         g.aheadSize[root] = -1;
         if (!groups) continue;
         if (held > 0) {  // tracks or groups ahead in it come back first (staggered, with their bits)
+            // ... not while one plays on from its history (deeper than its depth, aheadDeep): played out exactly it
+            // would come back seconds later, so the group waits (a pass a callback meanwhile).
+            bool deep = false;
+            for (int o2 = 0; o2 < g.orderCount && !deep; ++o2) {
+                const int y = g.slotOrder[o2];
+                deep = g.aheadOk[y] && slotAt(y).ahead >= 0 && find(y) == root && aheadDeep(a.track(slotAt(y).ahead));
+            }
+            if (deep) {
+                went = true;
+                continue;
+            }
             for (int o2 = 0; o2 < g.orderCount; ++o2) {
                 const int y = g.slotOrder[o2];
                 if (!g.aheadOk[y] || slotAt(y).ahead < 0 || find(y) != root) continue;
@@ -668,7 +681,7 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
     const int64_t w = t.written.load(std::memory_order_relaxed);
     for (int k = 0; k < n; ++k) {
         const AheadMember& p = aheadPlan(*t.member[k]);
-        t.member[k]->pushAt(w, p.preL, p.preR, m, p.bus ? 0 : p.s->n0, p.bus ? 1.0 : p.s->layerLen);
+        t.member[k]->pushAt(w, p.preL, p.preR, m, p.bus ? 0 : p.s->n0, p.bus ? 1.0 : p.s->layerLen, c.g);
     }
     t.head.store(w + m, std::memory_order_release);
     t.written.store(w + m, std::memory_order_release);

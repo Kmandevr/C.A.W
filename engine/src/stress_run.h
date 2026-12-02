@@ -98,6 +98,8 @@ struct AheadEvent {
     std::string trackWhy, trackWhyEnd;  // edit: its Engine::aheadReasons word when edited and at the window's end
     int32_t tracksBefore = 0, tracksAfter = 0;
     double worstUs = 0, worstAfterMs = 0;  // the worst callback in [the event, 1 s after], and when after it
+    // At the window's end: why each track not ahead stays live (Engine::aheadReasons words), counted.
+    std::vector<std::pair<std::string, int>> liveAfter;
 };
 
 struct RunResult {
