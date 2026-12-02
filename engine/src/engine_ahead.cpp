@@ -854,20 +854,42 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
         int64_t fadeFrames = std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_));
         if (!a.threaded()) fadeFrames = std::min<int64_t>(fadeFrames, std::max(0, aheadSyncExtra_));
         if (fill >= t.size / 4) t.grown = true;
-        // Starting (the ring not yet a quarter full) and short of this chunk and 5 ms: the thread has not caught up
-        // (a short buffer, a slow or busy core), so the callback renders the shortfall itself, never at once with
-        // the thread (`producing`), rather than play a gap. Once the ring has grown the thread keeps it.
-        if (!t.grown && a.threaded() && fill < m + fadeFrames) {
+        // Short of this chunk and 5 ms: the thread has not caught up (starting on a short buffer, or behind: a slow
+        // or busy core). The callback renders the shortfall itself, never at once with the thread (`producing`),
+        // rather than play a gap, at any speed. While the thread renders a chunk and the ring lacks this one, the
+        // callback waits for that chunk (it starts no other meanwhile, `callbackWants`), at most a quarter of a
+        // callback. A group whose thread falls behind after its ring grew is brought back (its rings play out, with
+        // the callback rendering what they lack): it is taken as too big, as an underrun would be.
+        if (a.threaded() && fill < m + fadeFrames) {
             int idle = 0;
-            if (t.producing.compare_exchange_strong(idle, 2, std::memory_order_acq_rel)) {
+            bool mine = t.producing.compare_exchange_strong(idle, 2, std::memory_order_acq_rel);
+            if (!mine && fill < m) {
+                t.callbackWants.store(true, std::memory_order_release);
+                const auto until = std::chrono::steady_clock::now() +
+                                   std::chrono::nanoseconds(static_cast<int64_t>(2.5e8 * std::max<int64_t>(kBlock, aheadCallback_) / sr_));
+                while (!mine && std::chrono::steady_clock::now() < until) {
+                    idle = 0;
+                    mine = t.producing.compare_exchange_weak(idle, 2, std::memory_order_acq_rel);
+                }
+                t.callbackWants.store(false, std::memory_order_release);
+            }
+            if (mine) {
                 const int64_t want = std::min<int64_t>(t.size, m + fadeFrames);
                 while (fill < want) {
                     const int n = aheadRenderGroup(t, static_cast<int>(std::min<int64_t>(kBlock, want - fill)));
                     if (n <= 0) break;
-                    fill += n;
+                    fill = t.fill();
                 }
                 t.producing.store(0, std::memory_order_release);
                 aheadCatchUps_.fetch_add(1, std::memory_order_relaxed);
+                if (t.grown && ++t.behind >= 8 && !t.drain.load(std::memory_order_relaxed)) {
+                    aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad) * 0.5);
+                    for (int k = 0; k < t.members; ++k) {
+                        Slot& u = slotAt(t.member[k]->slot);
+                        u.aheadBanLeft = std::max<int64_t>(u.aheadBanLeft, static_cast<int64_t>(kAheadStartBanSeconds * sr_));
+                    }
+                    aheadRequestDrain(t, false, kAheadUnderrun);
+                }
             }
         }
         if (!t.grown) fadeFrames = 0;

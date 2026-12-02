@@ -69,6 +69,9 @@ struct AheadTrack {
     // Who renders the group's next chunk (0 nobody, 1 the thread, 2 the callback): a group starting with too little
     // in its ring has the callback render the shortfall itself (Engine::planAheadGroup), never at once with the thread.
     std::atomic<int> producing{0};
+    // The callback waits for the thread's chunk to take the next one itself: the thread starts no chunk meanwhile.
+    std::atomic<bool> callbackWants{false};
+    int behind = 0;  // the callback's: chunks it rendered for the group after its ring had grown (the thread behind)
     std::atomic<bool> drain{false};  // the callback asks the producer to stop and let go ...
     // ... once its ring has this many frames written (-1: at once): hand-backs staggered a callback apart
     // (Engine::aheadRequestDrain), so tracks never come back live on the same callback. Stored before drain.
@@ -237,6 +240,8 @@ struct AheadTrack {
         wrapCount = 0;
         members = 1;
         group = false;
+        behind = 0;
+        callbackWants.store(false, std::memory_order_relaxed);
         member[0] = this;
         take = 0;
         fadeStart = 0;

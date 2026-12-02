@@ -55,7 +55,9 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
     while (done < batch && t.room() && (draining || !t.drain.load(std::memory_order_acquire)) && !t.letGo() &&
            !stallForTest.load(std::memory_order_relaxed)) {
         int idle = 0;
-        if (!t.producing.compare_exchange_strong(idle, 1, std::memory_order_acq_rel)) break;  // the callback renders it
+        if (t.callbackWants.load(std::memory_order_acquire) ||
+            !t.producing.compare_exchange_strong(idle, 1, std::memory_order_acq_rel))
+            break;  // the callback renders it
         const int n = render_(ctx_, t, static_cast<int>(std::min<int64_t>(batch - done, AheadTrack::kBlock)));
         t.producing.store(0, std::memory_order_release);
         if (n <= 0) break;
