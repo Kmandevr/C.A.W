@@ -6,6 +6,7 @@ updated: 2026-12-02
 
 # Log
 
+- 2026-12-02: Play-ahead after the phone's alpha.15 check: a group's start renders one callback on the callback (it rendered two), the group fit uses the ahead thread's measured speed, re-forming is counted as "regroup"; probes for the check on x86 with a slowed callback ([engine](engine.md), [decisions](decisions.md)).
 - 2026-12-02: Play-ahead's "small room" fixed: on the fast way back (an underrun, a mute or mix move on a group member) the live render played again what the producer had already rendered past the playhead, so every echo and reverb tail of it sounded twice, the first copy early; a producer up to 5 ms ahead is now waited out and one further ahead comes back with its devices starting from silence ([engine](engine.md#play-ahead-api-49-50)).
 - 2026-12-02: 1.1.3-alpha.16: a play-ahead group is one stage, so a member's device edit lands at the group's next chunk with no drain, with the audio review's four fixes.
 - 2026-12-02: Play-ahead: a device edit on a member of a group (routed, keyed or modulated tracks) lands at the group's next chunk and the group stays ahead ([engine](engine.md), [decisions](decisions.md)).

@@ -171,6 +171,7 @@ struct AheadTrack {
     int64_t plannedChunk = -1; // the leader's: the chunk its group was planned in (Engine::planAheadGroup)
     bool plannedAhead = false; // ... and whether it still plays from its rings then
     double groupLoad = 0;      // the leader's: its members' live cost when it formed, a share of real time
+    bool speedSeen = false;    // the leader's: its thread cost was taken into Engine::aheadSpeedRatio_
 
     // The producer's own (whoever produces).
     int slot = -1;
@@ -313,6 +314,7 @@ struct AheadTrack {
         fadeStart = 0;
         plannedChunk = -1;
         plannedAhead = false;
+        speedSeen = false;
     }
     int64_t fill() const noexcept {
         return written.load(std::memory_order_acquire) - read.load(std::memory_order_relaxed);

@@ -157,7 +157,7 @@ class ScenarioResult {
   final double aheadLoadUs;
 
   /// ... and while timed: why tracks went back live, by cause ("seek", "loop", "tempo", "project", "stop", "mute",
-  /// "underrun", "inbox_full", "hold", "edit", "preview", "touches", "other"), the leads started, the frames rendered
+  /// "underrun", "inbox_full", "hold", "edit", "preview", "touches", "other", "regroup"), the leads started, the frames rendered
   /// ahead and never heard, and the tracks back live. Local JSON only.
   final Map<String, int> aheadCauses;
   final int aheadLeads, aheadDiscardedFrames, aheadHandBacks;

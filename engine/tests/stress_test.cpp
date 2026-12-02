@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -1014,4 +1015,103 @@ TEST(stress_ahead_script_reports_each_event) {
         caw_job_release(job);
     }
     caw_worker_pool_destroy(pool);
+}
+
+// A probe, not a check (it does nothing unless CAW_PROBE_SCENARIO is set): the Play-ahead check's script on a scenario
+// as a DSP run paced to real time, printing its events. CAW_PROBE_FRAMES and CAW_PROBE_SECONDS set the rest.
+TEST(stress_ahead_script_probe) {
+    const char* scenario = std::getenv("CAW_PROBE_SCENARIO");
+    if (!scenario) return;
+    const char* frames = std::getenv("CAW_PROBE_FRAMES");
+    const char* seconds = std::getenv("CAW_PROBE_SECONDS");
+    CawWorkerPool* pool = caw_worker_pool_create(1);
+    CawStressRequest q{};
+    q.struct_size = sizeof q;
+    q.scenario = scenario;
+    q.kind = CAW_STRESS_PLAIN;
+    q.mode = CAW_STRESS_DSP;
+    q.seconds = seconds ? std::atof(seconds) : 8.0;
+    q.frames = frames ? std::atoi(frames) : 1024;
+    q.quality = 1;
+    q.play_ahead = 1;
+    q.ahead_script = 1;
+    CawJob* job = caw_worker_pool_submit_stress(pool, &q, CAW_JOB_FOREGROUND);
+    CHECK(job != nullptr);
+    if (job) {
+        caw_job_wait(job, 600000);
+        char* text = caw_job_result(job);
+        for (const char* key : {"\"mean_pct\"", "\"p99_pct\"", "\"worst_pct\"", "\"ahead_causes\"", "\"ahead_hand_backs\"", "\"ahead_events\""}) {
+            const char* at = text ? std::strstr(text, key) : nullptr;
+            if (at) std::printf("     %.*s\n", std::strcmp(key, "\"ahead_events\"") == 0 ? 4000 : 160, at);
+        }
+        caw_free(text);
+        caw_job_release(job);
+    }
+    caw_worker_pool_destroy(pool);
+}
+
+// A probe, not a check (nothing unless CAW_TRACE_SCENARIO is set): the Play-ahead check's script on an Engine driven
+// here, paced to real time, each callback CAW_PROBE_SLOWDOWN times as long; prints every callback over twice the
+// median with the tracks ahead and play-ahead's counters then.
+TEST(stress_ahead_script_trace) {
+    const char* scenario = std::getenv("CAW_TRACE_SCENARIO");
+    if (!scenario) return;
+    const char* slow = std::getenv("CAW_PROBE_SLOWDOWN");
+    const int frames = 1024, rate = 48000;
+    ProjectSpec p;
+    std::string error;
+    const std::vector<SuiteScenario> all = benchmarkScenarios();
+    const SuiteScenario* sc = findScenario(all, scenario);
+    CHECK(sc && makeScenario(*sc, "", p, error));
+    if (!sc) return;
+    Engine e(rate);
+    e.setShedding(false);
+    e.setPlayAhead(true);
+    e.useBenchmarkMixPool();
+    CHECK(e.setProject(p).find("\"ok\":true") != std::string::npos);
+    std::vector<float> l(frames), r(frames);
+    e.play();
+    const double slowdown = slow ? std::atof(slow) : 1.0;
+    auto call = [&]() {
+        const auto t0 = std::chrono::steady_clock::now();
+        e.process(l.data(), r.data(), frames);
+        // A slow core's callback: spin until it has taken `slowdown` times its own time (the ahead thread runs on).
+        const auto spent = std::chrono::steady_clock::now() - t0;
+        while (std::chrono::steady_clock::now() - t0 < spent * slowdown) {
+        }
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+        std::this_thread::sleep_until(t0 + std::chrono::microseconds(frames * 1000000LL / rate));
+        return us;
+    };
+    for (int c = 0; c < 4 * rate / frames; ++c) call();
+    const int calls = 8 * rate / frames;
+    AheadScript script(p, 8.0, rate);
+    std::vector<double> us(static_cast<size_t>(calls));
+    std::vector<std::string> notes(static_cast<size_t>(calls));
+    for (int c = 0; c < calls; ++c) {
+        const double at = static_cast<double>(c) * frames / rate;
+        const int before = e.aheadStats().tracks;
+        const uint64_t ups = e.aheadStats().catchUps, backs = e.aheadStats().handBacks, leads = e.aheadStats().leads;
+        if (script.nextAt() <= at) {
+            script.apply(e, at, c);
+            notes[static_cast<size_t>(c)] += " [action]";
+        }
+        us[static_cast<size_t>(c)] = call();
+        const Engine::AheadStats st = e.aheadStats();
+        char buf[160];
+        std::snprintf(buf, sizeof buf, " tracks %d->%d catch-ups +%llu hand-backs +%llu leads +%llu", before, st.tracks,
+                      static_cast<unsigned long long>(st.catchUps - ups), static_cast<unsigned long long>(st.handBacks - backs),
+                      static_cast<unsigned long long>(st.leads - leads));
+        notes[static_cast<size_t>(c)] += buf;
+    }
+    std::vector<double> sorted = us;
+    std::sort(sorted.begin(), sorted.end());
+    const double median = sorted[sorted.size() / 2];
+    std::printf("     median %.0f us (budget %.0f)\n", median, 1e6 * frames / rate);
+    for (int c = 0; c < calls; ++c)
+        if (us[static_cast<size_t>(c)] > 2 * median || notes[static_cast<size_t>(c)].find("[action]") != std::string::npos ||
+            notes[static_cast<size_t>(c)].find("->") != std::string::npos)
+            if (us[static_cast<size_t>(c)] > 2 * median || notes[static_cast<size_t>(c)].find("[action]") != std::string::npos)
+                std::printf("     %5.2f s  %6.0f us%s\n", static_cast<double>(c) * frames / rate, us[static_cast<size_t>(c)],
+                            notes[static_cast<size_t>(c)].c_str());
 }
