@@ -4,6 +4,8 @@ import 'dart:ui' show ColorSpace;
 import 'package:flutter/material.dart';
 
 import 'glass.dart';
+import 'tokens.dart' show Corners, CornerStyle;
+import 'panel_motion.dart' show SurfacePageTransitions;
 import 'theme_palette.dart';
 
 /// One theme: a dark and a light palette (owner, 2026-11-11: light and dark for every built-in theme; the Mode
@@ -466,10 +468,17 @@ class Neon {
     final t = look ?? active;
     final g = glass ?? Glass.active;
     double r(double v) => v * roundness;
-    // Buttons follow the corner roundness too (Material's own stadium shape at 1).
-    final shape = roundness == 1
-        ? null
-        : WidgetStatePropertyAll<OutlinedBorder>(RoundedRectangleBorder(borderRadius: BorderRadius.circular(r(20))));
+    // The corners (owner, 2026-12-02): Cut by default, Soft or Rounded ([Corners.style]); Rounded with the designed
+    // roundness keeps Material's own shapes (null).
+    final rounded = Corners.style == CornerStyle.rounded;
+    final asDesigned = rounded && roundness == 1;
+    OutlinedBorder corner(double designed, {double? extent, BorderSide side = BorderSide.none, bool top = false}) {
+      if (!rounded) return Corners.shape(designed, extent: extent, side: side, top: top);
+      final c = Radius.circular(r(designed));
+      return RoundedRectangleBorder(side: side, borderRadius: top ? BorderRadius.vertical(top: c) : BorderRadius.all(c));
+    }
+    // Buttons follow the corners too (Material's own stadium shape as designed); a cut button's cut is a small one.
+    final shape = asDesigned ? null : WidgetStatePropertyAll<OutlinedBorder>(corner(rounded ? 20 : 10, extent: 36));
     final shaped = shape == null ? null : ButtonStyle(shape: shape);
     final bg = t['bg'], panel = t['panel'], panelHi = t['panelHi'], line = t['line'], text = t['text'];
     final green = t['green'], pink = t['pink'], blue = t['blue'];
@@ -515,6 +524,15 @@ class Neon {
       splashColor: green.withValues(alpha: 0.16),
       hoverColor: text.withValues(alpha: 0.06),
       iconButtonTheme: IconButtonThemeData(style: pressedGlow(green, text)),
+      // Every page slides in solid from the right, on every platform (owner, 2026-12-02; panel_motion.dart).
+      pageTransitionsTheme: const PageTransitionsTheme(builders: {
+        TargetPlatform.android: SurfacePageTransitions(),
+        TargetPlatform.fuchsia: SurfacePageTransitions(),
+        TargetPlatform.iOS: SurfacePageTransitions(),
+        TargetPlatform.linux: SurfacePageTransitions(),
+        TargetPlatform.macOS: SurfacePageTransitions(),
+        TargetPlatform.windows: SurfacePageTransitions(),
+      }),
       sliderTheme: g
           ? SliderThemeData(
               trackHeight: 7,
@@ -570,26 +588,24 @@ class Neon {
       dialogTheme: g
           ? DialogThemeData(
               backgroundColor: panelHi.withValues(alpha: 0.9),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(r(20)),
-                side: BorderSide(color: t['ink'].withValues(alpha: 0.14)),
-              ),
+              shape: corner(20, side: BorderSide(color: t['ink'].withValues(alpha: 0.14))),
             )
-          : roundness == 1
+          : asDesigned
               ? null
-              : DialogThemeData(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(r(28)))),
+              : DialogThemeData(shape: corner(28)),
       popupMenuTheme: g
           ? PopupMenuThemeData(
               color: panelHi.withValues(alpha: 0.92),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(r(14)),
-                side: BorderSide(color: t['ink'].withValues(alpha: 0.14)),
-              ),
+              shape: corner(14, side: BorderSide(color: t['ink'].withValues(alpha: 0.14))),
             )
-          : roundness == 1
+          : asDesigned
               ? null
-              : PopupMenuThemeData(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(r(4)))),
-      bottomSheetTheme: g ? BottomSheetThemeData(backgroundColor: panelHi.withValues(alpha: 0.92)) : null,
+              : PopupMenuThemeData(shape: corner(4)),
+      // A sheet's top corners: both cut, rising from the bottom edge.
+      bottomSheetTheme: g || !asDesigned
+          ? BottomSheetThemeData(backgroundColor: g ? panelHi.withValues(alpha: 0.92) : null,
+              shape: asDesigned ? null : corner(28, top: true))
+          : null,
       inputDecorationTheme: InputDecorationTheme(
         isDense: true,
         border: OutlineInputBorder(borderSide: BorderSide(color: line), borderRadius: BorderRadius.circular(r(4))),
@@ -597,12 +613,8 @@ class Neon {
         focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: blue), borderRadius: BorderRadius.circular(r(4))),
       ),
       // Material 3's own corners (8 and 12) unless the theme's roundness changes them.
-      chipTheme: roundness == 1
-          ? null
-          : ChipThemeData(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(r(8)))),
-      cardTheme: roundness == 1
-          ? null
-          : CardThemeData(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(r(12)))),
+      chipTheme: asDesigned ? null : ChipThemeData(shape: corner(8, extent: 32)),
+      cardTheme: asDesigned ? null : CardThemeData(shape: corner(12)),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: panel,
         indicatorColor: green.withValues(alpha: 0.18),

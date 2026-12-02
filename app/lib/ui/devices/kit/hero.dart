@@ -82,10 +82,10 @@ double heroHeight(BuildContext context, double base) => DeviceScope.isInline(con
     ? inlineHeroHeight(context, base)
     : math.max(base, math.min(base * 1.45, MediaQuery.sizeOf(context).height * 0.33));
 
-/// A hero's compact height in the FX stack: 140–176 dp, lower on a short screen (a phone in landscape) so a whole
-/// device fits the panel.
+/// A hero's compact height in the FX stack: 150–196 dp, lower on a short screen (a phone in landscape: a third of
+/// its height) so a whole device still fits the panel (owner, 2026-12-02: editing cards larger).
 double inlineHeroHeight(BuildContext context, double base) =>
-    math.min((base * 0.8).clamp(140.0, 176.0), math.max(100.0, MediaQuery.sizeOf(context).height * 0.3));
+    math.min((base * 0.9).clamp(150.0, 196.0), math.max(110.0, MediaQuery.sizeOf(context).height * 0.34));
 
 class _GridPainter extends CustomPainter {
   _GridPainter(this.color);

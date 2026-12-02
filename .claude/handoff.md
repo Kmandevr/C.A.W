@@ -1,36 +1,34 @@
 # Handoff
 
-Commit: e0005e4
+Commit: 8c92663
 Branch: ccr-bd7ac4df-86w0bh (the only branch this session may push, in both repositories)
 
 ## Goal
-C.A.W to 1.2.0, performance first (owner, 2026-11-27): every instrument and effect cheaper, same sound; play-ahead
-that sounds and behaves like live, recomputing only what changed; nothing changes on its own for load (suggestions on
-the Performance page instead). Claude merges and releases; asks the owner only about UI looks, one question at a time.
+C.A.W to 1.2.0, performance first (owner, 2026-11-27). Claude merges and releases. Claude asks the owner only about UI looks, one question at a time. The owner delegated every open question (2026-12-02).
+The current plan ends 11 Dec 2026 (owner, relayed 2026-12-02). Ship finished, released work in the order in AutoStacc-Hub docs/caw/decisions.md ("the current plan ends on 11 December"), and leave the project resumable.
 
 ## Done and verified
-- Released: alpha.11 (#309) per track; alpha.12 (#310) Performance page, live-first Benchmark, no shedding (API 51);
-  alpha.13 (#311) routed/keyed/modulated tracks ahead in groups; alpha.14 (#312) per-device stages (API 52) and the
-  ahead thread's core in `caw_audio_threads`; alpha.15 (#313) modulated groups form once, a modulation race fixed,
-  the Benchmark check edits mid-step (API 53); alpha.16 (#314) device edits inside groups. Each PR's CI green, assets checked.
-- Owner's S22+ Benchmark on alpha.12 (scratchpad bench-alpha12.json): live costs 3.5-6x DSP per frame, the AAudio
-  callback on little/mid cores at 1.1-1.8 GHz, the DSP worker on the prime core; play-ahead is the fix.
-- Owner decisions of 2026-12-01 are in AutoStacc-Hub docs/caw/decisions.md (per track, jumps, mute, behind-playhead
-  cache, Performance page, Benchmark live first, modulators read the tempo map: yes).
+- Released through alpha.16. alpha.17 (#315) merged 2026-12-02 with every check green. It has:
+  - the small-room fix;
+  - group-start/regroup spike fixes;
+  - Android audio focus and media buttons;
+  - Back goes back (`app/lib/ui/back_dispatcher.dart`);
+  - the smoother startup;
+  - the centred icon.
+  Its release build was dispatched; check the assets (the APK compiles `app/android/app/src/main/kotlin/com/kmandevr/caw/MediaControls.kt` for the first time).
+- alpha.18 (PR from this branch): cut corners plus the Corners choice, solid sliding motion (`SurfaceSlide`), `EdgeFade`, the REAPER-style folder button, larger editing cards. Code-review findings fixed; whole Dart suite passed (3075); goldens re-rendered.
 
 ## Open
-- On the branch, unreleased: the small-room fix (fast way back no longer replays ahead audio). In worktree
-  `.claude/worktrees/pa-edit-spike`: group-start cover only when the thread shares the callback's core, regroup cause,
-  speed ratio (agent finishing). Next release: alpha.17 with both.
-- 1.1.3 final = play-ahead done (scope in AutoStacc-Hub docs/caw/decisions.md, 2026-12-02); owner delegated all open
-  questions (same file); publishing after 1.2.0 by the owner; live collaboration in 1.2.0.
-- Usage is tight: one or two agents at a time.
-
+- Play-ahead jumps (worktree `.claude/worktrees/pa-jumps`, from b4d2e84; snapshot in Hub caw-wip/in-flight):
+  - fast re-ahead after a seek (aheadThreadShare);
+  - ~17.6 s history per track (256 MB budget);
+  - second-round audio-review fixes in progress.
+  When merging it, re-apply the sanitizer-only gating of the seek and moving-knob tests (kSanitized; see 82bfecd).
+- The modulated-start test's sanitizer-only slowness (57 callbacks on one CI run, then green) is unexplained. The test now prints how its tracks went ahead.
+- Issues: #316 (first-callback timing test at its ceiling), #317 (a jump while playing clicks: no fade-out).
 ## Next
-1. From AutoStacc-Hub docs/caw/play-ahead-plan.md: stages for groups and inside instruments, followers ahead,
-   parked copies and jumps, behind-playhead cache, third-party plug-ins ahead, MIDI out ahead, Undo-delete restore.
-2. Paused work saved in the Hub's caw-wip/: G5 op undo, receives/Split rack, drum multi-out; 1.1.4 screens wait on
-   Hub #35.
+1. Release alpha.18 once its PR is green; then merge pa-jumps after its review fixes (alpha.19).
+2. After the jumps: items 3-6 of the jumps brief (background re-render after an edit, time-ranged invalidation, several producers, RAM budget bar with the owner's look), then 1.1.3 final.
 
 ## Read first
-- `docs/engine.md` (Play-ahead), `docs/decisions.md`, `docs/app.md` (Performance page, Benchmark)
+- `docs/engine.md` (Play-ahead), `docs/app.md` (Back, Motion and shape), AutoStacc-Hub docs/caw/decisions.md (2026-12-02 entries)

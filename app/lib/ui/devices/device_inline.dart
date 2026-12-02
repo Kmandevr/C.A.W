@@ -126,12 +126,11 @@ class _DeviceInlineState extends State<DeviceInline> {
           child: DeviceFingers.counter(child: DecoratedBox(
             key: ValueKey('fx-inline-$key'),
             // The selected device glows in its track's colour, as the knob cards do (owner, 2026-11-09).
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: widget.selected ? glow : color.withValues(alpha: 0.25),
+            decoration: surfaceDecoration(12,
+              side: BorderSide(color: widget.selected ? glow : color.withValues(alpha: 0.25),
                 width: widget.selected ? 1.6 : 1),
-              boxShadow: widget.selected ? [BoxShadow(color: glow.withValues(alpha: 0.35), blurRadius: 10)] : null),
-            child: GlassPanel(radius: 12, tint: color, child: DeviceGrow(
+              shadows: widget.selected ? [BoxShadow(color: glow.withValues(alpha: 0.35), blurRadius: 10)] : null),
+            child: GlassPanel(radius: 12, tint: color, child: DeviceGrow(shown: widget.open || widget.nested,
               child: !widget.open && !widget.nested ? _row(context, color, style, key) : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
                 if (widget.nested) _header(context, color, second, style, key)
@@ -243,17 +242,55 @@ class _DeviceInlineState extends State<DeviceInline> {
   );
 }
 
-/// Grows and shrinks to its child through the motion tokens (an FX chain row opening); with motion off it snaps (an
-/// AnimatedSize with no duration re-dirties itself in its own layout).
-class DeviceGrow extends StatelessWidget {
-  const DeviceGrow({super.key, required this.child});
+/// Grows and shrinks to its child through the motion tokens (an FX chain row opening or folding), the same way for
+/// every device and instrument (owner, 2026-12-02): the card's height glides over [Motion.panel] while what it now
+/// shows ([shown] changing: open or folded) slides in solid from just above ([SurfaceSlide]), only on that change, never when the card is first built. Reduced motion keeps the
+/// slide's fade and snaps the height; Off snaps both (an AnimatedSize with no duration re-dirties itself in its own
+/// layout, so none is built then).
+class DeviceGrow extends StatefulWidget {
+  const DeviceGrow({super.key, required this.child, this.shown});
   final Widget child;
+
+  /// What the child shows (open or folded); a change slides the new content in. Null: only the height glides.
+  final Object? shown;
+
+  @override
+  State<DeviceGrow> createState() => _DeviceGrowState();
+}
+
+class _DeviceGrowState extends State<DeviceGrow> with SingleTickerProviderStateMixin {
+  // Starts shown: a card built as the FX stack scrolls it into view, or as the focus panel opens, doesn't slide in.
+  late final AnimationController _slide = AnimationController(vsync: this, value: 1, duration: Motion.panel);
+
+  @override
+  void didUpdateWidget(DeviceGrow old) {
+    super.didUpdateWidget(old);
+    if (old.shown == widget.shown || widget.shown == null) return;
+    final d = EditMotion.scaled(Motion.of(context), EditMotionKind.panels, Motion.panel);
+    if (d == null) {
+      _slide.value = 1;
+    } else {
+      _slide.duration = d;
+      _slide.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _slide.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final d = Motion.fade(Motion.standard, Motion.of(context));
-    if (d == Duration.zero) return child;
-    return AnimatedSize(duration: d, curve: Curves.easeOutCubic, alignment: Alignment.topCenter, child: child);
+    final level = Motion.of(context);
+    final shown = widget.shown;
+    final content = shown == null ? widget.child : SurfaceSlide(animation: _slide, from: const Offset(0, -0.04),
+        level: level, child: KeyedSubtree(key: ValueKey(('grow', shown)), child: widget.child));
+    final d = Motion.move(Motion.panel, level);
+    if (d == Duration.zero) return content;
+    return AnimatedSize(duration: d, curve: EditMotion.curveOr(Curves.easeOutCubic), alignment: Alignment.topCenter,
+        child: content);
   }
 }
 

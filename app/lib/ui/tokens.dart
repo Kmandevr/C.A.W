@@ -19,6 +19,62 @@ class Radii {
   static double get l => 14 * scale;
 }
 
+/// How corners are drawn (owner, 2026-12-02: a polygonal look; Appearance › Corners): Cut (45° cuts at the
+/// top-left and bottom-right, like the crow logo's facets; the default), Soft (a slight rounding) or Rounded (the
+/// app's earlier rounded corners).
+enum CornerStyle {
+  cut('Cut'),
+  soft('Soft'),
+  rounded('Rounded');
+
+  const CornerStyle(this.label);
+  final String label;
+}
+
+/// The corner shapes every surface, button, chip, clip and track header takes from the [CornerStyle] in force.
+/// Settings sets [style]; [cut] is the theme's one cut-size token, scaled by the corner roundness ([Radii.scale]).
+class Corners {
+  Corners._();
+  static CornerStyle style = CornerStyle.cut;
+
+  /// The cut's size on a card or panel, in logical pixels, as designed.
+  static const double cutToken = 10;
+
+  /// The cut in force for a surface whose corner would be [radius] round, on an element [extent] tall (or wide,
+  /// whichever is smaller): [cutToken] for a panel's radius ([Radii.l]), smaller with a smaller radius, and never
+  /// more than a quarter of the element, so a small chip or button gets a small cut (owner: scale it down where it
+  /// looks odd).
+  static double cut(double radius, {double? extent}) {
+    final c = cutToken * Radii.scale * (radius / 14).clamp(0.4, 1.2);
+    return extent == null ? c : c.clamp(0.0, extent * 0.25).toDouble();
+  }
+
+  /// A Soft corner: a slight rounding, at most 4 px (times the roundness).
+  static double soft(double radius) => radius < 4 * Radii.scale ? radius : 4 * Radii.scale;
+
+  /// The shape for a surface with corners [radius] round as designed (Rounded), at most [extent] small, edged with
+  /// [side]. With [top] only the top corners change (a sheet rising from the bottom: both are cut).
+  static OutlinedBorder shape(double radius, {double? extent, BorderSide side = BorderSide.none, bool top = false}) {
+    switch (style) {
+      case CornerStyle.cut:
+        final c = Radius.circular(cut(radius, extent: extent));
+        return BeveledRectangleBorder(side: side, borderRadius: top
+            ? BorderRadius.only(topLeft: c, topRight: c)
+            : BorderRadius.only(topLeft: c, bottomRight: c));
+      case CornerStyle.soft:
+        final r = Radius.circular(soft(radius));
+        return RoundedRectangleBorder(side: side, borderRadius: top ? BorderRadius.vertical(top: r) : BorderRadius.all(r));
+      case CornerStyle.rounded:
+        final r = Radius.circular(radius);
+        return RoundedRectangleBorder(side: side, borderRadius: top ? BorderRadius.vertical(top: r) : BorderRadius.all(r));
+    }
+  }
+
+  /// A button's or chip's shape in the [style] in force (Rounded keeps Material's stadium for a button: null).
+  static OutlinedBorder? control(double radius, {bool stadium = false}) =>
+      style == CornerStyle.rounded && stadium ? null : shape(radius, extent: 36);
+}
+
 /// Touch targets: 48 dp when comfortable (Android's guidance), 36 dp when compact.
 class Targets {
   Targets._();

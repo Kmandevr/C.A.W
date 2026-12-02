@@ -25,33 +25,29 @@ extension _ArrangeLayout on _ArrangerScreenState {
     final shownTrack = focused ?? _closing;
     final layout = focusLayoutFor(MediaQuery.sizeOf(context));
     final callbacks = _callbacks(_patterns);
-    final focusable = _focusable;
-    final fi = focused == null ? -1 : focusable.indexOf(focused);
     Widget panel(bool sheet) => FocusPanel(
       state: s, layer: shownTrack!, tab: _tab, bottomSheetStyle: sheet,
       onTab: (t) => setState(() => _tab = t),
       onClose: () { _panelHigh = false; _focus(null); },
       expanded: _panelHigh,
       onExpand: sheet ? (v) => setState(() => _panelHigh = v) : null,
-      onPrevious: fi > 0 ? () => _step(-1) : null,
-      onNext: fi >= 0 && fi < focusable.length - 1 ? () => _step(1) : null,
+      onPrevious: focused != null && _neighbour(-1) != null ? () => _step(-1) : null,
+      onNext: focused != null && _neighbour(1) != null ? () => _step(1) : null,
       onOpenModule: widget.onOpenModule,
       browsing: _browser,
       onBrowse: () => setState(() => _browser = !_browser),
     );
 
-    // On its way out the panel slides and fades back where it came from, and takes no touches.
-    Widget leaving(Widget panel, Offset to) => _closing == null ? panel : IgnorePointer(child: FadeTransition(
-      opacity: CurvedAnimation(parent: _panelOut, curve: Curves.easeOutCubic),
-      child: Motion.of(context) != MotionLevel.full ? panel : SlideTransition(
-        position: Tween(begin: to, end: Offset.zero).animate(CurvedAnimation(parent: _panelOut, curve: Curves.easeOutCubic)),
-        child: panel)));
+    // On its way out the panel slides back where it came from, solid ([SurfaceSlide]), and takes no touches.
+    Widget leaving(Widget panel, Offset to) => _closing == null ? panel : IgnorePointer(
+      child: SurfaceSlide(animation: _panelOut, from: to, level: Motion.of(context), child: panel));
     final Widget body;
     if (shownTrack != null && layout == FocusLayout.pinned) {
       // Phone portrait: the track pinned at the top (still scrollable and editable), its panel below.
       // Opened higher, the panel slides up over the track and leaves only a sliver of it.
       body = LayoutBuilder(builder: (context, box) {
-        final pinnedH = (box.maxHeight * 0.2).clamp(84.0, 220.0).toDouble();
+        // The editing card takes the most of it (owner, 2026-12-02: editing cards felt small): the track a sixth.
+        final pinnedH = (box.maxHeight * 0.16).clamp(76.0, 180.0).toDouble();
         return Column(children: [
           AnimatedContainer(duration: Motion.move(Motion.panel, Motion.of(context)), curve: Curves.easeOutCubic,
             height: _panelHigh ? 0 : pinnedH + 4,
@@ -132,7 +128,8 @@ extension _ArrangeLayout on _ArrangerScreenState {
             alignment: Alignment.topCenter,
             child: Presence(from: const Offset(0, -0.3), child: zoomBar ? _zoomBar() : null)),
         ])),
-        if (settings) _settingsPanel(),
+        // The settings icon's panel slides down under the toolbar and back up, as the zoom bar does.
+        _settingsPanel(),
         Expanded(child: _withDockedClipBar(withBrowser, focused)),
       ]),
     );
@@ -295,11 +292,17 @@ extension _ArrangeLayout on _ArrangerScreenState {
     ]));
   }
 
-  Widget _settingsPanel() {
+  Widget _settingsPanel() => Flexible(flex: 0, child: AnimatedSize(
+      duration: Motion.move(Motion.panel, Motion.of(context)), curve: Curves.easeOutCubic, alignment: Alignment.topCenter,
+      child: ClipRect(child: Presence(from: const Offset(0, -0.25),
+        child: settings ? _settingsBody() : null))));
+
+  Widget _settingsBody() {
     final s = widget.state;
-    return Flexible(flex: 0, child: ConstrainedBox(
+    return ConstrainedBox(
+      key: const ValueKey('arrange-settings-panel'),
       constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.5),
-      child: SingleChildScrollView(padding: const EdgeInsets.fromLTRB(10, 0, 10, 8), child: Column(children: [
+      child: EdgeFade(child: SingleChildScrollView(padding: const EdgeInsets.fromLTRB(10, 0, 10, 8), child: Column(children: [
         ProjectSettingsSheet(state: s),
         // This project's: a moved clip takes the points of its track's lanes over it along (#230).
         Padding(padding: const EdgeInsets.only(top: 6), child: Row(children: [

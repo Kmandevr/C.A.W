@@ -52,6 +52,14 @@ class _TimelineHeader extends StatelessWidget {
     // REAPER-style (owner, 2026-11-10): the track's colour tints the whole header and its left edge, no outline.
     final edge = BorderSide(color: selected ? color : color.withValues(alpha: 0.75), width: selected ? 4 : 3);
     final compact = collapse == TrackCollapse.compact;
+    // Cut corners (owner, 2026-12-02; Corners.style): the header is cut at its top-left and bottom-right, a folder's
+    // deeper, like the logo's facets, painted by its decoration (no clip: nothing under it is cut off, touches
+    // included, and a meter's frame costs no clip). At most 14 dp, so it stays clear of the folder button. A thin bar
+    // keeps its square sliver.
+    final cut = Corners.style == CornerStyle.cut && collapse != TrackCollapse.thin
+        ? math.min(14.0, math.min(Corners.cutToken * Radii.scale * (layer.isFolder ? 1.4 : 0.8),
+            trackHeight * (layer.isFolder ? 0.4 : 0.25)))
+        : 0.0;
     final Widget box;
     if (collapse == TrackCollapse.thin) {
       // A sliver in the track's colour, indented like the track's header; still tapped, held and dragged.
@@ -62,7 +70,14 @@ class _TimelineHeader extends StatelessWidget {
     } else {
       box = Container(height: trackHeight,
       padding: EdgeInsets.fromLTRB(6 + folderIndent(depth), compact || low ? 2 : 4, 2, compact || low ? 2 : 4),
-      decoration: Glass.active
+      decoration: cut > 0
+          ? _CutHeaderDecoration(cut: cut, edge: edge, glass: Glass.active, selected: selected, glow: color,
+              fill: Glass.active ? null : Color.lerp(Neon.panel, color, selected ? 0.30 : 0.16),
+              gradient: !Glass.active ? null : LinearGradient(begin: Alignment.centerLeft, end: Alignment.centerRight, colors: [
+                Color.lerp(Neon.panel, color, selected ? 0.42 : 0.26)!.withValues(alpha: 0.82),
+                Color.lerp(Neon.panel, color, selected ? 0.20 : 0.10)!.withValues(alpha: 0.66),
+              ]))
+          : Glass.active
           ? BoxDecoration(
               gradient: LinearGradient(begin: Alignment.centerLeft, end: Alignment.centerRight, colors: [
                 Color.lerp(Neon.panel, color, selected ? 0.42 : 0.26)!.withValues(alpha: 0.82),
@@ -145,14 +160,10 @@ class _TimelineHeader extends StatelessWidget {
         // A control that drops or comes back as the header narrows or shortens fades and scales (owner, 2026-11-11).
         Widget pop(String id, bool show, Widget child) => _HeaderPop(key: ValueKey('pop-$id-${layer.id}'), show: show,
             child: child);
-        final chevron = !layer.isFolder ? null
-            : _button(IconButton(padding: EdgeInsets.zero, constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-              key: ValueKey('folder-chevron-${layer.id}'),
-              // 24 px wide: a padded 48 px target overflowed a phone's one-row folder header.
-              style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-              tooltip: layer.collapsed ? 'Open folder' : 'Collapse folder',
-              icon: Icon(layer.collapsed ? Icons.chevron_right : Icons.expand_more, color: color, size: 18),
-              onPressed: () => state.setFolderCollapsed(layer, !layer.collapsed)));
+        // REAPER's folder button (owner, 2026-12-02): on every folder header, cycling open → small → collapsed.
+        final chevron = !layer.isFolder ? null : _button(FolderButton(
+            key: ValueKey('folder-button-${layer.id}'), view: layer.folderView, color: color,
+            onTap: () => state.cycleFolderView(layer)));
         // The name's tooltip shows on hover only: a finger's hold on it opens the track menu.
         final name = Expanded(child: Tooltip(triggerMode: TooltipTriggerMode.manual,
             message: layer.isFolder
@@ -165,7 +176,7 @@ class _TimelineHeader extends StatelessWidget {
                 color: Color.lerp(Neon.text, color, selected ? 0.35 : 0.15)))));
         // The upright meter and the sideways one cross-fade as the header crosses the width.
         // M and S beside the name need their chips, the folder's chevron and a little of the name.
-        final msRoom = (layer.isFolder ? 27 : 3) + 2 * chip + 2 + 14;
+        final msRoom = (layer.isFolder ? FolderButton.width + 3 : 3) + 2 * chip + 2 + 14;
         Widget withMeter(Widget content) => Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Expanded(child: content), pop('upright', standUp, upright)]);
         if (compact) {
@@ -221,8 +232,9 @@ class _TimelineHeader extends StatelessWidget {
       }),
     );
     }
+    final cornered = box;
     // Where a dragged track would land on this one: a line above or below it, or the folder lit up.
-    final target = drag == null ? box : ValueListenableBuilder<DragSpot?>(
+    final target = drag == null ? cornered : ValueListenableBuilder<DragSpot?>(
       valueListenable: drag!.hover,
       builder: (context, spot, child) {
         final here = drag!.active && spot?.layerId == layer.id && drag!.dragsTrack;
@@ -244,7 +256,7 @@ class _TimelineHeader extends StatelessWidget {
             child: IgnorePointer(child: Container(key: const ValueKey('track-drop-line'), color: Neon.green))),
         ]);
       },
-      child: box);
+      child: cornered);
     // One thin line per folder above, in that folder's colour (REAPER's nested folder indent, UG 5.13.5).
     final ancestors = <LayerDoc>[];
     for (var id = layer.parentId; id != null && ancestors.length < depth;) {
@@ -253,15 +265,41 @@ class _TimelineHeader extends StatelessWidget {
       ancestors.insert(0, folder);
       id = folder.parentId;
     }
+    // With cut corners the track's own folder edge is a stronger line in the folder's colour that turns at 45° under
+    // its last track, closing the group as the folder's cut header opens it.
+    final edged = Corners.style == CornerStyle.cut;
+    bool lastIn(LayerDoc folder) {
+      final at = state.project.layers.indexOf(layer);
+      final next = at < 0 || at + 1 >= state.project.layers.length ? null : state.project.layers[at + 1];
+      return next == null || !state.isInside(next, folder.id);
+    }
     final guided = ancestors.isEmpty ? target : Stack(children: [
       target,
       for (var i = 0; i < ancestors.length; i++)
-        Positioned(left: folderIndent(i + 1) - 4, top: 0, bottom: 0, width: 1.5,
-          child: IgnorePointer(child: ColoredBox(key: ValueKey('folder-guide-${layer.id}-$i'),
-            color: trackColor(state, ancestors[i]).withValues(alpha: 0.55)))),
+        if (edged && i == ancestors.length - 1)
+          Positioned(left: folderIndent(i + 1) - 5, top: 0, bottom: 0, width: 12,
+            child: IgnorePointer(child: CustomPaint(key: ValueKey('folder-edge-${layer.id}'),
+              painter: _FolderEdgePainter(trackColor(state, ancestors[i]), turn: lastIn(ancestors[i])))))
+        else
+          Positioned(left: folderIndent(i + 1) - 4, top: 0, bottom: 0, width: 1.5,
+            child: IgnorePointer(child: ColoredBox(key: ValueKey('folder-guide-${layer.id}-$i'),
+              color: trackColor(state, ancestors[i]).withValues(alpha: 0.55)))),
     ]);
-    final resizable = onResize == null ? guided : Stack(children: [
+    // The folder button's touch area: 40 dp wide and up to 40 dp tall around the drawn button (less on a row too short
+    // for it, above the resize grip), over the header's corner, so a finger near the button always gets it.
+    final edgeW = collapse == TrackCollapse.thin ? 0.0 : (selected ? 4.0 : 3.0);
+    final hitH = math.min(40.0, trackHeight - (onResize == null ? 0 : 8));
+    final folderHit = !layer.isFolder || collapse == TrackCollapse.thin || hitH <= 0 ? null : Positioned(
+      left: edgeW + 6 + folderIndent(depth) + FolderButton.width / 2 - 20, top: 0, width: 40, height: hitH,
+      child: _button(GestureDetector(key: ValueKey('folder-button-hit-${layer.id}'), behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true, // the button itself is the semantic one
+        onTap: () {
+          Haptics.tap();
+          state.cycleFolderView(layer);
+        })));
+    final resizable = onResize == null ? (folderHit == null ? guided : Stack(children: [guided, folderHit])) : Stack(children: [
       guided,
+      ?folderHit,
       // The row's bottom edge: drag it to make this track thinner or taller, through compact and thin (saved);
       // with Shift, every track's default height. A thin bar is all edge.
       Positioned(left: 0, right: 0, bottom: 0, height: math.min(8.0, trackHeight), child: _ResizeGrip(
@@ -399,5 +437,152 @@ class _ResizeGripState extends State<_ResizeGrip> with GrabFeedback {
           onVerticalDragUpdate: sideways ? null : (d) => update(d.delta.dy),
           onVerticalDragEnd: sideways ? null : (_) => end(),
           child: Align(alignment: sideways ? Alignment.center : Alignment.bottomCenter, child: line)))));
+  }
+}
+
+/// A folder header's folder button (owner, 2026-12-02: REAPER's, clear and always there): a small framed button in
+/// the folder's colour showing how its tracks show, open (an open folder), small (a folder over thin bars) or
+/// collapsed (a closed, filled folder). A tap moves to the next ([FolderView.next]); its tooltip names both.
+class FolderButton extends StatelessWidget {
+  const FolderButton({super.key, required this.view, required this.color, required this.onTap});
+  final FolderView view;
+  final Color color;
+  final VoidCallback onTap;
+
+  /// Its width on the header (drawn 26 by 22). On a header a 40 dp touch area lies over it (the header's own
+  /// `folder-button-hit-` area, as tall as the row allows); alone it takes taps on its drawn box.
+  static const double width = 26;
+
+  static IconData iconOf(FolderView v) => switch (v) {
+        FolderView.open => Icons.folder_open,
+        FolderView.small => Icons.folder_copy_outlined,
+        FolderView.collapsed => Icons.folder,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final level = Motion.of(context);
+    return Tooltip(
+      message: 'Folder: ${view.label.toLowerCase()} · tap for ${view.next.label.toLowerCase()}',
+      child: Semantics(button: true, label: 'Folder ${view.label}',
+        child: InkResponse(radius: 18, onTap: () {
+          Haptics.tap();
+          onTap();
+        }, child: SizedBox(width: width, height: 22, child: DecoratedBox(
+          decoration: ShapeDecoration(
+            color: color.withValues(alpha: view == FolderView.open ? 0.14 : 0.28),
+            shape: Corners.shape(4, extent: 22, side: BorderSide(color: color.withValues(alpha: 0.9), width: 1.2))),
+          child: Center(child: AnimatedSwitcher(
+            duration: Motion.fade(Motion.small, level),
+            transitionBuilder: (c, a) => SurfaceSlide(animation: a, from: const Offset(0, 0.25), level: level, child: c),
+            child: Icon(iconOf(view), key: ValueKey(view), size: 15, color: color))),
+        )))),
+    );
+  }
+}
+
+/// A folder's colour edge beside one of its tracks (cut corners): a line down the row's left, turning 45° to the right
+/// at its foot when the track is the folder's last ([turn]).
+class _FolderEdgePainter extends CustomPainter {
+  _FolderEdgePainter(this.color, {required this.turn});
+  final Color color;
+  final bool turn;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final x = 1.5, h = size.height, t = math.min(size.width - x, h * 0.3);
+    final path = Path()..moveTo(x, 0)..lineTo(x, turn ? h - t - 1 : h);
+    if (turn) path.lineTo(x + t, h - 1);
+    canvas.drawPath(path, Paint()
+      ..color = color.withValues(alpha: 0.8)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5
+      ..strokeJoin = StrokeJoin.miter);
+  }
+
+  @override
+  bool shouldRepaint(_FolderEdgePainter old) => old.color != color || old.turn != turn;
+}
+
+/// A track header's background with cut corners (top-left and bottom-right [cut]): its fill or gradient, the selected
+/// glow, the track's colour [edge] down the left that turns along the top-left cut, and the bottom and right lines,
+/// all painted (no clip layer).
+class _CutHeaderDecoration extends Decoration {
+  const _CutHeaderDecoration({required this.cut, required this.edge, required this.glass, required this.selected,
+    required this.glow, this.fill, this.gradient});
+  final double cut;
+  final BorderSide edge;
+  final bool glass, selected;
+  final Color glow;
+  final Color? fill;
+  final Gradient? gradient;
+
+  @override
+  // As the square header's borders pad it, so both lay out alike.
+  EdgeInsetsGeometry get padding => EdgeInsets.only(left: edge.width, bottom: 1, right: glass ? 1 : 0);
+
+  @override
+  bool operator ==(Object other) => other is _CutHeaderDecoration && other.cut == cut && other.edge == edge &&
+      other.glass == glass && other.selected == selected && other.glow == glow && other.fill == fill &&
+      other.gradient == gradient;
+
+  @override
+  int get hashCode => Object.hash(cut, edge, glass, selected, glow, fill, gradient);
+
+  @override
+  BoxPainter createBoxPainter([VoidCallback? onChanged]) => _CutHeaderPainter(this);
+}
+
+class _CutHeaderPainter extends BoxPainter {
+  _CutHeaderPainter(this.d);
+  final _CutHeaderDecoration d;
+
+  @override
+  void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
+    final size = configuration.size;
+    if (size == null) return;
+    final r = offset & size, c = math.min(d.cut, math.min(r.width, r.height) / 2);
+    final shape = Path()
+      ..moveTo(r.left, r.top + c)
+      ..lineTo(r.left + c, r.top)
+      ..lineTo(r.right, r.top)
+      ..lineTo(r.right, r.bottom - c)
+      ..lineTo(r.right - c, r.bottom)
+      ..lineTo(r.left, r.bottom)
+      ..close();
+    if (d.selected && d.glass) {
+      canvas.drawPath(shape, Paint()
+        ..color = d.glow.withValues(alpha: 0.28)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
+    }
+    final paint = Paint();
+    if (d.gradient != null) {
+      paint.shader = d.gradient!.createShader(r);
+    } else {
+      paint.color = d.fill ?? const Color(0x00000000);
+    }
+    canvas.drawPath(shape, paint);
+    // The lines: the bottom and (with glass) the right, stopping at the bottom-right cut.
+    final line = Paint()..strokeWidth = 1;
+    canvas.drawLine(Offset(r.left, r.bottom - 0.5), Offset(r.right - c, r.bottom - 0.5),
+        line..color = d.glass ? Neon.bg.withValues(alpha: 0.6) : Neon.bg);
+    if (d.glass) {
+      canvas.drawLine(Offset(r.right - 0.5, r.top), Offset(r.right - 0.5, r.bottom - c),
+          line..color = Neon.ink.withValues(alpha: 0.05));
+    }
+    // The colour edge: down the left and along the cut, inside the shape.
+    final w = d.edge.width;
+    canvas.save();
+    canvas.clipPath(shape);
+    canvas.drawPath(Path()
+      ..moveTo(r.left + w / 2, r.bottom)
+      ..lineTo(r.left + w / 2, r.top + c)
+      ..lineTo(r.left + c, r.top + w / 2)
+      ..lineTo(r.left + c + w, r.top + w / 2), Paint()
+      ..color = d.edge.color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = w * 1.4
+      ..strokeJoin = StrokeJoin.miter);
+    canvas.restore();
   }
 }

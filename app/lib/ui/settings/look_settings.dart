@@ -6,6 +6,7 @@ import '../glass.dart';
 import '../panel_motion.dart';
 import '../theme.dart';
 import '../theme_editor.dart';
+import '../tokens.dart' show CornerStyle;
 import 'settings_deps.dart';
 import 'settings_registry.dart';
 import 'settings_widgets.dart';
@@ -34,6 +35,14 @@ class LookSettings extends StatelessWidget {
           icon: Icons.palette, iconColor: Neon.pink, subtitle: s.themeName,
           onTap: () => Navigator.of(context)
               .push(panelRoute<void>(context, (_) => GlassPage(child: ThemeEditor(settings: s))))),
+      settingChoice<CornerStyle>('look.corners', s.corners, [for (final c in CornerStyle.values) (c, c.label)],
+          (v) => s.update((x) => x.corners = v),
+          icon: Icons.change_history,
+          subtitle: switch (s.corners) {
+            CornerStyle.cut => 'Cut: 45° cuts at the top-left and bottom-right, like the crow\'s facets',
+            CornerStyle.soft => 'Soft: a slight rounding',
+            CornerStyle.rounded => 'Rounded: the rounder corners the app had before',
+          }),
       settingSwitch('look.glass', s.glass, (v) => s.update((x) => x.glass = v),
           icon: Icons.blur_on,
           subtitle: s.activeTheme.flat

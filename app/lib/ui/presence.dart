@@ -1,5 +1,5 @@
 // Panels that leave as they came (owner, 2026-11-11: everything that animates in animates out): a child that slides
-// and fades in, and when it goes (null) slides and fades back out before it is removed, in the panels edit-motion
+// in solid ([SurfaceSlide]), and when it goes (null) slides back out before it is removed, in the panels edit-motion
 // kind; a fade alone with Reduced motion, at once with Off.
 import 'package:flutter/widgets.dart';
 
@@ -77,11 +77,7 @@ class _PresenceState extends State<Presence> with SingleTickerProviderStateMixin
     final child = _last;
     if (child == null) return const SizedBox.shrink();
     final leaving = widget.child == null;
-    final t = CurvedAnimation(parent: _c, curve: Curves.easeOutCubic, reverseCurve: EditMotion.exitCurve.flipped);
-    Widget shown = FadeTransition(opacity: t, child: child);
-    if (Motion.of(context) == MotionLevel.full) {
-      shown = SlideTransition(position: Tween(begin: widget.from, end: Offset.zero).animate(t), child: shown);
-    }
+    final shown = SurfaceSlide(animation: _c, from: widget.from, level: Motion.of(context), child: child);
     // On its way out it takes no touches.
     return IgnorePointer(ignoring: leaving, child: shown);
   }
