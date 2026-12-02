@@ -1,6 +1,6 @@
 # Handoff
 
-Commit: dada249
+Commit: 65b6209
 Branch: ccr-bd7ac4df-86w0bh (the only branch this session may push, in both repositories)
 
 ## Goal
@@ -9,17 +9,20 @@ that sounds and behaves like live, recomputing only what changed; nothing change
 the Performance page instead). Claude merges and releases; asks the owner only about UI looks, one question at a time.
 
 ## Done and verified
-- 1.1.3-alpha.11 (#309): play-ahead per track, the live pass. alpha.12 (#310): Performance page, live-first
-  Benchmark, shedding off (C API 51); every check on the PR green; release v1.1.3-alpha.12 has its APK and Windows zip.
+- Released: alpha.11 (#309) per track; alpha.12 (#310) Performance page, live-first Benchmark, no shedding (API 51);
+  alpha.13 (#311) routed/keyed/modulated tracks ahead in groups; alpha.14 (#312) per-device stages (API 52) and the
+  ahead thread's core in `caw_audio_threads`. Each PR's CI green, assets checked.
+- Owner's S22+ Benchmark on alpha.12 (scratchpad bench-alpha12.json): live costs 3.5-6x DSP per frame, the AAudio
+  callback on little/mid cores at 1.1-1.8 GHz, the DSP worker on the prime core; play-ahead is the fix.
 - Owner decisions of 2026-12-01 are in AutoStacc-Hub docs/caw/decisions.md (per track, jumps, mute, behind-playhead
   cache, Performance page, Benchmark live first, modulators read the tempo map: yes).
 
 ## Open
-- Routed/keyed/modulated play-ahead: worktree `.claude/worktrees/pa-routed` (branch pa-routed, from 7034e29), audio
-  review fixes in 0b07520, modulators on the tempo map b3adb4b, transport LFOs ahead fdb9653, TSan 1ae194b; the agent
-  is finishing (followers, full ctest). Backed up to the Hub branch caw-wip/in-flight/pa-routed.diff.
-- Owner: the underrun hold-off (Hub open-questions), Benchmark details (dropout = over budget? Quick length).
-- Phone data: the owner's next Benchmark and Medusa run on alpha.12.
+- Paused, backed up in the Hub caw-wip/in-flight/pa-spike.diff: worktree `.claude/worktrees/pa-spike` (Medusa spike,
+  Benchmark check restarts/edits mid-step; needs C API 53 now).
+- Not built: stages inside instruments, stages for groups, followers ahead, plug-ins and MIDI out ahead, jumps.
+- Owner: the underrun hold-off; a Full Benchmark on alpha.14 (read `audio_threads.ahead.fast_share`, ahead_tracks).
+- Usage is tight (7-day warning): one agent at a time.
 
 ## Next
 1. When pa-routed reports: merge Main into it, audio-reviewer + code-reviewer, PR, release alpha.13.
