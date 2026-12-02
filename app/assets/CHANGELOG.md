@@ -3,6 +3,14 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.3-alpha.16 (2026-12-02)
+
+Changing an effect on a track inside a folder, send or modulated group no longer re-renders the group.
+
+### Changed
+- **Editing a routed track that plays ahead keeps it ahead:** a knob on a track in a folder, on a track with sends or sidechains, or on a bus no longer brings the whole group of tracks back onto the audio thread.
+  - While a device's page is open, its changes are heard within a few hundredths of a second.
+
 ## 1.1.3-alpha.15 (2026-12-02)
 
 Songs with LFOs play ahead right after Play, and the Benchmark's play-ahead check restarts, edits and seeks mid-step.
