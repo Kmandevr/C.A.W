@@ -1271,6 +1271,20 @@ TEST(play_ahead_rejoining_a_group_is_counted_as_regroup) {
 // A group just started, and the thread preempted inside the chunk it starts right after a callback until the next
 // callback has run (one core: it runs while the thread holds `producing`): the ring carries that callback by itself,
 // so nothing is cut.
+// A sanitizer build runs the callback and the ahead thread several times slower; only there may the preempted-start
+// test accept a cut, and only when a run with no preemption underruns too (the thread cannot keep up at all).
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+static constexpr bool kSanitized = true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+static constexpr bool kSanitized = true;
+#else
+static constexpr bool kSanitized = false;
+#endif
+#else
+static constexpr bool kSanitized = false;
+#endif
+
 TEST(play_ahead_group_start_survives_a_thread_preempted_after_the_callback) {
     GroupScope cap(1e9);
     AheadScope off(-1);
@@ -1303,12 +1317,16 @@ TEST(play_ahead_group_start_survives_a_thread_preempted_after_the_callback) {
                     static_cast<unsigned long long>(st.underruns), static_cast<unsigned long long>(st.catchUpMisses));
         if (formed >= 0 && st.underruns == 0) break;
         if (attempt < 2) continue;
-        // Still cut: only acceptable where the thread cannot keep up at all here (a sanitizer build), which a run with
-        // no preemption shows by underrunning too.
+        CHECK(formed >= 0);
+        if (!kSanitized) {
+            CHECK_EQ(st.underruns, uint64_t{0});
+            break;
+        }
+        // Still cut on a sanitizer build: acceptable only where the thread cannot keep up at all, which a run with no
+        // preemption shows by underrunning too.
         int unused = -1;
         const Engine::AheadStats control = run(false, unused);
         std::printf("     with no preemption: %llu underruns\n", static_cast<unsigned long long>(control.underruns));
-        CHECK(formed >= 0);
         CHECK(control.underruns > 0);
     }
 }
