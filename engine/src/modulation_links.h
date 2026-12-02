@@ -212,7 +212,9 @@ public:
     bool aheadStill(AheadModCapture& cap, const ComponentChain* instrument, const ComponentChain* inserts) const noexcept;
     // Producer: whether the copy has reached a chunk of m frames from modulation clock t0; then the chain's modulation.
     bool aheadCovers(const AheadModCapture& cap, int64_t t0, uint32_t m) const noexcept;
-    const ChainModulation* aheadForChain(AheadModCapture& cap, ModChainKind kind, int64_t t0, uint32_t m) noexcept;
+    // `producer`: 0 the ahead thread, 1 the callback (a group's catch-up). Each has its own scratch: the callback may
+    // render one group's chunk while the thread renders another's (each group's own `producing` excludes only itself).
+    const ChainModulation* aheadForChain(AheadModCapture& cap, ModChainKind kind, int64_t t0, uint32_t m, int producer) noexcept;
 
 private:
     ModulationPlan* cur_ = nullptr;          // audio thread
@@ -237,7 +239,7 @@ private:
     int64_t twinIdleFrames_ = 0;  // audio thread: frames the copy ran with nothing wanting it
     std::atomic<bool> aheadEnabled_{false};
     void twinStop() noexcept;  // audio thread: out of step until the next Play
-    std::vector<ParameterValue> aheadValues_;  // the producer's chain modulation scratch
+    std::vector<ParameterValue> aheadValues_;  // the producers' chain modulation scratch: the thread's, then the callback's
     std::vector<double> aheadSamples_;
     void runTwin(ModulationPlan& p, uint32_t m, int64_t clock0, int64_t songSample, double stepLength, double tempo,
                  uint32_t beatsPerBar, uint64_t playEpoch, int64_t chunk, const SongTime* song, int64_t wrap,

@@ -851,3 +851,41 @@ TEST(play_ahead_unmodulated_single_goes_ahead_while_the_copy_catches_up) {
     CHECK(why["alone"] == "ahead");
     CHECK(why["pad"] == "modulated");
 }
+
+// Several modulated groups (each a track moved by an LFO, a group of one) on the real thread with short callbacks: the
+// callback renders one group's shortfall (its catch-up) while the thread renders another's chunk, each working out
+// chain modulation in a scratch of its own (ModulationHost::aheadForChain's `producer`; TSan, CI's alpha.15 report: one
+// shared scratch was written by both at once). The bits stay the live render's.
+TEST(play_ahead_modulated_groups_render_beside_the_callbacks_catch_up) {
+    GroupScope cap(1e9);
+    ProjectSpec p = cawtest::testSignalProject({}, 128, 2);
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C3 8 1\n8 G3 8 0.8\n"});
+    p.modulators = {lfo("free", {{"rate", 2.7}, {"shape", 1}})};
+    for (int k = 0; k < 6; ++k) {
+        const std::string id = "t" + std::to_string(k);
+        p.layers.push_back(cawtest::testSignalNotesLayer(id, cawtest::Shape::Saw, "beat", {{"level", 0.1}}));
+        p.modulation.push_back(modLink(static_cast<uint32_t>(k + 1), "free", "instrument", id, -1, "level", 0.3));
+    }
+    auto run = [&](bool on, Engine::AheadStats& st) {
+        AheadScope off(-1);
+        Engine e(48000);
+        if (on) e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out;
+        float l[64], r[64];
+        for (int k = 0; k < 2400; ++k) {
+            e.process(l, r, 64);
+            out.insert(out.end(), l, l + 64);
+            if (on) paceAhead(std::chrono::microseconds(1333));  // real time: the thread is often behind a group
+        }
+        st = e.aheadStats();
+        return out;
+    };
+    Engine::AheadStats none, st;
+    const std::vector<float> live = run(false, none), ahead = run(true, st);
+    std::printf("     %d tracks ahead, %llu catch-ups, %llu underruns\n", st.tracks, static_cast<unsigned long long>(st.catchUps),
+                static_cast<unsigned long long>(st.underruns));
+    CHECK(st.tracks >= 2);
+    if (st.underruns == 0) CHECK(firstDiff(live, ahead) == SIZE_MAX);
+}

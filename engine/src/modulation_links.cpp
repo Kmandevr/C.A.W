@@ -787,8 +787,8 @@ std::string ModulationHost::update(const ModuleRegistry& registry, const Project
         laneSamples_.resize(static_cast<size_t>(MixPool::kLanes) * kSampleScratch * ComponentChain::kMaxFrames);
         // Play-ahead's: its copy's outputs and the producer's chain scratch (made once: a producer may read them).
         twinRing_ = std::make_unique<std::atomic<float>[]>(static_cast<size_t>(kTwinOuts) * kTwinCells);
-        aheadValues_.resize(kValueScratch);
-        aheadSamples_.resize(static_cast<size_t>(kSampleScratch) * ComponentChain::kMaxFrames);
+        aheadValues_.resize(2 * kValueScratch);
+        aheadSamples_.resize(2 * static_cast<size_t>(kSampleScratch) * ComponentChain::kMaxFrames);
     }
     // Lane 0's here (the modulators run on the callback thread, beginChunk); forChain points a slot's at its lane.
     auto scratch = [&](ChainModulation& cm, std::vector<ChainModulation::Binding>& bindings) {
@@ -1332,10 +1332,17 @@ bool ModulationHost::aheadCovers(const AheadModCapture& cap, int64_t t0, uint32_
     return twinFront_.load(std::memory_order_acquire) > last;
 }
 
-const ChainModulation* ModulationHost::aheadForChain(AheadModCapture& cap, ModChainKind kind, int64_t t0, uint32_t m) noexcept {
+const ChainModulation* ModulationHost::aheadForChain(AheadModCapture& cap, ModChainKind kind, int64_t t0, uint32_t m,
+                                                     int producer) noexcept {
     const int w = kind == ModChainKind::Instrument ? 0 : 1;
     ChainModulation& cm = cap.cm[w];
     cm.count = 0;
+    // The producer's own scratch (two threads may each render a group at once).
+    const size_t at = producer == 1 ? 1 : 0;
+    cm.values = aheadValues_.data() + at * kValueScratch;
+    cm.valueCapacity = kValueScratch;
+    cm.samples = aheadSamples_.data() + at * static_cast<size_t>(kSampleScratch) * ComponentChain::kMaxFrames;
+    cm.sampleBuffers = kSampleScratch;
     const int64_t g0 = floor16(t0);
     const uint32_t points = static_cast<uint32_t>((t0 + m - g0 + kModGridFrames - 1) / kModGridFrames) + 1;
     double grid[ComponentChain::kMaxFrames / kModGridFrames + 2];
