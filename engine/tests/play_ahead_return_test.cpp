@@ -1,5 +1,6 @@
 // Play-ahead's fast way back (engine_ahead.cpp, aheadRanAhead): what the producer rendered past the playhead is never
 // rendered a second time through the same instruments and effects (heard as a "small room": every echo and tail doubled).
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -120,4 +121,59 @@ TEST(play_ahead_short_fast_return_comes_back_where_its_producer_stopped) {
         CHECK(b[0] >= a[0] && b[0] < a[0] + 480);  // the hit, faded back in
         CHECK_EQ(b[1], a[1]);                      // its echo, once and on time
     }
+}
+
+// A group with latency compensation (a folder whose first child has an effect with latency, so the second child's
+// output is delayed to meet it) that comes back at its rings' end (a hold: no fast way) plays the live bits from there:
+// the live compensation lines ran beside the producer's copies all along (each member's tail stays live), so nothing
+// stale comes out of them.
+TEST(play_ahead_group_with_latency_comes_back_with_the_live_bits) {
+    ProjectSpec p = cawtest::testSignalProject({}, 120, 2);
+    p.modules.push_back({"notes", "---\nkind: pattern\nlength: 16\n---\n0 C4 1 1\n3 E4 2 0.8\n8 G4 1 1\n11 C5 3 0.7\n"});
+    LayerSpec f;
+    f.id = f.name = "f";
+    f.folder = true;
+    f.busEnabled = true;
+    p.layers.push_back(f);
+    LayerSpec a = cawtest::testSignalNotesLayer("a", cawtest::Shape::Saw, "notes", {{"level", 0.3}});
+    a.parentId = "f";
+    ComponentSpec latent;
+    latent.id = "org.caw.compressor";
+    latent.params = {{"ratio", 1.0}, {"auto_makeup", 0.0}, {"makeup", 0.0}, {"threshold", 0.0}};
+    a.components = {latent};
+    p.layers.push_back(a);
+    LayerSpec b = cawtest::testSignalNotesLayer("b", cawtest::Shape::Square, "notes", {{"level", 0.2}, {"freq", 300.0}});
+    b.parentId = "f";
+    p.layers.push_back(b);
+    auto run = [&](int extra, int& most) {
+        AheadScope scope(extra);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out(256);
+        std::vector<float> all;
+        float r[256];
+        for (int k = 0; k < 900; ++k) {
+            if (k == 200) e.playAheadIntent("b", Engine::AheadIntent::Hold);
+            if (k == 260) e.playAheadIntent("b", Engine::AheadIntent::Release);
+            e.process(out.data(), r, 256);
+            all.insert(all.end(), out.begin(), out.end());
+            most = std::max(most, e.aheadStats().tracks);
+        }
+        if (extra > 0) {
+            std::printf("     hand-backs %llu, a's latency %lld frames\n", static_cast<unsigned long long>(e.aheadStats().handBacks),
+                        static_cast<long long>(e.layerLatency("a")));
+            CHECK(e.aheadStats().handBacks >= 3);
+            CHECK(e.layerLatency("a") > 0);
+        }
+        return all;
+    };
+    int none = 0, most = 0;
+    const std::vector<float> live = run(-1, none), ahead = run(3000, most);
+    CHECK_EQ(most, 3);
+    size_t first = SIZE_MAX;
+    for (size_t i = 0; i < live.size() && first == SIZE_MAX; ++i)
+        if (std::memcmp(&live[i], &ahead[i], sizeof(float)) != 0) first = i;
+    if (first != SIZE_MAX) std::printf("     first differing frame %zu\n", first);
+    CHECK(first == SIZE_MAX);
 }
