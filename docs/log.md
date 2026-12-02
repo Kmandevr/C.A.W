@@ -6,6 +6,7 @@ updated: 2026-12-02
 
 # Log
 
+- 2026-12-02: 1.1.3-alpha.14: per-device stages in play-ahead (C API 52) with the audio review's fixes, and play-ahead's thread on time-sharing scheduling, reported in `caw_audio_threads`.
 - 2026-12-02: Play-ahead's per-device stages: an edit to one device of a track ahead alone lands at that device's frontier and the track stays ahead (C API 52's device intent; [engine](engine.md), [decisions](decisions.md)).
 - 2026-12-02: Play-ahead's thread is time-sharing at nice −10 by default (`CAW_AHEAD_THREAD`), not the callback's policy, and reports its scheduling, core and clock in `caw_audio_threads`' `"ahead"` ([engine](engine.md), [decisions](decisions.md)).
 - 2026-12-02: 1.1.3-alpha.13: routed, keyed and transport-modulated tracks play ahead, with both audio reviews' fixes; the Benchmark counts dropouts.
