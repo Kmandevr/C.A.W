@@ -6,6 +6,18 @@ updated: 2026-12-02
 
 # Decisions
 
+## 2026-12-02: Other apps' audio and the media buttons (owner's goal, Claude's choices)
+
+The owner's goal (Hub decisions, 2026-12-02): C.A.W pauses other apps' media when it plays, pauses itself when another app plays, and headset, car and watch buttons drive its transport ([app](app.md), Other apps' audio and media buttons).
+
+- **Framework classes, no dependency.** `android.media.session.MediaSession` and `AudioFocusRequest` (API 21 and 26; the app's minSdk is 26) instead of androidx.media or Media3: nothing new to license, and the app has its own player (the engine), so Media3's player-bound session would not fit.
+- **Focus asked on every start of playing,** kept over a pause (developer.android.com, Manage audio focus, read 2026-12-02: an app "doesn't have to abandon audio focus if the user pauses"), given back on stop. C.A.W plays even when the request is refused: the user pressed Play.
+- **Every loss pauses, nothing resumes.** Permanent, transient and can-duck losses all pause the transport (`setWillPauseWhenDucked(true)` turns the system's duck into a callback); and every loss gives the request up, so no gain comes back to act on (owner: don't auto-resume); the next play asks again.
+- **Next and Previous:** by marker or region start first (the app's [ and ] jumps), else Next goes a bar on and Previous to the transport's ⏮. A car's or headset's "previous" then behaves like a player's restart-the-track, and markers act as tracks.
+- **The session is active while the app runs.** On Android 8+ buttons go only to the app that last played audio, so an active stopped session takes nothing from another app; it lets buttons work in front and behind without a media-button receiver (no restart of a closed app).
+- **Windows: a follow-up.** SMTC through `ISystemMediaTransportControlsInterop::GetForWindow` needs C++/WinRT in the runner, which cannot be compiled or tried here; the owner's brief allowed leaving it. Hotkeys were not used: a global hotkey on the media keys would take them from every other app while C.A.W runs [Assumption].
+- **No new setting:** pausing other apps is the behaviour the owner asked for, and the brief adds a setting only when needed.
+
 ## 2026-12-02: Play-ahead after the phone's alpha.15 Play-ahead check (Claude's choices)
 
 - **A group's start on the callback:** each chunk asks for what is left of this callback, and the last also for the next callback (the audio review: a thread chunk started after the callback and preempted by the next one would otherwise empty the ring), unless the thread is known to run on another core than the callback (their cores read every callback, different for half a second, together again at once): there, as on the phone, a start costs one callback; elsewhere about two. The start itself stays on the callback: handing it to a fast thread was tried and dropped (at a slowed callback the thread was often mid-chunk with too little rendered at the callback's first look, and the group came back the fast way).

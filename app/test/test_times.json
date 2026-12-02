@@ -116,6 +116,7 @@
   "test/live_midi_test.dart": 1.4,
   "test/live_pattern_test.dart": 1.1,
   "test/loop_markers_test.dart": 5,
+  "test/media_transport_test.dart": 1.5,
   "test/midi_file_test.dart": 2.5,
   "test/mixer_fx_test.dart": 3.7,
   "test/mixer_routing_test.dart": 1,

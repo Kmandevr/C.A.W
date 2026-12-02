@@ -1,11 +1,12 @@
 // Background playback (owner, 2026-11-12): the platform's playback service runs while the transport plays or a recording
-// runs, so Android keeps the app going behind other apps; its notification's Play/Pause and Stop drive the transport.
+// runs, so Android keeps the app going behind other apps; its notification's buttons and the media buttons drive the transport.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
 import '../platform/playback_service.dart';
 import 'app_state.dart';
+import 'arrange_markers.dart';
 import 'audio_record.dart';
 
 class BackgroundPlayback {
@@ -13,7 +14,7 @@ class BackgroundPlayback {
       : _recorder = recorder ?? (() => AudioRecorder.current) {
     state.addListener(_sync);
     state.foreground.addListener(_onForeground);
-    _actions = service.actions.listen(_onAction);
+    _actions = service.actions.listen(act);
     _sync();
   }
 
@@ -149,21 +150,33 @@ class BackgroundPlayback {
     }
   }
 
-  void _onAction(PlaybackAction a) {
+  /// The transport from outside the app's own controls: the notification's buttons and the media buttons
+  /// (MediaTransport, lib/model/media_transport.dart). Paused from behind the app, the notification stays with Play.
+  void act(PlaybackAction a) {
     if (_disposed) return;
     switch (a) {
       case PlaybackAction.playPause:
-        // Held before the pause notifies, so the service is updated to "paused", not stopped.
-        _heldPaused = state.transportOn && !state.foreground.value;
-        state.togglePlay();  // pausing ends a take, as the transport's own pause does
-        if (state.transportOn) _heldPaused = false;
-        _sync();
+        _togglePlay();
+      case PlaybackAction.play:
+        if (!state.transportOn) _togglePlay();
+      case PlaybackAction.pause:
+        if (state.transportOn) _togglePlay();
+      case PlaybackAction.next || PlaybackAction.previous:
+        state.mediaSkip(next: a == PlaybackAction.next);
       case PlaybackAction.stop:
         _heldPaused = false;
         state.stopPlayback();  // stopping ends a take
         _sync();
         state.releaseAudioBehind();  // behind the app, the device closes as it does when the app goes behind stopped
     }
+  }
+
+  void _togglePlay() {
+    // Held before the pause notifies, so the service is updated to "paused", not stopped.
+    _heldPaused = state.transportOn && !state.foreground.value;
+    state.togglePlay();  // pausing ends a take, as the transport's own pause does
+    if (state.transportOn) _heldPaused = false;
+    _sync();
   }
 
   /// Settles pending starts and stops (tests).
