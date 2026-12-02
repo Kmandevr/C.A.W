@@ -405,10 +405,9 @@ class _FxCard extends StatelessWidget {
         opacity: dimmed ? 0.55 : 1,
         child: DecoratedBox(
           // The selected effect glows in its track's colour, brighter (owner, 2026-11-09).
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: selected ? glow : Colors.white.withValues(alpha: 0.08), width: selected ? 1.6 : 1),
-            boxShadow: selected ? [BoxShadow(color: glow.withValues(alpha: 0.35), blurRadius: 10)] : null,
+          decoration: surfaceDecoration(10,
+            side: BorderSide(color: selected ? glow : Colors.white.withValues(alpha: 0.08), width: selected ? 1.6 : 1),
+            shadows: selected ? [BoxShadow(color: glow.withValues(alpha: 0.35), blurRadius: 10)] : null,
           ),
           child: GlassPanel(radius: 10, tint: color, child: Padding(
             padding: const EdgeInsets.fromLTRB(2, 2, 4, 6),

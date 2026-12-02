@@ -282,6 +282,8 @@ const List<SettingEntry> settingEntries = [
       ['dark mode', 'light mode', 'night', 'day', 'system', 'brightness']),
   _E('look.theme', _C.theme, 'Edit theme', 'A whole profile: colours, look, layout and behaviour; edit, import or export',
       ['colour', 'color', 'dark', 'palette', 'profile', 'font', 'corners', 'roundness']),
+  _E('look.corners', _C.theme, 'Corners', 'Cut (45° cuts, the default), Soft or Rounded, on panels, buttons, clips and tracks',
+      ['cut', 'polygon', 'angled', 'rounded', 'soft', 'shape', 'bevel']),
   _E('look.glass', _C.theme, 'Glass', 'See-through panels over a soft background', ['transparency', 'frosted']),
   _E.more('look.blur', _C.theme, 'Frosted blur', 'Blur behind sheets and menus', ['glass', 'blur', 'performance']),
   _E.more('look.glow', _C.theme, 'Music-reactive glow', 'Clips and headers glow with their track\'s level', ['glow', 'meter', 'neon']),

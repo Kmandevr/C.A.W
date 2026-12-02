@@ -127,11 +127,10 @@ class _DeviceInlineState extends State<DeviceInline> {
           child: DeviceFingers.counter(child: DecoratedBox(
             key: ValueKey('fx-inline-$key'),
             // The selected device glows in its track's colour, as the knob cards do (owner, 2026-11-09).
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: widget.selected ? glow : color.withValues(alpha: 0.25),
+            decoration: surfaceDecoration(12,
+              side: BorderSide(color: widget.selected ? glow : color.withValues(alpha: 0.25),
                 width: widget.selected ? 1.6 : 1),
-              boxShadow: widget.selected ? [BoxShadow(color: glow.withValues(alpha: 0.35), blurRadius: 10)] : null),
+              shadows: widget.selected ? [BoxShadow(color: glow.withValues(alpha: 0.35), blurRadius: 10)] : null),
             child: GlassPanel(radius: 12, tint: color, child: DeviceGrow(shown: widget.open || widget.nested,
               child: !widget.open && !widget.nested ? _row(context, color, style, key) : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [

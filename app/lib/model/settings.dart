@@ -14,7 +14,7 @@ import '../ui/devices/kit/touch_engage.dart' show KnobDrag;
 import '../ui/haptics.dart';
 import '../ui/motion.dart';
 import '../ui/theme.dart';
-import '../ui/tokens.dart' show Radii;
+import '../ui/tokens.dart' show Corners, CornerStyle, Radii;
 import '../ui/widgets.dart' show PeakMeter;
 import 'atomic_file.dart';
 
@@ -335,6 +335,7 @@ class Settings extends ChangeNotifier {
     EditMotion.feel = motionFeel;
     Haptics.feel = {...hapticFeel};
     ClipLook.corner = clipCorner;
+    Corners.style = corners;
     ClipLook.fill = clipFill;
     EditMotion.kinds = {...editMotionKinds};
     Radii.scale = roundness;
@@ -372,6 +373,9 @@ class Settings extends ChangeNotifier {
 
   /// Each haptic kind's feel, Light, Firm or Off ([Haptics.feel]); a kind left out is Light.
   Map<HapticKind, HapticFeel> hapticFeel = {};
+
+  /// The corners of surfaces, buttons, chips, clips and track headers (owner, 2026-12-02: Cut by default; [Corners]).
+  CornerStyle corners = CornerStyle.cut;
 
   /// Arrange's clips: corner shape and fill ([ClipLook]).
   ClipCorner clipCorner = ClipCorner.rounded;
@@ -746,6 +750,7 @@ class Settings extends ChangeNotifier {
         'motion_feel': motionFeel.encode(),
         'haptic_feel': Haptics.encodeFeel(hapticFeel),
         'clip_corner': clipCorner.name,
+        'corners': corners.name,
         'clip_fill': clipFill.name,
         'edit_motion_kinds': EditMotion.kindNames(editMotionKinds),
         'ui_font': uiFont.name,
@@ -893,6 +898,7 @@ class Settings extends ChangeNotifier {
     motionFeel = MotionFeel.decode(j['motion_feel'] as String?) ?? motionFeel;
     if (j['haptic_feel'] is String) hapticFeel = Haptics.decodeFeel(j['haptic_feel'] as String);
     clipCorner = pick(ClipCorner.values, j['clip_corner'], clipCorner);
+    corners = pick(CornerStyle.values, j['corners'], corners);
     clipFill = pick(ClipFill.values, j['clip_fill'], clipFill);
     final kinds = j['edit_motion_kinds'];
     if (kinds is List) editMotionKinds = EditMotion.parseKinds(kinds);
@@ -1102,7 +1108,7 @@ class Settings extends ChangeNotifier {
   /// the code editor's font, tabs, numbers and wrap (read when an editor builds). A change rebuilds the screens once
   /// on leaving Settings. A profile value saved into the theme (a track height, say) doesn't count by itself.
   String get _lookKey => '${activeTheme.copyWith(profile: const {}).toFile()}|${activeTheme.light}|$roundness|$glowStrength|'
-      '$_profileRevision|$codeFontSize|$codeTabWidth|$codeLineNumbers|$codeWrap|$clipCorner|$clipFill';
+      '$_profileRevision|$codeFontSize|$codeTabWidth|$codeLineNumbers|$codeWrap|$clipCorner|$clipFill|$corners';
 
   /// Bumped each time a theme's profile is put in force, so the screens (and the dock) are made again from it.
   int _profileRevision = 0;
@@ -1257,6 +1263,7 @@ class Settings extends ChangeNotifier {
       'behaviour.motion_feel': motionFeel.encode(),
       'behaviour.haptic_feel': Haptics.encodeFeel(hapticFeel),
       'look.clip_corner': clipCorner.name,
+      'look.corners': corners.name,
       'look.clip_fill': clipFill.name,
       'behaviour.edit_kinds': EditMotion.kindNames(editMotionKinds).join(','),
       'behaviour.follow': on(followPlayhead),
@@ -1319,6 +1326,7 @@ class Settings extends ChangeNotifier {
     final feel = profile['behaviour.haptic_feel'];
     if (feel != null) hapticFeel = Haptics.decodeFeel(feel);
     clipCorner = pick(ClipCorner.values, 'look.clip_corner') ?? clipCorner;
+    corners = pick(CornerStyle.values, 'look.corners') ?? corners;
     clipFill = pick(ClipFill.values, 'look.clip_fill') ?? clipFill;
     final kinds = profile['behaviour.edit_kinds'];
     if (kinds != null) editMotionKinds = EditMotion.parseKinds(kinds.split(',').map((k) => k.trim()));

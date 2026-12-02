@@ -145,14 +145,10 @@ class _TimelineHeader extends StatelessWidget {
         // A control that drops or comes back as the header narrows or shortens fades and scales (owner, 2026-11-11).
         Widget pop(String id, bool show, Widget child) => _HeaderPop(key: ValueKey('pop-$id-${layer.id}'), show: show,
             child: child);
-        final chevron = !layer.isFolder ? null
-            : _button(IconButton(padding: EdgeInsets.zero, constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-              key: ValueKey('folder-chevron-${layer.id}'),
-              // 24 px wide: a padded 48 px target overflowed a phone's one-row folder header.
-              style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-              tooltip: layer.collapsed ? 'Open folder' : 'Collapse folder',
-              icon: Icon(layer.collapsed ? Icons.chevron_right : Icons.expand_more, color: color, size: 18),
-              onPressed: () => state.setFolderCollapsed(layer, !layer.collapsed)));
+        // REAPER's folder button (owner, 2026-12-02): on every folder header, cycling open → small → collapsed.
+        final chevron = !layer.isFolder ? null : _button(FolderButton(
+            key: ValueKey('folder-button-${layer.id}'), view: layer.folderView, color: color,
+            onTap: () => state.cycleFolderView(layer)));
         // The name's tooltip shows on hover only: a finger's hold on it opens the track menu.
         final name = Expanded(child: Tooltip(triggerMode: TooltipTriggerMode.manual,
             message: layer.isFolder
@@ -165,7 +161,7 @@ class _TimelineHeader extends StatelessWidget {
                 color: Color.lerp(Neon.text, color, selected ? 0.35 : 0.15)))));
         // The upright meter and the sideways one cross-fade as the header crosses the width.
         // M and S beside the name need their chips, the folder's chevron and a little of the name.
-        final msRoom = (layer.isFolder ? 27 : 3) + 2 * chip + 2 + 14;
+        final msRoom = (layer.isFolder ? FolderButton.width + 3 : 3) + 2 * chip + 2 + 14;
         Widget withMeter(Widget content) => Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Expanded(child: content), pop('upright', standUp, upright)]);
         if (compact) {
@@ -221,8 +217,16 @@ class _TimelineHeader extends StatelessWidget {
       }),
     );
     }
+    // Cut corners (owner, 2026-12-02; Corners.style): the header is cut at its top-left and bottom-right, a folder's
+    // deeper, like the logo's facets. A thin bar keeps its square sliver.
+    final cut = Corners.style == CornerStyle.cut && collapse != TrackCollapse.thin
+        ? math.min(Corners.cutToken * Radii.scale * (layer.isFolder ? 1.4 : 0.8), trackHeight * (layer.isFolder ? 0.4 : 0.25))
+        : 0.0;
+    final cornered = cut <= 0 ? box : ClipPath(key: ValueKey('header-cut-${layer.id}'), clipper: ShapeBorderClipper(
+        shape: BeveledRectangleBorder(borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(cut), bottomRight: Radius.circular(cut)))), child: box);
     // Where a dragged track would land on this one: a line above or below it, or the folder lit up.
-    final target = drag == null ? box : ValueListenableBuilder<DragSpot?>(
+    final target = drag == null ? cornered : ValueListenableBuilder<DragSpot?>(
       valueListenable: drag!.hover,
       builder: (context, spot, child) {
         final here = drag!.active && spot?.layerId == layer.id && drag!.dragsTrack;
@@ -244,7 +248,7 @@ class _TimelineHeader extends StatelessWidget {
             child: IgnorePointer(child: Container(key: const ValueKey('track-drop-line'), color: Neon.green))),
         ]);
       },
-      child: box);
+      child: cornered);
     // One thin line per folder above, in that folder's colour (REAPER's nested folder indent, UG 5.13.5).
     final ancestors = <LayerDoc>[];
     for (var id = layer.parentId; id != null && ancestors.length < depth;) {
@@ -253,12 +257,25 @@ class _TimelineHeader extends StatelessWidget {
       ancestors.insert(0, folder);
       id = folder.parentId;
     }
+    // With cut corners the track's own folder edge is a stronger line in the folder's colour that turns at 45° under
+    // its last track, closing the group as the folder's cut header opens it.
+    final edged = Corners.style == CornerStyle.cut;
+    bool lastIn(LayerDoc folder) {
+      final at = state.project.layers.indexOf(layer);
+      final next = at < 0 || at + 1 >= state.project.layers.length ? null : state.project.layers[at + 1];
+      return next == null || !state.isInside(next, folder.id);
+    }
     final guided = ancestors.isEmpty ? target : Stack(children: [
       target,
       for (var i = 0; i < ancestors.length; i++)
-        Positioned(left: folderIndent(i + 1) - 4, top: 0, bottom: 0, width: 1.5,
-          child: IgnorePointer(child: ColoredBox(key: ValueKey('folder-guide-${layer.id}-$i'),
-            color: trackColor(state, ancestors[i]).withValues(alpha: 0.55)))),
+        if (edged && i == ancestors.length - 1)
+          Positioned(left: folderIndent(i + 1) - 5, top: 0, bottom: 0, width: 12,
+            child: IgnorePointer(child: CustomPaint(key: ValueKey('folder-edge-${layer.id}'),
+              painter: _FolderEdgePainter(trackColor(state, ancestors[i]), turn: lastIn(ancestors[i])))))
+        else
+          Positioned(left: folderIndent(i + 1) - 4, top: 0, bottom: 0, width: 1.5,
+            child: IgnorePointer(child: ColoredBox(key: ValueKey('folder-guide-${layer.id}-$i'),
+              color: trackColor(state, ancestors[i]).withValues(alpha: 0.55)))),
     ]);
     final resizable = onResize == null ? guided : Stack(children: [
       guided,
@@ -400,4 +417,67 @@ class _ResizeGripState extends State<_ResizeGrip> with GrabFeedback {
           onVerticalDragEnd: sideways ? null : (_) => end(),
           child: Align(alignment: sideways ? Alignment.center : Alignment.bottomCenter, child: line)))));
   }
+}
+
+/// A folder header's folder button (owner, 2026-12-02: REAPER's, clear and always there): a small framed button in
+/// the folder's colour showing how its tracks show, open (an open folder), small (a folder over thin bars) or
+/// collapsed (a closed, filled folder). A tap moves to the next ([FolderView.next]); its tooltip names both.
+class FolderButton extends StatelessWidget {
+  const FolderButton({super.key, required this.view, required this.color, required this.onTap});
+  final FolderView view;
+  final Color color;
+  final VoidCallback onTap;
+
+  /// Its width on the header (drawn 26 by 22, touched over about 34 by 30).
+  static const double width = 26;
+
+  static IconData iconOf(FolderView v) => switch (v) {
+        FolderView.open => Icons.folder_open,
+        FolderView.small => Icons.folder_copy_outlined,
+        FolderView.collapsed => Icons.folder,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final level = Motion.of(context);
+    return Tooltip(
+      message: 'Folder: ${view.label.toLowerCase()} · tap for ${view.next.label.toLowerCase()}',
+      child: Semantics(button: true, label: 'Folder ${view.label}',
+        child: InkResponse(radius: 18, onTap: () {
+          Haptics.tap();
+          onTap();
+        }, child: SizedBox(width: width, height: 22, child: DecoratedBox(
+          decoration: ShapeDecoration(
+            color: color.withValues(alpha: view == FolderView.open ? 0.14 : 0.28),
+            shape: Corners.shape(4, extent: 22, side: BorderSide(color: color.withValues(alpha: 0.9), width: 1.2))),
+          child: Center(child: AnimatedSwitcher(
+            duration: Motion.fade(Motion.small, level),
+            transitionBuilder: (c, a) => SurfaceSlide(animation: a, from: const Offset(0, 0.25), level: level, child: c),
+            child: Icon(iconOf(view), key: ValueKey(view), size: 15, color: color))),
+        )))),
+    );
+  }
+}
+
+/// A folder's colour edge beside one of its tracks (cut corners): a line down the row's left, turning 45° to the right
+/// at its foot when the track is the folder's last ([turn]).
+class _FolderEdgePainter extends CustomPainter {
+  _FolderEdgePainter(this.color, {required this.turn});
+  final Color color;
+  final bool turn;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final x = 1.5, h = size.height, t = math.min(size.width - x, h * 0.3);
+    final path = Path()..moveTo(x, 0)..lineTo(x, turn ? h - t - 1 : h);
+    if (turn) path.lineTo(x + t, h - 1);
+    canvas.drawPath(path, Paint()
+      ..color = color.withValues(alpha: 0.8)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5
+      ..strokeJoin = StrokeJoin.miter);
+  }
+
+  @override
+  bool shouldRepaint(_FolderEdgePainter old) => old.color != color || old.turn != turn;
 }

@@ -151,7 +151,7 @@ class _CawAppState extends State<CawApp> with WidgetsBindingObserver {
   Object? _themeFrom;
 
   ThemeData _themeFor(Settings s) {
-    final from = (s.activeTheme, s.compact, Glass.active, s.uiFont, s.roundness);
+    final from = (s.activeTheme, s.compact, Glass.active, s.uiFont, s.roundness, s.corners);
     if (_theme == null || from != _themeFrom) {
       _theme = Neon.theme(look: s.activeTheme, compact: s.compact, fontFamily: s.uiFont.family, roundness: s.roundness);
       _themeFrom = from;

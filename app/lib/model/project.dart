@@ -641,6 +641,20 @@ class MidiFileDoc {
 /// A track's row in the arrangement: full height, compact (name, M and S) or a thin bar (owner, 2026-11-11).
 enum TrackCollapse { normal, compact, thin }
 
+/// How a folder shows the tracks inside it (owner, 2026-12-02, REAPER's folder button): open (each in its own
+/// state), small (thin bars) or collapsed (hidden). Its header's folder button cycles them in this order.
+enum FolderView {
+  open('Open'),
+  small('Small'),
+  collapsed('Collapsed');
+
+  const FolderView(this.label);
+  final String label;
+
+  /// The next state the folder button goes to.
+  FolderView get next => values[(index + 1) % values.length];
+}
+
 class LayerDoc {
   LayerDoc({
     required this.id,
@@ -664,6 +678,7 @@ class LayerDoc {
     this.isFolder = false,
     this.busEnabled = true,
     this.collapsed = false,
+    this.hideChildren = false,
     this.spaceBelow = 0,
     this.ownColor = false,
     this.showLanes = false,
@@ -782,6 +797,17 @@ class LayerDoc {
   static const toMaster = '@master';
   bool isFolder, busEnabled, collapsed;
 
+  /// A [collapsed] folder hides its tracks instead of drawing them as thin bars ([folderView] collapsed). Saved apart
+  /// from [collapsed], so a project from before reads as it was (small).
+  bool hideChildren;
+
+  /// The folder button's state, from [collapsed] and [hideChildren].
+  FolderView get folderView => !collapsed ? FolderView.open : hideChildren ? FolderView.collapsed : FolderView.small;
+  set folderView(FolderView v) {
+    collapsed = v != FolderView.open;
+    hideChildren = v == FolderView.collapsed;
+  }
+
   /// A spacer drawn under the track in the arrangement, in logical pixels (0: none). It only separates tracks on
   /// screen: it is saved with the project but never sent to the engine.
   double spaceBelow;
@@ -835,6 +861,7 @@ class LayerDoc {
         if (instrument != null) 'instrument': instrument!.toJson(withIds: withIds),
         if (withIds && instrument != null) 'instrument_uid': instrument!.uid,
         'parent': parentId, 'folder': isFolder, 'bus': busEnabled, 'collapsed': collapsed,
+        if (hideChildren) 'hide_children': true,
         if (output != null) 'output': output,
         if (spaceBelow > 0) 'space_below': spaceBelow,
         if (ownColor) 'own_color': true,
@@ -875,6 +902,7 @@ class LayerDoc {
         parentId: j['parent'] as String?, isFolder: j['folder'] == true,
         output: switch (j['output']) { final String o when o.isNotEmpty && o.length <= 256 => o, _ => null },
         busEnabled: j['bus'] != false, collapsed: j['collapsed'] == true,
+        hideChildren: j['hide_children'] == true,
         spaceBelow: switch (j['space_below']) {
           final num v when v.isFinite => v.toDouble().clamp(0.0, maxSpaceBelow),
           _ => 0,
