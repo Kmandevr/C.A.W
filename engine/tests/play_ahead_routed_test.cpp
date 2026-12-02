@@ -1376,8 +1376,11 @@ TEST(play_ahead_seek_goes_ahead_again_at_once_on_a_slow_callback) {
         std::printf("     %d ahead before the jump; all ahead again %d callbacks after it\n", before, back);
         if (before < static_cast<int>(p.layers.size())) {
             if (attempt < 2) continue;  // a busy machine: not all ahead yet
-            std::printf("     the group never fitted here (a slow build): nothing to check\n");
-            break;
+            if (kSanitized) {
+                std::printf("     the group never fitted here (a sanitizer build): nothing to check\n");
+                break;
+            }
+            CHECK_EQ(before, static_cast<int>(p.layers.size()));
         }
         CHECK(back >= 0 && back <= 8);
         break;
