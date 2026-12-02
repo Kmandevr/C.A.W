@@ -6,6 +6,7 @@ updated: 2026-12-02
 
 # Log
 
+- 2026-12-02: 1.1.3-alpha.15: modulated groups form once after Play with a cost-bounded modulator catch-up, and the Benchmark's play-ahead check restarts, edits and seeks mid-step (C API 53).
 - 2026-12-02: Play-ahead: after Play or a jump the modulator copy catches up within about 40 ms and nothing goes ahead meanwhile, so a song with modulated, routed tracks forms its group once instead of draining and forming it again 0.25 s later ([engine](engine.md#play-ahead-api-49-50)); the Benchmark's Play-ahead check restarts, edits and seeks mid-step and reports each event (C API 53, [app](app.md), [engine](engine.md#the-benchmark)). An owner song's editing-session worst callback (58–88 % of the budget by wall time) was the cloud machine's stolen time, not the engine: that callback used about 100 µs of CPU with no context switch, a fixed 127 µs loop beside it read 71 %, and the engine's own worst by thread CPU time is 17–19 % at a jump, a stop's tail or a loop or send edit (35 % with play-ahead off).
 - 2026-12-02: 1.1.3-alpha.14: per-device stages in play-ahead (C API 52) with the audio review's fixes, and play-ahead's thread on time-sharing scheduling, reported in `caw_audio_threads`.
 - 2026-12-02: Play-ahead's per-device stages: an edit to one device of a track ahead alone lands at that device's frontier and the track stays ahead (C API 52's device intent; [engine](engine.md), [decisions](decisions.md)).
