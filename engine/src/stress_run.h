@@ -32,6 +32,9 @@ struct RunRequest {
     int rate = 48000;
     std::string workDir;      // an existing folder for typicalSong's WAVs ("" : scenarios that need one fail)
     bool playAhead = false;   // play-ahead on (Engine::setPlayAhead): untouched tracks render on its own thread
+    // The Play-ahead check's script (API 52; Plain with playAhead only): a restart, an edit and a seek in the timed
+    // span (AheadScript), each reported (RunResult::aheadEvents).
+    bool aheadScript = false;
 };
 
 // Read by any thread while the run goes (caw_stress_progress).
@@ -80,6 +83,20 @@ struct PartRow {
     double p99Us = 0;    // the 99th percentile callback's time in this part
 };
 
+// One scripted event of the Play-ahead check (AheadScript) and what followed it, until the next event or the span's
+// end: tracks taken off their rings (re-rendered: each drain, fast drain or drop, by its first cause), restart leads,
+// hand-backs, underruns and frames discarded, the tracks ahead just before it and at its window's end, and the worst
+// callback in the second after it.
+struct AheadEvent {
+    std::string name;          // "restart" (Stop, then Play), "edit" (an effect's value, a mute toggle), "seek"
+    std::string track, muted;  // edit: the layer whose effect moved, the layer muted and unmuted ("" none)
+    double atS = 0;            // into the timed span
+    uint64_t causes[kAheadCauseCount] = {};
+    uint64_t reRendered = 0, leads = 0, handBacks = 0, underruns = 0, discarded = 0;
+    int32_t tracksBefore = 0, tracksAfter = 0;
+    double worstUs = 0, worstAfterMs = 0;  // the worst callback in [the event, 1 s after], and when after it
+};
+
 struct RunResult {
     bool ok = false;
     std::string error;
@@ -114,6 +131,7 @@ struct RunResult {
     uint64_t aheadLeads = 0, aheadDiscarded = 0, aheadHandBacks = 0;
     // ... and at the end, each track not ahead and why (Engine::aheadReasons: layer id, AheadWhy name).
     std::vector<std::pair<std::string, std::string>> aheadLive;
+    std::vector<AheadEvent> aheadEvents;  // RunRequest::aheadScript: the scripted events in order
     std::vector<CostRow> costs;  // profile: sorted by time, the host row among them
     std::vector<PartRow> parts;  // profile (and live: device_io): every part in Part's order, adding up to 100%
 };
@@ -150,6 +168,40 @@ struct AheadMark {
 };
 AheadMark aheadMark(const Engine& e) noexcept;
 void aheadDelta(Engine& e, const AheadMark& from, RunResult& out, double playedSeconds);
+// The Play-ahead check's script (RunRequest::aheadScript), off the audio thread between callbacks: at a third of the
+// timed span Stop, then Play from the start 0.25 s later ("restart"); at half an edit of an effect's value on a
+// track ahead, with the Edit intent the app sends, and another track (the same if only one is ahead) muted and unmuted
+// 0.5 s later ("edit"); at two thirds a jump to the loop's middle ("seek"). Each event's numbers come from
+// play-ahead's counters at its start and the next's (or the span's end), and the callbacks' times.
+class AheadScript {
+public:
+    AheadScript(const ProjectSpec& project, double seconds, int rate);
+    // When the next action is due (seconds into the timed span), or infinity when none is left.
+    double nextAt() const noexcept;
+    // Applies every action due by `atS`; `call` is the index (into the timed span) of the callback about to run.
+    void apply(Engine& e, double atS, int64_t call);
+    // At the span's end: the last window's counters stop here.
+    void close(const Engine& e);
+    // Then: n callbacks timed into us, each starting at startFrame[c] frames into the span (null: c * frames); the
+    // events with their counters and worst callbacks.
+    std::vector<AheadEvent> finish(const double* us, int64_t n, const int64_t* startFrame, int frames);
+
+private:
+    struct Action { double at; int what; };
+    const ProjectSpec& project_;
+    int rate_;
+    double loopSteps_;
+    std::vector<Action> actions_;
+    size_t next_ = 0;
+    std::vector<AheadEvent> events_;
+    std::vector<int64_t> eventCall_;
+    std::vector<AheadMark> marks_;  // at each event's start
+    AheadMark end_;
+    int32_t tracksEnd_ = 0;
+    const LayerSpec* muted_ = nullptr;
+    void begin(const Engine& e, const char* name, double atS, int64_t call);
+    void edit(Engine& e);
+};
 struct RampOutcome {
     int32_t limit = 0;
     int32_t firstFailed = -1;

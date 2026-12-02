@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -912,4 +913,76 @@ TEST(stress_varying_callback_lengths_meter_the_load) {
         e.reportLoad(0.5, frames, frames);
     }
     CHECK_NEAR(e.meters().cpu, 0.5, 1e-6);
+}
+
+// The Play-ahead check's script (API 52): a restart, an edit and a seek in the timed span, each with its own numbers
+// in "ahead_events"; the run's own numbers stay as before. A DSP run (paced to real time with play-ahead on), as the
+// live check's script is the same object driven from the job's thread.
+TEST(stress_ahead_script_reports_each_event) {
+    CawWorkerPool* pool = caw_worker_pool_create(1);
+    CawStressRequest q{};
+    q.struct_size = sizeof q;
+    q.scenario = "song8";
+    q.kind = CAW_STRESS_PLAIN;
+    q.mode = CAW_STRESS_DSP;
+    q.seconds = 3.0;
+    q.quality = 1;
+    q.play_ahead = 1;
+    q.ahead_script = 1;
+    CawJob* job = caw_worker_pool_submit_stress(pool, &q, CAW_JOB_FOREGROUND);
+    CHECK(job != nullptr);
+    if (job) {
+        CHECK_EQ(caw_job_wait(job, 120000), 0);
+        char* text = caw_job_result(job);
+        Json r;
+        std::string error;
+        CHECK(text && parseJson(text, r, error));
+        caw_free(text);
+        CHECK(r.boolean("ok", false));
+        const Json* events = r.get("ahead_events");
+        CHECK(events && events->arr.size() == 3);
+        if (events && events->arr.size() == 3) {
+            const char* names[] = {"restart", "edit", "seek"};
+            const double at[] = {1.0, 1.5, 2.0};
+            for (size_t k = 0; k < 3; ++k) {
+                const Json& ev = events->arr[k];
+                CHECK_EQ(ev.string("event"), std::string(names[k]));
+                CHECK_NEAR(ev.number("at_s", -1), at[k], 256.0 / 48000 + 1e-9);  // on the first callback boundary after it
+                CHECK(ev.number("worst_us", -1) > 0);
+                CHECK(ev.number("worst_pct", -1) > 0);
+                CHECK(ev.get("causes") != nullptr);
+            }
+            // The restart sends every ahead track back (the stop's end) and they go ahead again after Play (a group
+            // at a callback's end, with no lead on the callback: "leads" counts only those).
+            const Json& restart = events->arr[0];
+            CHECK(restart.number("tracks_before", -1) > 0);
+            CHECK(restart.number("hand_backs", -1) >= restart.number("tracks_before", -1));
+            CHECK(restart.number("tracks_after", -1) > 0);
+            CHECK(restart.number("leads", -1) >= 0);
+
+            // The edit names the track it moved and the one it muted; the jump drops what was ahead.
+            const Json& edit = events->arr[1];
+            CHECK(!edit.string("track").empty());
+            CHECK(!edit.string("muted").empty());
+            CHECK(edit.number("re_rendered", -1) >= 1);
+            const Json& seek = events->arr[2];
+            CHECK(seek.number("re_rendered", -1) >= 1);
+            CHECK(seek.get("causes")->get("seek") != nullptr);
+        }
+        caw_job_release(job);
+    }
+    // Without the script (or play-ahead) there are no events.
+    q.ahead_script = 0;
+    q.seconds = 0.2;
+    q.play_ahead = 0;
+    job = caw_worker_pool_submit_stress(pool, &q, CAW_JOB_FOREGROUND);
+    CHECK(job != nullptr);
+    if (job) {
+        CHECK_EQ(caw_job_wait(job, 120000), 0);
+        char* text = caw_job_result(job);
+        CHECK(text && std::strstr(text, "ahead_events") == nullptr);
+        caw_free(text);
+        caw_job_release(job);
+    }
+    caw_worker_pool_destroy(pool);
 }

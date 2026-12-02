@@ -227,8 +227,11 @@ extern "C" {
    CAW_AHEAD_RELEASE to end that hold, CAW_AHEAD_EDIT before a one-off edit), so it comes back live before the value
    does. Nothing else changes; the app turns play-ahead on.
    51 (2026-12-01): caw_engine_set_shedding turns overload shedding on or off (on on a new engine, as before). The app
-   turns it off (owner, 2026-12-01: nothing is muted on its own for load). Nothing else changes. */
-#define CAW_API_VERSION 51
+   turns it off (owner, 2026-12-01: nothing is muted on its own for load). Nothing else changes.
+   52 (2026-12-02): CawStressRequest gains ahead_script: a PLAIN run with play_ahead also restarts (Stop, Play), edits
+   (an effect's value, a mute toggle) and seeks in its timed span, and its result gains "ahead_events" (each event's
+   re-rendered tracks, restart leads, hand-backs, underruns and worst callback). Nothing else changes. */
+#define CAW_API_VERSION 52
 /* The component index that names a layer's native instrument rather than one of its "components". */
 #define CAW_INSTRUMENT_INDEX 0xFFFFFFFFu
 /* A component index with this bit (API version 22) names component (index & ~CAW_NOTE_COMPONENT) of the layer's
@@ -1203,6 +1206,10 @@ typedef struct CawStressRequest {
     int32_t quality;       /* the engine's quality (CAW quality 0 Eco, 1 Normal, 2 High) */
     const char* work_dir;  /* an existing folder the run may write two small WAVs into (song8_extras), or NULL */
     int32_t play_ahead;    /* API 49: non-zero turns play-ahead on for the run (read only when struct_size covers it) */
+    int32_t ahead_script;  /* API 52: non-zero (PLAIN with play_ahead only) scripts the Play-ahead check: at a third of
+                              the timed span Stop, then Play from the start 0.25 s later; at half an effect's value
+                              moved on a track ahead (with CAW_AHEAD_EDIT) and another track muted, unmuted 0.5 s
+                              later; at two thirds a jump to the loop's middle (read only when struct_size covers it) */
 } CawStressRequest;
 /* NULL if the request is refused (struct_size, kind, mode, seconds, frames, threads, quality) or the pool closes.
    caw_job_result is the run's JSON when it succeeds: {"ok", "mode": "dsp"|"live", "kind", "scenario", "frames",
@@ -1216,6 +1223,10 @@ typedef struct CawStressRequest {
    "preview", "touches", "other"}, "ahead_leads", "ahead_discarded_frames", "ahead_hand_backs" (while timed: why
    tracks went back live, leads started on the callback, frames rendered ahead and never heard, tracks back live),
    "ahead_live" {layer id: why it is not ahead at the end: "held", "live_dependency", "modulated", "keys_out", ...},
+   "ahead_events" (API 52, ahead_script only): [{"event": "restart"|"edit"|"seek", "at_s" (into the timed span),
+   "track", "muted" (edit: the layer edited, the layer muted), "re_rendered" (tracks taken off their rings until the
+   next event), "causes" {only those seen}, "leads", "hand_backs", "underruns", "discarded_frames", "tracks_before",
+   "tracks_after", "worst_us", "worst_pct", "worst_after_ms" (the worst callback in the second after it)}],
    "mix_pooled_pct" (the timed callbacks that
    ran a mix level on the pool, %), "warmup_xruns",
    "device_sizes", "budget_basis", "costs": [{"id", "ns", "pct", "ran_pct", "instances", "modulator"}]}. After Play an untimed

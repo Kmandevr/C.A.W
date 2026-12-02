@@ -16,7 +16,7 @@ Every file path the engine takes or returns (C API, project JSON, requests) is U
 | Path | What it is |
 | --- | --- |
 | `engine/src/` | The portable core: `detmath` (a forward to the public `include/caw/detmath.hpp`), `pattern` (note patterns), `engine` (the mixer), `play_ahead` (untouched tracks rendered ahead, [Play-ahead](#play-ahead-api-49-50)), `component_chain` and `note_events` (native effects and instruments), `patch` and `patch_nodes` ([patches](#patches-built-not-yet-used), not yet used), `builtin_components`, `builtin_instruments` and the other `builtin_*` (the built-ins), `project`, `render` (exports), `render_stems` (song renders: mix and stems), `wav`, `json`, `capi`, `stress_scenarios` and `stress_run` (the Benchmark's projects and timed runs, [below](#the-benchmark)), `capi_stress` |
-| `engine/include/caw.h` | The C API (`CAW_API_VERSION`, 51) |
+| `engine/include/caw.h` | The C API (`CAW_API_VERSION`, 52) |
 | `engine/src/scan/` | The [pre-load scan](#pre-load-scan) of native libraries: its own ELF64 and PE32+ reader, findings, capability declarations, the policy, SHA-256 and the verdict cache |
 | `engine/platform/` | Audio output through miniaudio, and a stand-in for builds without a device; the platform parts of `src/thread_tuning.h` (`thread_tuning_posix.cpp` for Linux and Android, `_win.cpp`, `_none.cpp` elsewhere) |
 | `engine/cli/` | The `caw` tool |
