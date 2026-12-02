@@ -11,7 +11,8 @@ namespace {
 std::atomic<int> gTestPlayAhead{-1};  // tests: every new Engine's sync play-ahead (setPlayAheadForTest)
 std::atomic<bool> gTestAheadLead{false};  // ... with a lead first (setPlayAheadLeadForTest)
 std::atomic<double> gTestAheadDepth{0.0};  // tools: every new Engine's ring depth in seconds (0: kAheadDepthSeconds)
-std::atomic<bool> gAheadStages{true};      // tests and tools: per-device stages (setPlayAheadStagesForTest)
+std::atomic<bool> gAheadStages{true};
+std::atomic<Engine::CoreReaderForTest> gCoreReader{nullptr};  // tests: the cores read instead (setCoreReaderForTest)      // tests and tools: per-device stages (setPlayAheadStagesForTest)
 // A track goes ahead this long after the last edit or note aimed at it, Play or a jump: a callback or two (owner,
 // 2026-12-01: every restart goes ahead at once with a small ring that grows; holds still keep a track live).
 constexpr double kAheadQuietSeconds = 0.01;
@@ -26,6 +27,7 @@ constexpr double kAheadFadeSeconds = 0.005; // an underrun's fade out, and the f
 // the thread at most twice what its live cost allows), learned only from tracks or groups costing at least this share
 // of real time live, and raised halfway back to 1 by a group's underrun or catch-up miss.
 constexpr double kAheadSpeedLeast = 0.5, kAheadSpeedLoadLeast = 0.01;
+constexpr double kAheadApartSeconds = 0.5;  // the callback and the thread on different cores this long: apart
 // A held or just-edited stage (per-device stages) stays at least this near the playhead (more with long callbacks):
 // its edits land this soon, and the thread has this much slack for it.
 constexpr double kAheadStageSeconds = 0.04;
@@ -46,6 +48,7 @@ void Engine::setPlayAheadDepthForTest(double seconds) noexcept { gTestAheadDepth
 void Engine::setPlayAheadLeadForTest(bool on) noexcept { gTestAheadLead.store(on, std::memory_order_relaxed); }
 bool Engine::playAheadLeadForTest() noexcept { return gTestAheadLead.load(std::memory_order_relaxed); }
 void Engine::setPlayAheadStagesForTest(bool on) noexcept { gAheadStages.store(on, std::memory_order_relaxed); }
+void Engine::setCoreReaderForTest(CoreReaderForTest reader) noexcept { gCoreReader.store(reader, std::memory_order_relaxed); }
 
 // Control thread (or the constructor): the rings and, unless a test fills them on the callback, the thread.
 void Engine::makePlayAhead(bool thread) {
@@ -872,6 +875,23 @@ void Engine::aheadBegin(int frames) noexcept {
         const double now = aheadSpeedRatio_.load(std::memory_order_relaxed);
         aheadSpeedRatio_.store(now + (ratio - now) * 0.2, std::memory_order_relaxed);
     }
+    // Whether the callback and the ahead thread run on different cores (aheadCoresApart_): both cores read now (the
+    // callback's: sched_getcpu or GetCurrentProcessorNumber; the thread's: its latest batch's, an atomic), apart only
+    // after half a second of fresh readings that differ, and together again at once on one that doesn't or an unknown.
+    {
+        const CoreReaderForTest reader = gCoreReader.load(std::memory_order_relaxed);
+        const int cb = reader ? reader(0) : tuning::currentCpu();
+        const int th = reader ? reader(1) : a->threaded() ? a->report.cpu.load(std::memory_order_relaxed) : -1;
+        const uint64_t batches = a->report.batches.load(std::memory_order_relaxed);
+        if (cb < 0 || th < 0 || cb == th) {
+            aheadApartFrames_ = 0;
+            aheadCoresApart_ = false;
+        } else if (reader || batches != aheadApartBatches_) {  // a reading the thread has made since the last
+            aheadApartBatches_ = batches;
+            aheadApartFrames_ += frames;
+            aheadCoresApart_ = aheadApartFrames_ >= static_cast<int64_t>(kAheadApartSeconds * sr_);
+        }
+    }
     // The lead's extra frames this callback (planAhead): at most a quarter of the callback, so a lead is spread over
     // several callbacks instead of doubling a track's cost in one.
     aheadNow_ += frames;
@@ -1156,9 +1176,10 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
             // What is left of this callback (at its first chunk all of it; a full callback at every chunk had the
             // callback render a second callback's worth at each, 2.2 callbacks of the group on a group's start), and
             // at its last chunk the next callback too: a chunk the thread starts after this callback may be preempted
-            // by the next one (one core), so the ring must carry it whole by itself.
+            // by the next one (one core), so the ring must carry it whole by itself. Not where the thread is known to
+            // run on another core (aheadCoresApart_: a phone's big cores beside its little-core callback).
             const int64_t left = std::max<int64_t>(m, aheadCallbackLeft_);
-            const int64_t cover = left <= m ? m + std::max<int64_t>(aheadCallback_, m) : left;
+            const int64_t cover = left <= m && !aheadCoresApart_ ? m + std::max<int64_t>(aheadCallback_, m) : left;
             low = std::min<int64_t>(t.size / 2, cover + margin);
         }
         int64_t high = low + std::max<int64_t>(m, kBlock);

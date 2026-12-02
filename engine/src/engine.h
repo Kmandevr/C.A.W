@@ -1038,7 +1038,11 @@ private:
     int64_t aheadQuietFrames_ = 0;  // audio thread: aheadBegin's quiet time this callback, for aheadEnd
 public:
     static void setAheadGroupCapForTest(double cap) noexcept;  // tests: every new Engine's group cap (<0: default)
-    static void sleepAheadChunkForTest(uint32_t ms) noexcept;  // tests: the thread's next group chunk sleeps first (once)
+    static void sleepAheadChunkForTest(uint32_t ms) noexcept;
+    // Tests: the cores play-ahead reads (thread 0: the callback's, 1: the ahead thread's; -1 unknown) come from this
+    // instead (null: the real ones).
+    using CoreReaderForTest = int (*)(int thread);
+    static void setCoreReaderForTest(CoreReaderForTest reader) noexcept;  // tests: the thread's next group chunk sleeps first (once)
     static void slowAheadChunkForTest(uint32_t ms) noexcept;   // tests: groups' chunk time reads this many ms (0: off)
     static uint64_t aheadThreadLoopsForTest() noexcept;  // tests: every ahead thread's loop turns, together
 private:
@@ -1059,6 +1063,12 @@ private:
     // its live cost when it formed; 1 until measured): a phone's callback runs on a slow core, its ahead thread on a
     // fast one, so a group's live cost overstates what it costs the thread (aheadForm's fit).
     std::atomic<double> aheadSpeedRatio_{1.0};  // written by the audio thread only; tests read it
+    // Audio thread: the callback and the ahead thread on different cores for the last half second (each core read
+    // every callback: the callback's own, the thread's latest batch's), so a chunk the thread starts after a callback
+    // can't be preempted by the next one; a group's start then needn't carry the next callback (planAheadGroup).
+    bool aheadCoresApart_ = false;
+    int64_t aheadApartFrames_ = 0;
+    uint64_t aheadApartBatches_ = 0;
     void aheadSpeedDoubt() noexcept {  // a group's underrun or catch-up miss: halfway back to 1
         const double now = aheadSpeedRatio_.load(std::memory_order_relaxed);
         if (now < 1.0) aheadSpeedRatio_.store(now + (1.0 - now) * 0.5, std::memory_order_relaxed);

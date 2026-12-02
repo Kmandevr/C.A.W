@@ -1161,35 +1161,56 @@ TEST(play_ahead_thread_held_group_survives_a_slow_chunk) {
     }
 }
 
+namespace {
+int coresApart(int thread) { return thread == 0 ? 0 : 1; }  // the callback on core 0, the ahead thread on core 1
+int coresSame(int) { return 2; }
+int coresUnknown(int) { return -1; }
+struct CoresScope {
+    explicit CoresScope(Engine::CoreReaderForTest r) { Engine::setCoreReaderForTest(r); }
+    ~CoresScope() { Engine::setCoreReaderForTest(nullptr); }
+};
+}  // namespace
+
 // A group starting with its thread not rendering (a slow or starved thread): the callback renders what this callback
 // plays and, at its last chunk, the next callback and a margin (1.1.3-alpha.15 asked for a whole callback and the
-// margin ahead at every chunk). Measured as the frames the callback rendered for the group, per callback, at 1024.
+// margin ahead at every chunk), unless the ahead thread runs on another core than the callback (half a second of
+// readings): then one callback and the margin. Measured as the frames the callback rendered for the group, per
+// callback, at 1024, for the cores apart, the same and unknown.
 TEST(play_ahead_group_start_renders_one_callback_on_the_callback) {
     GroupScope cap(1e9);
     AheadScope off(-1);  // the real thread, whatever the run's --play-ahead
     const ProjectSpec p = routedSong();
-    Engine e(48000);
-    e.setPlayAhead(true);
-    CHECK(ok(e.setProject(p)));
-    e.stallPlayAheadForTest(true);
-    e.play();
-    float l[1024], r[1024];
-    uint64_t most = 0;
-    int withFrames = 0;
-    for (int k = 0; k < 120; ++k) {
-        const uint64_t before = e.aheadStats().catchUpFrames;
-        e.process(l, r, 1024);
-        const uint64_t n = e.aheadStats().catchUpFrames - before;
-        most = std::max(most, n);
-        withFrames += n > 0;
+    for (Engine::CoreReaderForTest cores : {&coresApart, &coresSame, &coresUnknown}) {
+        CoresScope scope(cores);
+        Engine e(48000);
+        e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.stallPlayAheadForTest(true);
+        float l[1024], r[1024];
+        for (int k = 0; k < 30; ++k) e.process(l, r, 1024);  // 0.64 s of core readings, stopped
+        e.play();
+        uint64_t most = 0;
+        int withFrames = 0;
+        for (int k = 0; k < 120; ++k) {
+            const uint64_t before = e.aheadStats().catchUpFrames;
+            e.process(l, r, 1024);
+            const uint64_t n = e.aheadStats().catchUpFrames - before;
+            most = std::max(most, n);
+            withFrames += n > 0;
+        }
+        const char* name = cores == &coresApart ? "apart" : cores == &coresSame ? "the same" : "unknown";
+        std::printf("     cores %s: %d callbacks rendered for the group, at most %llu frames in one\n", name, withFrames,
+                    static_cast<unsigned long long>(most));
+        CHECK(withFrames > 10);
+        CHECK_EQ(e.aheadStats().underruns, uint64_t{0});
+        if (cores == &coresApart) {
+            CHECK(most <= 1024 + 240 + 3 * 64);  // this callback, the 5 ms margin, a chunk's rounding and the next chunk
+        } else {
+            // ... and at its last chunk the next callback: two callbacks, never more.
+            CHECK(most <= 2 * 1024 + 240 + 3 * 64);
+            CHECK(most > 2 * 1024);
+        }
     }
-    std::printf("     %d callbacks rendered for the group, at most %llu frames in one\n", withFrames,
-                static_cast<unsigned long long>(most));
-    CHECK(withFrames > 10);
-    // This callback, and at its last chunk the next one (a chunk the thread starts after it may be preempted by the
-    // next callback), the 5 ms margin, a chunk's rounding and a chunk more: two callbacks, never more.
-    CHECK(most <= 2 * 1024 + 240 + 3 * 64);
-    CHECK_EQ(e.aheadStats().underruns, uint64_t{0});
 }
 
 // The ahead thread's speed against the callback's is learned from what has gone ahead (a single track too), within
@@ -1252,6 +1273,7 @@ TEST(play_ahead_rejoining_a_group_is_counted_as_regroup) {
 TEST(play_ahead_group_start_survives_a_thread_preempted_after_the_callback) {
     GroupScope cap(1e9);
     AheadScope off(-1);
+    CoresScope same(&coresSame);  // the thread on the callback's core: the next callback's cover is kept
     const ProjectSpec p = routedSong();
     // One run, real time: the thread preempted (or not) inside its first chunk after the group's start.
     auto run = [&](bool preempt, int& formed) {
