@@ -45,6 +45,7 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
     // Each slot on its own, and a hash of all of it with the routing and the rings in use: unchanged since a pass that
     // did nothing, nothing would change now (the propagation and grouping below are skipped).
     bool any = false;
+    const bool catchingUp = modulation_->aheadCatchingUp();
     uint64_t hash = routingSeq_ * 0x9E3779B97F4A7C15ull + (groups ? 1 : 2);
     auto mix = [&](uint64_t v) noexcept { hash = (hash ^ v) * 0x100000001B3ull; };
     for (int k = 0; k < liveCount_; ++k) {
@@ -68,6 +69,11 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
             if (why == kWhyOk && s.mode != (s.bus ? Slot::Mode::Bus : Slot::Mode::Play)) why = kWhyInactive;
             g.aheadOk[x] = why == kWhyOk;
             any = any || why == kWhyOk;
+            // Waiting for the modulator copy (after Play or a jump, ModulationHost::aheadCatchingUp: about 40 ms): it
+            // joins a few callbacks from now, so it counts as may-go for the routing and grouping below, and what it
+            // connects to waits with it (else that would go ahead without it, be drained and formed again with it, a
+            // re-render on every start). Marked by kWhyModulated with aheadOk set; nothing else goes ahead.
+            if (why == kWhyModulated && catchingUp && modulation_->modulatesChains(s.index)) g.aheadOk[x] = 1;
         }
         g.aheadWhy[x] = static_cast<uint8_t>(why);
         mix(static_cast<uint64_t>(x) << 8 | static_cast<uint64_t>(why) << 2 | g.aheadOk[x]);
@@ -176,6 +182,10 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
         if (const int x = g.slotOrder[o]; g.aheadOk[x]) feedsInto(x, [&](int d, bool) noexcept { unite(x, d); });
     for (int o = 0; o < g.orderCount; ++o)
         if (const int x = g.slotOrder[o]; g.aheadOk[x]) ++g.aheadSize[find(x)];
+    // What a slot waiting for the modulator copy connects to waits too (passed over below).
+    if (catchingUp)
+        for (int o = 0; o < g.orderCount; ++o)
+            if (const int x = g.slotOrder[o]; g.aheadOk[x] == 1 && g.aheadWhy[x] == kWhyModulated) g.aheadSize[find(x)] = -3;
     // Each group's fit: a ring per member, and its members' live cost within what the thread may take on.
     auto fits = [&](int root, int size, int& held) noexcept {
         held = 0;
@@ -623,7 +633,10 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
 const ChainModulation* Engine::aheadModulation(Slot& s, ModChainKind kind, const TrackClock& c, int m) noexcept {
     AheadTrack& t = *static_cast<AheadTrack*>(c.group);  // never ahead_ (it is reset while the thread stops)
     AheadMember& p = aheadPlan(*t.member[s.aheadMember]);
-    return p.mod.dests ? modulation_->aheadForChain(p.mod, kind, c.modClock, static_cast<uint32_t>(m)) : nullptr;
+    // Whoever renders the group now (`producing`: 1 the thread, 2 the callback's catch-up; 0 a test's sync fill, on the
+    // callback with no thread) writes its own scratch.
+    const int producer = t.producing.load(std::memory_order_relaxed) == 2 ? 1 : 0;
+    return p.mod.dests ? modulation_->aheadForChain(p.mod, kind, c.modClock, static_cast<uint32_t>(m), producer) : nullptr;
 }
 
 // A member feeding another, after its pre-fader half: its fader and pan as its node's tail works them out

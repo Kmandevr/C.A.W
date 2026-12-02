@@ -2,6 +2,7 @@
 #include "modulation_links.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -786,8 +787,8 @@ std::string ModulationHost::update(const ModuleRegistry& registry, const Project
         laneSamples_.resize(static_cast<size_t>(MixPool::kLanes) * kSampleScratch * ComponentChain::kMaxFrames);
         // Play-ahead's: its copy's outputs and the producer's chain scratch (made once: a producer may read them).
         twinRing_ = std::make_unique<std::atomic<float>[]>(static_cast<size_t>(kTwinOuts) * kTwinCells);
-        aheadValues_.resize(kValueScratch);
-        aheadSamples_.resize(static_cast<size_t>(kSampleScratch) * ComponentChain::kMaxFrames);
+        aheadValues_.resize(2 * kValueScratch);
+        aheadSamples_.resize(2 * static_cast<size_t>(kSampleScratch) * ComponentChain::kMaxFrames);
     }
     // Lane 0's here (the modulators run on the callback thread, beginChunk); forChain points a slot's at its lane.
     auto scratch = [&](ChainModulation& cm, std::vector<ChainModulation::Binding>& bindings) {
@@ -1163,11 +1164,26 @@ void ModulationHost::runTwin(ModulationPlan& p, uint32_t m, int64_t clock0, int6
         return;
     }
     const int64_t target = clock0 + static_cast<int64_t>(m) + aheadSpan_;
-    // Its blocks this chunk: what real time needs, as many again to catch up (twice real time, whatever the chunk).
+    // Its blocks this chunk: what real time needs, plus up to kTwinCatchUpBlocks to catch up. At Play or a jump the
+    // copy starts a span behind (0.3 s of play-ahead's depth): at twice real time it took a quarter of a second, while
+    // the tracks it moves stayed live. Cheap modulators (LFOs) are there within about 40 ms; costly ones (a user's
+    // C++ modulator) catch up only while the copy's run this chunk stays within kTwinCatchUpShare of the chunk's real
+    // time, so the callback after Play or a jump never carries the whole span at once (one block past real time at
+    // least, so it always gains). The outputs are the same whatever the pace.
     const int due = static_cast<int>((m + kModGridFrames - 1) / kModGridFrames);
-    int budget = 2 * due + 1;
+    int budget = due + 1 + kTwinCatchUpBlocks;
+    const int64_t sliceNs = static_cast<int64_t>(kTwinCatchUpShare * 1e9 * m / p.sampleRate);
+    const auto started = std::chrono::steady_clock::now();
+    const int64_t spinNs = twinBlockSpinNsForTest.load(std::memory_order_relaxed);
+    int ran = 0;
     float scratch[ComponentChain::kMaxModulatorOutputs][kModGridFrames];
-    for (; budget > 0 && twinNextCell_ + static_cast<int64_t>(kModLookBehindFrames) <= target; --budget) {
+    for (; budget > 0 && twinNextCell_ + static_cast<int64_t>(kModLookBehindFrames) <= target; --budget, ++ran) {
+        if (ran > due && std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count() > sliceNs)
+            break;  // past real time and a block: the rest of the catch-up waits for the next chunk
+        if (spinNs > 0)
+            for (const auto until = std::chrono::steady_clock::now() + std::chrono::nanoseconds(spinNs); std::chrono::steady_clock::now() < until;) {
+            }
+        twinBlocksForTest.fetch_add(1, std::memory_order_relaxed);
         const int64_t g = twinNextCell_, tA = g + kModLookBehindFrames;
         ChainTime ct;
         ct.start = songAt(songSample + (tA - clock0), wrap, wrapTo, wrapEach);
@@ -1208,6 +1224,9 @@ void ModulationHost::runTwin(ModulationPlan& p, uint32_t m, int64_t clock0, int6
     }
     twinFront_.store(twinNextCell_ + static_cast<int64_t>(kModLookBehindFrames), std::memory_order_release);
 }
+
+std::atomic<int64_t> ModulationHost::twinBlockSpinNsForTest{0};
+std::atomic<uint64_t> ModulationHost::twinBlocksForTest{0};
 
 bool ModulationHost::aheadReady(int slot) const noexcept {
     if (!cur_ || !twinValid_ || aheadSpan_ <= 0 || twinDirty_.load(std::memory_order_relaxed)) return false;
@@ -1313,10 +1332,17 @@ bool ModulationHost::aheadCovers(const AheadModCapture& cap, int64_t t0, uint32_
     return twinFront_.load(std::memory_order_acquire) > last;
 }
 
-const ChainModulation* ModulationHost::aheadForChain(AheadModCapture& cap, ModChainKind kind, int64_t t0, uint32_t m) noexcept {
+const ChainModulation* ModulationHost::aheadForChain(AheadModCapture& cap, ModChainKind kind, int64_t t0, uint32_t m,
+                                                     int producer) noexcept {
     const int w = kind == ModChainKind::Instrument ? 0 : 1;
     ChainModulation& cm = cap.cm[w];
     cm.count = 0;
+    // The producer's own scratch (two threads may each render a group at once).
+    const size_t at = producer == 1 ? 1 : 0;
+    cm.values = aheadValues_.data() + at * kValueScratch;
+    cm.valueCapacity = kValueScratch;
+    cm.samples = aheadSamples_.data() + at * static_cast<size_t>(kSampleScratch) * ComponentChain::kMaxFrames;
+    cm.sampleBuffers = kSampleScratch;
     const int64_t g0 = floor16(t0);
     const uint32_t points = static_cast<uint32_t>((t0 + m - g0 + kModGridFrames - 1) / kModGridFrames) + 1;
     double grid[ComponentChain::kMaxFrames / kModGridFrames + 2];

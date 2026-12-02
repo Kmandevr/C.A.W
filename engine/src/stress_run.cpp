@@ -5,6 +5,7 @@
 #include <chrono>
 #include <thread>
 #include <cmath>
+#include <limits>
 #include <map>
 
 #include "component_chain.h"
@@ -455,8 +456,28 @@ RunResult run(const RunRequest& r, Progress& progress, LoadHistory* history, con
     readCore(out.coreStart, out.khzStart, out.maxKHz);
     const uint64_t pooledFrom = e.mixPooledCallbacks();
     const AheadMark aheadFrom = aheadMark(e);
-    const int64_t n = timeCallbacks(e, r.frames, calls, us.data(), l.data(), rr.data(), &progress, history, cancel,
-                                    profile ? &profile->parts : nullptr, profile ? partNs.data() : nullptr);
+    int64_t n = 0;
+    if (r.aheadScript && r.playAhead && r.kind == Kind::Plain) {
+        // The Play-ahead check's script: the span timed in pieces, each action applied between two callbacks.
+        AheadScript script(p, static_cast<double>(calls) * r.frames / r.rate, r.rate);
+        while (n < calls && !cancelled(cancel)) {
+            const double at = script.nextAt();
+            const int64_t due = std::isfinite(at) ? std::clamp<int64_t>(static_cast<int64_t>(std::ceil(at * r.rate / r.frames)), n, calls) : calls;
+            if (due > n) {
+                setSpan(progress, static_cast<int32_t>(1000 * n / calls), static_cast<int32_t>(1000 * due / calls));
+                const int64_t want = due - n;
+                const int64_t ran = timeCallbacks(e, r.frames, want, us.data() + n, l.data(), rr.data(), &progress, history, cancel);
+                n += ran;
+                if (ran < want) break;  // cancelled
+            }
+            if (n < calls) script.apply(e, static_cast<double>(n) * r.frames / r.rate, n);
+        }
+        script.close(e);
+        out.aheadEvents = script.finish(us.data(), n, nullptr, r.frames);
+    } else {
+        n = timeCallbacks(e, r.frames, calls, us.data(), l.data(), rr.data(), &progress, history, cancel,
+                          profile ? &profile->parts : nullptr, profile ? partNs.data() : nullptr);
+    }
     readCore(out.coreEnd, out.khzEnd, out.maxKHz);
     out.mixWorkers = e.mixWorkers();
     out.mixActive = e.mixActiveWorkers();
@@ -484,6 +505,7 @@ AheadMark aheadMark(const Engine& e) noexcept {
     m.leads = st.leads;
     m.discarded = st.discardedFrames;
     m.handBacks = st.handBacks;
+    m.stageEdits = st.stageEdits;
     return m;
 }
 
@@ -499,6 +521,157 @@ void aheadDelta(Engine& e, const AheadMark& from, RunResult& out, double playedS
     if (e.playAhead())
         for (auto& [layer, why] : e.aheadReasons())
             if (why != "ahead") out.aheadLive.emplace_back(layer, why);
+}
+
+// The script's actions (AheadScript): what each does.
+namespace {
+enum ScriptAction : int { kStop = 0, kPlay, kEdit, kUnmute, kSeek };
+constexpr double kRestartGapSeconds = 0.25, kUnmuteSeconds = 0.5, kEventWorstSeconds = 1.0;
+
+// A track the edit may move: not a folder, with an instrument and an effect that names a value.
+const ComponentSpec* editable(const LayerSpec& l) {
+    if (l.folder || !l.hasInstrument) return nullptr;
+    for (const ComponentSpec& c : l.components)
+        for (const auto& [param, value] : c.params)
+            if (param != "mode") return &c;
+    return nullptr;
+}
+}  // namespace
+
+AheadScript::AheadScript(const ProjectSpec& project, double seconds, int rate) : project_(project), rate_(rate) {
+    loopSteps_ = static_cast<double>(std::max(1, project.loopBars)) * std::max(1, project.beatsPerBar) * 4;
+    const double third = seconds / 3, half = seconds / 2, twoThirds = 2 * seconds / 3;
+    actions_ = {{third, kStop}, {third + kRestartGapSeconds, kPlay}, {half, kEdit}, {half + kUnmuteSeconds, kUnmute},
+                {twoThirds, kSeek}};
+}
+
+double AheadScript::nextAt() const noexcept {
+    return next_ < actions_.size() ? actions_[next_].at : std::numeric_limits<double>::infinity();
+}
+
+void AheadScript::endEdit(Engine& e) {
+    if (events_.empty() || events_.back().name != "edit" || events_.back().track.empty()) return;
+    for (const auto& [layer, why] : e.aheadReasons())
+        if (layer == events_.back().track) events_.back().trackWhyEnd = why;
+}
+
+void AheadScript::begin(Engine& e, const char* name, double atS, int64_t call) {
+    endEdit(e);
+    AheadEvent ev;
+    ev.name = name;
+    ev.atS = atS;
+    ev.tracksBefore = e.aheadStats().tracks;
+    events_.push_back(ev);
+    eventCall_.push_back(call);
+    marks_.push_back(aheadMark(e));
+}
+
+void AheadScript::edit(Engine& e) {
+    // The tracks ahead now, in the project's order: the first with an effect value is edited, the next muted.
+    std::vector<std::string> ahead;
+    const std::vector<std::pair<std::string, std::string>> reasons = e.aheadReasons();
+    for (const auto& [layer, why] : reasons)
+        if (why == "ahead") ahead.push_back(layer);
+    auto isAhead = [&](const std::string& id) { return std::find(ahead.begin(), ahead.end(), id) != ahead.end(); };
+    const LayerSpec* edited = nullptr;
+    for (int pass = 0; pass < 2 && !edited; ++pass)  // a track ahead first; any track with an effect value else
+        for (const LayerSpec& l : project_.layers)
+            if (editable(l) && (pass == 1 || isAhead(l.id))) {
+                edited = &l;
+                break;
+            }
+    AheadEvent& ev = events_.back();
+    if (edited) {
+        const ComponentSpec* c = editable(*edited);
+        uint32_t index = 0;
+        while (&edited->components[index] != c) ++index;
+        for (const auto& [param, value] : c->params) {
+            if (param == "mode") continue;
+            // As the app's knob does before a value (a device edit: a track ahead alone with stages takes it at that
+            // device, with no drain; elsewhere it is the track's touch).
+            e.playAheadDeviceIntent(edited->id, index, Engine::AheadIntent::Edit);
+            e.setComponentParam(edited->id, index, param, value + std::max(0.01, 0.05 * std::fabs(value)));
+            break;
+        }
+        ev.track = edited->id;
+        ev.trackAhead = isAhead(edited->id);
+        for (const auto& [layer, why] : reasons)
+            if (layer == edited->id) ev.trackWhy = why;
+    }
+    for (int pass = 0; pass < 2 && !muted_; ++pass)  // another track ahead; the edited one else
+        for (const LayerSpec& l : project_.layers)
+            if (!l.folder && l.hasInstrument && isAhead(l.id) && (pass == 1 || &l != edited)) {
+                muted_ = &l;
+                break;
+            }
+    if (muted_) {
+        e.setLayerMix(muted_->id, muted_->volume, muted_->pan, true, muted_->solo);
+        ev.muted = muted_->id;
+    }
+}
+
+void AheadScript::apply(Engine& e, double atS, int64_t call) {
+    for (; next_ < actions_.size() && actions_[next_].at <= atS; ++next_) {
+        switch (actions_[next_].what) {
+            case kStop:
+                begin(e, "restart", atS, call);
+                e.stop();
+                break;
+            case kPlay:
+                e.play();
+                break;
+            case kEdit:
+                begin(e, "edit", atS, call);
+                edit(e);
+                break;
+            case kUnmute:
+                if (muted_) e.setLayerMix(muted_->id, muted_->volume, muted_->pan, muted_->mute, muted_->solo);
+                break;
+            case kSeek:
+                begin(e, "seek", atS, call);
+                e.play(loopSteps_ / 2);  // a jump while playing
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+void AheadScript::close(Engine& e) {
+    endEdit(e);
+    end_ = aheadMark(e);
+    tracksEnd_ = e.aheadStats().tracks;
+}
+
+std::vector<AheadEvent> AheadScript::finish(const double* us, int64_t n, const int64_t* startFrame, int frames) {
+    const AheadMark& end = end_;
+    const int tracksEnd = tracksEnd_;
+    auto start = [&](int64_t c) { return startFrame ? startFrame[c] : c * static_cast<int64_t>(frames); };
+    for (size_t k = 0; k < events_.size(); ++k) {
+        AheadEvent& ev = events_[k];
+        const AheadMark& from = marks_[k];
+        const AheadMark& to = k + 1 < marks_.size() ? marks_[k + 1] : end;
+        ev.tracksAfter = k + 1 < events_.size() ? events_[k + 1].tracksBefore : tracksEnd;
+        ev.reRendered = 0;
+        for (int c = 0; c < kAheadCauseCount; ++c) {
+            ev.causes[c] = to.causes[c] - from.causes[c];
+            ev.reRendered += ev.causes[c];
+        }
+        ev.leads = to.leads - from.leads;
+        ev.handBacks = to.handBacks - from.handBacks;
+        ev.underruns = to.underruns - from.underruns;
+        ev.discarded = to.discarded - from.discarded;
+        ev.staged = to.stageEdits - from.stageEdits;
+        const int64_t c0 = eventCall_[k];
+        if (c0 < 0 || c0 >= n) continue;
+        const int64_t window = static_cast<int64_t>(kEventWorstSeconds * rate_);
+        for (int64_t c = c0; c < n && start(c) - start(c0) < window; ++c)
+            if (us[c] > ev.worstUs) {
+                ev.worstUs = us[c];
+                ev.worstAfterMs = 1000.0 * static_cast<double>(start(c) - start(c0)) / rate_;
+            }
+    }
+    return events_;
 }
 
 }  // namespace caw::stress

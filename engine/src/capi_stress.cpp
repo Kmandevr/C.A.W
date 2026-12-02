@@ -33,6 +33,35 @@ std::string aheadLiveJson(const caw::stress::RunResult& r) {
     return out + "}";
 }
 
+// The Play-ahead check's scripted events (API 53, RunRequest::aheadScript): "ahead_events" [{"event", "at_s", "track",
+// "muted", "track_ahead", "re_rendered", "staged" (edits a track ahead with stages took at the device), "causes" {only those seen}, "leads", "hand_backs", "underruns", "discarded_frames",
+// "tracks_before", "tracks_after", "worst_us", "worst_pct", "worst_after_ms"}]; absent without the script.
+std::string aheadEventsJson(const caw::stress::RunResult& r, double budgetUs) {
+    if (r.aheadEvents.empty()) return std::string();
+    auto n = [](double v) { return std::isfinite(v) ? std::to_string(v) : std::string("0"); };
+    auto u = [](uint64_t v) { return std::to_string(v); };
+    std::string out = ",\"ahead_events\":[";
+    for (size_t k = 0; k < r.aheadEvents.size(); ++k) {
+        const caw::stress::AheadEvent& ev = r.aheadEvents[k];
+        out += std::string(k ? "," : "") + "{\"event\":\"" + ev.name + "\",\"at_s\":" + n(ev.atS) + ",\"track\":\"" +
+               caw::jsonEscape(ev.track) + "\",\"muted\":\"" + caw::jsonEscape(ev.muted) + "\",\"track_ahead\":" + (ev.trackAhead ? "true" : "false") +
+               ",\"track_why\":\"" + ev.trackWhy + "\",\"track_why_end\":\"" + ev.trackWhyEnd + "\"" +
+               ",\"re_rendered\":" + u(ev.reRendered) + ",\"staged\":" + u(ev.staged) +
+               ",\"causes\":{";
+        bool first = true;
+        for (int c = 0; c < caw::stress::kAheadCauseCount; ++c)
+            if (ev.causes[c]) {
+                out += std::string(first ? "" : ",") + "\"" + caw::Engine::aheadCauseName(c) + "\":" + u(ev.causes[c]);
+                first = false;
+            }
+        out += "},\"leads\":" + u(ev.leads) + ",\"hand_backs\":" + u(ev.handBacks) + ",\"underruns\":" + u(ev.underruns) +
+               ",\"discarded_frames\":" + u(ev.discarded) + ",\"tracks_before\":" + std::to_string(ev.tracksBefore) +
+               ",\"tracks_after\":" + std::to_string(ev.tracksAfter) + ",\"worst_us\":" + n(ev.worstUs) +
+               ",\"worst_pct\":" + n(budgetUs > 0 ? 100 * ev.worstUs / budgetUs : 0) + ",\"worst_after_ms\":" + n(ev.worstAfterMs) + "}";
+    }
+    return out + "]";
+}
+
 std::string aheadCausesJson(const caw::stress::RunResult& r) {
     std::string out = ",\"ahead_causes\":{";
     for (int k = 0; k < caw::Engine::kAheadCauses; ++k)
@@ -101,7 +130,7 @@ std::string resultJson(const Job& j) {
                     ",\"ahead_tracks\":" + std::to_string(r.aheadTracks) +
                     ",\"ahead_underruns\":" + std::to_string(r.aheadUnderruns) + ",\"ahead_load\":" + num(r.aheadLoadUs) +
                     // ... and why tracks went back live, leads started, frames rendered and never heard, hand-backs.
-                    aheadCausesJson(r) +
+                    aheadCausesJson(r) + aheadEventsJson(r, r.budgetUs) +
                     ",\"warmup_xruns\":" + std::to_string(live ? j.warmupXruns : -1) +
                     // Live: the device called back with its own sizes, not the size asked (AAudio given none, or
                     // Android 11 and older, where a size never reaches the stream): a 1024 run is then not 1024.
@@ -226,6 +255,9 @@ RunResult runLive(Job& j) {
         out.khzStart = c.currentKHz;
         out.maxKHz = c.maxKHz;
     }
+    // The Play-ahead check's script (API 53): its actions from this thread, at most 100 ms late, timed by the frames played.
+    std::unique_ptr<AheadScript> script;
+    if (r.aheadScript && r.playAhead && r.kind == Kind::Plain) script = std::make_unique<AheadScript>(p, r.seconds, r.rate);
     const auto t0 = Clock::now();
     auto lastCallback = t0;
     int64_t seen = from;
@@ -256,6 +288,10 @@ RunResult runLive(Job& j) {
             break;
         }
         if (elapsed >= r.seconds) break;
+        if (script) {
+            const double played = static_cast<double>(meter->framesSum.load(std::memory_order_relaxed) - framesStart) / r.rate;
+            if (played >= script->nextAt()) script->apply(*e->engine, played, written - from);
+        }
     }
     const int32_t xrunsTo = cawAudioXruns(e);
     const int32_t deviceFrames = caw_audio_buffer_frames(e);
@@ -300,6 +336,7 @@ RunResult runLive(Job& j) {
     // Live: the callback's scheduling and the performance hint as they were at the timed span's end (#234).
     out.audioThreads = e->engine->audioThreadsJson();
     aheadDelta(*e->engine, aheadFrom, out, std::chrono::duration<double>(Clock::now() - t0).count());
+    if (script) script->close(*e->engine);
     caw_audio_stop(e);  // the callback has stopped once this returns
     e->stress.store(nullptr, std::memory_order_release);
     const int64_t total = meter->written.load(std::memory_order_acquire);
@@ -328,6 +365,7 @@ RunResult runLive(Job& j) {
         }
         out.parts = partRows(partNs.data(), static_cast<int64_t>(us.size()));
     }
+    if (script) out.aheadEvents = script->finish(us.data(), static_cast<int64_t>(us.size()), startFrame.data(), r.frames);
     {
         std::lock_guard<std::mutex> lock(j.mutex);
         j.deviceFrames = deviceFrames;
@@ -416,6 +454,13 @@ std::shared_ptr<Job> makeJob(const CawStressRequest* q, std::string& error) {
     j->request.quality = q->quality;
     j->request.workDir = q->work_dir ? std::string(q->work_dir).substr(0, 4096) : std::string();
     if (q->struct_size >= offsetof(CawStressRequest, play_ahead) + sizeof(int32_t)) j->request.playAhead = q->play_ahead != 0;
+    // API 49-52's struct ended at play_ahead plus its tail padding; `reserved` must lie past that size.
+    static_assert((offsetof(CawStressRequest, play_ahead) + sizeof(int32_t) + alignof(CawStressRequest) - 1) /
+                          alignof(CawStressRequest) * alignof(CawStressRequest) <
+                      offsetof(CawStressRequest, reserved) + sizeof(int32_t),
+                  "an API 49-52 struct_size must not cover ahead_script");
+    // ahead_script lies in API 49-52's tail padding: read only from a struct that reaches past it (`reserved`).
+    if (q->struct_size >= offsetof(CawStressRequest, reserved) + sizeof(int32_t)) j->request.aheadScript = q->ahead_script != 0;
     j->mode = q->mode;
     return j;
 }

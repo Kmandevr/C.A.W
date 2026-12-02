@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
-const int cawApiVersion = 52;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
+const int cawApiVersion = 53;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
 
 /// caw_engine_load_component_ex and caw_engine_scan_component flags (caw.h, API 37).
 const int cawLoadLegacyGrace = 1;
@@ -166,6 +166,10 @@ final class CawStressRequestStruct extends Struct {
   external Pointer<Utf8> workDir;
   @Int32()
   external int playAhead;  // API 49
+  @Int32()
+  external int aheadScript;  // API 53
+  @Int32()
+  external int reserved;  // API 53: 0 (the struct grows past API 49-52's, whose padding held ahead_script's place)
 }
 
 /// CawComponentBenchRequest (API 30, #197): one plug-in benchmark (caw_worker_pool_submit_component_bench).

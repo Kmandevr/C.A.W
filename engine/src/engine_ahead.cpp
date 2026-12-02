@@ -83,6 +83,7 @@ Engine::AheadStats Engine::aheadStats() const noexcept {
     st.handBacks = aheadHandBacks_.load(std::memory_order_relaxed);
     st.catchUps = aheadCatchUps_.load(std::memory_order_relaxed);
     st.catchUpMisses = aheadCatchUpMisses_.load(std::memory_order_relaxed);
+    st.stageEdits = aheadStageEdits_.load(std::memory_order_relaxed);
     if (const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) {
         st.workNs = a->workNs.load(std::memory_order_relaxed);
         st.workFrames = a->workFrames.load(std::memory_order_relaxed);
@@ -329,7 +330,7 @@ const char* Engine::aheadBlockName(int why) noexcept {
         "ahead",      "off",       "profiling", "midi_clock", "inactive", "bus",      "shed",      "previewing",
         "midi_out",   "no_instrument", "live_input", "plugin", "fading", "audition", "keys_out", "inputs",
         "note_fx",    "listened",  "modulated", "stem",       "muted",    "held",     "banned",    "quiet",
-        "no_ring",    "live_dependency", "latency", "vca", "feedback", "routes"};
+        "no_ring",    "live_dependency", "latency", "vca", "feedback", "routes", "starting"};
     return why >= 0 && why < kWhyCount ? names[why] : "other";
 }
 
@@ -781,6 +782,7 @@ void Engine::aheadBegin(int frames) noexcept {
         // and those after it near the playhead (3 s after the last edit, or while held); nothing drains.
         if (const uint32_t st = s.aheadStageTouch.load(std::memory_order_acquire); st != s.aheadStageTouchSeen) {
             s.aheadStageTouchSeen = st;
+            if (s.ahead >= 0 && a->track(s.ahead).staged) aheadStageEdits_.fetch_add(1, std::memory_order_relaxed);
             s.aheadStageLimit = std::min(s.aheadStageLimit, s.aheadStageFirst.exchange(1 << 30, std::memory_order_relaxed));
             s.aheadStageQuiet = 0;
         }
@@ -822,6 +824,8 @@ void Engine::aheadBegin(int frames) noexcept {
                 if (why == kWhyModulated) modWanted = true;  // it could go ahead but for its modulation
                 if (why == kWhyOk && (s.aheadBanLeft > 0 || s.aheadStageMiss)) why = kWhyBanned;
                 if (why == kWhyOk && s.aheadQuiet < s.aheadQuietNeed) why = kWhyQuiet;
+                // Eligible but still live (its start comes later: aheadForm): never "ahead" while it plays live.
+                if (why == kWhyOk) why = kWhyStarting;
             }
             s.aheadWhyNot.store(static_cast<uint8_t>(why), std::memory_order_relaxed);
         }
@@ -864,7 +868,10 @@ void Engine::aheadPublishWhy() noexcept {
     const MixGraph& g = *mixGraph_;
     for (int k = 0; k < liveCount_; ++k) {
         Slot& s = slotAt(live_[k]);
-        if (s.ahead < 0 && g.routable[live_[k]]) s.aheadWhyNot.store(g.aheadWhy[live_[k]], std::memory_order_relaxed);
+        if (s.ahead < 0 && g.routable[live_[k]]) {
+            const uint8_t why = g.aheadWhy[live_[k]];
+            s.aheadWhyNot.store(why == kWhyOk ? static_cast<uint8_t>(kWhyStarting) : why, std::memory_order_relaxed);  // live yet
+        }
         else if (s.ahead >= 0) s.aheadWhyNot.store(kWhyOk, std::memory_order_relaxed);
     }
 }

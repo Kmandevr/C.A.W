@@ -11,6 +11,7 @@
 
 #include "engine.h"
 #include "engine_test_harness.h"
+#include "modulation_links.h"
 #include "project.h"
 #include "test.h"
 #include "test_signal.h"
@@ -760,4 +761,131 @@ TEST(play_ahead_group_start_with_a_starved_thread_never_cuts) {
     CHECK_EQ(st.underruns, uint64_t{0});
     CHECK(st.catchUps > 0);
     CHECK(firstDiff(live, ahead) == SIZE_MAX);
+}
+
+// Play and a jump: the modulator copy starts a span behind and catches up within a few callbacks, and nothing goes
+// ahead meanwhile, so the modulated tracks go ahead with their groups at once: no group goes ahead without them only
+// to be drained (a project cause) and formed again with them a quarter of a second later.
+TEST(play_ahead_modulated_start_forms_its_groups_once) {
+    const ProjectSpec p = modulatedSong();
+    const int calls = 900, jump = 450;
+    std::vector<int> tracksAt(calls, 0);
+    std::vector<uint64_t> projectAt(calls, 0);
+    auto at = [&](Engine& e, int k) {
+        if (k == jump) CHECK(e.play(2));
+        const Engine::AheadStats st = e.aheadStats();
+        tracksAt[static_cast<size_t>(k)] = st.tracks;
+        projectAt[static_cast<size_t>(k)] = st.causes[Engine::kAheadProject];
+    };
+    const std::vector<float> live = render(p, -1, calls, [&](Engine& e, int k) { if (k == jump) CHECK(e.play(2)); });
+    const std::vector<float> ahead = render(p, 3000, calls, at);
+    // Bits up to the jump (a jump drops the rings with a 5 ms fade, which live playback has no counterpart of yet).
+    size_t jumpAt = 0;
+    static const int sizes[] = {256, 37, 1, 64, 13, 441, 7, 1024};  // render's
+    for (int k = 0; k < jump; ++k) jumpAt += 2 * static_cast<size_t>(sizes[k % 8]);
+    CHECK(firstDiff(std::vector<float>(live.begin(), live.begin() + static_cast<long>(jumpAt)),
+                    std::vector<float>(ahead.begin(), ahead.begin() + static_cast<long>(jumpAt))) == SIZE_MAX);
+    const int all = static_cast<int>(p.layers.size());
+    auto allAhead = [&](int from) {
+        for (int k = from; k < calls; ++k)
+            if (tracksAt[static_cast<size_t>(k)] == all) return k - from;
+        return -1;
+    };
+    const int first = allAhead(0), again = allAhead(jump + 1);
+    std::printf("     every track ahead %d callbacks after Play, %d after the jump; project drains %llu\n", first, again,
+                static_cast<unsigned long long>(projectAt.back()));
+    CHECK(first > 0 && first < 60);
+    CHECK(again > 0 && again < 60);
+    CHECK_EQ(projectAt.back(), uint64_t{0});
+}
+
+namespace {
+struct TwinSpin {  // every block of play-ahead's modulator copy costs this much more (a heavy user modulator)
+    explicit TwinSpin(int64_t ns) { ModulationHost::twinBlockSpinNsForTest.store(ns); }
+    ~TwinSpin() { ModulationHost::twinBlockSpinNsForTest.store(0); }
+};
+}  // namespace
+
+// Heavy transport-driven modulators: the copy's catch-up after Play stops for a chunk once its run there passes
+// kTwinCatchUpShare of the chunk's real time, so the callback after Play carries real time plus a block a chunk, not
+// the whole 0.3 s span (16 chunks of 37 blocks in a 1024-frame callback: at 50 us a block, 30 ms). It still gains, and
+// the modulated tracks go ahead once it is there.
+TEST(play_ahead_modulator_copy_catch_up_is_bounded_by_its_cost) {
+    AheadScope scope(3000);
+    TwinSpin spin(50000);  // 4 blocks of real time a 64-frame chunk: 200 us of 1333, 15 %
+    const ProjectSpec p = modulatedSong();
+    Engine e(48000);
+    CHECK(ok(e.setProject(p)));
+    float l[1024], r[1024];
+    e.play();
+    const uint64_t before = ModulationHost::twinBlocksForTest.load();
+    e.process(l, r, 1024);
+    const uint64_t first = ModulationHost::twinBlocksForTest.load() - before;
+    std::printf("     the copy ran %llu blocks in the first 1024-frame callback after Play\n", static_cast<unsigned long long>(first));
+    CHECK(first >= 16 * 5);       // real time (4 blocks a chunk) and a block of progress a chunk
+    CHECK(first <= 16 * 5 + 16);  // ... and not the 37 a chunk an unbounded catch-up runs
+    int all = -1;
+    for (int k = 1; k < 120 && all < 0; ++k) {
+        e.process(l, r, 1024);
+        if (e.aheadStats().tracks == static_cast<int>(p.layers.size())) all = k;
+    }
+    std::printf("     every track ahead after %d callbacks\n", all);
+    CHECK(all > 0);
+}
+
+// While the copy catches up, only what it moves (and what that connects to) waits: a track routed to nothing
+// modulated goes ahead at once.
+TEST(play_ahead_unmodulated_single_goes_ahead_while_the_copy_catches_up) {
+    AheadScope scope(3000);
+    TwinSpin spin(50000);  // a slow catch-up: about a second
+    ProjectSpec p = modulatedSong();
+    p.layers.push_back(cawtest::testSignalNotesLayer("alone", cawtest::Shape::Sine, "beat", {{"level", 0.1}}));
+    Engine e(48000);
+    CHECK(ok(e.setProject(p)));
+    float l[256], r[256];
+    e.play();
+    std::map<std::string, std::string> why;
+    for (int k = 0; k < 6; ++k) e.process(l, r, 256);
+    why = reasons(e);
+    std::printf("     after 6 callbacks: alone %s, pad %s\n", why["alone"].c_str(), why["pad"].c_str());
+    CHECK(why["alone"] == "ahead");
+    CHECK(why["pad"] == "modulated");
+}
+
+// Several modulated groups (each a track moved by an LFO, a group of one) on the real thread with short callbacks: the
+// callback renders one group's shortfall (its catch-up) while the thread renders another's chunk, each working out
+// chain modulation in a scratch of its own (ModulationHost::aheadForChain's `producer`; TSan, CI's alpha.15 report: one
+// shared scratch was written by both at once). The bits stay the live render's.
+TEST(play_ahead_modulated_groups_render_beside_the_callbacks_catch_up) {
+    GroupScope cap(1e9);
+    ProjectSpec p = cawtest::testSignalProject({}, 128, 2);
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C3 8 1\n8 G3 8 0.8\n"});
+    p.modulators = {lfo("free", {{"rate", 2.7}, {"shape", 1}})};
+    for (int k = 0; k < 6; ++k) {
+        const std::string id = "t" + std::to_string(k);
+        p.layers.push_back(cawtest::testSignalNotesLayer(id, cawtest::Shape::Saw, "beat", {{"level", 0.1}}));
+        p.modulation.push_back(modLink(static_cast<uint32_t>(k + 1), "free", "instrument", id, -1, "level", 0.3));
+    }
+    auto run = [&](bool on, Engine::AheadStats& st) {
+        AheadScope off(-1);
+        Engine e(48000);
+        if (on) e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out;
+        float l[64], r[64];
+        for (int k = 0; k < 2400; ++k) {
+            e.process(l, r, 64);
+            out.insert(out.end(), l, l + 64);
+            if (on) paceAhead(std::chrono::microseconds(1333));  // real time: the thread is often behind a group
+        }
+        st = e.aheadStats();
+        return out;
+    };
+    Engine::AheadStats none, st;
+    const std::vector<float> live = run(false, none), ahead = run(true, st);
+    std::printf("     %d tracks ahead, %llu catch-ups, %llu underruns\n", st.tracks, static_cast<unsigned long long>(st.catchUps),
+                static_cast<unsigned long long>(st.underruns));
+    CHECK(st.tracks >= 2);
+    if (st.underruns == 0) CHECK(firstDiff(live, ahead) == SIZE_MAX);
 }
