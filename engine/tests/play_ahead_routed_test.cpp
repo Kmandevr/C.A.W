@@ -1160,3 +1160,87 @@ TEST(play_ahead_thread_held_group_survives_a_slow_chunk) {
         break;
     }
 }
+
+// A group starting with its thread not rendering (a slow or starved thread, the phone's first callback after a seek):
+// the callback renders what this callback plays and a margin, never a second callback's worth (1.1.3-alpha.15 on the
+// phone: each chunk asked for a whole callback and the margin ahead, so a 16-track group's start cost two callbacks of
+// it on the little core, 167 % of the budget). Measured as the frames the callback rendered for the group, per
+// callback, at 1024 frames.
+TEST(play_ahead_group_start_renders_one_callback_on_the_callback) {
+    GroupScope cap(1e9);
+    const ProjectSpec p = routedSong();
+    Engine e(48000);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(p)));
+    e.stallPlayAheadForTest(true);
+    e.play();
+    float l[1024], r[1024];
+    uint64_t most = 0;
+    int withFrames = 0;
+    for (int k = 0; k < 120; ++k) {
+        const uint64_t before = e.aheadStats().catchUpFrames;
+        e.process(l, r, 1024);
+        const uint64_t n = e.aheadStats().catchUpFrames - before;
+        most = std::max(most, n);
+        withFrames += n > 0;
+    }
+    std::printf("     %d callbacks rendered for the group, at most %llu frames in one\n", withFrames,
+                static_cast<unsigned long long>(most));
+    CHECK(withFrames > 10);
+    CHECK(most <= 1024 + 240 + 3 * 64);  // this callback, the 5 ms margin, a chunk's rounding and the next chunk
+    CHECK_EQ(e.aheadStats().underruns, uint64_t{0});
+}
+
+// The ahead thread's speed against the callback's is learned from what has gone ahead (a single track too), within
+// its bounds (aheadSpeedRatio_; a phone's fast-core thread beside a slow-core callback reads well under 1).
+TEST(play_ahead_learns_the_threads_speed) {
+    const ProjectSpec p = routedSong();
+    Engine e(48000);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    float l[256], r[256];
+    for (int k = 0; k < 400 && e.aheadSpeedRatioForTest() == 1.0; ++k) {
+        e.process(l, r, 256);
+        paceAhead(std::chrono::microseconds(2667));
+    }
+    const double ratio = e.aheadSpeedRatioForTest();
+    std::printf("     the thread's cost over the live cost: %.2f\n", ratio);
+    CHECK(ratio != 1.0);
+    CHECK(ratio >= 0.1 && ratio <= 4.0);
+}
+
+// A muted member unmuted: the group formed without it takes it back in by coming back live and forming again, counted
+// as "regroup" (it was "project", as if the project had changed: 1.1.3-alpha.15's Benchmark read 10 project drains
+// in a run whose project never changed).
+TEST(play_ahead_rejoining_a_group_is_counted_as_regroup) {
+    GroupScope cap(1e9);
+    const ProjectSpec p = routedSong();
+    AheadScope scope(3000);
+    Engine e(48000);
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    float l[512], r[512];
+    auto calls = [&](int n) {
+        for (int k = 0; k < n; ++k) e.process(l, r, 512);
+    };
+    calls(60);
+    const int all = e.aheadStats().tracks;
+    CHECK_EQ(all, static_cast<int>(p.layers.size()));
+    const LayerSpec* lead = nullptr;
+    for (const LayerSpec& x : p.layers)
+        if (x.id == "lead") lead = &x;
+    e.setLayerMix("lead", lead->volume, lead->pan, true, false);
+    calls(60);
+    e.setLayerMix("lead", lead->volume, lead->pan, false, false);
+    calls(120);
+    const Engine::AheadStats st = e.aheadStats();
+    std::printf("     regroup %llu, project %llu, mute %llu; %d ahead\n",
+                static_cast<unsigned long long>(st.causes[Engine::kAheadRegroup]),
+                static_cast<unsigned long long>(st.causes[Engine::kAheadProject]),
+                static_cast<unsigned long long>(st.causes[Engine::kAheadMute]), st.tracks);
+    CHECK(st.causes[Engine::kAheadRegroup] >= 1);
+    CHECK_EQ(st.causes[Engine::kAheadProject], uint64_t{0});
+    CHECK_EQ(st.tracks, all);
+    CHECK_EQ(std::string(Engine::aheadCauseName(Engine::kAheadRegroup)), std::string("regroup"));
+}

@@ -198,7 +198,8 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
             if (slotAt(y).ahead >= 0) ++held;
             load += slotAt(y).aheadCost * 1e-9 * sr_;
         }
-        return size <= AheadTrack::kMembers && freeRings + held >= size && (!threaded || load <= room);
+        // (its live cost as the ahead thread will see it: aheadSpeedRatio_, a fast core's thread beside a slow callback)
+        return size <= AheadTrack::kMembers && freeRings + held >= size && (!threaded || load * aheadSpeedRatio_ <= room);
     };
     // A group that does not fit: what receives stays live, its sources without inputs may go ahead alone.
     auto split = [&](int root) noexcept {
@@ -262,7 +263,7 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
                 const int y = g.slotOrder[o2];
                 if (!g.aheadOk[y] || slotAt(y).ahead < 0 || find(y) != root) continue;
                 AheadTrack& t = a.track(slotAt(y).ahead);
-                if (!t.drain.load(std::memory_order_relaxed)) aheadRequestDrain(t, false, kAheadProject);
+                if (!t.drain.load(std::memory_order_relaxed)) aheadRequestDrain(t, false, kAheadRegroup);
             }
             went = true;
             continue;
@@ -308,6 +309,7 @@ bool Engine::aheadFormSingle(Slot& s, bool lead) noexcept {
     t.clock.previewChunk = false;
     t.clock.chunk = -2;  // no key is ever stamped with it: a keyed effect hears silence, as with no key routed
     t.clock.steps = t.steps;
+    t.groupLoad = s.aheadCost * 1e-9 * sr_;  // its live cost (aheadSpeedRatio_)
     // Per-device stages (aheadRenderStaged): the instrument and each insert run on their own frontier, so an edit to
     // one device lands there and the track stays ahead. Not with a chain crossfade or a reset still due (they run the
     // chain whole), nor with more inserts than the stages hold.

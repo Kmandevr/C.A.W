@@ -3205,7 +3205,27 @@ void Engine::resetShedding() noexcept {
     overloadPending_ = restorePending_ = false;
 }
 
+namespace {
+std::atomic<double> gCallbackSlowdown{1.0};  // tools and tests: every callback takes this many times as long
+// Spins at the end of a callback until it has taken `gCallbackSlowdown` times its own time (a slow core's callback
+// beside a fast ahead thread). Off (1): one relaxed load.
+struct SlowCallback {
+    const double factor = gCallbackSlowdown.load(std::memory_order_relaxed);
+    const std::chrono::steady_clock::time_point start = factor > 1.0 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    ~SlowCallback() {
+        if (factor <= 1.0) return;
+        const auto spent = std::chrono::steady_clock::now() - start;
+        const auto until = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(spent * factor);
+        while (std::chrono::steady_clock::now() < until) {
+        }
+    }
+};
+}  // namespace
+
+void Engine::setCallbackSlowdownForTest(double factor) noexcept { gCallbackSlowdown.store(factor, std::memory_order_relaxed); }
+
 void Engine::process(float* left, float* right, int frames) noexcept {
+    const SlowCallback slow;                    // tools: a slow core's callback (setCallbackSlowdownForTest)
     const ScopedFlushDenormals flushDenormals;  // live callbacks, exports and renders alike (fp_mode.h)
     // This engine's profile (null: none) for this call; every chain gets it in its ChainTime (setProfile).
     chunkProfile_ = profile_.load(std::memory_order_acquire);
@@ -3322,6 +3342,7 @@ void Engine::process(float* left, float* right, int frames) noexcept {
         const int maxM = static_cast<int>(std::min<int64_t>({static_cast<int64_t>(frames - i), kBlock, wrap - g_}));
         midiChunkFrom_ = i;
         tapAt_ = i;
+        aheadCallbackLeft_ = frames - i;
         const int m = processChunk(left + i, right + i, maxM);
         if (clockPorts_) clockChunk(i, m);  // MIDI clock out (API 47): this chunk's ticks
         if (stopEnded_) {

@@ -133,11 +133,12 @@ public:
         uint64_t workFrames = 0; // ... for this many frames, summed over the tracks
         // Why tracks left their rings (each drain, fast drain or drop counted once, by its first cause), the tracks
         // that started a lead on the callback, and the frames rendered ahead that were never heard (dropped or cut).
-        uint64_t causes[13] = {};  // indexed by AheadCause (kAheadCauses)
+        uint64_t causes[14] = {};  // indexed by AheadCause (kAheadCauses)
         uint64_t leads = 0;
         uint64_t discardedFrames = 0;
         uint64_t handBacks = 0;    // tracks back live (each drain, drop or stop's end)
         uint64_t catchUps = 0;     // callbacks that rendered a group's shortfall (its thread behind)
+        uint64_t catchUpFrames = 0;  // ... the frames they rendered (each group's once, whatever its members)
         uint64_t catchUpMisses = 0;  // ... or could not, the thread in a chunk: the group came back the fast way
         uint64_t stageEdits = 0;     // device edits a track ahead with stages took at that device's frontier (no drain)
     };
@@ -156,9 +157,10 @@ public:
         kAheadPreview,     // a note from a device or a preview aimed at it
         kAheadTouches,     // automation writing ended (ReleaseTouches)
         kAheadOther,       // anything else that made it ineligible
+        kAheadRegroup,     // it comes back to go ahead again in a larger group (a track or group joining it)
         kAheadCauses
     };
-    static_assert(kAheadCauses == 13, "AheadStats::causes and the stress result's hold every cause");
+    static_assert(kAheadCauses == 14, "AheadStats::causes and the stress result's hold every cause");
     static const char* aheadCauseName(int cause) noexcept;
     // Why a track is not ahead (Engine::aheadReasons; the Benchmark's per-track report): kWhyOk while it is.
     enum AheadWhy : int {
@@ -187,6 +189,10 @@ public:
     bool playAheadDeviceIntent(const std::string& layerId, uint32_t component, AheadIntent intent);
     // Tests and tools: whether Engines made after this split an ahead track into per-device stages (on by default).
     static void setPlayAheadStagesForTest(bool on) noexcept;
+    // Tools and tests: every Engine's process() takes this many times its own time (1: off), as a slow core's callback
+    // does beside a fast ahead thread (the Benchmark's Play-ahead check on a phone's little core).
+    static void setCallbackSlowdownForTest(double factor) noexcept;
+    double aheadSpeedRatioForTest() const noexcept { return aheadSpeedRatio_; }  // tests: aheadSpeedRatio_ (racy read)
     // Tests: frames past the playhead at which an edit to the layer's device (as setComponentParam takes it) made now
     // would land, if the layer plays ahead with stages and nothing renders before the next callback (no thread); -1
     // otherwise.
@@ -1042,6 +1048,7 @@ private:
     std::atomic<uint64_t> aheadUnderruns_{0}, aheadDrops_{0};
     std::atomic<uint64_t> aheadCauses_[kAheadCauses] = {};
     std::atomic<uint64_t> aheadLeads_{0}, aheadDiscarded_{0}, aheadHandBacks_{0};
+    std::atomic<uint64_t> aheadCatchUpFrames_{0};
     std::atomic<uint64_t> aheadCatchUps_{0};  // a starting group's chunks the callback rendered (the thread behind)
     std::atomic<uint64_t> aheadStageEdits_{0};  // AheadStats::stageEdits (edits seen a callback, each counted once)
     std::atomic<uint64_t> aheadCatchUpMisses_{0};  // ... and those it could not: the thread in a chunk (the fast way back)
@@ -1049,6 +1056,11 @@ private:
     int64_t aheadLeadBudget_ = 0;     // audio thread: the lead's extra frames left this callback
     int64_t aheadNow_ = 0;            // audio thread: frames called back since the Engine was made (staggered hand-backs)
     int64_t aheadCallback_ = 0;       // audio thread: this callback's frames
+    int64_t aheadCallbackLeft_ = 0;   // audio thread: frames of this callback from the chunk about to run on
+    // Audio thread: the ahead thread's render time against the same members' live time (a group's thread cost over
+    // its live cost when it formed; 1 until measured): a phone's callback runs on a slow core, its ahead thread on a
+    // fast one, so a group's live cost overstates what it costs the thread (aheadForm's fit).
+    double aheadSpeedRatio_ = 1.0;
     int aheadPoolSlot_ = -1;          // audio thread: a heavy track back live last callback (-1: none)
     bool mixAheadOn_ = false;         // audio thread: the pool was turned on for a returning track, its load not seen yet
     void aheadStagger(AheadTrack& t) noexcept;

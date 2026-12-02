@@ -82,6 +82,7 @@ Engine::AheadStats Engine::aheadStats() const noexcept {
     st.discardedFrames = aheadDiscarded_.load(std::memory_order_relaxed);
     st.handBacks = aheadHandBacks_.load(std::memory_order_relaxed);
     st.catchUps = aheadCatchUps_.load(std::memory_order_relaxed);
+    st.catchUpFrames = aheadCatchUpFrames_.load(std::memory_order_relaxed);
     st.catchUpMisses = aheadCatchUpMisses_.load(std::memory_order_relaxed);
     st.stageEdits = aheadStageEdits_.load(std::memory_order_relaxed);
     if (const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) {
@@ -93,7 +94,7 @@ Engine::AheadStats Engine::aheadStats() const noexcept {
 
 const char* Engine::aheadCauseName(int cause) noexcept {
     static const char* const names[kAheadCauses] = {"seek", "loop", "tempo", "project", "stop", "mute", "underrun",
-                                                    "inbox_full", "hold", "edit", "preview", "touches", "other"};
+                                                    "inbox_full", "hold", "edit", "preview", "touches", "other", "regroup"};
     return cause >= 0 && cause < kAheadCauses ? names[cause] : "other";
 }
 
@@ -379,7 +380,8 @@ void Engine::aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept {
     // A staged track's stages first reach the instrument's frontier (the live bits) only for a drain that keeps them:
     // an edit, a hold, a mute, a project change. One for a producer behind (an underrun, a full inbox), a note, a loop
     // or anything else lets go at once, and a later such cause cancels an earlier exact drain.
-    const bool keepsBits = !fast && (cause == kAheadEdit || cause == kAheadHold || cause == kAheadMute || cause == kAheadProject);
+    const bool keepsBits = !fast && (cause == kAheadEdit || cause == kAheadHold || cause == kAheadMute || cause == kAheadProject ||
+                                     cause == kAheadRegroup);
     if (!keepsBits) t.exact.store(false, std::memory_order_relaxed);
     if (fast) {
         t.drainAt.store(-1, std::memory_order_relaxed);  // now (a fast drain cancels a staggered one)
@@ -849,6 +851,19 @@ void Engine::aheadBegin(int frames) noexcept {
         if (!held && t.limitStage.load(std::memory_order_relaxed) == 0) t.behind = 0;  // the hold ended: count afresh
         t.limitStage.store(held ? 0 : AheadTrack::kStages + 1, std::memory_order_relaxed);
     }
+    // The ahead thread's speed against the callback's (aheadSpeedRatio_): each track or group ahead long enough to
+    // have a fastest batch (at least 0.1 s rendered) tells its thread cost against its live cost when it went ahead
+    // (single tracks too, which go ahead whatever they cost: a group too costly by its live cost learns it from them).
+    for (int i = 0; i < PlayAhead::kTracks; ++i) {
+        AheadTrack& t = a->track(i);
+        const int st = t.state.load(std::memory_order_relaxed);
+        if (t.speedSeen || t.groupLoad <= 0 || st == AheadTrack::Free || st == AheadTrack::Member) continue;
+        const uint64_t least = t.costLeast.load(std::memory_order_relaxed);
+        if (least == UINT64_MAX || t.costFrames.load(std::memory_order_relaxed) < static_cast<uint64_t>(sr_ / 10)) continue;
+        t.speedSeen = true;
+        const double ratio = std::clamp(static_cast<double>(least) * 1e-9 / 1024.0 * sr_ / t.groupLoad, 0.1, 4.0);
+        aheadSpeedRatio_ += (ratio - aheadSpeedRatio_) * 0.5;
+    }
     // The lead's extra frames this callback (planAhead): at most a quarter of the callback, so a lead is spread over
     // several callbacks instead of doubling a track's cost in one.
     aheadNow_ += frames;
@@ -1130,7 +1145,9 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
         if (a.threaded()) {
             const double chunkFrames = static_cast<double>(t.chunkNsMost.load(std::memory_order_relaxed)) * 1e-9 * sr_;
             const int64_t margin = std::max<int64_t>(fadeFrames, static_cast<int64_t>(2.0 * chunkFrames) + 1);
-            low = std::min<int64_t>(t.size / 2, std::max<int64_t>(m, aheadCallback_) + margin);
+            // (what is left of this callback: at its first chunk all of it, at its last one chunk; a full callback
+            // at every chunk had the callback render a second callback's worth of the group on a group's start)
+            low = std::min<int64_t>(t.size / 2, std::max<int64_t>(m, aheadCallbackLeft_) + margin);
         }
         int64_t high = low + std::max<int64_t>(m, kBlock);
         // A member's device held close: the thread stops at the limit (aheadRenderGroup), so `low` and the catch-up's
@@ -1156,6 +1173,7 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
                 while (fill < want) {
                     const int n = aheadRenderGroup(t, static_cast<int>(std::min<int64_t>(kBlock, want - fill)));
                     if (n <= 0) break;
+                    aheadCatchUpFrames_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
                     fill = t.fill();
                 }
                 t.producing.store(0, std::memory_order_release);
@@ -1164,7 +1182,7 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
                 // Eight such chunks once its ring grew (before, the thread may still be starting).
                 // (Not counted while held close: its short ring is the hold's, not the group's cost.)
                 if (t.grown && !heldClose && ++t.behind >= 8 && !t.drain.load(std::memory_order_relaxed)) {
-                    aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad) * 0.5);
+                    aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad * aheadSpeedRatio_) * 0.5);
                     for (int k = 0; k < t.members; ++k) {
                         Slot& u = slotAt(t.member[k]->slot);
                         u.aheadBanLeft = std::max<int64_t>(u.aheadBanLeft, static_cast<int64_t>(kAheadStartBanSeconds * sr_));
@@ -1184,7 +1202,7 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
             // split, a track that underruns alone takes its strikes. With a member's device held close (a short ring)
             // the group stays live until that ends instead (aheadStageMiss), its cost not taken as the cause.
             const bool heldClose = t.staged && t.limitStage.load(std::memory_order_relaxed) == 0;
-            if (!heldClose) aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad) * 0.5);
+            if (!heldClose) aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad * aheadSpeedRatio_) * 0.5);
             for (int k = 0; k < t.members; ++k) {
                 Slot& u = slotAt(t.member[k]->slot);
                 if (heldClose) u.aheadStageMiss = u.aheadStageLimit < (1 << 30) || u.aheadStageMiss;
