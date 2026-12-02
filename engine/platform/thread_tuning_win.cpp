@@ -166,6 +166,14 @@ CoreClock coreClock(int cpu) noexcept {
 
 int32_t currentThreadId() noexcept { return static_cast<int32_t>(GetCurrentThreadId()); }
 
+CallbackThread describeThread() noexcept {
+    CallbackThread t;
+    t.known = true;
+    t.tid = static_cast<int32_t>(GetCurrentThreadId());
+    t.priority = GetThreadPriority(GetCurrentThread());
+    return t;
+}
+
 CallbackThread describeCallbackThread() noexcept {
     CallbackThread t;
     t.known = true;
@@ -209,6 +217,29 @@ void untuneWorker(WorkerState& state) noexcept {
     if (state.mmcss && avrt().revert) avrt().revert(static_cast<HANDLE>(state.mmcss));
     state.mmcss = nullptr;
     state.applied = 0;
+}
+
+// The ahead thread: no MMCSS (its rings are 300 ms deep; MMCSS is for the callback's deadline), above-normal
+// priority, no power throttling (so Windows does not run it slowly on an efficiency core), the fast cores on a
+// hybrid machine.
+uint32_t applyAheadPlan(const AheadPlan& plan, WorkerState& state) noexcept {
+    if (state.mmcss) {
+        if (avrt().revert) avrt().revert(static_cast<HANDLE>(state.mmcss));
+        state.mmcss = nullptr;
+        state.applied &= ~kAppliedMmcss;
+    }
+    state.applied &= ~kAppliedPriority;
+    if (SetThreadPriority(GetCurrentThread(), plan.winPriority) && plan.winPriority > THREAD_PRIORITY_NORMAL)
+        state.applied |= kAppliedPriority;
+    if (!(state.applied & kAppliedNoThrottle) && noPowerThrottling()) state.applied |= kAppliedNoThrottle;
+    const Cores& c = cores();
+    auto set = kernel32<SetThreadCpuSetsFn>("SetThreadSelectedCpuSets");
+    if (plan.fastCores && !(state.applied & kAppliedAffinity) && c.fastSetCount > 0 && c.fastSetCount < c.topology.cores) {
+        if (set && set(GetCurrentThread(), c.fastSets, c.fastSetCount)) state.applied |= kAppliedAffinity;
+    } else if (!plan.fastCores && (state.applied & kAppliedAffinity)) {
+        if (set && set(GetCurrentThread(), nullptr, 0)) state.applied &= ~kAppliedAffinity;  // every core again
+    }
+    return state.applied;
 }
 
 UtilClamp raiseUtilMin(int32_t, uint32_t) noexcept {

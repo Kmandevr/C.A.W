@@ -1,6 +1,7 @@
 // Audio-thread scheduling and core-aware pool sizing (speed phase 5d): the portable face of engine/platform/thread_tuning_*.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -82,6 +83,53 @@ struct WorkerState {
 uint32_t tuneWorker(const CallbackThread& callback, WorkerState& state) noexcept;
 void untuneWorker(WorkerState& state) noexcept;
 int32_t currentThreadId() noexcept;  // the kernel's id of the calling thread (Linux, Android), else 0
+// The calling thread's scheduling now (policy, priority, nice; tid and known), read without changing anything.
+CallbackThread describeThread() noexcept;
+
+// Play-ahead's render thread (play_ahead.h). It fills rings about 300 ms deep, so it needs throughput, not the
+// callback's latency: by default it is a time-sharing thread whatever the callback is, so the scheduler places it
+// by how busy it is. [Fact, docs.kernel.org "Energy Aware Scheduling" and "Capacity Aware Scheduling", read
+// 2026-12-02] EAS places only CFS (time-sharing) tasks, by utilization; a CFS task whose utilization outgrows its
+// core is a misfit that the load balancer moves to a core with more capacity; a real-time task is placed at wake-up
+// only by its uclamp_min against a core's capacity, and no utilization of its own moves it up. Modes:
+// Throughput (default): time-sharing, nice kAheadNice or the nearest the system allows, never above a time-sharing
+//   callback's; Windows THREAD_PRIORITY_ABOVE_NORMAL, no MMCSS; the fast cores on a hybrid desktop as the workers.
+// Callback: the 1.1.3-alpha.13 way, the mix pool's tuneWorker (a step below a real-time callback on desktop Linux,
+//   urgent audio nice -19 on Android, MMCSS with the callback on Windows).
+// Fast: Throughput, and kept to the fast cores on Android too (sched_setaffinity, a mask: never one core).
+// Chosen by CAW_AHEAD_THREAD=throughput|callback|fast (read once), or setAheadMode (tests, a host).
+enum class AheadMode : uint8_t { Throughput = 0, Callback = 1, Fast = 2 };
+const char* aheadModeName(AheadMode mode) noexcept;
+bool parseAheadMode(const char* text, AheadMode& mode) noexcept;  // false (mode unchanged) for anything else
+AheadMode aheadMode() noexcept;            // setAheadMode's, else the environment's, else Throughput
+void setAheadMode(AheadMode mode) noexcept;
+constexpr int kAheadNice = -10;            // [Proposal] below the workers' -19, above the app's UI (-2 .. -8)
+
+// Portable, for the platform parts and tests: what the ahead thread asks for, given the callback and the machine.
+struct AheadPlan {
+    bool followCallback = false;  // Callback mode: tuneWorker decides
+    bool realtime = false;        // never in the other modes
+    int nice = 0;                 // POSIX: the nice to ask for (lower is more)
+    int winPriority = 0;          // Windows: the THREAD_PRIORITY_* to ask for
+    bool fastCores = false;       // ask to be kept to the fast cores
+};
+AheadPlan planAhead(AheadMode mode, const CallbackThread& callback, bool android, const Topology& t) noexcept;
+
+// The ahead thread as it last reported itself, for caw_audio_threads' "ahead" (written by that thread only).
+struct AheadReport {
+    std::atomic<int> mode{-1};          // AheadMode once tuned; -1 before (or no thread)
+    std::atomic<int> policy{-1}, priority{0}, nice{0};
+    std::atomic<uint32_t> applied{0};   // kApplied* bits
+    std::atomic<int> cpu{-1};           // the core of its latest batch
+    std::atomic<uint64_t> batches{0}, fastBatches{0};  // batches sampled, and of them on a fast core
+    // The ahead thread, after a batch: its core now (cheap: sched_getcpu, GetCurrentProcessorNumber).
+    void sample() noexcept;
+};
+// The platform part of tuneAhead (not Callback mode): applies the plan, undoing what an earlier mode set that it
+// does not want (real time, MMCSS, a nice below its own, the fast cores).
+uint32_t applyAheadPlan(const AheadPlan& plan, WorkerState& state) noexcept;
+// On the ahead thread, outside any render: tunes it for `mode` against the callback and fills `report`.
+uint32_t tuneAhead(AheadMode mode, const CallbackThread& callback, WorkerState& state, AheadReport& report) noexcept;
 
 // A utilization clamp (Linux 5.3+: sched_setattr with SCHED_FLAG_UTIL_CLAMP_MIN; docs.kernel.org "Utilization
 // Clamping", read 2026-11-27): a floor under the utilization schedutil picks the core's clock from and that EAS

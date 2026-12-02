@@ -5,6 +5,8 @@
 #include <memory>
 #include <thread>
 
+#include "thread_tuning.h"
+
 namespace caw {
 
 struct SongTime;
@@ -346,6 +348,8 @@ public:
     std::atomic<bool> stuckForTest{false};           // the thread does nothing at all, not even let go (a stuck producer)
     // Tests: every ahead thread's turns of its loop, together (a test tells a starved thread from a slow command).
     static std::atomic<uint64_t> loopsForTest;
+    // How the thread is scheduled and where its batches ran (thread_tuning.h; caw_audio_threads' "ahead").
+    tuning::AheadReport report;
 
 private:
     // A Worker track: let go if asked, else render up to `target` frames ahead in one batch of at most `batch`
