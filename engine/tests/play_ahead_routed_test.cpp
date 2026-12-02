@@ -719,3 +719,39 @@ TEST(play_ahead_group_start_with_a_starved_thread_never_cuts) {
     CHECK(st.catchUps > 0);
     CHECK(firstDiff(live, ahead) == SIZE_MAX);
 }
+
+// Play and a jump: the modulator copy starts a span behind and catches up within a few callbacks, and nothing goes
+// ahead meanwhile, so the modulated tracks go ahead with their groups at once: no group goes ahead without them only
+// to be drained (a project cause) and formed again with them a quarter of a second later.
+TEST(play_ahead_modulated_start_forms_its_groups_once) {
+    const ProjectSpec p = modulatedSong();
+    const int calls = 900, jump = 450;
+    std::vector<int> tracksAt(calls, 0);
+    std::vector<uint64_t> projectAt(calls, 0);
+    auto at = [&](Engine& e, int k) {
+        if (k == jump) CHECK(e.play(2));
+        const Engine::AheadStats st = e.aheadStats();
+        tracksAt[static_cast<size_t>(k)] = st.tracks;
+        projectAt[static_cast<size_t>(k)] = st.causes[Engine::kAheadProject];
+    };
+    const std::vector<float> live = render(p, -1, calls, [&](Engine& e, int k) { if (k == jump) CHECK(e.play(2)); });
+    const std::vector<float> ahead = render(p, 3000, calls, at);
+    // Bits up to the jump (a jump drops the rings with a 5 ms fade, which live playback has no counterpart of yet).
+    size_t jumpAt = 0;
+    static const int sizes[] = {256, 37, 1, 64, 13, 441, 7, 1024};  // render's
+    for (int k = 0; k < jump; ++k) jumpAt += 2 * static_cast<size_t>(sizes[k % 8]);
+    CHECK(firstDiff(std::vector<float>(live.begin(), live.begin() + static_cast<long>(jumpAt)),
+                    std::vector<float>(ahead.begin(), ahead.begin() + static_cast<long>(jumpAt))) == SIZE_MAX);
+    const int all = static_cast<int>(p.layers.size());
+    auto allAhead = [&](int from) {
+        for (int k = from; k < calls; ++k)
+            if (tracksAt[static_cast<size_t>(k)] == all) return k - from;
+        return -1;
+    };
+    const int first = allAhead(0), again = allAhead(jump + 1);
+    std::printf("     every track ahead %d callbacks after Play, %d after the jump; project drains %llu\n", first, again,
+                static_cast<unsigned long long>(projectAt.back()));
+    CHECK(first > 0 && first < 60);
+    CHECK(again > 0 && again < 60);
+    CHECK_EQ(projectAt.back(), uint64_t{0});
+}

@@ -30,6 +30,9 @@ constexpr int kCpuModulators = 64, kCpuModLinks = 256, kCpuLinksPerTarget = 32, 
 // and offline, and never depends on which track runs first.
 constexpr uint32_t kModGridFrames = 16;
 constexpr uint32_t kModLookBehindFrames = 96;
+// Play-ahead's copy of the transport-driven modulators (ModulationHost::runTwin): the blocks it may run past real
+// time in a chunk while it catches up to its span (32 blocks: 512 frames).
+constexpr int kTwinCatchUpBlocks = 32;
 
 // Parses "modulators" and "modulation" (docs/engine.md). `entry` parses a component entry as the project's own
 // lists do. Refuses unknown sources, duplicate ids, budgets, and loops between modulators.
@@ -195,6 +198,11 @@ public:
     // Audio thread: whether `slot`'s instrument and inserts modulation can be worked out ahead now (every link into
     // them from a modulator the copy runs, the copy in step and far enough ahead).
     bool aheadReady(int slot) const noexcept;
+    // Audio thread: the copy runs, in step, but is not yet its span ahead (after Play or a jump, for about 40 ms).
+    bool aheadCatchingUp() const noexcept {
+        return cur_ && twinValid_ && aheadSpan_ > 0 && !twinDirty_.load(std::memory_order_relaxed) &&
+               twinFront_.load(std::memory_order_relaxed) < clockNext_ + aheadSpan_;
+    }
     bool aheadCapture(int slot, const ComponentChain* instrument, const ComponentChain* inserts, AheadModCapture& out) const noexcept;
     bool aheadStill(AheadModCapture& cap, const ComponentChain* instrument, const ComponentChain* inserts) const noexcept;
     // Producer: whether the copy has reached a chunk of m frames from modulation clock t0; then the chain's modulation.

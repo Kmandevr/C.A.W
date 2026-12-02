@@ -39,6 +39,10 @@ double Engine::groupCapForTest() noexcept { return gTestGroupCap.load(std::memor
 // Called twice a callback: at its start for single tracks (a lead each, one a callback), at its end for groups (no
 // lead: the thread renders their first frames before the next callback, aheadEnd). Returns true once one went ahead.
 bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
+    // The modulator copy is still catching up after Play or a jump (ModulationHost::aheadCatchingUp, about 40 ms): the
+    // tracks it moves join a few callbacks from now, and what went ahead without them would be drained and formed
+    // again with them then (a group's re-render on every start). Nothing goes ahead until it is there.
+    if (modulation_->aheadCatchingUp()) return false;
     MixGraph& g = *mixGraph_;
     PlayAhead& a = *ahead_;
     const bool threaded = a.threaded();

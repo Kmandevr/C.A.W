@@ -1163,9 +1163,12 @@ void ModulationHost::runTwin(ModulationPlan& p, uint32_t m, int64_t clock0, int6
         return;
     }
     const int64_t target = clock0 + static_cast<int64_t>(m) + aheadSpan_;
-    // Its blocks this chunk: what real time needs, as many again to catch up (twice real time, whatever the chunk).
+    // Its blocks this chunk: what real time needs, plus kTwinCatchUpBlocks to catch up. At Play or a jump the copy
+    // starts a span behind (0.3 s of play-ahead's depth): at twice real time it took a quarter of a second, while the
+    // tracks it moves stayed live and a group without them went ahead, only to be drained and formed again with them
+    // (a re-render of the whole group on every start). At 512 frames a chunk it is there within about 40 ms.
     const int due = static_cast<int>((m + kModGridFrames - 1) / kModGridFrames);
-    int budget = 2 * due + 1;
+    int budget = due + 1 + kTwinCatchUpBlocks;
     float scratch[ComponentChain::kMaxModulatorOutputs][kModGridFrames];
     for (; budget > 0 && twinNextCell_ + static_cast<int64_t>(kModLookBehindFrames) <= target; --budget) {
         const int64_t g = twinNextCell_, tA = g + kModLookBehindFrames;
