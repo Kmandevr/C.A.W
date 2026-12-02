@@ -21,13 +21,13 @@ the Performance page instead). Claude merges and releases; asks the owner only a
 - Paused, backed up in the Hub caw-wip/in-flight/pa-spike.diff: worktree `.claude/worktrees/pa-spike` (Medusa spike,
   Benchmark check restarts/edits mid-step; needs C API 53 now).
 - Not built: stages inside instruments, stages for groups, followers ahead, plug-ins and MIDI out ahead, jumps.
-- Owner: the underrun hold-off; a Full Benchmark on alpha.14 (read `audio_threads.ahead.fast_share`, ahead_tracks).
+- Owner: the underrun hold-off; a Full Benchmark on alpha.14 (read the ahead thread's fast_share and ahead_tracks).
 - Usage is tight (7-day warning): one agent at a time.
 
 ## Next
-1. When pa-routed reports: merge Main into it, audio-reviewer + code-reviewer, PR, release alpha.13.
-2. Then from AutoStacc-Hub docs/caw/play-ahead-plan.md: per-device stages, parked copies and jumps, behind-playhead
-   cache, third-party plug-ins ahead, MIDI out ahead, Undo-delete restore; restart/edit in the Benchmark's check.
+1. Resume pa-spike: merge Main, take C API 53, finish the Medusa spike; audio review; PR; release alpha.15.
+2. Then from AutoStacc-Hub docs/caw/play-ahead-plan.md: stages for groups and inside instruments, followers ahead,
+   parked copies and jumps, behind-playhead cache, third-party plug-ins ahead, MIDI out ahead, Undo-delete restore.
 3. Paused work saved in the Hub's caw-wip/: G5 op undo, receives/Split rack, drum multi-out; 1.1.4 screens wait on
    Hub #35.
 
