@@ -95,7 +95,11 @@ TEST(play_ahead_counts_why_tracks_go_back_live) {
             CHECK_EQ(st.tracks, 3);
             for (int k = 0; k < Engine::kAheadCauses; ++k) CHECK_EQ(cause(st, k), uint64_t{0});
         }
+        // A device edit alone keeps the track ahead (its stages, play_ahead_stages_test.cpp): no cause. The layer's
+        // one-shot touch (the app's whole-track Edit) brings it back: one.
         if (i == 20) CHECK(e.setComponentParam("pad", 1, "threshold", -20.0));
+        if (i == 30) CHECK_EQ(e.aheadStats().handBacks, uint64_t{0});
+        if (i == 30) CHECK(e.playAheadIntent("pad", Engine::AheadIntent::Edit));
         if (i == 40) e.setLayerMix("drums", 1.0, 0.0, true, false);
         if (i == 70) CHECK(e.play(4));
         e.process(l.data(), r.data(), 1000);
@@ -125,7 +129,7 @@ ProjectSpec renamedMovedAdded() {
 }  // namespace
 
 // A project update re-renders only the tracks it changes: a rename, a mixer move and a new track keep every ring
-// (bits equal the live render's), a new value re-renders only its track, a send A -> B B (and A, ahead alone, comes
+// (bits equal the live render's), a new value re-runs only its device and those after it (the track stays ahead), a send A -> B B (and A, ahead alone, comes
 // back once to go ahead with B as a group), a deletion only the deleted track.
 TEST(play_ahead_project_update_keeps_the_other_rings) {
     const ProjectSpec p = threeTracks(), q = renamedMovedAdded();
@@ -167,14 +171,16 @@ TEST(play_ahead_project_update_keeps_the_other_rings) {
     CHECK_EQ(at[0].tracks, 4);  // pad, drums, sig and the new track
     CHECK_EQ(at[0].handBacks, uint64_t{0});
     for (int k = 0; k < Engine::kAheadCauses; ++k) CHECK_EQ(cause(at[0], k), uint64_t{0});
-    CHECK_EQ(cause(at[1], Engine::kAheadProject), uint64_t{1});  // the pad alone
-    CHECK_EQ(at[1].handBacks, uint64_t{1});
-    CHECK_EQ(at[1].tracks, 4);  // and ahead again
+    // The pad's new value: only its compressor and what follows re-run, from where they had got to (its stages); the
+    // pad stays ahead, nothing comes back.
+    CHECK_EQ(cause(at[1], Engine::kAheadProject), uint64_t{0});
+    CHECK_EQ(at[1].handBacks, uint64_t{0});
+    CHECK_EQ(at[1].tracks, 4);
     // The send re-renders drums (the receiver); sig, ahead alone, comes back once (staggered, with its bits) so the
     // two go ahead again as a group (routed tracks ahead, 2026-12-01).
-    CHECK_EQ(cause(at[2], Engine::kAheadProject), uint64_t{3});
+    CHECK_EQ(cause(at[2], Engine::kAheadProject), uint64_t{2});
     CHECK_EQ(at[2].tracks, 4);  // pad, the new track, and sig with drums as a group
-    CHECK_EQ(cause(at[3], Engine::kAheadProject), uint64_t{4});  // the deleted track
+    CHECK_EQ(cause(at[3], Engine::kAheadProject), uint64_t{3});  // the deleted track
     CHECK_EQ(at[3].tracks, 3);  // pad, and sig with drums
     CHECK_EQ(at[4].causes[Engine::kAheadSeek] + at[4].causes[Engine::kAheadLoop] + at[4].causes[Engine::kAheadTempo], uint64_t{0});
 }
@@ -301,6 +307,7 @@ TEST(play_ahead_thread_restarts_go_ahead_at_once) {
     CHECK(e.play(8));  // a jump
     restart(1, "jump");
     for (int i = 0; i < 40; ++i) call();
+    CHECK(e.playAheadIntent("b", Engine::AheadIntent::Edit));  // the layer's touch (a device edit keeps it ahead)
     CHECK(e.setComponentParam("b", Engine::kInstrumentIndex, "level", 0.25));
     int back = -1;
     bool wentLive = false;

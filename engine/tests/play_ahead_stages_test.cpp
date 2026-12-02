@@ -184,9 +184,16 @@ TEST(play_ahead_stage_edits_land_with_the_live_bits) {
             CHECK(st.tracks >= 1);
             CHECK_EQ(lands.size(), size_t{3});
             if (lands.size() == 3) {
-                CHECK(lands[0] >= 3000);         // the ring's depth (filled 3000 past each chunk)
-                CHECK(lands[1] < lands[0] / 2);  // near the playhead after an edit
-                CHECK(lands[2] < lands[0] / 2);
+                // The first at the ring's depth (filled 3000 past each chunk); the next near the playhead: within the
+                // held stage's distance (the lead, at least two callbacks, the fade and two chunks) and a chunk.
+                const int64_t lead = std::clamp<int64_t>(2 * block + 240 + 64, 960, 2400);
+                const int64_t near = std::max<int64_t>(lead, 2 * block + 240 + 128) + 64;
+                if (lands[1] > near || lands[2] > near)
+                    std::printf("     block %d device %u: lands in %lld, %lld, %lld (near: %lld)\n", block, c.component,
+                                static_cast<long long>(lands[0]), static_cast<long long>(lands[1]),
+                                static_cast<long long>(lands[2]), static_cast<long long>(near));
+                CHECK(lands[0] >= 3000);
+                CHECK(lands[1] <= near && lands[2] <= near);
             }
         }
     }
