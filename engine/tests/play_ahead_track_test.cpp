@@ -177,10 +177,11 @@ TEST(play_ahead_project_update_keeps_the_other_rings) {
     CHECK_EQ(at[1].handBacks, uint64_t{0});
     CHECK_EQ(at[1].tracks, 4);
     // The send re-renders drums (the receiver); sig, ahead alone, comes back once (staggered, with its bits) so the
-    // two go ahead again as a group (routed tracks ahead, 2026-12-01).
-    CHECK_EQ(cause(at[2], Engine::kAheadProject), uint64_t{2});
+    // two go ahead again as a group (routed tracks ahead, 2026-12-01): counted as a regroup.
+    CHECK_EQ(cause(at[2], Engine::kAheadProject), uint64_t{1});
+    CHECK_EQ(cause(at[2], Engine::kAheadRegroup), uint64_t{1});
     CHECK_EQ(at[2].tracks, 4);  // pad, the new track, and sig with drums as a group
-    CHECK_EQ(cause(at[3], Engine::kAheadProject), uint64_t{3});  // the deleted track
+    CHECK_EQ(cause(at[3], Engine::kAheadProject), uint64_t{2});  // the deleted track
     CHECK_EQ(at[3].tracks, 3);  // pad, and sig with drums
     CHECK_EQ(at[4].causes[Engine::kAheadSeek] + at[4].causes[Engine::kAheadLoop] + at[4].causes[Engine::kAheadTempo], uint64_t{0});
 }
