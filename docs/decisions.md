@@ -6,6 +6,13 @@ updated: 2026-12-02
 
 # Decisions
 
+## 2026-12-02: Play-ahead after the phone's alpha.15 Play-ahead check (Claude's choices)
+
+- **A group's start costs one callback on the callback, not two** (the 167 % callback after the check's edit): the catch-up margin counts what is left of this callback. The start itself stays on the callback: handing it to a fast thread was tried and dropped (at a slowed callback the thread was often mid-chunk with too little rendered at the callback's first look, and the group came back the fast way).
+- **The group fit uses the thread's measured speed** (`aheadSpeedRatio_`): on the phone the callback's little core measures every track's live cost far above what the ahead thread on a big core pays, which **[Assumption]** is why the song's group did not re-form after the restart and the seek (16 → 2 and 13 → 5 tracks ahead); learned from every track or group that went ahead, single tracks included. To confirm with the next phone run.
+- **"regroup", not "project"**, for a track or group coming back to go ahead in a larger group (the edit and seek windows' 10 "project" drains: re-forming after the mute and after the seek; the project never changed).
+- **Seeks and Play stay as they are otherwise:** a jump must come back live (the instruments start the new pass and the effects' tails come from the playhead, as live; the owner's plan for jumps, parked copies and tails ringing on, is not built), and a group then forms at the next callback's end.
+
 ## 2026-12-02: Play-ahead's device edits in groups (owner's goal, Claude's choices)
 
 - **A group is one stage.** An edit to a member's device lands at the group's next chunk, with the live bits, and the group stays ahead; a held or just-edited device keeps the whole group within 40 ms of the playhead. This is the subset built: it takes the edit off the callback (the owner's complaint) with no new state, since the group's producer renders every member chunk by chunk anyway.

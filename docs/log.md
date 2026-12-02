@@ -6,6 +6,7 @@ updated: 2026-12-02
 
 # Log
 
+- 2026-12-02: Play-ahead after the phone's alpha.15 check: a group's start renders one callback on the callback (it rendered two), the group fit uses the ahead thread's measured speed, re-forming is counted as "regroup"; probes for the check on x86 with a slowed callback ([engine](engine.md), [decisions](decisions.md)).
 - 2026-12-02: 1.1.3-alpha.16: a play-ahead group is one stage, so a member's device edit lands at the group's next chunk with no drain, with the audio review's four fixes.
 - 2026-12-02: Play-ahead: a device edit on a member of a group (routed, keyed or modulated tracks) lands at the group's next chunk and the group stays ahead ([engine](engine.md), [decisions](decisions.md)).
 - 2026-12-02: Play-ahead: the ahead thread and the callback's group catch-up no longer share one chain-modulation scratch (a data race CI's ThreadSanitizer found on alpha.15; [engine](engine.md)).
