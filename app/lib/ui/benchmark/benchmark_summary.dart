@@ -195,7 +195,7 @@ class _BenchScenarioGroupsState extends State<BenchScenarioGroups> {
           child: Row(children: [
             Expanded(child: Text(f == playAheadGroup ? 'Play-ahead check' : stressFeatures[f] ?? f, style: const TextStyle(color: Neon.dim, fontSize: 12, fontWeight: FontWeight.w600))),
             Container(width: 8, height: 8, decoration: BoxDecoration(shape: BoxShape.circle,
-                color: benchTierColor(groups[f]!.any((s) => s.ran) ? StressTier.of(worst(groups[f]!)) : null))),
+                color: benchTierColor(groups[f]!.any((s) => s.ran) ? groups[f]!.where((s) => s.ran).map((s) => s.rowTier).reduce((a, b) => a.index >= b.index ? a : b) : null))),
           ]),
         ),
         for (final s in groups[f]!) _row(s, level),
@@ -205,7 +205,7 @@ class _BenchScenarioGroupsState extends State<BenchScenarioGroups> {
 
   Widget _row(ScenarioResult s, MotionLevel level) {
     final open = _open == s.key;
-    final t = s.ran ? StressTier.of(s.p99Pct) : null;
+    final t = s.ran ? s.rowTier : null;
     final color = benchTierColor(t);
     return AnimatedContainer(
       key: ValueKey('bench-scn-${s.key}'),
@@ -259,7 +259,7 @@ const playAheadGroup = 'play_ahead';
 /// A scenario's full numbers in words (the rows' expanded text).
 String scenarioNumbers(ScenarioResult s) {
   if (!s.ran) return s.skipped ?? s.error ?? 'Not run';
-  final tier = StressTier.of(s.p99Pct).label;
+  final tier = s.rowTier.label;
   return '$tier. Average ${s.meanPct.round()}% of the time it has, 99% of callbacks within ${s.p99Pct.round()}%, '
       'the slowest ${s.worstPct.round()}%.\n'
       '${s.live ? '${s.dropouts} dropouts' : '${s.overBudget} callbacks ran out of time'} in '
