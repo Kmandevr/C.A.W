@@ -867,7 +867,16 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
         // underrun, below; the miss counted). A group whose thread falls
         // behind after its ring grew is brought back (its rings play out, with the callback rendering what they
         // lack): it is taken as too big, as an underrun would be.
-        const int64_t low = m + fadeFrames, high = 2 * low;
+        // What the ring must hold before the thread's chunk in flight can land: this callback (the thread may not run
+        // while it does: one core) and a margin of 5 ms or twice the thread's longest recent chunk (a slow core or
+        // build), at most half the ring.
+        int64_t low = m + fadeFrames;
+        if (a.threaded()) {
+            const double chunkFrames = static_cast<double>(t.chunkNsMost.load(std::memory_order_relaxed)) * 1e-9 * sr_;
+            const int64_t margin = std::max<int64_t>(fadeFrames, static_cast<int64_t>(2.0 * chunkFrames) + 1);
+            low = std::min<int64_t>(t.size / 2, std::max<int64_t>(m, aheadCallback_) + margin);
+        }
+        const int64_t high = low + std::max<int64_t>(m, kBlock);
         if (a.threaded()) {
             t.callbackWants.store(fill < low, std::memory_order_release);
         }

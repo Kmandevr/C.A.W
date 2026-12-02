@@ -58,7 +58,12 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
         if (t.callbackWants.load(std::memory_order_acquire) ||
             !t.producing.compare_exchange_strong(idle, 1, std::memory_order_acq_rel))
             break;  // the callback renders it
+        const auto chunkStart = std::chrono::steady_clock::now();
         const int n = render_(ctx_, t, static_cast<int>(std::min<int64_t>(batch - done, AheadTrack::kBlock)));
+        const auto chunkNs = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - chunkStart).count());
+        const uint64_t most = t.chunkNsMost.load(std::memory_order_relaxed);
+        t.chunkNsMost.store(std::max(chunkNs, most - most / 16), std::memory_order_relaxed);
         t.producing.store(0, std::memory_order_release);
         if (n <= 0) break;
         done += n;

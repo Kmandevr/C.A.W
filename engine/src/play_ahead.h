@@ -72,6 +72,8 @@ struct AheadTrack {
     // The callback waits for the thread's chunk to take the next one itself: the thread starts no chunk meanwhile.
     std::atomic<bool> callbackWants{false};
     int behind = 0;  // the callback's: chunks it rendered for the group after its ring had grown (the thread behind)
+    // The thread's longest recent chunk (ns, decaying by 1/16 each chunk): a chunk it is in lands within this.
+    std::atomic<uint64_t> chunkNsMost{0};
     std::atomic<bool> drain{false};  // the callback asks the producer to stop and let go ...
     // ... once its ring has this many frames written (-1: at once): hand-backs staggered a callback apart
     // (Engine::aheadRequestDrain), so tracks never come back live on the same callback. Stored before drain.
@@ -242,6 +244,7 @@ struct AheadTrack {
         group = false;
         behind = 0;
         callbackWants.store(false, std::memory_order_relaxed);
+        chunkNsMost.store(0, std::memory_order_relaxed);
         member[0] = this;
         take = 0;
         fadeStart = 0;
