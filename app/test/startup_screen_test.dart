@@ -145,6 +145,37 @@ void main() {
     await tester.pumpWidget(const SizedBox()); // the gate removes it once loading is done: no timer outlives it
   });
 
+  testWidgets('motion leaving Full before the reveal starts, or while the wave idles, stops them for good',
+      (tester) async {
+    final p = StartupProgress()..begin(StartupStep.engine);
+    addTearDown(p.dispose);
+    // The system's reduce-motion switch, which the screen hears through MediaQuery (Motion.of).
+    final reduce = ValueNotifier(false);
+    addTearDown(reduce.dispose);
+    Widget screen() => ValueListenableBuilder<bool>(
+        valueListenable: reduce,
+        builder: (context, r, _) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: r),
+            child: StartupScreen(progress: p, version: '1', waiting: true)));
+    await _pump(tester, screen(), const Size(390, 844));
+    reduce.value = true; // within the two frames before the reveal's clock starts
+    await tester.pumpAndSettle();
+    expect(_painter, findsNothing);
+    expect(tester.binding.hasScheduledFrame, isFalse); // no reveal ticking unseen, no idle
+
+    reduce.value = false; // back to Full: the logo stays, the wait breathes, the reveal never replays
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byWidgetPredicate((w) => w is CustomPaint && w.painter is IdleWavePainter), findsOneWidget);
+    final logo = tester.widget<FadeTransition>(
+        find.ancestor(of: find.bySemanticsLabel('C.A.W.'), matching: find.byType(FadeTransition)).first);
+    expect(logo.opacity.value, 1);
+
+    reduce.value = true; // leaving Full stops the idle
+    await tester.pumpAndSettle();
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
   testWidgets('with reduced motion nothing idles while loading waits', (tester) async {
     Motion.setting = MotionLevel.reduced;
     final p = StartupProgress()..begin(StartupStep.engine);
