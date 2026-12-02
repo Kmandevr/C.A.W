@@ -74,7 +74,8 @@ void Engine::makePlayAhead(bool thread) {
     aheadInbox_.reset(new Cmd[static_cast<size_t>(PlayAhead::kTracks) * kAheadInbox]);
     aheadMembers_.reset(new AheadMember[static_cast<size_t>(PlayAhead::kTracks)]);
     // History behind the playhead (docs/engine.md, "History"): what the budget leaves each ring after its depth, at
-    // most kAheadHistorySeconds; its pages are used only as tracks play ahead.
+    // most kAheadHistorySeconds. No page is touched here (under ctl_): the thread writes each ring's first ones as it
+    // starts (PlayAhead::ready), the rest as rings fill, so memory is used only as tracks play ahead.
     // (Engines made for tests with no thread keep none unless a test asks: `--play-ahead N` compares every render with
     // the live one, and a jump back that plays history on is not a live jump.)
     const int64_t testBudget = gTestAheadBudget.load(std::memory_order_relaxed);
