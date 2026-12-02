@@ -7,6 +7,7 @@ import '../../model/device_target.dart';
 import '../../model/mod_matrix.dart';
 import '../../model/user_presets.dart' show UserPresets;
 import '../arrange/track_color.dart';
+import '../frame/frame_widgets.dart' show SlideIn;
 import '../glass.dart';
 import '../motion.dart';
 import '../theme.dart';
@@ -131,7 +132,7 @@ class _DeviceInlineState extends State<DeviceInline> {
               border: Border.all(color: widget.selected ? glow : color.withValues(alpha: 0.25),
                 width: widget.selected ? 1.6 : 1),
               boxShadow: widget.selected ? [BoxShadow(color: glow.withValues(alpha: 0.35), blurRadius: 10)] : null),
-            child: GlassPanel(radius: 12, tint: color, child: DeviceGrow(
+            child: GlassPanel(radius: 12, tint: color, child: DeviceGrow(shown: widget.open || widget.nested,
               child: !widget.open && !widget.nested ? _row(context, color, style, key) : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
                 if (widget.nested) _header(context, color, second, style, key)
@@ -243,17 +244,26 @@ class _DeviceInlineState extends State<DeviceInline> {
   );
 }
 
-/// Grows and shrinks to its child through the motion tokens (an FX chain row opening); with motion off it snaps (an
-/// AnimatedSize with no duration re-dirties itself in its own layout).
+/// Grows and shrinks to its child through the motion tokens (an FX chain row opening or folding), the same way for
+/// every device and instrument (owner, 2026-12-02): the card's height glides over [Motion.panel] while what it now
+/// shows ([shown] changing: open or folded) slides in solid from just above ([SlideIn]). Reduced motion keeps the
+/// slide's fade and snaps the height; Off snaps both (an AnimatedSize with no duration re-dirties itself in its own
+/// layout, so none is built then).
 class DeviceGrow extends StatelessWidget {
-  const DeviceGrow({super.key, required this.child});
+  const DeviceGrow({super.key, required this.child, this.shown});
   final Widget child;
+
+  /// What the child shows (open or folded); a change slides the new content in. Null: only the height glides.
+  final Object? shown;
 
   @override
   Widget build(BuildContext context) {
-    final d = Motion.fade(Motion.standard, Motion.of(context));
-    if (d == Duration.zero) return child;
-    return AnimatedSize(duration: d, curve: Curves.easeOutCubic, alignment: Alignment.topCenter, child: child);
+    final level = Motion.of(context);
+    final content = shown == null ? child : SlideIn(key: ValueKey(('grow', shown)), from: const Offset(0, -0.04), child: child);
+    final d = Motion.move(Motion.panel, level);
+    if (d == Duration.zero) return content;
+    return AnimatedSize(duration: d, curve: EditMotion.curveOr(Curves.easeOutCubic), alignment: Alignment.topCenter,
+        child: content);
   }
 }
 

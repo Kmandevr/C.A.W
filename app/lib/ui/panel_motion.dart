@@ -10,8 +10,8 @@ const pageTransition = Duration(milliseconds: 300);
 /// How long a bottom sheet takes to rise with Subtle (Material's own), and to go.
 const sheetEnter = Duration(milliseconds: 250), sheetExit = Duration(milliseconds: 200);
 
-/// A route for a pushed page (a Settings section, the theme editor), animated as an edit animation of panels:
-/// Material's own page transition with the app's own feel ([MotionFeel.subtle]) and full motion (as before edit
+/// A route for a pushed page (a Settings section, the theme editor, a device's page), animated as an edit animation
+/// of panels: Material's route, sliding in as every page does ([SurfacePageTransitions]), with the app's own feel ([MotionFeel.subtle]) and full motion (as before edit
 /// styles); otherwise the theme's pace, curve and entrance and exit kinds ([EditMotion.transition]; Playful slides in
 /// with a small overshoot); a fade with Reduced motion, and none with motion Off or panels turned off. Esc and the
 /// mouse's Back button close it ([closablePage]).
@@ -130,8 +130,19 @@ class _PanelTransitionState extends State<_PanelTransition> {
               scale: Tween(begin: widget.reduced ? 1.0 : 0.95, end: 1.0)
                   .animate(CurvedAnimation(parent: a, curve: Curves.easeOutCubic, reverseCurve: EditMotion.exitCurve)),
               child: c))
-          : (a, c) => SlideTransition(
-          position: Tween(begin: const Offset(0.12, 0), end: Offset.zero)
-              .animate(CurvedAnimation(parent: a, curve: EditMotion.curveOr(Curves.easeOutCubic), reverseCurve: EditMotion.exitCurve)),
-          child: FadeTransition(opacity: CurvedAnimation(parent: a, curve: Curves.easeOut), child: c)));
+          : (a, c) => SurfaceSlide(animation: a, from: pageFrom, fadeShare: 0, child: c));
+}
+
+/// Where a pushed page slides in from: the whole width, from the right, solid (owner, 2026-12-02).
+const pageFrom = Offset(1, 0);
+
+/// Material's pages (every [MaterialPageRoute], and [panelRoute] with the app's own feel) come in the app's one way:
+/// sliding in solid from the right and back out ([SurfaceSlide]), whatever the platform's own transition is.
+class SurfacePageTransitions extends PageTransitionsBuilder {
+  const SurfacePageTransitions();
+
+  @override
+  Widget buildTransitions<T>(PageRoute<T> route, BuildContext context, Animation<double> animation,
+          Animation<double> secondaryAnimation, Widget child) =>
+      SurfaceSlide(animation: animation, from: pageFrom, fadeShare: 0, level: Motion.of(context), child: child);
 }

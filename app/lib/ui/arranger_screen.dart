@@ -50,6 +50,7 @@ import 'follow_gate.dart';
 import 'live_playhead.dart';
 import 'frame/sections.dart';
 import 'presence.dart';
+import 'edge_fade.dart';
 import 'view_glide.dart';
 import 'feedback.dart' show GrabFeedback, GripMark, Pressable;
 import 'haptics.dart';

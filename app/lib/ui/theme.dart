@@ -4,6 +4,7 @@ import 'dart:ui' show ColorSpace;
 import 'package:flutter/material.dart';
 
 import 'glass.dart';
+import 'panel_motion.dart' show SurfacePageTransitions;
 import 'theme_palette.dart';
 
 /// One theme: a dark and a light palette (owner, 2026-11-11: light and dark for every built-in theme; the Mode
@@ -515,6 +516,15 @@ class Neon {
       splashColor: green.withValues(alpha: 0.16),
       hoverColor: text.withValues(alpha: 0.06),
       iconButtonTheme: IconButtonThemeData(style: pressedGlow(green, text)),
+      // Every page slides in solid from the right, on every platform (owner, 2026-12-02; panel_motion.dart).
+      pageTransitionsTheme: const PageTransitionsTheme(builders: {
+        TargetPlatform.android: SurfacePageTransitions(),
+        TargetPlatform.fuchsia: SurfacePageTransitions(),
+        TargetPlatform.iOS: SurfacePageTransitions(),
+        TargetPlatform.linux: SurfacePageTransitions(),
+        TargetPlatform.macOS: SurfacePageTransitions(),
+        TargetPlatform.windows: SurfacePageTransitions(),
+      }),
       sliderTheme: g
           ? SliderThemeData(
               trackHeight: 7,

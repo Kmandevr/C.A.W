@@ -21,6 +21,7 @@ import '../devices/device_inline.dart';
 import '../cpp/plugin_screen.dart';
 import '../files/asset_picker.dart';
 import '../frame/sections.dart';
+import '../edge_fade.dart';
 import '../glass.dart';
 import '../keyboard/key_area.dart';
 import '../../actions/actions.dart';
@@ -287,7 +288,7 @@ class _FxStackState extends State<FxStack> {
     // Inline plugin UIs take drags on their heroes and knobs, so the stack also scrolls by its thumb, in a gutter
     // of its own on the right, and by the devices' headers.
     return Scrollbar(controller: _scroll, thumbVisibility: true, interactive: true, thickness: 6,
-      radius: const Radius.circular(3), child: ListView(
+      radius: const Radius.circular(3), child: EdgeFade(child: ListView(
       key: const ValueKey('fx-stack-list'),
       controller: _scroll,
       padding: const EdgeInsets.fromLTRB(8, 0, 14, 24), children: [
@@ -351,7 +352,7 @@ class _FxStackState extends State<FxStack> {
         label: const Text('FX'))),
       // Project modulation (#161): this track's modulators, under its effects (the master's: the project's own).
       ModulatorsSection(state: s, layer: layer),
-    ]));
+    ])));
   }
 }
 
@@ -434,7 +435,7 @@ class _FxCard extends StatelessWidget {
                 )),
                 ...actions,
               ])),
-              DeviceGrow(child: open ? body : const SizedBox(width: double.infinity)),
+              DeviceGrow(shown: open, child: open ? body : const SizedBox(width: double.infinity)),
             ]),
           )),
         ),
