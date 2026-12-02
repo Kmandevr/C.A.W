@@ -32,6 +32,7 @@ The owner's goal (2026-10-28) is a capable, lightweight music-production workspa
     - **Toasts:** a brief label says what an action did ("Quantize 1/16").
 - **Performance status, never in the way** (owner, 2026-11-24: "The warnings don't need to be there all the time… hidden away… just a menu or something that lets them know what's going on so they can check it if they are experiencing bad things"): the status, the suggestions (each with a Do button) and the CPU, audio, memory, heat, top-cost and core readings live on a Performance page behind the CPU readout (owner, 2026-12-01: "Summary + sections"), with a small dot beside the readout while it has a suggestion; no banner, snackbar or popup about performance covers the work ([app](app.md)).
 - **Audience:** built for the owner first. It should be fast for someone who knows it, with tooltips and tips but no onboarding tour yet.
+- **Back is one step back** on every platform (owner, 2026-12-02): a menu or sheet, then a mode, then a page, then the previous section; at the root the app goes to the background, never closes ([app](app.md), Back).
 - **PC:** mouse and keyboard, and **everything must also be reachable with the keyboard alone**. Shortcuts follow Reaper's where they overlap.
 - **Library:** folders (matching the library repo) plus tags and search across them, with favourites pinned.
 - **Opening a sound** shows its controls (the inspector) first. The code editor is one tap away.
