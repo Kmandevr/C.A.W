@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../engine/execution.dart';
 import '../../model/app_state.dart';
 import '../../model/settings.dart';
+import '../edge_fade.dart';
 import '../../actions/actions.dart';
 import '../feedback.dart';
 import '../keyboard/key_area.dart';
@@ -118,7 +119,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _list(BuildContext context, bool wide) {
     final query = _search.text.trim();
     final results = query.isEmpty ? null : searchSettings(query);
-    return ListView(padding: const EdgeInsets.fromLTRB(10, 8, 10, 24), children: [
+    return EdgeFade(child: ListView(padding: const EdgeInsets.fromLTRB(10, 8, 10, 24), children: [
       TextField(
         key: const ValueKey('settings-search'),
         controller: _search,
@@ -163,7 +164,7 @@ class _SettingsPageState extends State<SettingsPage> {
               onTap: () => _openSection(context, section, highlight: e.id, wide: wide),
             ),
         ],
-    ]);
+    ]));
   }
 }
 

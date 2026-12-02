@@ -21,6 +21,7 @@ import '../devices/device_inline.dart';
 import '../cpp/plugin_screen.dart';
 import '../files/asset_picker.dart';
 import '../frame/sections.dart';
+import '../edge_fade.dart';
 import '../glass.dart';
 import '../keyboard/key_area.dart';
 import '../../actions/actions.dart';
@@ -287,7 +288,7 @@ class _FxStackState extends State<FxStack> {
     // Inline plugin UIs take drags on their heroes and knobs, so the stack also scrolls by its thumb, in a gutter
     // of its own on the right, and by the devices' headers.
     return Scrollbar(controller: _scroll, thumbVisibility: true, interactive: true, thickness: 6,
-      radius: const Radius.circular(3), child: ListView(
+      radius: const Radius.circular(3), child: EdgeFade(child: ListView(
       key: const ValueKey('fx-stack-list'),
       controller: _scroll,
       padding: const EdgeInsets.fromLTRB(8, 0, 14, 24), children: [
@@ -351,7 +352,7 @@ class _FxStackState extends State<FxStack> {
         label: const Text('FX'))),
       // Project modulation (#161): this track's modulators, under its effects (the master's: the project's own).
       ModulatorsSection(state: s, layer: layer),
-    ]));
+    ])));
   }
 }
 
@@ -404,10 +405,9 @@ class _FxCard extends StatelessWidget {
         opacity: dimmed ? 0.55 : 1,
         child: DecoratedBox(
           // The selected effect glows in its track's colour, brighter (owner, 2026-11-09).
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: selected ? glow : Colors.white.withValues(alpha: 0.08), width: selected ? 1.6 : 1),
-            boxShadow: selected ? [BoxShadow(color: glow.withValues(alpha: 0.35), blurRadius: 10)] : null,
+          decoration: surfaceDecoration(10,
+            side: BorderSide(color: selected ? glow : Colors.white.withValues(alpha: 0.08), width: selected ? 1.6 : 1),
+            shadows: selected ? [BoxShadow(color: glow.withValues(alpha: 0.35), blurRadius: 10)] : null,
           ),
           child: GlassPanel(radius: 10, tint: color, child: Padding(
             padding: const EdgeInsets.fromLTRB(2, 2, 4, 6),
@@ -434,7 +434,7 @@ class _FxCard extends StatelessWidget {
                 )),
                 ...actions,
               ])),
-              DeviceGrow(child: open ? body : const SizedBox(width: double.infinity)),
+              DeviceGrow(shown: open, child: open ? body : const SizedBox(width: double.infinity)),
             ]),
           )),
         ),

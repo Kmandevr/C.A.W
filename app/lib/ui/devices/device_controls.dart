@@ -11,7 +11,7 @@ import '../feedback.dart';
 import '../motion.dart';
 import '../pointer_input.dart';
 import '../theme.dart';
-import '../tokens.dart' show Radii;
+import '../tokens.dart' show Corners, CornerStyle, Radii;
 import '../widgets.dart' show LiveIsland, ResetOnDoubleTap;
 import 'device_scope.dart';
 import 'kit/param_watch.dart';
@@ -638,6 +638,18 @@ class DeviceKnobPainter extends CustomPainter {
     if (Radii.scale >= 1) {
       canvas.drawCircle(c, r - 4.5, face);
       canvas.drawCircle(c, r - 4.5, rim);
+      // Cut corners (owner, 2026-12-02): the round face keeps a faceted ring, an octagon just inside its rim.
+      if (Corners.style == CornerStyle.cut && r >= 12) {
+        final fr = r - 7, facets = Path();
+        for (var k = 0; k <= 8; k++) {
+          final at = c + Offset(math.cos(math.pi / 8 + k * math.pi / 4), math.sin(math.pi / 8 + k * math.pi / 4)) * fr;
+          k == 0 ? facets.moveTo(at.dx, at.dy) : facets.lineTo(at.dx, at.dy);
+        }
+        canvas.drawPath(facets, Paint()
+          ..color = Neon.ink.withValues(alpha: 0.1)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1);
+      }
     } else {
       final cap = RRect.fromRectAndRadius(
           Rect.fromCircle(center: c, radius: r - 4.5), Radius.circular((r - 4.5) * (0.25 + 0.75 * Radii.scale)));

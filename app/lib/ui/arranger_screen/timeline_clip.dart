@@ -358,7 +358,7 @@ class _TimelineClipState extends State<_TimelineClip> {
       },
         child: Listener(onPointerDown: (e) => _downPointer = e.pointer,
           child: Material(color: ClipLook.under(widget.color, widget.selected), // the theme's clip fill and corners
-          borderRadius: BorderRadius.circular(ClipLook.radius(widget.height)),
+          shape: ClipLook.shape(widget.height),
           child: Stack(children: [
         Positioned.fill(child: MediaQuery(
           data: mq.copyWith(gestureSettings: const DeviceGestureSettings(touchSlop: kTouchSlop / 2)),
@@ -396,12 +396,12 @@ class _TimelineClipState extends State<_TimelineClip> {
           child: Container(
             // Glass: a faint fill that is lighter at the top, and a solid outline in the track's colour; the
             // selected clip glows in that colour, brighter.
-            decoration: BoxDecoration(borderRadius: BorderRadius.circular(ClipLook.radius(widget.height)),
+            decoration: ShapeDecoration(
               gradient: ClipLook.gradient(widget.color, widget.selected),
-              boxShadow: widget.selected ? [BoxShadow(color: widget.color.withValues(alpha: .35), blurRadius: 8)] : null,
-              border: Border.all(
+              shadows: widget.selected ? [BoxShadow(color: widget.color.withValues(alpha: .35), blurRadius: 8)] : null,
+              shape: ClipLook.shape(widget.height, side: BorderSide(
                 color: Glass.active || widget.selected ? widget.color : widget.color.withValues(alpha: .7),
-                width: widget.selected ? 1.6 : 1)),
+                width: widget.selected ? 1.6 : 1))),
             // A compact row's clip has room for its name only.
             padding: widget.height < 26 ? const EdgeInsets.fromLTRB(13, 1, 13, 0) : const EdgeInsets.fromLTRB(13, 4, 13, 3),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

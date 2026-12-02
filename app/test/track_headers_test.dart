@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:caw/engine/engine.dart';
 import 'package:caw/model/app_state.dart';
+import 'package:caw/model/arrange_edit.dart';
 import 'package:caw/model/arrange_fx.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/settings.dart';
@@ -13,6 +14,7 @@ import 'package:caw/ui/arranger_screen.dart';
 import 'package:caw/ui/follow_gate.dart';
 import 'package:caw/ui/frame/sections.dart';
 import 'package:caw/ui/motion.dart';
+import 'package:caw/ui/tokens.dart';
 import 'package:caw/ui/view_glide.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -137,18 +139,81 @@ void main() {
       expect(h(tester, 'c'), h(tester, 'a'));
     });
 
-    testWidgets("a folder's chevron draws its tracks as thin bars and opens them back to their own states",
+    testWidgets("a folder's button cycles open, small (thin bars) and collapsed (hidden), then back to each track's state",
         (tester) async {
       layer('b').collapse = TrackCollapse.compact;
       await pump(tester);
       expect(h(tester, 'b'), LayerDoc.compactHeight);
-      await tester.tap(find.byKey(const ValueKey('folder-chevron-f')));
+      final button = find.byKey(const ValueKey('folder-button-f'));
+      expect(button, findsOneWidget, reason: 'always on the folder header');
+      expect(find.descendant(of: button, matching: find.byIcon(Icons.folder_open)), findsOneWidget);
+      await tester.tap(button);
       await settle(tester);
+      expect(layer('f').folderView, FolderView.small);
       expect(h(tester, 'b'), LayerDoc.thinHeight);
       expect(layer('b').collapse, TrackCollapse.compact, reason: 'its own state is kept');
-      await tester.tap(find.byKey(const ValueKey('folder-chevron-f')));
+      await tester.tap(button);
       await settle(tester);
+      expect(layer('f').folderView, FolderView.collapsed);
+      expect(header('b'), findsNothing, reason: 'collapsed hides the tracks inside');
+      expect(s.visibleLayers.map((l) => l.id), ['a', 'f', 'c']);
+      expect(find.descendant(of: button, matching: find.byIcon(Icons.folder)), findsOneWidget);
+      await tester.tap(button);
+      await settle(tester);
+      expect(layer('f').folderView, FolderView.open);
       expect(h(tester, 'b'), LayerDoc.compactHeight);
+      // Saved with the project; a project from before (collapsed only) reads as small.
+      final saved = LayerDoc.fromJson((jsonDecode(jsonEncode((layer('f')..folderView = FolderView.collapsed).toJson()))
+          as Map<String, dynamic>));
+      expect(saved.folderView, FolderView.collapsed);
+      expect(LayerDoc.fromJson({'id': 'x', 'name': 'Old', 'color': 0, 'folder': true, 'collapsed': true}).folderView,
+          FolderView.small);
+    });
+
+    test('collapsing a folder drops its hidden tracks from the selection and selects the folder', () {
+      final bass = layer('b');
+      bass.clips.add(ClipDoc(id: 'cb', patternId: 'pat', startSteps: 0, lengthSteps: 16));
+      s.selectClip(layer('a'), layer('a').clips.single);
+      s.toggleClipSelection(bass, bass.clips.single);
+      expect(s.selectedLayerId, 'b');
+      expect(s.selectedClipIds, {'cb', 'c1'});
+      s.setFolderView(layer('f'), FolderView.small);
+      expect(s.selectedClipIds, contains('cb'), reason: 'small still shows the clips');
+      s.setFolderView(layer('f'), FolderView.collapsed);
+      expect(s.selectedClipIds, {'c1'}, reason: 'a hidden clip is never moved, deleted or copied');
+      expect(s.selectedLayerId, 'f');
+      expect(s.selectedClipId, isNot('cb'));
+    });
+
+    testWidgets("the focus view's track inside a folder that collapses still steps to its neighbours", (tester) async {
+      await pump(tester, size: const Size(1200, 800));
+      sections.focusLayer('b');
+      await settle(tester);
+      s.setFolderView(layer('f'), FolderView.collapsed);
+      await settle(tester);
+      final next = find.byTooltip('Next track');
+      expect(tester.widget<IconButton>(find.ancestor(of: find.byIcon(Icons.chevron_right), matching: find.byType(IconButton))
+          .first).onPressed, isNotNull);
+      await tester.tap(next);
+      await settle(tester);
+      expect(sections.focusedLayer, 'c');
+      await tester.tap(find.byTooltip('Previous track'));
+      await settle(tester);
+      expect(sections.focusedLayer, 'a');
+    });
+
+    testWidgets("a folder button's whole corner takes a tap at full roundness, over a hit area of 40 dp", (tester) async {
+      Radii.scale = 2;
+      addTearDown(() => Radii.scale = 1);
+      layer('f').height = 48;
+      await pump(tester);
+      final button = find.byKey(const ValueKey('folder-button-f'));
+      final hit = find.byKey(const ValueKey('folder-button-hit-f'));
+      expect(tester.getSize(hit).width, greaterThanOrEqualTo(40));
+      expect(tester.getSize(hit).height, greaterThanOrEqualTo(40));
+      await tester.tapAt(tester.getTopLeft(button) + const Offset(2, 2));
+      await settle(tester);
+      expect(layer('f').folderView, FolderView.small, reason: 'the cut corner does not swallow the tap');
     });
 
     testWidgets('a vertical pinch on a header resizes that track only', (tester) async {
@@ -229,7 +294,8 @@ void main() {
       final top = tester.getTopLeft(find.descendant(of: header('c'), matching: find.text('Lead'))).dx;
       final nested = tester.getTopLeft(find.descendant(of: header('b'), matching: find.text('Bass'))).dx;
       expect(nested - top, closeTo(folderIndent(1), 0.5));
-      expect(find.byKey(const ValueKey('folder-guide-b-0')), findsOneWidget);
+      // With cut corners (the default) its own folder's guide is the folder's angled colour edge.
+      expect(find.byKey(const ValueKey('folder-edge-b')), findsOneWidget);
     });
 
     testWidgets('a tap selects; a double tap opens the focus view on its effects', (tester) async {

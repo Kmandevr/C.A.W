@@ -4,10 +4,11 @@ import 'package:flutter/material.dart';
 import '../glass.dart';
 import '../tokens.dart';
 
-/// A clip's corners: Square, Rounded (the theme's corner roundness, [Radii.scale]) or Round (pill ends).
+/// A clip's corners: Square, the theme's (the Corners choice, [Corners.style]: cut by default, else rounded by the
+/// corner roundness, [Radii.scale]) or Round (pill ends). `rounded` keeps its saved name.
 enum ClipCorner {
   square('Square'),
-  rounded('Rounded'),
+  rounded('Theme'),
   round('Round');
 
   const ClipCorner(this.label);
@@ -39,6 +40,18 @@ class ClipLook {
         ClipCorner.rounded => 5 * Radii.scale,
         ClipCorner.round => height / 2,
       };
+
+  /// A clip's shape [height] tall, edged with [side]: the theme's corners cut at the top-left and bottom-right
+  /// (scaled down on a short clip) when the Corners choice is Cut, else rounded by [radius].
+  static OutlinedBorder shape(double height, {BorderSide side = BorderSide.none}) {
+    if (corner == ClipCorner.rounded && Corners.style == CornerStyle.cut) {
+      final c = Radius.circular(Corners.cut(8, extent: height));
+      return BeveledRectangleBorder(side: side, borderRadius: BorderRadius.only(topLeft: c, bottomRight: c));
+    }
+    final r = corner == ClipCorner.rounded && Corners.style == CornerStyle.soft
+        ? Corners.soft(radius(height)) : radius(height);
+    return RoundedRectangleBorder(side: side, borderRadius: BorderRadius.circular(r));
+  }
 
   /// The colour under a clip (its Material): the tint for Standard without glass and for Solid, nothing otherwise.
   static Color under(Color color, bool selected) => switch (fill) {
