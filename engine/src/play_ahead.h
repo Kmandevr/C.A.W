@@ -40,6 +40,7 @@ struct TrackClock {
     // since Play, as ModulationHost counts them), and that its members read modulation worked out ahead.
     int64_t modClock = 0;
     bool aheadMod = false;
+    void* group = nullptr;  // the group's leading AheadTrack (its members' captures)
     PartProfile* parts() const noexcept;  // the Benchmark's parts (null: none); engine.h
     // Where playback from g goes back (Engine::wrapAt).
     int64_t wrapAt() const noexcept { return loopRange && g < loopTo ? loopTo : loopLen; }

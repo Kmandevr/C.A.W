@@ -74,7 +74,8 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
     int freeRings = 0;
     for (int i = 0; i < PlayAhead::kTracks; ++i)
         if (a.track(i).state.load(std::memory_order_acquire) == AheadTrack::Free && a.track(i).parked == 0) ++freeRings;
-    const double room = threaded ? std::min(aheadGroupCap_, kAheadBusyMostShare - a.busy()) : 1e9;
+    // (Tests may lift the cap past 1: no cost gate, so a slow sanitizer build still forms its groups.)
+    const double room = threaded && aheadGroupCap_ <= 1.0 ? std::min(aheadGroupCap_, kAheadBusyMostShare - a.busy()) : 1e9;
     mix(static_cast<uint64_t>(freeRings));
     mix(static_cast<uint64_t>(std::max(0.0, room) * 20.0));
     if (hash == aheadFormHashes_[groups]) {  // nothing changed since a pass that did nothing: its reasons still hold
@@ -396,6 +397,7 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
     lead0.clock.chunk = lead0.keyTag;
     lead0.clock.steps = lead0.steps;
     lead0.clock.modClock = modulation_->clock();
+    lead0.clock.group = &lead0;
     lead0.clock.aheadMod = false;
     for (int k = 0; k < count; ++k) lead0.clock.aheadMod = lead0.clock.aheadMod || aheadMembers_[static_cast<size_t>(rings[k])].mod.dests > 0;
     for (int k = 0; k < count; ++k) {
@@ -578,7 +580,7 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
 }
 
 const ChainModulation* Engine::aheadModulation(Slot& s, ModChainKind kind, const TrackClock& c, int m) noexcept {
-    AheadTrack& t = ahead_->track(s.ahead);
+    AheadTrack& t = *static_cast<AheadTrack*>(c.group);  // never ahead_ (it is reset while the thread stops)
     AheadMember& p = aheadPlan(*t.member[s.aheadMember]);
     return p.mod.dests ? modulation_->aheadForChain(p.mod, kind, c.modClock, static_cast<uint32_t>(m)) : nullptr;
 }

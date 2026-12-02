@@ -1868,6 +1868,9 @@ int Engine::planChunk(int maxFrames) noexcept {
         // their effects, mix, folder buses and master. Removals wait for playback, as they do while stopped.
         for (int k = 0; k < liveCount_; ++k) {
             Slot& s = slotAt(live_[k]);
+            // Still ahead after the stop (its producer has not let go yet, aheadStopped): silent, its chains the
+            // producer's until it comes back.
+            if (s.ahead >= 0) { s.mode = Slot::Mode::Silent; continue; }
             if (!s.active || (!s.bus && !s.track)) { s.mode = Slot::Mode::Idle; continue; }
             if (s.bus) { s.mode = Slot::Mode::Bus; continue; }
             s.target = slotTarget(s);
