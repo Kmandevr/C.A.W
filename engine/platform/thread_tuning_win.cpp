@@ -233,4 +233,29 @@ bool hintActive(const Hint*) noexcept { return false; }
 HintState hintState(const Hint*) noexcept { return HintState::None; }
 HintDiagnostics hintDiagnostics(const Hint*) noexcept { return {}; }
 
+// Naps (thread_tuning.h): a high-resolution waitable timer where Windows has one (10, version 1803 and later), else
+// sleep_for at the system timer's period.
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+Napper* napOpen() noexcept {
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    return timer ? reinterpret_cast<Napper*>(timer) : nullptr;
+}
+
+void nap(Napper* napper, int64_t ns) noexcept {
+    if (napper) {
+        LARGE_INTEGER due;
+        due.QuadPart = -std::max<int64_t>(1, ns / 100);  // relative, in 100 ns units
+        if (SetWaitableTimer(reinterpret_cast<HANDLE>(napper), &due, 0, nullptr, nullptr, FALSE) &&
+            WaitForSingleObject(reinterpret_cast<HANDLE>(napper), INFINITE) == WAIT_OBJECT_0)
+            return;
+    }
+    Sleep(static_cast<DWORD>(std::max<int64_t>(1, ns / 1000000)));
+}
+
+void napClose(Napper* napper) noexcept {
+    if (napper) CloseHandle(reinterpret_cast<HANDLE>(napper));
+}
+
 }  // namespace caw::tuning

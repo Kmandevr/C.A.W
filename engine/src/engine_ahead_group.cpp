@@ -446,6 +446,10 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
     aheadTracks_.fetch_add(count, std::memory_order_relaxed);
     ++aheadGroups_;
     if (lead) aheadLeads_.fetch_add(1, std::memory_order_relaxed);
+    // The thread starts no chunk before the callback's first look (its first chunk, in flight then, could not be
+    // waited for: one core, a slow build): the callback renders the group's first callback and margin, then the
+    // thread takes over (planAheadGroup).
+    lead0.callbackWants.store(a.threaded(), std::memory_order_release);
     lead0.state.store(lead ? AheadTrack::Lead : AheadTrack::Worker, std::memory_order_release);
     return true;
 }

@@ -1,6 +1,9 @@
 // Speed phase 5d elsewhere (macOS, iOS, WebAssembly): no tuning yet; every core one kind, from the C++ library.
 #include "thread_tuning.h"
 
+#include <chrono>
+#include <thread>
+
 #include <thread>
 
 namespace caw::tuning {
@@ -53,5 +56,10 @@ void hintReport(Hint*, int64_t, int64_t) noexcept {}
 bool hintActive(const Hint*) noexcept { return false; }
 HintState hintState(const Hint*) noexcept { return HintState::None; }
 HintDiagnostics hintDiagnostics(const Hint*) noexcept { return {}; }
+
+// Naps (thread_tuning.h): sleep_for, which wakes about on time here.
+Napper* napOpen() noexcept { return nullptr; }
+void nap(Napper*, int64_t ns) noexcept { std::this_thread::sleep_for(std::chrono::nanoseconds(ns)); }
+void napClose(Napper*) noexcept {}
 
 }  // namespace caw::tuning

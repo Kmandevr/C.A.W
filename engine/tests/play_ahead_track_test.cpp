@@ -280,7 +280,7 @@ TEST(play_ahead_thread_restarts_go_ahead_at_once) {
     std::vector<float> l(256), r(256);
     auto call = [&] {
         e.process(l.data(), r.data(), 256);
-        std::this_thread::sleep_for(std::chrono::microseconds(2667));  // twice real time
+        paceAhead(std::chrono::microseconds(2667));  // twice real time
     };
     bool clean = true;
     // Callbacks until the first track is ahead, then until all three are.
@@ -443,7 +443,7 @@ TEST(play_ahead_thread_keys_keep_the_track_live_between_phrases) {
     auto calls = [&](int n) {
         for (int i = 0; i < n; ++i) {
             e.process(l.data(), r.data(), 256);
-            std::this_thread::sleep_for(std::chrono::microseconds(2667));
+            paceAhead(std::chrono::microseconds(2667));
         }
     };
     e.play();
@@ -502,7 +502,7 @@ TEST(play_ahead_thread_staggered_hand_backs_never_run_dry) {
     std::vector<float> l(192), r(192);
     auto call = [&] {
         e.process(l.data(), r.data(), 192);
-        std::this_thread::sleep_for(std::chrono::microseconds(2000));
+        paceAhead(std::chrono::microseconds(2000));
     };
     e.play();
     for (int i = 0; i < 1000 && e.aheadStats().tracks < 4; ++i) call();
