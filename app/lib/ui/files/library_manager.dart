@@ -3,6 +3,7 @@
 
 import 'package:flutter/material.dart';
 
+import '../back_dispatcher.dart';
 import '../../model/app_state.dart';
 import '../../model/project.dart';
 import '../theme.dart';
@@ -256,8 +257,12 @@ class _LibraryManagerViewState extends State<LibraryManagerView> {
     ));
   }
 
+  // Back (back_dispatcher.dart) leaves bulk selection before the page closes.
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => BackStep(
+    active: _selectionMode,
+    onBack: () => setState(() { _selectionMode = false; _selectedModuleIds.clear(); }),
+    child: ListenableBuilder(
     listenable: state,
     builder: (context, _) {
       final folders = state.project.libraryFolders.toList()..sort();
@@ -519,7 +524,7 @@ class _LibraryManagerViewState extends State<LibraryManagerView> {
           style: TextStyle(color: Neon.dim, fontSize: 12))),
       ]);
     },
-  );
+  ));
 }
 
 Future<void> createProjectRestorePoint(BuildContext context, AppState state) async {
