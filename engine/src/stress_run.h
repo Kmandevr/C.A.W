@@ -32,7 +32,7 @@ struct RunRequest {
     int rate = 48000;
     std::string workDir;      // an existing folder for typicalSong's WAVs ("" : scenarios that need one fail)
     bool playAhead = false;   // play-ahead on (Engine::setPlayAhead): untouched tracks render on its own thread
-    // The Play-ahead check's script (API 52; Plain with playAhead only): a restart, an edit and a seek in the timed
+    // The Play-ahead check's script (API 53; Plain with playAhead only): a restart, an edit and a seek in the timed
     // span (AheadScript), each reported (RunResult::aheadEvents).
     bool aheadScript = false;
 };

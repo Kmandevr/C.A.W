@@ -45,18 +45,28 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
     if (!t.loopTaken()) return false;
     // Draining a little later (a staggered hand-back): up to the frame asked, then let go.
     const bool draining = t.drain.load(std::memory_order_acquire);
-    const int64_t want = draining ? t.drainAt.load(std::memory_order_relaxed) - t.written.load(std::memory_order_relaxed)
-                                  : std::min(target, t.size) - t.fill();
-    if (want < (draining ? 1 : minBatch)) return false;
+    int64_t want = draining ? t.drainAt.load(std::memory_order_relaxed) - t.head.load(std::memory_order_relaxed)
+                            : std::min(target, t.size) - t.headFill();
+    // A staged track's later stages trail its instrument (within their limit, or to its frontier before it lets go).
+    const bool stageWork = t.stageWork();
+    if (want < (draining ? 1 : minBatch) && !stageWork) return false;
+    if (stageWork) want = std::max<int64_t>(want, AheadTrack::kBlock);
     batch = std::min(want, std::max<int64_t>(AheadTrack::kBlock, batch));
     const auto start = std::chrono::steady_clock::now();
     int64_t done = 0;
     // The drain flag is read before every chunk, so the callback gets the track back within one chunk's render.
-    while (done < batch && t.room() && (draining || !t.drain.load(std::memory_order_acquire)) && !t.letGo() &&
+    while (done < batch && (t.room() || t.stageWork()) && (draining || !t.drain.load(std::memory_order_acquire)) && !t.letGo() &&
            !stallForTest.load(std::memory_order_relaxed)) {
         int idle = 0;
-        if (!t.producing.compare_exchange_strong(idle, 1, std::memory_order_acq_rel)) break;  // the callback renders it
+        if (t.callbackWants.load(std::memory_order_acquire) ||
+            !t.producing.compare_exchange_strong(idle, 1, std::memory_order_acq_rel))
+            break;  // the callback renders it
+        const auto chunkStart = std::chrono::steady_clock::now();
         const int n = render_(ctx_, t, static_cast<int>(std::min<int64_t>(batch - done, AheadTrack::kBlock)));
+        const auto chunkNs = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - chunkStart).count());
+        const uint64_t most = t.chunkNsMost.load(std::memory_order_relaxed);
+        t.chunkNsMost.store(std::max(chunkNs, most - most / 16), std::memory_order_relaxed);
         t.producing.store(0, std::memory_order_release);
         if (n <= 0) break;
         done += n;
@@ -76,7 +86,7 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
 
 void PlayAhead::serviceSync(AheadTrack& t, int64_t target) noexcept {
     // Each call renders one batch at most: to the target, or lets go.
-    for (int guard = 0; guard < 64 && t.fill() < target && service(t, target, 1, t.size / 4); ++guard)
+    for (int guard = 0; guard < 64 && (t.fill() < target || t.stageWork()) && service(t, target, 1, t.size / 4); ++guard)
         if (t.state.load(std::memory_order_relaxed) != AheadTrack::Worker) break;
     if (t.drain.load(std::memory_order_acquire))
         for (int guard = 0; guard < 64 && t.state.load(std::memory_order_relaxed) == AheadTrack::Worker; ++guard)
@@ -87,6 +97,7 @@ void PlayAhead::run() noexcept {
     using namespace std::chrono;
     const ScopedFlushDenormals flush;  // as the callback renders (fp_mode.h): the same bits
     tuning::WorkerState tuning;
+    tuning::Napper* const napper = tuning::napOpen();
     uint32_t tunedGen = 0;
     // A batch is worth starting once a ring has room for 1/16 of its depth (or a request to let go).
     const int64_t minBatch = std::max<int64_t>(AheadTrack::kBlock, depth_ / 16);
@@ -98,7 +109,7 @@ void PlayAhead::run() noexcept {
             std::this_thread::sleep_for(milliseconds(1));
             continue;
         }
-        // The callback's scheduling, as the mix pool's workers follow it: a priority never above it.
+        // Tuned against the callback's scheduling: time-sharing by default (tuning::AheadMode), never above it.
         if (const uint32_t gen = cbGen_.load(std::memory_order_acquire); gen != tunedGen) {
             tunedGen = gen;
             tuning::CallbackThread cb;
@@ -107,7 +118,7 @@ void PlayAhead::run() noexcept {
             cb.policy = cbPolicy_.load(std::memory_order_relaxed);
             cb.priority = cbPriority_.load(std::memory_order_relaxed);
             cb.nice = cbNice_.load(std::memory_order_relaxed);
-            tuning::tuneWorker(cb, tuning);
+            tuning::tuneAhead(tuning::aheadMode(), cb, tuning, report);
         }
         // The ring with the least audio first, one batch each, so a new track's short lead is topped up before
         // a full one's: a batch is at most lead / (2 × tracks ahead).
@@ -116,32 +127,41 @@ void PlayAhead::run() noexcept {
             if (tracks_[i].state.load(std::memory_order_acquire) == AheadTrack::Worker) ++active;
         const int64_t batch = std::max<int64_t>(2 * AheadTrack::kBlock, lead_ / (2 * std::max(1, active)));
         bool did = false;
+        uint32_t skip = 0;  // tracks with nothing to do this turn (a staged one held at its limit)
+        static_assert(kTracks <= 32, "skip is a mask");
         for (int round = 0; round < active; ++round) {
             AheadTrack* next = nullptr;
             int64_t least = INT64_MAX;
             for (int i = 0; i < kTracks; ++i) {
                 AheadTrack& t = tracks_[i];
+                if ((skip >> i) & 1u) continue;
                 if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) continue;
-                const int64_t f = t.fill();
+                const int64_t f = t.headFill();
                 // Letting go, or rendering up to a staggered hand-back's frame (Engine::aheadStagger): first, so a ring
                 // the callback is told ends later never runs dry before it does.
-                if (t.letGo() || (t.drain.load(std::memory_order_acquire) && t.size - f >= AheadTrack::kBlock)) {
+                if (t.letGo() || (t.drain.load(std::memory_order_acquire) && (t.size - f >= AheadTrack::kBlock || t.stageWork()))) {
                     next = &t;
                     break;
                 }
-                if (t.size - f >= minBatch && f < least) {
-                    least = f;
+                // A staged track's stages held near the playhead: what the callback plays next, before any ring's depth.
+                const bool urgent = t.staged && t.fill() < f && t.stageWork();
+                if ((t.size - f >= minBatch || urgent) && (urgent ? -1 : f) < least) {
+                    least = urgent ? -1 : f;
                     next = &t;
                 }
             }
             // A ring still short of about 80 ms (a track just handed over) gets small batches, so every such ring is
             // topped up often and none waits behind a long batch of another.
             if (!next) break;
-            const bool shortRing = next->fill() < depth_ * 4 / 15;
+            const bool shortRing = next->headFill() < depth_ * 4 / 15;
             const int64_t small = shortRing ? std::min<int64_t>(batch, 4 * AheadTrack::kBlock) : batch;
-            if (!service(*next, depth_, shortRing ? std::min(minBatch, small) : minBatch, small)) break;
+            if (!service(*next, depth_, shortRing ? std::min(minBatch, small) : minBatch, small)) {
+                skip |= 1u << next->index;
+                continue;
+            }
             did = true;
         }
+        if (did) report.sample();
         const auto now = steady_clock::now();
         if (now - windowStart >= milliseconds(250)) {
             const uint64_t ns = workNs.load(std::memory_order_relaxed);
@@ -153,8 +173,10 @@ void PlayAhead::run() noexcept {
         }
         // Nothing to do: a short sleep. The callback never wakes this thread (no system call on the audio thread);
         // a ring has at least its lead (up to 85 ms) and a 300 ms depth, so 1 ms is far inside it.
-        if (!did) std::this_thread::sleep_for(milliseconds(active > 0 || hot.load(std::memory_order_relaxed) ? 1 : 5));
+        // (tuning::nap: on time on Windows too, where a 1 ms sleep_for lasts the system timer's ~15.6 ms.)
+        if (!did) tuning::nap(napper, (active > 0 || hot.load(std::memory_order_relaxed) ? 1 : 5) * 1000000LL);
     }
+    tuning::napClose(napper);
     tuning::untuneWorker(tuning);
 }
 

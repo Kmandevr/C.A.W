@@ -261,7 +261,7 @@ void main() {
     expect(plan.last.request.scenario, 'song16');
     expect(plan.last.label, contains('Play-ahead check'));
     expect(plan.where((s) => s.request.playAhead), hasLength(1));
-    // ... and only the check restarts, edits and seeks mid-step (API 52).
+    // ... and only the check restarts, edits and seeks mid-step (API 53).
     expect(plan.last.request.aheadScript, isTrue);
     expect(plan.where((s) => s.request.aheadScript), hasLength(1));
     // Real-world numbers (owner, 2026-11-20): the runner never stops to let the device cool.
@@ -377,7 +377,7 @@ void main() {
     expect(r.scenarios.map((s) => s.key).toSet(), hasLength(5));
     expect(r.playAheadRows.single.aheadText, contains('7 ahead underruns, 2 hand-backs'));
     expect(r.playAheadRows.single.aheadText, isNot(contains('Mid-step')));
-    // With the check's scripted events (API 52) the row's text names each.
+    // With the check's scripted events (API 53) the row's text names each.
     final scripted = ScenarioResult.fromEngine({
       'scenario': 'song8',
       'mode': 'live',
@@ -668,7 +668,7 @@ void main() {
     expect(live['ahead_leads'], 4);
     expect(live['ahead_discarded_frames'], 9000);
     expect(live['ahead_hand_backs'], 3);
-    // The check's mid-step events (API 52) keep their numbers, and only the check asked for them.
+    // The check's mid-step events (API 53) keep their numbers, and only the check asked for them.
     expect(fake.started.singleWhere((r) => r.aheadScript).playAhead, isTrue);
     final events = (live['ahead_events'] as List).cast<Map<String, dynamic>>();
     expect([for (final e in events) e['event']], ['restart', 'edit', 'seek']);
@@ -688,7 +688,7 @@ void main() {
         .result;
     expect(r['ok'], isTrue);
     expect(r['ahead_tracks'], greaterThan(0));
-    // The check's script (API 52): a restart, an edit and a seek, each reported.
+    // The check's script (API 53): a restart, an edit and a seek, each reported.
     expect([for (final e in r['ahead_events'] as List) (e as Map)['event']], ['restart', 'edit', 'seek']);
     final res = StressResult(plan: 'quick', startedAt: DateTime.now())
       ..scenarios.add(ScenarioResult.fromEngine(r, name: 'Typical song (8 tracks)', tier: 'normal'));

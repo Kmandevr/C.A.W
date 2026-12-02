@@ -287,7 +287,7 @@ TEST(play_ahead_thread_renders_beside_the_callback) {
         e.process(l.data(), r.data(), block);
         out.insert(out.end(), l.begin(), l.end());
         aheadSeen = std::max(aheadSeen, e.aheadStats().tracks);
-        std::this_thread::sleep_for(std::chrono::milliseconds(4));  // the ahead thread gets the core meanwhile
+        paceAhead(std::chrono::milliseconds(4));  // the ahead thread gets the core meanwhile
     }
     const Engine::AheadStats st = e.aheadStats();
     CHECK(aheadSeen >= 1);  // after 3 s untouched and the lead
@@ -312,7 +312,7 @@ TEST(play_ahead_thread_renders_beside_the_callback) {
             CHECK(e.play(4));
         }
         e.process(l.data(), r.data(), block);
-        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        paceAhead(std::chrono::milliseconds(4));
     }
     done.store(true);
     editor.join();
@@ -339,7 +339,7 @@ TEST(play_ahead_thread_drop_fades_instead_of_cutting) {
         for (int i = 0; i < calls; ++i) {
             e.process(l.data(), r.data(), 256);
             out.insert(out.end(), l.begin(), l.end());
-            std::this_thread::sleep_for(pace(256));
+            paceAhead(pace(256));
         }
     };
     play(48000 * 4 / 256);  // 3 s untouched, then the lead
@@ -555,7 +555,7 @@ struct ThreadedRun {
         for (int i = 0; i < n; ++i) {
             e.process(l.data(), r.data(), block);
             out.insert(out.end(), l.begin(), l.end());
-            std::this_thread::sleep_for(pace(block));
+            paceAhead(pace(block));
         }
     }
     // Calls until `done` holds, at most `most` (a busy machine starves the ahead thread for a while: the waits are
@@ -757,7 +757,7 @@ TEST(play_ahead_c_api_app_sequence_plays_every_project) {
         for (int i = 0; i < n; ++i) {
             caw_engine_process(e, l.data(), r.data(), 256);
             for (int k = 0; k < 256; ++k) peak = std::max({peak, std::fabs(l[static_cast<size_t>(k)]), std::fabs(r[static_cast<size_t>(k)])});
-            std::this_thread::sleep_for(pace(256));
+            paceAhead(pace(256));
         }
     };
     auto aheadTracks = [&] {
@@ -894,7 +894,7 @@ TEST(play_ahead_c_api_project_switch_at_every_ahead_state) {
                     caw_engine_process(e, l.data(), r.data(), block);
                     for (int k = 0; k < block; ++k)
                         peak = std::max({peak, std::fabs(l[static_cast<size_t>(k)]), std::fabs(r[static_cast<size_t>(k)])});
-                    std::this_thread::sleep_for(pace(block));
+                    paceAhead(pace(block));
                 }
             };
             auto ahead = [&] {
@@ -1057,7 +1057,7 @@ TEST(play_ahead_c_api_pause_and_resume) {
                 caw_engine_process(e, l.data(), r.data(), block);
                 for (int k = 0; k < block; ++k)
                     peak = std::max({peak, std::fabs(l[static_cast<size_t>(k)]), std::fabs(r[static_cast<size_t>(k)])});
-                std::this_thread::sleep_for(pace(block));
+                paceAhead(pace(block));
             }
         };
         auto ahead = [&] {

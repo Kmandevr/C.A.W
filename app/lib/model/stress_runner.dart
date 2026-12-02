@@ -72,7 +72,7 @@ List<StressStep> stressPlan(StressPlanKind kind, List<StressScenarioInfo> scenar
             frames: lowLatency ? 0 : StressBuffer.playingFrames,
             workDir: workDir,
             playAhead: playAhead,
-            aheadScript: playAhead),  // the check restarts, edits and seeks mid-step (API 52)
+            aheadScript: playAhead),  // the check restarts, edits and seeks mid-step (API 53)
         playAhead
             ? 'Play-ahead check (muted)'
             : lowLatency

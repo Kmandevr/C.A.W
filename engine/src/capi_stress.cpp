@@ -33,7 +33,7 @@ std::string aheadLiveJson(const caw::stress::RunResult& r) {
     return out + "}";
 }
 
-// The Play-ahead check's scripted events (API 52, RunRequest::aheadScript): "ahead_events" [{"event", "at_s", "track",
+// The Play-ahead check's scripted events (API 53, RunRequest::aheadScript): "ahead_events" [{"event", "at_s", "track",
 // "muted", "re_rendered", "causes" {only those seen}, "leads", "hand_backs", "underruns", "discarded_frames",
 // "tracks_before", "tracks_after", "worst_us", "worst_pct", "worst_after_ms"}]; absent without the script.
 std::string aheadEventsJson(const caw::stress::RunResult& r, double budgetUs) {
@@ -253,7 +253,7 @@ RunResult runLive(Job& j) {
         out.khzStart = c.currentKHz;
         out.maxKHz = c.maxKHz;
     }
-    // The Play-ahead check's script (API 52): its actions from this thread, at most 100 ms late, timed by the frames played.
+    // The Play-ahead check's script (API 53): its actions from this thread, at most 100 ms late, timed by the frames played.
     std::unique_ptr<AheadScript> script;
     if (r.aheadScript && r.playAhead && r.kind == Kind::Plain) script = std::make_unique<AheadScript>(p, r.seconds, r.rate);
     const auto t0 = Clock::now();

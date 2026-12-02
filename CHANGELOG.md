@@ -3,6 +3,16 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.3-alpha.14 (2026-12-02)
+
+Changing an effect re-renders only that effect and the ones after it, and the Benchmark shows where play-ahead's thread runs.
+
+### Changed
+- **Play-ahead's thread:** runs as an ordinary high-priority thread instead of copying the audio callback's scheduling, so the system can move it to a fast core when it is busy; the Benchmark's results show where it ran.
+- **Editing a track that plays ahead keeps it ahead:** turning an effect's or instrument's knob, switching a device off or changing its automation no longer brings the whole track back onto the audio thread.
+  - Only the device you change and those after it run again, from where they had got to; the instrument and the devices before it keep their head start, and nothing is rendered twice.
+  - While a device's page is open, or a finger is on the track's effects, its changes are heard within a few hundredths of a second.
+
 ## 1.1.3-alpha.13 (2026-12-02)
 
 Folders, buses, sends, sidechains and synced modulation now play ahead too, and the Benchmark counts dropouts.

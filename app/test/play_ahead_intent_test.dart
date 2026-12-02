@@ -31,6 +31,14 @@ class IntentEngine extends RecordingEngine {
   @override
   void playAheadIntent(String layerId, AheadIntent intent) => intents.add((layerId, intent));
 
+  /// Device intents (API 52), also counted per track in [intents].
+  final deviceIntents = <(String, int, AheadIntent)>[];
+  @override
+  void playAheadDeviceIntent(String layerId, int component, AheadIntent intent) {
+    deviceIntents.add((layerId, component, intent));
+    intents.add((layerId, intent));
+  }
+
   @override
   bool get audioOn => true;
   @override
@@ -81,6 +89,13 @@ void main() {
     i.release(#page);
     i.release(#page);
     expect(e.holds, isEmpty);
+    i.holdDevice(#page, 'a', 2);
+    i.holdDevice(#page, 'a', 2);  // already held: nothing sent
+    expect(e.holds, {'a': 1});
+    i.holdDevice(#page, 'a', 3);
+    expect(e.holds, {'a': 1}, reason: 'one device for the page at a time');
+    i.release(#page);
+    expect(e.holds, isEmpty);
     i.edit('a');
     i.edit(null);
     i.edit(masterLayerId);
@@ -109,6 +124,7 @@ void main() {
     expect(e.holds, isEmpty);
     s.apply(ProjectSet(layer.components.first.uid, OpField.param('gain1'), 3.0));
     expect(e.intents.last, ('a', AheadIntent.edit), reason: 'the touch goes before the value');
+    expect(e.deviceIntents.last, ('a', 0, AheadIntent.edit), reason: 'the device it edits (its first effect)');
     final midi = LiveMidi(s, null);
     midi.armedLayerId = 'a';
     expect(e.holds, {'a': 1});
@@ -176,6 +192,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(DeviceEditor), findsOneWidget);
     expect(e.holds, {'a': 1}, reason: 'the page is open');
+    expect(e.deviceIntents.last, ('a', 0, AheadIntent.hold), reason: 'its device (the first effect), not the whole track');
     Navigator.of(ctx).pop();
     await tester.pumpAndSettle();
     expect(find.byType(DeviceEditor), findsNothing);

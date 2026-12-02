@@ -166,6 +166,14 @@ CoreClock coreClock(int cpu) noexcept {
 
 int32_t currentThreadId() noexcept { return static_cast<int32_t>(GetCurrentThreadId()); }
 
+CallbackThread describeThread() noexcept {
+    CallbackThread t;
+    t.known = true;
+    t.tid = static_cast<int32_t>(GetCurrentThreadId());
+    t.priority = GetThreadPriority(GetCurrentThread());
+    return t;
+}
+
 CallbackThread describeCallbackThread() noexcept {
     CallbackThread t;
     t.known = true;
@@ -211,6 +219,29 @@ void untuneWorker(WorkerState& state) noexcept {
     state.applied = 0;
 }
 
+// The ahead thread: no MMCSS (its rings are 300 ms deep; MMCSS is for the callback's deadline), above-normal
+// priority, no power throttling (so Windows does not run it slowly on an efficiency core), the fast cores on a
+// hybrid machine.
+uint32_t applyAheadPlan(const AheadPlan& plan, WorkerState& state) noexcept {
+    if (state.mmcss) {
+        if (avrt().revert) avrt().revert(static_cast<HANDLE>(state.mmcss));
+        state.mmcss = nullptr;
+        state.applied &= ~kAppliedMmcss;
+    }
+    state.applied &= ~kAppliedPriority;
+    if (SetThreadPriority(GetCurrentThread(), plan.winPriority) && plan.winPriority > THREAD_PRIORITY_NORMAL)
+        state.applied |= kAppliedPriority;
+    if (!(state.applied & kAppliedNoThrottle) && noPowerThrottling()) state.applied |= kAppliedNoThrottle;
+    const Cores& c = cores();
+    auto set = kernel32<SetThreadCpuSetsFn>("SetThreadSelectedCpuSets");
+    if (plan.fastCores && !(state.applied & kAppliedAffinity) && c.fastSetCount > 0 && c.fastSetCount < c.topology.cores) {
+        if (set && set(GetCurrentThread(), c.fastSets, c.fastSetCount)) state.applied |= kAppliedAffinity;
+    } else if (!plan.fastCores && (state.applied & kAppliedAffinity)) {
+        if (set && set(GetCurrentThread(), nullptr, 0)) state.applied &= ~kAppliedAffinity;  // every core again
+    }
+    return state.applied;
+}
+
 UtilClamp raiseUtilMin(int32_t, uint32_t) noexcept {
     UtilClamp c;
     c.state = ClampState::Unsupported;
@@ -232,5 +263,30 @@ void hintReport(Hint*, int64_t, int64_t) noexcept {}
 bool hintActive(const Hint*) noexcept { return false; }
 HintState hintState(const Hint*) noexcept { return HintState::None; }
 HintDiagnostics hintDiagnostics(const Hint*) noexcept { return {}; }
+
+// Naps (thread_tuning.h): a high-resolution waitable timer where Windows has one (10, version 1803 and later), else
+// sleep_for at the system timer's period.
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+Napper* napOpen() noexcept {
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    return timer ? reinterpret_cast<Napper*>(timer) : nullptr;
+}
+
+void nap(Napper* napper, int64_t ns) noexcept {
+    if (napper) {
+        LARGE_INTEGER due;
+        due.QuadPart = -std::max<int64_t>(1, ns / 100);  // relative, in 100 ns units
+        if (SetWaitableTimer(reinterpret_cast<HANDLE>(napper), &due, 0, nullptr, nullptr, FALSE) &&
+            WaitForSingleObject(reinterpret_cast<HANDLE>(napper), INFINITE) == WAIT_OBJECT_0)
+            return;
+    }
+    Sleep(static_cast<DWORD>(std::max<int64_t>(1, ns / 1000000)));
+}
+
+void napClose(Napper* napper) noexcept {
+    if (napper) CloseHandle(reinterpret_cast<HANDLE>(napper));
+}
 
 }  // namespace caw::tuning

@@ -162,7 +162,7 @@ class ScenarioResult {
   final Map<String, int> aheadCauses;
   final int aheadLeads, aheadDiscardedFrames, aheadHandBacks;
 
-  /// The Play-ahead check's scripted events (API 52): a restart, an edit and a seek mid-step, each with what followed
+  /// The Play-ahead check's scripted events (API 53): a restart, an edit and a seek mid-step, each with what followed
   /// it. Local JSON only.
   final List<AheadEventResult> aheadEvents;
 

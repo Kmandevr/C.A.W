@@ -228,10 +228,13 @@ extern "C" {
    does. Nothing else changes; the app turns play-ahead on.
    51 (2026-12-01): caw_engine_set_shedding turns overload shedding on or off (on on a new engine, as before). The app
    turns it off (owner, 2026-12-01: nothing is muted on its own for load). Nothing else changes.
-   52 (2026-12-02): CawStressRequest gains ahead_script: a PLAIN run with play_ahead also restarts (Stop, Play), edits
+   52 (2026-12-02): play-ahead's per-device stages (docs/engine.md "Per-device stages"): caw_engine_play_ahead_device_intent
+   is caw_engine_play_ahead_intent for one device of a layer; a layer playing ahead alone stays ahead while a device is
+   held or edited. Nothing else changes.
+   53 (2026-12-02): CawStressRequest gains ahead_script: a PLAIN run with play_ahead also restarts (Stop, Play), edits
    (an effect's value, a mute toggle) and seeks in its timed span, and its result gains "ahead_events" (each event's
    re-rendered tracks, restart leads, hand-backs, underruns and worst callback). Nothing else changes. */
-#define CAW_API_VERSION 52
+#define CAW_API_VERSION 53
 /* The component index that names a layer's native instrument rather than one of its "components". */
 #define CAW_INSTRUMENT_INDEX 0xFFFFFFFFu
 /* A component index with this bit (API version 22) names component (index & ~CAW_NOTE_COMPONENT) of the layer's
@@ -774,6 +777,12 @@ CAW_API int32_t caw_engine_play_ahead_stats(CawEngine* e, CawAheadStats* out);  
 #define CAW_AHEAD_HOLD 1
 #define CAW_AHEAD_EDIT 2
 CAW_API int32_t caw_engine_play_ahead_intent(CawEngine* e, const char* layer_id, int32_t intent);
+/* API 52: the same for one device of the layer (`component` as caw_engine_set_component_param takes it). A layer playing
+   ahead alone stays ahead: HOLD keeps that device's stage and those after it near the playhead (its edits land within
+   a few tens of ms; the instrument and the devices before it keep the ring's depth), EDIT does so for 3 s. On a layer
+   that plays ahead only with others (a group), and for a per-note component, it is the layer's intent. Returns as
+   caw_engine_play_ahead_intent. */
+CAW_API int32_t caw_engine_play_ahead_device_intent(CawEngine* e, const char* layer_id, uint32_t component, int32_t intent);
 
 /* The device buffer: Auto uses a larger one (about 21 ms) while not recording and the smallest the device
    gives while recording; Low latency always the smallest; Battery
@@ -853,7 +862,9 @@ CAW_API char* caw_audio_latency(CawEngine* e);
    MMCSS "Pro Audio", Windows), "callback_tuning" and "worker_tuning" (what the platform granted: "priority",
    "realtime", "fast_cores", "mmcss", "no_power_throttling"), "workers", "active_workers" (those Auto lets take
    work), "wait_share" (the callback's averaged wait for workers, as a share of its budget), "cores", "fast_cores",
-   "hybrid" and "core_source" ("cpu_capacity", "cpuinfo_max_freq", "EfficiencyClass", "none"). Reads the clock from
+   "hybrid" and "core_source" ("cpu_capacity", "cpuinfo_max_freq", "EfficiencyClass", "none"), and "ahead" (play-ahead's
+   thread: "mode" "throughput", "callback" or "fast", "running", then "policy", "priority", "nice", "tuning", "cpu",
+   "core_kind", "clock_khz", "max_khz", "batches", "fast_share"). Reads the clock from
    the system: call it every second or so, not per frame. */
 CAW_API char* caw_audio_threads(CawEngine* e);
 /* The metronome's (and count-in's) click: [volume] 0..1 (1 the default) and its CAW_CLICK_* sound. */
@@ -1206,7 +1217,7 @@ typedef struct CawStressRequest {
     int32_t quality;       /* the engine's quality (CAW quality 0 Eco, 1 Normal, 2 High) */
     const char* work_dir;  /* an existing folder the run may write two small WAVs into (song8_extras), or NULL */
     int32_t play_ahead;    /* API 49: non-zero turns play-ahead on for the run (read only when struct_size covers it) */
-    int32_t ahead_script;  /* API 52: non-zero (PLAIN with play_ahead only) scripts the Play-ahead check: at a third of
+    int32_t ahead_script;  /* API 53: non-zero (PLAIN with play_ahead only) scripts the Play-ahead check: at a third of
                               the timed span Stop, then Play from the start 0.25 s later; at half an effect's value
                               moved on a track ahead (with CAW_AHEAD_EDIT) and another track muted, unmuted 0.5 s
                               later; at two thirds a jump to the loop's middle (read only when struct_size covers it) */
@@ -1223,7 +1234,7 @@ typedef struct CawStressRequest {
    "preview", "touches", "other"}, "ahead_leads", "ahead_discarded_frames", "ahead_hand_backs" (while timed: why
    tracks went back live, leads started on the callback, frames rendered ahead and never heard, tracks back live),
    "ahead_live" {layer id: why it is not ahead at the end: "held", "live_dependency", "modulated", "keys_out", ...},
-   "ahead_events" (API 52, ahead_script only): [{"event": "restart"|"edit"|"seek", "at_s" (into the timed span),
+   "ahead_events" (API 53, ahead_script only): [{"event": "restart"|"edit"|"seek", "at_s" (into the timed span),
    "track", "muted" (edit: the layer edited, the layer muted), "re_rendered" (tracks taken off their rings until the
    next event), "causes" {only those seen}, "leads", "hand_backs", "underruns", "discarded_frames", "tracks_before",
    "tracks_after", "worst_us", "worst_pct", "worst_after_ms" (the worst callback in the second after it)}],

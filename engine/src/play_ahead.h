@@ -5,6 +5,8 @@
 #include <memory>
 #include <thread>
 
+#include "thread_tuning.h"
+
 namespace caw {
 
 struct SongTime;
@@ -69,6 +71,11 @@ struct AheadTrack {
     // Who renders the group's next chunk (0 nobody, 1 the thread, 2 the callback): a group starting with too little
     // in its ring has the callback render the shortfall itself (Engine::planAheadGroup), never at once with the thread.
     std::atomic<int> producing{0};
+    // The callback waits for the thread's chunk to take the next one itself: the thread starts no chunk meanwhile.
+    std::atomic<bool> callbackWants{false};
+    int behind = 0;  // the callback's: chunks it rendered for the group after its ring had grown (the thread behind)
+    // The thread's longest recent chunk (ns, decaying by 1/16 each chunk): a chunk it is in lands within this.
+    std::atomic<uint64_t> chunkNsMost{0};
     std::atomic<bool> drain{false};  // the callback asks the producer to stop and let go ...
     // ... once its ring has this many frames written (-1: at once): hand-backs staggered a callback apart
     // (Engine::aheadRequestDrain), so tracks never come back live on the same callback. Stored before drain.
@@ -79,25 +86,75 @@ struct AheadTrack {
     // be preempted, so the least is the track's own cost.
     std::atomic<uint64_t> costLeast{UINT64_MAX};
     bool heavyBack = false;  // the callback's: coming back with a cost that turns the mix pool on (Engine::aheadStagger)
-    // Producer: whether to let go now (drain asked, and drainAt reached).
+    // A drain that keeps the bits (an edit, a hold, a mute: not a note, an underrun or a drop): a staged track's
+    // stages all reach the instrument's frontier first, so the callback takes the chain over in one state. Stored
+    // before drain.
+    std::atomic<bool> exact{false};
+    // Producer: whether to let go now (drain asked, and drainAt reached; staged, every stage at the instrument's).
     bool letGo() const noexcept {
         if (!drain.load(std::memory_order_acquire)) return false;
         const int64_t at = drainAt.load(std::memory_order_relaxed);
-        return at < 0 || written.load(std::memory_order_relaxed) >= at;
+        const int64_t w = written.load(std::memory_order_relaxed);
+        if (at >= 0 && w < at) return false;
+        return !staged || (at < 0 && !exact.load(std::memory_order_relaxed)) || w == head.load(std::memory_order_relaxed);
     }
 
     // Each chunk the producer rendered: its first frame (on the ring's frame count), the frame in the layer's loop it
     // started on and the loop's length, so the callback publishes the progress meter as the frames are heard.
+    // A staged track's stages run each chunk later on the clock it was rendered on (g, the Play and the chunk tag).
     struct Meta {
         int64_t at = 0;
         int64_t n0 = 0;
         double layerLen = 1;
+        int64_t g = 0;
+        uint64_t touchEpoch = 0;
+        int64_t chunk = 0;
+        bool playing = false;
     };
     int64_t size = 0;      // frames the ring holds at most (the depth)
     int64_t metaSize = 0;
     std::unique_ptr<float[]> l, r;
     std::unique_ptr<Meta[]> meta;
     std::atomic<int64_t> written{0}, read{0};          // frames
+    // Stages (a single track's inserts, docs/engine.md "Per-device stages"): the ring holds, in place, each frame as
+    // far as its stages have taken it. head: frames the instrument has rendered (written: frames every stage has, the
+    // ones the callback may play). A track without stages keeps head == written.
+    std::atomic<int64_t> head{0};
+    static constexpr int kStages = 24;  // insert devices a track may have to run in stages (more: none, as before)
+    bool staged = false;  // set before the track is handed to a producer (Lead or Worker), cleared with it Free
+    int stages = 0;       // its inserts' devices (stage k > 0 runs device k - 1; stage 0 is the instrument)
+    // The callback asks: stages from limitStage on (0: the instrument too) stay within limitFrames of the playhead,
+    // so an edit to their devices lands that soon (the devices before them keep the ring's depth).
+    std::atomic<int> limitStage{kStages + 1};
+    std::atomic<int64_t> limitFrames{0};
+    // Automation tables handed to the producer (0: the instrument's, 1: the inserts'). autoState 0: nothing; 1: the
+    // callback put a table (possibly none) in autoPtr; the producer swaps it in before its next chunk, so each device
+    // reads the new lanes from its own frontier on, and leaves the one it replaced there (2) for the callback to retire.
+    std::atomic<int> autoState[2] = {};
+    void* autoPtr[2] = {};
+    // The producer's own: each stage's frontier (front[0] the instrument's, front[stages] = written) and the meta index
+    // of its next chunk.
+    int64_t front[kStages + 1] = {};
+    int64_t frontMeta[kStages + 1] = {};
+    // Producer: whether stage k may run a chunk starting at ring frame `at` (within its limit; a drain lifts limits).
+    bool stageFree(int k, int64_t at, int64_t rd) const noexcept {
+        return k < limitStage.load(std::memory_order_relaxed) || drain.load(std::memory_order_relaxed) ||
+               at < rd + limitFrames.load(std::memory_order_relaxed);
+    }
+    // Producer: whether stage k may run its next chunk now (it trails the stage before it, within its limit).
+    bool stageMay(int k, int64_t rd) const noexcept { return front[k] < front[k - 1] && stageFree(k, front[k], rd); }
+    // Producer: whether any stage after the instrument has a chunk it may run now.
+    bool stageWork() const noexcept {
+        if (!staged) return false;
+        const int64_t rd = read.load(std::memory_order_acquire);
+        for (int k = 1; k <= stages; ++k)
+            if (stageMay(k, rd)) return true;
+        return false;
+    }
+    // The frames the instrument has rendered past the playhead (fill() for a track without stages).
+    int64_t headFill() const noexcept {
+        return head.load(std::memory_order_acquire) - read.load(std::memory_order_relaxed);
+    }
     std::atomic<int64_t> metaWritten{0}, metaRead{0};  // chunks
 
     // A group (Engine::aheadForm): the leader's members, itself first, in routing order (1: a single track). Every
@@ -217,7 +274,18 @@ struct AheadTrack {
     // The callback, with the track Free (no producer): empty.
     void clear() noexcept {
         written.store(0, std::memory_order_relaxed);
+        head.store(0, std::memory_order_relaxed);
         read.store(0, std::memory_order_relaxed);
+        exact.store(false, std::memory_order_relaxed);
+        staged = false;
+        stages = 0;
+        limitStage.store(kStages + 1, std::memory_order_relaxed);
+        limitFrames.store(0, std::memory_order_relaxed);
+        for (int k = 0; k <= kStages; ++k) front[k] = frontMeta[k] = 0;
+        for (int i = 0; i < 2; ++i) {
+            autoState[i].store(0, std::memory_order_relaxed);
+            autoPtr[i] = nullptr;
+        }
         metaWritten.store(0, std::memory_order_relaxed);
         metaRead.store(0, std::memory_order_relaxed);
         drain.store(false, std::memory_order_relaxed);
@@ -237,6 +305,9 @@ struct AheadTrack {
         wrapCount = 0;
         members = 1;
         group = false;
+        behind = 0;
+        callbackWants.store(false, std::memory_order_relaxed);
+        chunkNsMost.store(0, std::memory_order_relaxed);
         member[0] = this;
         take = 0;
         fadeStart = 0;
@@ -248,7 +319,7 @@ struct AheadTrack {
     }
     // Producer: room for a chunk of up to kBlock frames.
     bool room() const noexcept {
-        return written.load(std::memory_order_relaxed) + kBlock - read.load(std::memory_order_acquire) <= size &&
+        return head.load(std::memory_order_relaxed) + kBlock - read.load(std::memory_order_acquire) <= size &&
                metaWritten.load(std::memory_order_relaxed) - metaRead.load(std::memory_order_acquire) < metaSize;
     }
     // A group's producer: a member's chunk at ring frame w (the leader's written; it stores written once every member
@@ -285,7 +356,22 @@ struct AheadTrack {
             r[at] = R[i];
         }
         metaWritten.store(mw + 1, std::memory_order_release);
+        head.store(w + m, std::memory_order_release);
         written.store(w + m, std::memory_order_release);
+    }
+    // A staged track's producer: the instrument's chunk at head (its stages run it later, Engine::aheadStage), with
+    // the clock it was rendered on.
+    void pushHead(const float* L, const float* R, int m, int64_t n0, double layerLen, const TrackClock& c) noexcept {
+        const int64_t w = head.load(std::memory_order_relaxed);
+        const int64_t mw = metaWritten.load(std::memory_order_relaxed);
+        meta[mw % metaSize] = {w, n0, layerLen, c.g, c.touchEpoch, c.chunk, c.playing && !c.previewChunk};
+        for (int i = 0; i < m; ++i) {
+            const int64_t at = (w + i) % size;
+            l[at] = L[i];
+            r[at] = R[i];
+        }
+        metaWritten.store(mw + 1, std::memory_order_release);
+        head.store(w + m, std::memory_order_release);
     }
     // Consumer: m frames (at most fill()) into L/R (null: dropped), and the last one's place in the layer's loop.
     void pop(float* L, float* R, int m, int64_t& n0Last, double& layerLen) noexcept {
@@ -346,6 +432,8 @@ public:
     std::atomic<bool> stuckForTest{false};           // the thread does nothing at all, not even let go (a stuck producer)
     // Tests: every ahead thread's turns of its loop, together (a test tells a starved thread from a slow command).
     static std::atomic<uint64_t> loopsForTest;
+    // How the thread is scheduled and where its batches ran (thread_tuning.h; caw_audio_threads' "ahead").
+    tuning::AheadReport report;
 
 private:
     // A Worker track: let go if asked, else render up to `target` frames ahead in one batch of at most `batch`

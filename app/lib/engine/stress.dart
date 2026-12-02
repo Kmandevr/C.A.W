@@ -45,7 +45,7 @@ class StressRequest {
   /// device's time). A DSP run with it on waits for each callback's deadline.
   final bool playAhead;
 
-  /// The Play-ahead check's script (API 52; plain runs with [playAhead] only): at a third of the timed span Stop, then
+  /// The Play-ahead check's script (API 53; plain runs with [playAhead] only): at a third of the timed span Stop, then
   /// Play 0.25 s later; at half an effect's value moved on a track ahead and another track muted, unmuted 0.5 s later;
   /// at two thirds a jump. The result's `ahead_events` reports each.
   final bool aheadScript;

@@ -144,17 +144,35 @@ class _DeviceEditorState extends State<DeviceEditor> {
   DeviceTarget get t => widget.target;
   AppState get s => t.state;
 
-  // Play-ahead: the page open holds its track live (the master is no track).
+  // Play-ahead: the page open keeps its device near the playhead (API 52: a track ahead alone stays ahead, the
+  // device's edits landing within tens of ms); a device the engine doesn't run holds the track live as before. The
+  // master is no track.
+  void _holdIntent() {
+    final l = t.layer, use = t.use;
+    final int? index = l == null || use == null
+        ? null
+        : t.isInstrument
+            ? (s.componentPlayable(use.id) ? ProjectDoc.instrumentIndex : null)
+            : s.engineComponentIndex(l, t.slot);
+    if (index == null) {
+      s.aheadIntent.holdDevice(this, null, 0);
+      s.aheadIntent.holdSet(this, {t.layerId});
+    } else {
+      s.aheadIntent.holdSet(this, const {});
+      s.aheadIntent.holdDevice(this, t.layerId, index);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    s.aheadIntent.hold(this, t.layerId);
+    _holdIntent();
   }
 
   @override
   void didUpdateWidget(DeviceEditor old) {
     super.didUpdateWidget(old);
-    if (old.target.layerId != t.layerId) s.aheadIntent.holdSet(this, {t.layerId});
+    if (old.target.layerId != t.layerId || old.target.slot != t.slot) _holdIntent();
   }
 
   @override
@@ -177,6 +195,8 @@ class _DeviceEditorState extends State<DeviceEditor> {
   }
 
   Widget _build(BuildContext context) {
+    // A device added or removed before this one moves its engine index: the hold follows it (a no-op when unchanged).
+    _holdIntent();
     final use = t.use, layer = t.layer;
     if (use == null || layer == null) {
       return _frame(context, title: 'Device', color: Neon.dim, body: const Center(child: Text(
