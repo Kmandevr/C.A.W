@@ -137,18 +137,35 @@ void main() {
       expect(h(tester, 'c'), h(tester, 'a'));
     });
 
-    testWidgets("a folder's chevron draws its tracks as thin bars and opens them back to their own states",
+    testWidgets("a folder's button cycles open, small (thin bars) and collapsed (hidden), then back to each track's state",
         (tester) async {
       layer('b').collapse = TrackCollapse.compact;
       await pump(tester);
       expect(h(tester, 'b'), LayerDoc.compactHeight);
-      await tester.tap(find.byKey(const ValueKey('folder-chevron-f')));
+      final button = find.byKey(const ValueKey('folder-button-f'));
+      expect(button, findsOneWidget, reason: 'always on the folder header');
+      expect(find.descendant(of: button, matching: find.byIcon(Icons.folder_open)), findsOneWidget);
+      await tester.tap(button);
       await settle(tester);
+      expect(layer('f').folderView, FolderView.small);
       expect(h(tester, 'b'), LayerDoc.thinHeight);
       expect(layer('b').collapse, TrackCollapse.compact, reason: 'its own state is kept');
-      await tester.tap(find.byKey(const ValueKey('folder-chevron-f')));
+      await tester.tap(button);
       await settle(tester);
+      expect(layer('f').folderView, FolderView.collapsed);
+      expect(header('b'), findsNothing, reason: 'collapsed hides the tracks inside');
+      expect(s.visibleLayers.map((l) => l.id), ['a', 'f', 'c']);
+      expect(find.descendant(of: button, matching: find.byIcon(Icons.folder)), findsOneWidget);
+      await tester.tap(button);
+      await settle(tester);
+      expect(layer('f').folderView, FolderView.open);
       expect(h(tester, 'b'), LayerDoc.compactHeight);
+      // Saved with the project; a project from before (collapsed only) reads as small.
+      final saved = LayerDoc.fromJson((jsonDecode(jsonEncode((layer('f')..folderView = FolderView.collapsed).toJson()))
+          as Map<String, dynamic>));
+      expect(saved.folderView, FolderView.collapsed);
+      expect(LayerDoc.fromJson({'id': 'x', 'name': 'Old', 'color': 0, 'folder': true, 'collapsed': true}).folderView,
+          FolderView.small);
     });
 
     testWidgets('a vertical pinch on a header resizes that track only', (tester) async {
