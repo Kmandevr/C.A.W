@@ -10,6 +10,7 @@ Songs with LFOs play ahead right after Play, and the Benchmark's play-ahead chec
 ### Changed
 - **Benchmark's Play-ahead check:** it now stops and plays again, moves an effect, mutes a track and jumps while it runs, and reports what each of those did to play-ahead (tracks rendered again, hand-backs, underruns and the slowest callback after it).
 ### Fixed
+- **Modulated tracks playing ahead:** two tracks moved by modulators could, now and then, briefly hear each other's modulation when one had to catch up; each now works its modulation out on its own.
 - **Play-ahead with modulated tracks:** after Play or a jump, a song whose LFOs move tracks in folders or sends goes ahead in one step within about 40 ms, instead of rendering part of it ahead, dropping that and starting again a quarter of a second later.
 
 ## 1.1.3-alpha.14 (2026-12-02)
