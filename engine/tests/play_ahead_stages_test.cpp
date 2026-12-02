@@ -16,6 +16,20 @@
 #include "test.h"
 #include "test_signal.h"
 
+// A sanitizer build (address or thread) runs the callback and the ahead thread several times slower: only there may the
+// moving-knob test accept an underrun that brings the instrument back live.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+static constexpr bool kSanitized = true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+static constexpr bool kSanitized = true;
+#else
+static constexpr bool kSanitized = false;
+#endif
+#else
+static constexpr bool kSanitized = false;
+#endif
+
 // The moving-knob measurement's pace: 2 (twice real time) normally, 1 on an AddressSanitizer build, which runs the
 // callback several times slower, so the ahead thread could not keep a ring at twice real time there.
 #if defined(__SANITIZE_ADDRESS__)
@@ -343,7 +357,7 @@ TEST(play_ahead_thread_moving_knob_keeps_the_instrument_ahead) {
                     static_cast<unsigned long long>(st.handBacks), static_cast<unsigned long long>(st.underruns),
                     static_cast<unsigned long long>(st.leads));
         if (stages) {
-            CHECK(st.tracks >= 1);
+            CHECK(st.tracks >= 1 || (kSanitized && st.underruns > 0));  // (only a sanitizer build may starve it into an underrun: back live)
             CHECK(st.handBacks <= st.underruns);  // only an underrun brings it back
             if (st.handBacks > 0 && attempt < 2) break;
             if (st.handBacks == 0) attempt = 3;  // clean: the stages-off run below, then done

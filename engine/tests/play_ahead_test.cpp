@@ -329,6 +329,7 @@ TEST(play_ahead_thread_renders_beside_the_callback) {
 // command lands (never a cut to silence), and the track comes back with a fade in.
 TEST(play_ahead_thread_drop_fades_instead_of_cutting) {
     AheadScope off(-1);
+    Engine::setAheadMemoryBudgetForTest(0);  // no history: the jump drops the ring (a jump back inside history keeps it)
     Engine e(48000);
     e.setMasterBypass(true);
     e.setPlayAhead(true);
@@ -363,6 +364,7 @@ TEST(play_ahead_thread_drop_fades_instead_of_cutting) {
     play(100);
     CHECK(maxStep(out, stopAt - 1, out.size()) <= level / 240.0f * 1.05f);
     CHECK(out.back() == 0.0f);
+    Engine::setAheadMemoryBudgetForTest(-1);
 }
 
 // (10) A mute while ahead, then an unmute: the track comes back live as the live path does once its fader reached

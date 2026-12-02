@@ -12,6 +12,7 @@ std::atomic<int> gTestPlayAhead{-1};  // tests: every new Engine's sync play-ahe
 std::atomic<bool> gTestAheadLead{false};  // ... with a lead first (setPlayAheadLeadForTest)
 std::atomic<double> gTestAheadDepth{0.0};  // tools: every new Engine's ring depth in seconds (0: kAheadDepthSeconds)
 std::atomic<bool> gAheadStages{true};
+std::atomic<int64_t> gTestAheadBudget{-1};  // tests: every new Engine's play-ahead memory budget (bytes; -1: its own)
 std::atomic<Engine::CoreReaderForTest> gCoreReader{nullptr};  // tests: the cores read instead (setCoreReaderForTest)      // tests and tools: per-device stages (setPlayAheadStagesForTest)
 // A track goes ahead this long after the last edit or note aimed at it, Play or a jump: a callback or two (owner,
 // 2026-12-01: every restart goes ahead at once with a small ring that grows; holds still keep a track live).
@@ -27,7 +28,11 @@ constexpr double kAheadFadeSeconds = 0.005; // an underrun's fade out, and the f
 // the thread at most twice what its live cost allows), learned only from tracks or groups costing at least this share
 // of real time live, and raised halfway back to 1 by a group's underrun or catch-up miss.
 constexpr double kAheadSpeedLeast = 0.5, kAheadSpeedLoadLeast = 0.01;
+// A track's thread cost when last ahead (Slot::aheadThreadShare) is read alone this long, then with its live cost, and
+// not at all after this (Engine::aheadFitShare).
+constexpr double kAheadShareFreshSeconds = 4.0, kAheadShareOldSeconds = 20.0;
 constexpr double kAheadApartSeconds = 0.5;  // the callback and the thread on different cores this long: apart
+constexpr double kAheadHistorySeconds = 20.0;  // the most each ring keeps behind the playhead (the owner's 15-20 s)
 // A held or just-edited stage (per-device stages) stays at least this near the playhead (more with long callbacks):
 // its edits land this soon, and the thread has this much slack for it.
 constexpr double kAheadStageSeconds = 0.04;
@@ -48,6 +53,15 @@ void Engine::setPlayAheadDepthForTest(double seconds) noexcept { gTestAheadDepth
 void Engine::setPlayAheadLeadForTest(bool on) noexcept { gTestAheadLead.store(on, std::memory_order_relaxed); }
 bool Engine::playAheadLeadForTest() noexcept { return gTestAheadLead.load(std::memory_order_relaxed); }
 void Engine::setPlayAheadStagesForTest(bool on) noexcept { gAheadStages.store(on, std::memory_order_relaxed); }
+void Engine::setAheadMemoryBudgetForTest(int64_t bytes) noexcept { gTestAheadBudget.store(bytes, std::memory_order_relaxed); }
+void Engine::setAheadMemoryBudget(uint64_t bytes) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    aheadBudget_ = bytes;
+}
+uint64_t Engine::aheadHistoryFrames() const noexcept {
+    const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
+    return a ? static_cast<uint64_t>(a->history()) : 0;
+}
 void Engine::setCoreReaderForTest(CoreReaderForTest reader) noexcept { gCoreReader.store(reader, std::memory_order_relaxed); }
 
 // Control thread (or the constructor): the rings and, unless a test fills them on the callback, the thread.
@@ -59,8 +73,21 @@ void Engine::makePlayAhead(bool thread) {
     aheadStagesOn_ = gAheadStages.load(std::memory_order_relaxed);
     aheadInbox_.reset(new Cmd[static_cast<size_t>(PlayAhead::kTracks) * kAheadInbox]);
     aheadMembers_.reset(new AheadMember[static_cast<size_t>(PlayAhead::kTracks)]);
+    // History behind the playhead (docs/engine.md, "History"): what the budget leaves each ring after its depth, at
+    // most kAheadHistorySeconds. No page is touched here (under ctl_): the thread writes each ring's first ones as it
+    // starts (PlayAhead::ready), the rest as rings fill, so memory is used only as tracks play ahead.
+    // (Engines made for tests with no thread keep none unless a test asks: `--play-ahead N` compares every render with
+    // the live one, and a jump back that plays history on is not a live jump.)
+    const int64_t testBudget = gTestAheadBudget.load(std::memory_order_relaxed);
+    const uint64_t budget = testBudget >= 0 ? static_cast<uint64_t>(testBudget) : thread ? aheadBudget_ : 0;
+    const double perRing = static_cast<double>(budget) / PlayAhead::kTracks;
+    const double depthBytes = static_cast<double>(depth) * 2 * sizeof(float) + (depth / 16 + 4) * sizeof(AheadTrack::Meta);
+    const double perFrame = 2 * sizeof(float) + sizeof(AheadTrack::Meta) / 32.0;
+    const int64_t history = std::clamp<int64_t>(static_cast<int64_t>((perRing - depthBytes) / perFrame), 0,
+                                                static_cast<int64_t>(kAheadHistorySeconds * sr_));
     // The lead (and with it the thread's batch, at most lead / 2) is at most a quarter of the depth.
-    ahead_ = std::make_unique<PlayAhead>(depth, std::min<int64_t>(kAheadLead, depth / 4), thread, &Engine::aheadRender, this);
+    ahead_ = std::make_unique<PlayAhead>(depth, std::min<int64_t>(kAheadLead, depth / 4), thread, &Engine::aheadRender, this,
+                                         history);
     aheadPtr_.store(ahead_.get(), std::memory_order_release);
 }
 
@@ -71,8 +98,11 @@ void Engine::setPlayAhead(bool on) {
     aheadOn_.store(on, std::memory_order_release);
 }
 
-void Engine::stallPlayAheadForTest(bool on) noexcept {
-    if (PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) a->stallForTest.store(on, std::memory_order_relaxed);
+void Engine::stallPlayAheadForTest(bool on, bool prefault) noexcept {
+    if (PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) {
+        a->prefaultOffForTest.store(!prefault, std::memory_order_relaxed);
+        a->stallForTest.store(on, std::memory_order_relaxed);
+    }
 }
 
 void Engine::stickPlayAheadForTest(bool on) noexcept {
@@ -90,6 +120,8 @@ Engine::AheadStats Engine::aheadStats() const noexcept {
     st.handBacks = aheadHandBacks_.load(std::memory_order_relaxed);
     st.catchUps = aheadCatchUps_.load(std::memory_order_relaxed);
     st.catchUpFrames = aheadCatchUpFrames_.load(std::memory_order_relaxed);
+    st.rewinds = aheadRewinds_.load(std::memory_order_relaxed);
+    st.rewoundFrames = aheadRewoundFrames_.load(std::memory_order_relaxed);
     st.catchUpMisses = aheadCatchUpMisses_.load(std::memory_order_relaxed);
     st.stageEdits = aheadStageEdits_.load(std::memory_order_relaxed);
     if (const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) {
@@ -123,7 +155,7 @@ int Engine::aheadRender(void* ctx, AheadTrack& t, int most) noexcept {
     std::copy_n(s.instL, m, t.bufL);
     std::copy_n(s.instR, m, t.bufR);
     e.runInserts(s, t.bufL, t.bufR, m, c);
-    t.push(t.bufL, t.bufR, m, s.n0, s.layerLen);
+    t.push(t.bufL, t.bufR, m, s.n0, s.layerLen, c.g);
     const int64_t wrap = c.wrapAt(), epoch = c.epoch;
     c.advance(m);
     if (c.epoch != epoch) t.noteWrap(t.head.load(std::memory_order_relaxed), wrap, c.g);
@@ -143,13 +175,13 @@ int Engine::aheadRender(void* ctx, AheadTrack& t, int most) noexcept {
 // The producer: stage k's next chunk (the instrument's chunk at front[k], read from the ring, run and written back).
 int Engine::aheadStage(Slot& s, AheadTrack& t, int k) noexcept {
     const int64_t idx = t.frontMeta[k];
-    const AheadTrack::Meta& e = t.meta[idx % t.metaSize];
+    const AheadTrack::Meta& e = t.meta[idx % t.metaCap];
     const int64_t mw = t.metaWritten.load(std::memory_order_relaxed);
-    const int64_t end = idx + 1 < mw ? t.meta[(idx + 1) % t.metaSize].at : t.head.load(std::memory_order_relaxed);
+    const int64_t end = idx + 1 < mw ? t.meta[(idx + 1) % t.metaCap].at : t.head.load(std::memory_order_relaxed);
     const int m = static_cast<int>(end - e.at);
     assert(e.at == t.front[k] && m > 0 && m <= kBlock);
     for (int i = 0; i < m; ++i) {
-        const int64_t at = (e.at + i) % t.size;
+        const int64_t at = (e.at + i) % t.cap;
         t.bufL[i] = t.l[at];
         t.bufR[i] = t.r[at];
     }
@@ -162,7 +194,7 @@ int Engine::aheadStage(Slot& s, AheadTrack& t, int k) noexcept {
     if (!c.timeConstant) c.song->tempo.stepsAt(c.g, m, t.steps);
     runInsertsRange(s, t.bufL, t.bufR, m, c, static_cast<size_t>(k - 1), static_cast<size_t>(k));
     for (int i = 0; i < m; ++i) {
-        const int64_t at = (e.at + i) % t.size;
+        const int64_t at = (e.at + i) % t.cap;
         t.l[at] = t.bufL[i];
         t.r[at] = t.bufR[i];
     }
@@ -380,6 +412,9 @@ void Engine::aheadDiscard(AheadTrack& t, int64_t to) noexcept {
 }
 
 void Engine::aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept {
+    // A ring deeper than its depth (it played on from its history): played out, the edit would be heard seconds late.
+    if (!fast && aheadDeep(t)) fast = true;
+    if (cause == kAheadUnderrun) t.starvedBack = true;  // whatever came first (aheadKeepThreadShare)
     if (!t.causeCounted) {  // the first reason it goes back live
         t.causeCounted = true;
         aheadCount(cause);
@@ -487,6 +522,7 @@ void Engine::aheadPostLoop(int64_t oldLen, int64_t oldFrom, int64_t oldTo, bool 
             continue;
         }
         t.loopNext = {loopLen_, loopFrom_, loopTo_, loopRange_, t.read.load(std::memory_order_relaxed), g_};
+        aheadForgetHistory(t);  // played under the old loop: a jump back would not follow it
         t.loopSeq.fetch_add(1, std::memory_order_release);
     }
 }
@@ -502,8 +538,15 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
         // The transport, the tempo map, touches: every ring is dropped first.
         // A Stop applies at once: ahead tracks play their rings under its 10 ms fade (the live bits) and come back
         // once it has ended (aheadStopped).
-        case Cmd::Play:
-            return aheadDropAll(kAheadSeek) ? AheadRoute::Apply : AheadRoute::Wait;
+        case Cmd::Play: {
+            // A jump while playing: tracks whose history holds where it lands play on from there (aheadRewind) and
+            // keep their rings; the rest are dropped as before.
+            const bool jump = playing_ && c.countInBeats <= 0;
+            if (jump) aheadRewindMark(c);
+            if (!aheadDropAll(kAheadSeek)) return AheadRoute::Wait;
+            if (jump && !aheadRewind(c)) return AheadRoute::Wait;
+            return AheadRoute::Apply;
+        }
         case Cmd::Transport:
         case Cmd::SetSong: {
             // A project update's transport keeps the rings unless the timing or the playhead moves (a loop or song
@@ -526,10 +569,11 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
                 // A group's member: its own ring's slots (the leader's producer swaps each member's in).
                 AheadTrack& t = lead.group ? *lead.member[slotAt(c.slot).aheadMember] : lead;
                 const int i = c.flag ? 0 : 1;
-                if (lead.staged && lead.parked == 0 && !lead.drain.load(std::memory_order_relaxed) &&
+                if (lead.staged && lead.parked == 0 && !lead.drain.load(std::memory_order_relaxed) && !aheadDeep(lead) &&
                     t.autoState[i].load(std::memory_order_acquire) == 0) {
                     t.autoPtr[i] = c.componentAutomation;
                     t.autoState[i].store(1, std::memory_order_release);
+                    aheadForgetHistory(lead);
                     return AheadRoute::Taken;
                 }
             }
@@ -659,8 +703,10 @@ bool Engine::aheadDropAll(int cause) noexcept {
         AheadTrack& t = a.track(i);
         int st = t.state.load(std::memory_order_acquire);
         if (st == AheadTrack::Free || st == AheadTrack::Member) continue;  // a member goes with its leader
+        if (t.keepThroughSeek) continue;  // its history holds the jump (aheadRewind)
         if (!t.dropCounted) {
             t.dropCounted = true;
+            if (cause == kAheadUnderrun) t.starvedBack = true;
             if (!t.causeCounted) {
                 t.causeCounted = true;
                 aheadCount(cause);
@@ -728,6 +774,163 @@ bool Engine::aheadDropGivesUp(AheadTrack& t, int cause) noexcept {
 // The ring has played out and its producer let go: the slot is live from this frame. Its parked commands run now,
 // in order; a track that went silent (an underrun) or whose instrument ran ahead of the playhead (a drop) picks up
 // the notes at the playhead (as after a loop back) and fades in over 5 ms.
+// ---------- history behind the playhead (docs/engine.md, "History") ----------
+
+// Nothing of t's (and its members') history is kept any more: an edit, a loop change. Nor what the producer may
+// still render the old way: up to a depth past its head (it reads an edit at its next chunk, within a few).
+void Engine::aheadForgetHistory(AheadTrack& t) noexcept {
+    const int64_t from = std::max(t.read.load(std::memory_order_relaxed), t.head.load(std::memory_order_acquire) + t.size);
+    for (int k = 0; k < t.members; ++k) t.member[k]->forgetHistory(from);
+}
+
+// Where a jump to song frame g lands in t's history (AheadTrack::historyAt: logarithmic in the records kept); -1 when
+// it is not kept.
+int64_t Engine::aheadHistoryAt(const AheadTrack& t, int64_t g, int64_t& metaIndex) const noexcept {
+    return t.historyAt(g, t.read.load(std::memory_order_relaxed), metaIndex);
+}
+
+// A ring holding more than its depth past the playhead (a jump back into its history): a drain that would let it play
+// out would be heard that much later.
+bool Engine::aheadDeep(const AheadTrack& t) const noexcept {
+    return t.head.load(std::memory_order_acquire) - t.read.load(std::memory_order_relaxed) > t.size + kBlock;
+}
+
+// The frame a Play command's position lands on (startPlay's own reading of it).
+int64_t Engine::aheadPlayFrame(const Cmd& c) const noexcept {
+    const double at = std::isfinite(c.fromStep) && c.fromStep > 0 ? song_->tempo.roundFrame(c.fromStep) : 0.0;
+    return at > 0 && at < static_cast<double>(loopLen_) ? static_cast<int64_t>(at) : 0;
+}
+
+// A jump about to land: which tracks and groups play on from their history (none is changed yet). One whose history
+// holds the landing frame, rendered by the thread (no lead, no drain or underrun), with no loop change on its way, no
+// modulation read ahead (its modulators restart at Play) and no edit since that it has not seen.
+void Engine::aheadRewindMark(const Cmd& c) noexcept {
+    PlayAhead& a = *ahead_;
+    const int64_t g = aheadPlayFrame(c);
+    for (int i = 0; i < PlayAhead::kTracks; ++i) {
+        AheadTrack& t = a.track(i);
+        t.keepThroughSeek = false;
+        if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker || t.histCap <= 0) continue;
+        if (t.drain.load(std::memory_order_relaxed) || t.underrun || t.dropped || t.clock.aheadMod) continue;
+        if (t.loopSeq.load(std::memory_order_relaxed) != t.loopAck.load(std::memory_order_acquire)) continue;
+        bool still = true;
+        for (int k = 0; k < t.members && still; ++k) {
+            const Slot& s = slotAt(t.member[k]->slot);
+            still = s.aheadTouch.load(std::memory_order_relaxed) == s.aheadTouchSeen &&
+                    s.aheadStageTouch.load(std::memory_order_acquire) == s.aheadStageTouchSeen &&
+                    t.member[k]->autoState[0].load(std::memory_order_relaxed) == 0 &&
+                    t.member[k]->autoState[1].load(std::memory_order_relaxed) == 0;
+        }
+        int64_t idx = -1;
+        if (still && aheadHistoryAt(t, g, idx) >= 0) t.keepThroughSeek = true;
+    }
+}
+
+// The jump lands now: each marked track's (and group's) playhead moves back into its history, its producer going on
+// where it was (what it rendered ahead stays: the song from there on is the same). False when one can't any more
+// (its history slid past the landing frame while the jump waited): it is dropped and the jump waits a callback.
+bool Engine::aheadRewind(const Cmd& c) noexcept {
+    PlayAhead& a = *ahead_;
+    const int64_t g = aheadPlayFrame(c);
+    bool all = true;
+    for (int i = 0; i < PlayAhead::kTracks; ++i) {
+        AheadTrack& t = a.track(i);
+        if (!t.keepThroughSeek) continue;
+        int64_t idx = -1;
+        const int64_t f = aheadHistoryAt(t, g, idx);
+        if (f < 0) {
+            t.keepThroughSeek = false;
+            all = false;
+            continue;
+        }
+        const int64_t was = t.read.load(std::memory_order_relaxed), back = was - f;
+        // What played on before the jump fades out over 5 ms as the history fades in (the ring still holds it: the
+        // producer writes nothing over the frames ahead of the playhead).
+        {
+            const int64_t len = std::min<int64_t>(std::llround(kAheadFadeSeconds * sr_), t.written.load(std::memory_order_acquire) - was);
+            t.xfadeFrom = was;
+            t.xfadeLeft = t.xfadeLen = t.dropped || t.underrun ? 0 : static_cast<int>(std::max<int64_t>(0, len));
+        }
+        for (int k = 0; k < t.members; ++k) {
+            AheadTrack& e = *t.member[k];
+            e.metaRead.store(idx, std::memory_order_release);
+            int64_t n0 = 0;
+            double len = 1;
+            e.peekMeta(f > 0 ? f - 1 : 0, n0, len);
+            e.lastN0 = n0;
+            e.lastLayerLen = len;
+        }
+        t.read.store(f, std::memory_order_release);
+        t.pos -= back;
+        if (t.landAt >= 0) t.landAt += back;
+        t.keepThroughSeek = false;
+        aheadRewinds_.fetch_add(static_cast<uint64_t>(t.members), std::memory_order_relaxed);
+        aheadRewoundFrames_.fetch_add(static_cast<uint64_t>(back), std::memory_order_relaxed);
+    }
+    return all;
+}
+
+// Back live: what the track (its `part` of the group t) cost the ahead thread over about its last second, if t
+// rendered long enough to tell (a quarter second, preemptions included), for the next group fit
+// (Slot::aheadThreadShare, aheadFitShare).
+// Back for an underrun or a catch-up the thread missed, first or later (a regroup's drain the thread then missed): its
+// last second was the thread starved, not the track's cost, so the lesser of that and its average since it went ahead.
+void Engine::aheadKeepThreadShare(const AheadTrack& t, Slot& s, double part) noexcept {
+    const double share = aheadRingShare(t, t.starvedBack);
+    if (share < 0) return;
+    s.aheadThreadShare = share * part;
+    s.aheadThreadShareAt = aheadNow_;
+}
+
+// What t's producer costs the thread, a share of real time: over about its last second (`starved`: the lesser of that
+// and its average since it went ahead); -1 before a quarter second is rendered.
+double Engine::aheadRingShare(const AheadTrack& t, bool starved) const noexcept {
+    return aheadShareOf(t.recentNs.load(std::memory_order_relaxed), t.recentFrames.load(std::memory_order_relaxed),
+                        static_cast<double>(t.costNs.load(std::memory_order_relaxed)),
+                        static_cast<double>(t.costFrames.load(std::memory_order_relaxed)), sr_, starved);
+}
+double Engine::aheadShareOf(double recentNs, double recentFrames, double ns, double frames, double sr, bool starved) noexcept {
+    if (frames < sr / 4 || recentFrames <= 0) return -1;
+    const double recent = recentNs * 1e-9 / (recentFrames / sr);
+    return starved ? std::min(recent, ns * 1e-9 / (frames / sr)) : recent;
+}
+
+// A slot's thread cost for a group's fit: while ahead, its ring's now (its share of its group's by live cost); live,
+// what it cost when last ahead, aged by the time since (aheadFitShare).
+double Engine::aheadSlotShare(const Slot& u) const noexcept {
+    const double live = u.aheadCost * 1e-9 * sr_ * aheadSpeedRatio_.load(std::memory_order_relaxed);
+    if (u.ahead >= 0) {
+        const AheadTrack& t = ahead_->track(u.ahead);
+        const double share = aheadRingShare(t, false);
+        if (share >= 0) {
+            // Split by the members' live costs from when they went ahead (frozen while ahead); evenly when one was
+            // never measured (0), and never below a hand-back share u measured within the last few seconds (never its
+            // frozen live cost): a member quiet then and heavy now would otherwise count for nothing in a smaller group.
+            double sum = 0;
+            bool unmeasured = false;
+            for (int k = 0; k < t.members; ++k)
+                if (const Slot* m = static_cast<const Slot*>(t.member[k]->slotRef)) {
+                    sum += m->aheadCost;
+                    unmeasured = unmeasured || m->aheadCost <= 0;
+                }
+            const double part = sum > 0 && !unmeasured ? u.aheadCost / sum : 1.0 / t.members;
+            const double age = static_cast<double>(aheadNow_ - u.aheadThreadShareAt) / sr_;
+            const double fresh = u.aheadThreadShare >= 0 && age <= kAheadShareFreshSeconds ? u.aheadThreadShare : 0.0;
+            return std::max(share * part, fresh);
+        }
+    }
+    return aheadFitShare(u.aheadThreadShare, static_cast<double>(aheadNow_ - u.aheadThreadShareAt) / sr_, live);
+}
+
+// What a track will cost the thread, for a group's fit: what it cost the thread when last ahead (`share`, `age`
+// seconds ago; < 0 never) while that is fresh; then never less than its live cost as the thread would see it (`live`:
+// a part busier since than when it went back live); and once old, its live cost alone (a slow spell's high cost no
+// longer keeps it live).
+double Engine::aheadFitShare(double share, double age, double live) noexcept {
+    if (share < 0 || age > kAheadShareOldSeconds) return live;
+    return age <= kAheadShareFreshSeconds ? share : std::max(share, live);
+}
+
 bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
     if (t.group) return aheadHandBackGroup(t);
     const size_t base = static_cast<size_t>(s.ahead) * kAheadInbox;
@@ -744,6 +947,7 @@ bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
     const bool aligned = t.silentBack || stopBack || (t.pos == written && written == t.head.load(std::memory_order_acquire));
     const bool fade = !t.silentBack && !stopBack && (t.underrun || !aligned);
     if (!aligned && aheadRanAhead(t) > 0) aheadForgetAhead(s);  // what it holds would be heard twice
+    aheadKeepThreadShare(t, s, 1.0);
     t.state.store(AheadTrack::Free, std::memory_order_release);
     s.aheadOwned.store(false, std::memory_order_seq_cst);
     s.aheadStaged.store(false, std::memory_order_seq_cst);
@@ -799,6 +1003,10 @@ void Engine::aheadBegin(int frames) noexcept {
         // and those after it near the playhead (3 s after the last edit, or while held); nothing drains.
         if (const uint32_t st = s.aheadStageTouch.load(std::memory_order_acquire); st != s.aheadStageTouchSeen) {
             s.aheadStageTouchSeen = st;
+            if (s.ahead >= 0) aheadForgetHistory(a->track(s.ahead));  // what it played is not what it would play now
+            // A ring deeper than its depth (played on from its history) reaches the edited device that much later:
+            // it goes back live now instead.
+            if (s.ahead >= 0 && aheadDeep(a->track(s.ahead))) aheadRequestDrain(a->track(s.ahead), true, kAheadEdit);
             if (s.ahead >= 0 && a->track(s.ahead).staged) aheadStageEdits_.fetch_add(1, std::memory_order_relaxed);
             s.aheadStageLimit = std::min(s.aheadStageLimit, s.aheadStageFirst.exchange(1 << 30, std::memory_order_relaxed));
             s.aheadStageQuiet = 0;
@@ -921,7 +1129,7 @@ void Engine::aheadBegin(int frames) noexcept {
     }
     // Lone tracks (aheadForm): one with its lead a callback (the thread's), or all at once (tests: no thread, no
     // lead); groups at the callback's end (aheadEnd).
-    if (routingDirty_) return;  // the routing tables are a chunk old: next callback
+    if (routingDirty_ || !a->ready()) return;  // the routing tables are a chunk old, or the rings' pages: next callback
     aheadForm(false, a->threaded() || aheadLeadForTest_, a->threaded() ? static_cast<int64_t>(kAheadQuietSeconds * sr_) : 0);
     aheadPublishWhy();
 }
@@ -949,7 +1157,7 @@ void Engine::aheadEnd() noexcept {
     if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || countInLeft_ > 0 || stopFade_ > 0 || chunkProfile_ ||
         routingDirty_)
         return;
-    if (a->threaded() && a->busy() > kAheadBusyMost) return;
+    if ((a->threaded() && a->busy() > kAheadBusyMost) || !a->ready()) return;
     aheadForm(true, false, a->threaded() ? static_cast<int64_t>(kAheadQuietSeconds * sr_) : 0);
     aheadPublishWhy();
 }
@@ -1074,6 +1282,7 @@ void Engine::aheadPull(Slot& s, int m, int64_t& n0Last, double& layerLen) noexce
     layerLen = t.lastLayerLen;
     if (take > 0) {
         t.pop(t.dropped ? nullptr : s.insL, s.insR, take, n0Last, layerLen);
+        t.keepUpTo(t.read.load(std::memory_order_relaxed));  // its history slides on
         if (take < m) n0Last += m - take;
         t.lastN0 = n0Last;
         t.lastLayerLen = layerLen;
@@ -1081,6 +1290,15 @@ void Engine::aheadPull(Slot& s, int m, int64_t& n0Last, double& layerLen) noexce
         t.lastN0 = n0Last;
     }
     const int heard = t.dropped ? 0 : take;
+    if (t.xfadeLeft > 0) {  // a jump into its history while heard: what played on before fades out under it
+        for (int i = 0; i < heard && t.xfadeLeft > 0; ++i, --t.xfadeLeft, ++t.xfadeFrom) {
+            const float w = static_cast<float>(t.xfadeLeft) / static_cast<float>(t.xfadeLen + 1);
+            const int64_t at = t.xfadeFrom % t.cap;
+            s.insL[i] = s.insL[i] * (1.0f - w) + t.l[at] * w;
+            s.insR[i] = s.insR[i] * (1.0f - w) + t.r[at] * w;
+        }
+        if (heard == 0) t.xfadeLeft = 0;
+    }
     if (t.underrun) {
         int i = 0;
         for (; i < heard && t.fadeLeft > 0; ++i, --t.fadeLeft) {
@@ -1214,7 +1432,9 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
             }
             if (mine) {
                 const int64_t want = std::min<int64_t>(t.size, high);
-                while (fill < want) {
+                // Never into pages the thread has not written yet (a thread starved that long: the group comes back
+                // the underrun's way below rather than fault a page in here).
+                while (fill < want && t.chunkTouched(t.head.load(std::memory_order_relaxed))) {
                     const int n = aheadRenderGroup(t, static_cast<int>(std::min<int64_t>(kBlock, want - fill)));
                     if (n <= 0) break;
                     aheadCatchUpFrames_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
@@ -1274,6 +1494,7 @@ void Engine::aheadPreGraph(int m) noexcept {
         if (!t.group || t.plannedChunk != chunkId_ || !t.plannedAhead) continue;
         t.take = std::min<int64_t>(m, t.fill());
         t.fadeStart = t.fadeLeft;
+        t.xfadeStart = t.xfadeLeft;
     }
 }
 
@@ -1286,6 +1507,11 @@ void Engine::aheadPostGraph(int m) noexcept {
         if (!t.group || t.plannedChunk != chunkId_ - 1 || !t.plannedAhead) continue;
         const int64_t take = t.take;
         const int64_t heard = t.dropped ? 0 : take;
+        if (t.xfadeLeft > 0) {
+            const int faded = static_cast<int>(std::min<int64_t>(heard, t.xfadeLeft));
+            t.xfadeLeft = heard == 0 ? 0 : t.xfadeLeft - faded;
+            t.xfadeFrom += faded;
+        }
         if (t.underrun) {
             const int faded = static_cast<int>(std::min<int64_t>(heard, t.fadeLeft));
             t.fadeLeft -= faded;
@@ -1302,6 +1528,7 @@ void Engine::aheadPostGraph(int m) noexcept {
                 e.metaRead.store(e.peekMeta(rd + take - 1, n0, len), std::memory_order_release);
             }
             t.read.store(rd + take, std::memory_order_release);
+            for (int k = 0; k < t.members; ++k) t.member[k]->keepUpTo(rd + take);
         }
         t.pos += m;
         t.take = 0;
@@ -1321,7 +1548,7 @@ void Engine::aheadPullMember(Slot& s, int m, int64_t& n0Last, double& layerLen) 
     if (take > 0) {
         if (!t.dropped)
             for (int64_t i = 0; i < take; ++i) {
-                const int64_t at = (rd + i) % e.size;
+                const int64_t at = (rd + i) % e.cap;
                 s.insL[i] = e.l[at];
                 s.insR[i] = e.r[at];
             }
@@ -1331,6 +1558,12 @@ void Engine::aheadPullMember(Slot& s, int m, int64_t& n0Last, double& layerLen) 
     e.lastN0 = n0Last;
     e.lastLayerLen = layerLen;
     const int heard = t.dropped ? 0 : static_cast<int>(take);
+    for (int j = 0, left = t.xfadeStart; j < heard && left > 0; ++j, --left) {  // a jump into its history (aheadPull)
+        const float w = static_cast<float>(left) / static_cast<float>(t.xfadeLen + 1);
+        const int64_t at = (t.xfadeFrom + j) % e.cap;
+        s.insL[j] = s.insL[j] * (1.0f - w) + e.l[at] * w;
+        s.insR[j] = s.insR[j] * (1.0f - w) + e.r[at] * w;
+    }
     int i = 0;
     if (t.underrun)
         for (int left = t.fadeStart; i < heard && left > 0; ++i, --left) {
@@ -1361,9 +1594,12 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
     const bool forget = !aligned && aheadRanAhead(t) > 0;  // what its members hold would be heard twice
     const int n = t.members;
     int slots[AheadTrack::kMembers];
+    double liveSum = 0;  // the members' live costs now: each takes its share of the group's thread cost by them
+    for (int k = 0; k < n; ++k) liveSum += slotAt(t.member[k]->slot).aheadCost;
     for (int k = 0; k < n; ++k) {
         AheadTrack& e = *t.member[k];
         Slot& s = slotAt(e.slot);
+        aheadKeepThreadShare(t, s, liveSum > 0 ? s.aheadCost / liveSum : 1.0 / n);
         slots[k] = e.slot;
         s.aheadOwned.store(false, std::memory_order_seq_cst);
         s.aheadStaged.store(false, std::memory_order_seq_cst);
