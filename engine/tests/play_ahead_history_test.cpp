@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "engine.h"
@@ -74,17 +76,22 @@ ProjectSpec folderSong() {
 
 // Rendered in callbacks of `block`; `jumpAt` (a frame, at a callback boundary): a jump to step `toStep`, and `editAt`:
 // an edit of the pad's compressor (-1: none).
+// `muteAt`: every track's instrument turned to silence (its test signal's level; -1: never). `p`: the song (none: song() or folderSong()).
 std::vector<float> render(int64_t frames, int block, int64_t jumpAt, double toStep, int64_t editAt, Engine::AheadStats* st,
-                          int64_t budget = int64_t{256} << 20, bool folder = false) {
+                          int64_t budget = int64_t{256} << 20, bool folder = false, int64_t muteAt = -1,
+                          const ProjectSpec* p = nullptr) {
     AheadScope scope(3000);
     BudgetScope b(budget);
     Engine e(48000);
     e.setMasterBypass(true);  // the master's own state (its DC filter, the limiter) starts afresh at any Play
-    CHECK(ok(e.setProject(folder ? folderSong() : song())));
+    const ProjectSpec spec = p ? *p : folder ? folderSong() : song();
+    CHECK(ok(e.setProject(spec)));
     e.play();
     std::vector<float> out, l(static_cast<size_t>(block)), r(static_cast<size_t>(block));
     for (int64_t done = 0; done < frames; done += block) {
         if (done == editAt) CHECK(e.setComponentParam("pad", 1, "threshold", -30.0));
+        if (done == muteAt)
+            for (const LayerSpec& x : spec.layers) e.setComponentParam(x.id, Engine::kInstrumentIndex, "level", 0.0);
         if (done == jumpAt) CHECK(e.play(toStep));
         e.process(l.data(), r.data(), block);
         out.insert(out.end(), l.begin(), l.end());
@@ -121,7 +128,7 @@ TEST(play_ahead_jump_back_replays_the_history) {
                     static_cast<unsigned long long>(st.rewinds), static_cast<unsigned long long>(st.rewoundFrames),
                     diff == SIZE_MAX ? -1 : static_cast<ptrdiff_t>(diff));
         CHECK_EQ(st.rewinds, uint64_t{folder ? 4u : 3u});
-        CHECK(st.rewoundFrames >= (folder ? 1 : 3) * (2 * 48000 - block));
+        CHECK(st.rewoundFrames >= static_cast<uint64_t>((folder ? 1 : 3) * (2 * 48000 - block)));
         CHECK_EQ(st.causes[Engine::kAheadSeek], uint64_t{0});  // nothing dropped
         CHECK(diff == SIZE_MAX);
     }
@@ -167,4 +174,174 @@ TEST(play_ahead_history_fits_its_budget) {
     render(48000 * 4, 512, 48000 * 3 / 512 * 512, 8.0, -1, &st, 0);
     CHECK_EQ(st.rewinds, uint64_t{0});
     CHECK_EQ(st.causes[Engine::kAheadSeek], uint64_t{3});
+}
+
+// The jump's search (AheadTrack::historyAt) reads few of a full history's chunk records (about 13,000 at 17.6 s), however
+// many loop passes it holds, and finds what reading them all newest first would: a jump costs the callback next to
+// nothing with every ring's history full.
+TEST(play_ahead_history_search_reads_few_records) {
+    const int64_t size = 14400, history = 845000;
+    for (int64_t loop : {int64_t{48000 * 30}, int64_t{48000 + 32}, int64_t{4800 + 16}}) {
+        AheadTrack t;
+        t.allocate(size, history);
+        t.clear();
+        std::vector<float> buf(AheadTrack::kBlock, 0.0f);
+        int64_t g = 0;
+        while (t.written.load() < history + 3 * size) {
+            while (!t.room()) {  // the playhead moves on a chunk
+                const int64_t rd = t.read.load() + AheadTrack::kBlock;
+                int64_t n0 = 0;
+                double len = 1;
+                t.metaRead.store(t.peekMeta(rd - 1, n0, len));
+                t.read.store(rd);
+                t.keepUpTo(rd);
+            }
+            const int m = static_cast<int>(std::min<int64_t>(AheadTrack::kBlock, loop - g));
+            t.push(buf.data(), buf.data(), m, 0, 1, g);
+            g = (g + m) % loop;
+        }
+        const int64_t rd = t.read.load(), keep = t.keepFrom.load(), mk = t.metaKeep.load(), mw = t.metaWritten.load();
+        // Every record from the playhead back, newest first (the search before it).
+        auto scan = [&](int64_t want, int64_t& at) {
+            for (int64_t idx = t.metaRead.load(); idx >= mk; --idx) {
+                const AheadTrack::Meta& e = t.meta[idx % t.metaCap];
+                const int64_t end = idx + 1 < mw ? t.meta[(idx + 1) % t.metaCap].at : t.head.load();
+                if (want < e.g || want >= e.g + (end - e.at)) continue;
+                const int64_t f = e.at + (want - e.g);
+                if (f > rd) continue;
+                if (f < keep) return int64_t{-1};
+                at = idx;
+                return f;
+            }
+            return int64_t{-1};
+        };
+        int most = 0, found = 0, missed = 0;
+        for (int64_t want = 0; want < std::min<int64_t>(loop, 48000 * 30); want += 997) {
+            int64_t i1 = -1, i2 = -1;
+            int probes = 0;
+            const int64_t a = t.historyAt(want, rd, i1, &probes), b = scan(want, i2);
+            most = std::max(most, probes);
+            if (a >= 0) {
+                ++found;
+                CHECK_EQ(a, b);
+                CHECK_EQ(i1, i2);
+            } else if (b >= 0) {
+                ++missed;
+            }
+        }
+        std::printf("     loop %.2f s: %lld records kept, %d found, %d past the runs searched, at most %d read\n", static_cast<double>(loop) / 48000,
+                    static_cast<long long>(t.metaRead.load() - mk), found, missed, most);
+        CHECK(found > 0);
+        CHECK(most <= 8 * 40);
+        if (loop > 48000) CHECK_EQ(missed, 0);  // a few passes: every jump is found
+    }
+}
+
+// A jump back 5 s into the history, then every track's level turned to 0: the edit is heard within the ring's usual
+// latency, not 5 s later (a ring that played on from its history is deeper than its depth: its drains are fast).
+TEST(play_ahead_edit_after_a_jump_back_lands_at_once) {
+    ProjectSpec p = song();
+    p.layers.erase(p.layers.begin());  // the two test signals
+    for (bool stages : {true, false}) {  // the edit read at the device's frontier, or a drain
+        Engine::setPlayAheadStagesForTest(stages);
+        const int block = 512;
+        const int64_t jumpAt = 48000 * 6 / block * block, muteAt = 48000 * 13 / 2 / block * block;
+        Engine::AheadStats st;
+        const std::vector<float> out = render(48000 * 8, block, jumpAt, 16.0, -1, &st, int64_t{256} << 20, false, muteAt, &p);
+        const std::vector<float> on = render(48000 * 8, block, jumpAt, 16.0, -1, nullptr, int64_t{256} << 20, false, -1, &p);
+        Engine::setPlayAheadStagesForTest(true);
+        float loud = 0, unedited = 0;
+        for (int64_t i = muteAt + 48000 * 4 / 10; i < static_cast<int64_t>(out.size()); ++i) {
+            loud = std::max(loud, std::fabs(out[static_cast<size_t>(i)]));
+            unedited = std::max(unedited, std::fabs(on[static_cast<size_t>(i)]));
+        }
+        std::printf("     stages %s: %llu tracks played on through the jump; loudest from 0.4 s after the edit: %g (unedited %g)\n",
+                    stages ? "on" : "off", static_cast<unsigned long long>(st.rewinds), static_cast<double>(loud),
+                    static_cast<double>(unedited));
+        CHECK(st.rewinds >= 2);
+        CHECK(unedited > 0.01f);
+        CHECK(loud < 1e-4f);
+    }
+}
+
+// A held sine, the jump back to the start while it plays: the history's first frames fade in over what played on
+// (5 ms), with no step in the wave larger than a few of its own.
+TEST(play_ahead_jump_into_history_crossfades) {
+    ProjectSpec p = cawtest::testSignalProject({}, 128, 4);
+    p.modules.push_back({"hold", "---\nkind: pattern\nlength: 64\n---\n0 C3 64 1\n"});
+    p.layers.push_back(cawtest::testSignalNotesLayer("sine", cawtest::Shape::Sine, "hold", {{"level", 0.5}}));
+    {
+        // A second after the loop's wrap (7.5 s): the pass's start is in the history. (A jump anywhere else starts
+        // with the master's fade in from silence, which covers any track's step.)
+        const int block = 512;
+        const double toStep = 0;
+        const int64_t jumpAt = 48000 * 17 / 2 / block * block;
+        Engine::AheadStats st;
+        const std::vector<float> out = render(48000 * 9, block, jumpAt, toStep, -1, &st, int64_t{256} << 20, false, -1, &p);
+        float most = 0, before = 0;
+        for (int64_t i = jumpAt - 2000; i < jumpAt; ++i)
+            before = std::max(before, std::fabs(out[static_cast<size_t>(i)] - out[static_cast<size_t>(i - 1)]));
+        int64_t where = -1;
+        for (int64_t i = jumpAt; i < jumpAt + 2000; ++i)
+            if (const float d = std::fabs(out[static_cast<size_t>(i)] - out[static_cast<size_t>(i - 1)]); d > most) {
+                most = d;
+                where = i - jumpAt;
+            }
+        std::printf("     to step %g: %llu played on; largest step %g, %lld frames in (the wave's own %g)\n", toStep,
+                    static_cast<unsigned long long>(st.rewinds), static_cast<double>(most), static_cast<long long>(where),
+                    static_cast<double>(before));
+        CHECK_EQ(st.rewinds, uint64_t{1});
+        CHECK(most < 3 * before);
+    }
+}
+
+// An edit forgets the edited track's history up to where the producer has surely read it: a jump back to a frame
+// rendered (with the old setting) before the edit landed is not played from the history.
+TEST(play_ahead_edit_forgets_what_was_rendered_before_it_landed) {
+    Engine::AheadStats st;
+    // The edit 905 frames before step 17 (95,625), heard there already rendered with the old threshold.
+    render(48000 * 4, 512, 48000 * 3 / 512 * 512, 17.0, 185 * 512, &st);
+    std::printf("     %llu played on, %llu dropped\n", static_cast<unsigned long long>(st.rewinds),
+                static_cast<unsigned long long>(st.causes[Engine::kAheadSeek]));
+    CHECK_EQ(st.rewinds, uint64_t{2});
+    CHECK_EQ(st.causes[Engine::kAheadSeek], uint64_t{1});
+}
+
+// A group's fit reads what a track cost the thread when last ahead while that is recent, never less than its live
+// cost once a few seconds old, and its live cost alone once old: a quiet part's low cost does not let a busy part's
+// group fit, and a slow spell's high cost does not keep a bus live for good.
+TEST(play_ahead_fit_share_ages) {
+    CHECK_EQ(Engine::aheadFitShare(-1, 0, 0.3), 0.3);   // never measured: its live cost
+    CHECK_EQ(Engine::aheadFitShare(0.2, 1, 2.0), 0.2);  // fresh: the thread's own (a slow callback's live cost is not)
+    CHECK_EQ(Engine::aheadFitShare(0.05, 8, 0.5), 0.5); // a quiet intro's cost, older: the busier live cost wins
+    CHECK_EQ(Engine::aheadFitShare(0.9, 8, 0.1), 0.9);  // a slow spell's, older: still kept a while ...
+    CHECK_EQ(Engine::aheadFitShare(0.9, 30, 0.1), 0.1); // ... and no longer once old
+}
+
+// The records are plain data (allocated untouched), and the ring's pages are written before the ring reaches them:
+// 2 x depth at allocate, then 2 x depth past the head as the producer goes.
+TEST(play_ahead_rings_are_touched_ahead_of_their_head) {
+    static_assert(std::is_trivially_default_constructible_v<AheadTrack::Meta>, "records allocated untouched");
+    AheadTrack t;
+    t.allocate(14400, 48000 * 5);
+    CHECK_EQ(t.touched, 2 * t.size);
+    CHECK_EQ(t.metaTouched, 2 * t.metaSize);
+    t.clear();
+    std::vector<float> buf(AheadTrack::kBlock, 0.25f);
+    for (int k = 0; k < 2000; ++k) {
+        while (!t.room()) {
+            const int64_t rd = t.read.load() + AheadTrack::kBlock;
+            int64_t n0 = 0;
+            double len = 1;
+            t.metaRead.store(t.peekMeta(rd - 1, n0, len));
+            t.read.store(rd);
+            t.keepUpTo(rd);
+        }
+        t.push(buf.data(), buf.data(), AheadTrack::kBlock, 0, 1, k * AheadTrack::kBlock);
+        t.prefaultAhead();
+        CHECK(t.touched >= std::min(t.cap, t.head.load() + 2 * t.size));
+        CHECK(t.metaTouched >= std::min(t.metaCap, t.metaWritten.load() + 2 * t.metaSize));
+    }
+    // What was written is never zeroed.
+    for (int64_t i = std::max<int64_t>(0, t.head.load() - t.cap); i < t.head.load(); i += 101) CHECK_EQ(t.l[i % t.cap], 0.25f);
 }

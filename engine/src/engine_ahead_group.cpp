@@ -201,11 +201,11 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
             const int y = g.slotOrder[o];
             if (!g.aheadOk[y] || find(y) != root) continue;
             if (slotAt(y).ahead >= 0) ++held;
-            // What it cost the thread when last ahead; else its live cost as the thread will see it (aheadSpeedRatio_:
-            // a fast core's thread beside a slow callback).
+            // What it cost the thread when last ahead while that is recent; else its live cost as the thread will see
+            // it (aheadSpeedRatio_: a fast core's thread beside a slow callback); aheadFitShare.
             const Slot& u = slotAt(y);
-            load += u.aheadThreadShare >= 0 ? u.aheadThreadShare
-                                            : u.aheadCost * 1e-9 * sr_ * aheadSpeedRatio_.load(std::memory_order_relaxed);
+            load += aheadFitShare(u.aheadThreadShare, static_cast<double>(aheadNow_ - u.aheadThreadShareAt) / sr_,
+                                  u.aheadCost * 1e-9 * sr_ * aheadSpeedRatio_.load(std::memory_order_relaxed));
         }
         return size <= AheadTrack::kMembers && freeRings + held >= size && (!threaded || load <= room);
     };

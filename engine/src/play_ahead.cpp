@@ -63,6 +63,7 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
             break;  // the callback renders it
         const auto chunkStart = std::chrono::steady_clock::now();
         const int n = render_(ctx_, t, static_cast<int>(std::min<int64_t>(batch - done, AheadTrack::kBlock)));
+        t.prefaultAhead();  // the pages its ring reaches next, here rather than on the callback (producing: no one writes)
         const auto chunkNs = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - chunkStart).count());
         const uint64_t most = t.chunkNsMost.load(std::memory_order_relaxed);
@@ -77,6 +78,7 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
     workFrames.fetch_add(static_cast<uint64_t>(done), std::memory_order_relaxed);
     t.costNs.fetch_add(ns, std::memory_order_relaxed);
     t.costFrames.fetch_add(static_cast<uint64_t>(done), std::memory_order_relaxed);
+    t.noteCost(ns, done, 4 * depth_);  // about the last second
     if (done >= 2 * AheadTrack::kBlock) {
         const uint64_t per = ns * 1024 / static_cast<uint64_t>(done);
         if (per < t.costLeast.load(std::memory_order_relaxed)) t.costLeast.store(per, std::memory_order_relaxed);

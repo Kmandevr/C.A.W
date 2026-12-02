@@ -138,9 +138,9 @@ public:
         uint64_t discardedFrames = 0;
         uint64_t handBacks = 0;    // tracks back live (each drain, drop or stop's end)
         uint64_t catchUps = 0;     // callbacks that rendered a group's shortfall (its thread behind)
-        uint64_t catchUpFrames = 0;
+        uint64_t catchUpFrames = 0;  // ... the frames they rendered (each group's once, whatever its members)
         uint64_t rewinds = 0;        // tracks that played on from their history through a jump (none rendered again)
-        uint64_t rewoundFrames = 0;  // ... the frames of history they played again (each group's once)  // ... the frames they rendered (each group's once, whatever its members)
+        uint64_t rewoundFrames = 0;  // ... the frames of history they played again (each group's once)
         uint64_t catchUpMisses = 0;  // ... or could not, the thread in a chunk: the group came back the fast way
         uint64_t stageEdits = 0;     // device edits a track ahead with stages took at that device's frontier (no drain)
     };
@@ -1058,7 +1058,10 @@ public:
     static void setCoreReaderForTest(CoreReaderForTest reader) noexcept;
     // Tests: every live node's measured cost (Slot::aheadCost) reads as this many times its time (1: off): a phone's
     // slow-core callback beside a fast ahead thread, as the group fit sees it.
-    static void setLiveCostScaleForTest(double scale) noexcept;  // tests: the thread's next group chunk sleeps first (once)
+    static void setLiveCostScaleForTest(double scale) noexcept;
+    // A track's thread cost for a group's fit, from its thread cost when last ahead (`share`, -1: none), its age in
+    // seconds and its live cost as the thread would see it (engine_ahead.cpp; public for tests).
+    static double aheadFitShare(double share, double age, double live) noexcept;
     static void slowAheadChunkForTest(uint32_t ms) noexcept;   // tests: groups' chunk time reads this many ms (0: off)
     static uint64_t aheadThreadLoopsForTest() noexcept;  // tests: every ahead thread's loop turns, together
 private:
@@ -1097,6 +1100,7 @@ private:
     void aheadKeepThreadShare(const AheadTrack& t, Slot& s, double part) noexcept;
     void aheadForgetHistory(AheadTrack& t) noexcept;
     int64_t aheadHistoryAt(const AheadTrack& t, int64_t g, int64_t& metaIndex) const noexcept;
+    bool aheadDeep(const AheadTrack& t) const noexcept;
     int64_t aheadPlayFrame(const Cmd& c) const noexcept;
     void aheadRewindMark(const Cmd& c) noexcept;
     bool aheadRewind(const Cmd& c) noexcept;

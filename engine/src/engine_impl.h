@@ -194,6 +194,7 @@ struct Engine::Slot {
     // group's, by live cost; -1: never measured): a group's fit after a seek or Play reads it before the live cost,
     // which a slow-core callback inflates and a seek's first live callbacks (chased notes) inflate more.
     double aheadThreadShare = -1;
+    int64_t aheadThreadShareAt = 0;  // ... when (Engine::aheadNow_): it ages (Engine::aheadFitShare)
     int aheadStrikes = 0;     // underruns since installed (play-ahead): each keeps it live for a while
     int64_t aheadBanLeft = 0; // frames it stays live after an underrun (INT64_MAX: for good, after the third)
     int aheadFadeIn = 0, aheadFadeLen = 0;
