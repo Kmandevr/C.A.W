@@ -166,6 +166,8 @@ final class CawStressRequestStruct extends Struct {
   external Pointer<Utf8> workDir;
   @Int32()
   external int playAhead;  // API 49
+  @Int32()
+  external int aheadScript;  // API 52
 }
 
 /// CawComponentBenchRequest (API 30, #197): one plug-in benchmark (caw_worker_pool_submit_component_bench).

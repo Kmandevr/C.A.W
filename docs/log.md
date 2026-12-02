@@ -1,10 +1,12 @@
 ---
 title: Log
 summary: Dated history of changes, newest first.
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # Log
+
+- 2026-12-02: Play-ahead: after Play or a jump the modulator copy catches up within about 40 ms and nothing goes ahead meanwhile, so a song with modulated, routed tracks forms its group once instead of draining and forming it again 0.25 s later ([engine](engine.md#play-ahead-api-49-50)); the Benchmark's Play-ahead check restarts, edits and seeks mid-step and reports each event (C API 52, [app](app.md), [engine](engine.md#the-benchmark)). An owner song's editing-session worst callback (70 % of the budget) was the cloud machine's stolen time, not the engine: a fixed 127 µs loop beside it showed the same 71 %, and the engine's own worst by thread CPU time was 16–20 %, the same with play-ahead off.
 
 - 2026-12-02: 1.1.3-alpha.13: routed, keyed and transport-modulated tracks play ahead, with both audio reviews' fixes; the Benchmark counts dropouts.
 - 2026-12-02: Benchmark: a live row that dropped out counts as over budget, and the plan buttons give the real lengths (about 4 and 10 minutes).

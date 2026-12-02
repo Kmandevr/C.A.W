@@ -261,6 +261,9 @@ void main() {
     expect(plan.last.request.scenario, 'song16');
     expect(plan.last.label, contains('Play-ahead check'));
     expect(plan.where((s) => s.request.playAhead), hasLength(1));
+    // ... and only the check restarts, edits and seeks mid-step (API 52).
+    expect(plan.last.request.aheadScript, isTrue);
+    expect(plan.where((s) => s.request.aheadScript), hasLength(1));
     // Real-world numbers (owner, 2026-11-20): the runner never stops to let the device cool.
     final runner = StressRunner(backend: FakeStress());
     final phases = <String>{};
@@ -373,6 +376,28 @@ void main() {
     expect([for (final s in j['scenarios'] as List) (s as Map)['play_ahead'] == true], [false, false, true, false, false]);
     expect(r.scenarios.map((s) => s.key).toSet(), hasLength(5));
     expect(r.playAheadRows.single.aheadText, contains('7 ahead underruns, 2 hand-backs'));
+    expect(r.playAheadRows.single.aheadText, isNot(contains('Mid-step')));
+    // With the check's scripted events (API 52) the row's text names each.
+    final scripted = ScenarioResult.fromEngine({
+      'scenario': 'song8',
+      'mode': 'live',
+      'ok': true,
+      'callbacks': 100,
+      'ahead_events': [
+        {'event': 'restart', 'at_s': 2.0, 're_rendered': 1, 'hand_backs': 8, 'tracks_before': 8, 'tracks_after': 8,
+         'worst_pct': 31.4, 'worst_after_ms': 12.2},
+        {'event': 'edit', 'at_s': 3.0, 'track': 'Lead', 'muted': 'Pad', 're_rendered': 1, 'hand_backs': 3, 'leads': 1,
+         'tracks_before': 8, 'tracks_after': 8, 'worst_pct': 12, 'worst_after_ms': 300},
+        {'event': 'seek', 'at_s': 4.0, 'underruns': 1, 'worst_pct': 'bad', 'worst_after_ms': double.nan},
+        'not an event',
+      ],
+    }, name: 'Typical song (8 tracks)', tier: 'normal', buffer: StressBuffer.playing, playAhead: true);
+    expect(scenarioEventsText(scripted), [
+      'restart at 2.0 s: 1 re-rendered, 8 hand-backs, 0 restart leads, 0 underruns, 8 → 8 ahead, worst callback 31 % (12 ms after)',
+      'edit of Lead (and Pad muted) at 3.0 s: 1 re-rendered, 3 hand-backs, 1 restart leads, 0 underruns, 8 → 8 ahead, worst callback 12 % (300 ms after)',
+      'seek at 4.0 s: 0 re-rendered, 0 hand-backs, 0 restart leads, 1 underruns, 0 → 0 ahead, worst callback 0 % (0 ms after)',
+    ]);
+    expect(scripted.aheadText, contains('Mid-step: restart at 2.0 s'));
     expect(r.liveRows.single.aheadText, isEmpty);
     expect(r.summary(), contains('(live, play-ahead check)'));
     expect(r.summary(), contains('Play-ahead: 0 tracks ahead'));
@@ -597,6 +622,15 @@ void main() {
       'ahead_leads': 4,
       'ahead_discarded_frames': 9000,
       'ahead_hand_backs': 3,
+      'ahead_events': [
+        {'event': 'restart', 'at_s': 2.004, 're_rendered': 1, 'causes': {'stop': 1}, 'leads': 0, 'hand_backs': 10,
+         'underruns': 0, 'discarded_frames': 13376, 'tracks_before': 10, 'tracks_after': 10, 'worst_us': 1336.04,
+         'worst_pct': 6.26, 'worst_after_ms': 250.7},
+        {'event': 'edit', 'at_s': 3.0, 'track': 'Drums', 'muted': 'Bass', 're_rendered': 1, 'causes': {'edit': 1},
+         'hand_backs': 10, 'tracks_before': 10, 'tracks_after': 7, 'worst_pct': 3.1, 'worst_after_ms': 506.6},
+        {'event': 'seek', 'at_s': 4.0, 're_rendered': 3, 'causes': {'seek': 3}, 'hand_backs': 7, 'tracks_before': 7,
+         'tracks_after': 10, 'worst_pct': 4.4, 'worst_after_ms': 5.3},
+      ],
     });
     final runner = StressRunner(backend: fake);
     final dir = Directory.systemTemp.createTempSync('caw-bench-save');
@@ -634,14 +668,28 @@ void main() {
     expect(live['ahead_leads'], 4);
     expect(live['ahead_discarded_frames'], 9000);
     expect(live['ahead_hand_backs'], 3);
+    // The check's mid-step events (API 52) keep their numbers, and only the check asked for them.
+    expect(fake.started.singleWhere((r) => r.aheadScript).playAhead, isTrue);
+    final events = (live['ahead_events'] as List).cast<Map<String, dynamic>>();
+    expect([for (final e in events) e['event']], ['restart', 'edit', 'seek']);
+    expect(events[0]['hand_backs'], 10);
+    expect(events[0]['causes'], {'stop': 1});
+    expect(events[0]['worst_pct'], 6.3);
+    expect(events[1]['track'], 'Drums');
+    expect(events[1]['muted'], 'Bass');
+    expect(events[2]['tracks_after'], 10);
   });
 
   test('with the engine: play-ahead runs finish and their result saves (needs CAW_LIB)', () async {
     // The DSP run as the live steps ask it (play-ahead on, paced to real time); a live step here has no device, so
     // it ends with an error row, as a phone without an output would: the run still finishes and saves.
-    final r = await const EngineStress().start(const StressRequest(scenario: 'song8', seconds: 1, playAhead: true)).result;
+    final r = await const EngineStress()
+        .start(const StressRequest(scenario: 'song8', seconds: 1.5, playAhead: true, aheadScript: true))
+        .result;
     expect(r['ok'], isTrue);
     expect(r['ahead_tracks'], greaterThan(0));
+    // The check's script (API 52): a restart, an edit and a seek, each reported.
+    expect([for (final e in r['ahead_events'] as List) (e as Map)['event']], ['restart', 'edit', 'seek']);
     final res = StressResult(plan: 'quick', startedAt: DateTime.now())
       ..scenarios.add(ScenarioResult.fromEngine(r, name: 'Typical song (8 tracks)', tier: 'normal'));
     final live = await const EngineStress()
@@ -654,6 +702,7 @@ void main() {
     final back = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
     await dir.delete(recursive: true);
     expect((back['scenarios'] as List).first['ahead_tracks'], r['ahead_tracks']);
+    expect((back['scenarios'] as List).first['ahead_events'], hasLength(3));
   }, timeout: const Timeout(Duration(minutes: 2)),
       skip: Platform.environment['CAW_LIB']?.isNotEmpty != true ? 'set CAW_LIB to the built engine library' : null);
 
@@ -688,3 +737,5 @@ void main() {
     expect((await cancelled.result)['stop_reason'], 'cancelled');
   }, skip: Platform.environment['CAW_LIB']?.isNotEmpty != true ? 'set CAW_LIB to the built engine library' : null);
 }
+
+List<String> scenarioEventsText(ScenarioResult r) => [for (final e in r.aheadEvents) e.text];

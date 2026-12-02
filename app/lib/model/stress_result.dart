@@ -72,6 +72,7 @@ class ScenarioResult {
     this.aheadLeads = 0,
     this.aheadDiscardedFrames = 0,
     this.aheadHandBacks = 0,
+    this.aheadEvents = const [],
     this.thermalStart = const {},
     this.thermalEnd = const {},
     this.startedAtS,
@@ -161,6 +162,10 @@ class ScenarioResult {
   final Map<String, int> aheadCauses;
   final int aheadLeads, aheadDiscardedFrames, aheadHandBacks;
 
+  /// The Play-ahead check's scripted events (API 52): a restart, an edit and a seek mid-step, each with what followed
+  /// it. Local JSON only.
+  final List<AheadEventResult> aheadEvents;
+
   /// The platform's thermal status and headroom just before and after this step ({'status', 'headroom'}; empty:
   /// unknown), and when the step started, in seconds from the run's start: how warm the phone was for it. Local only.
   final Map<String, Object?> thermalStart, thermalEnd;
@@ -191,7 +196,8 @@ class ScenarioResult {
     return 'Play-ahead: $aheadTracks ${aheadTracks == 1 ? 'track' : 'tracks'} ahead at the end, '
         '$aheadUnderruns ahead underruns, $aheadHandBacks hand-backs, $aheadLeads restart leads, '
         '$aheadDiscardedFrames frames rendered and discarded, ${(aheadLoadUs / 1000).toStringAsFixed(1)} ms of work '
-        'a second of audio${causes.isEmpty ? '' : '; back live because of $causes'}.';
+        'a second of audio${causes.isEmpty ? '' : '; back live because of $causes'}.'
+        '${aheadEvents.isEmpty ? '' : ' Mid-step: ${aheadEvents.map((e) => e.text).join('; ')}.'}';
   }
 
   factory ScenarioResult.fromEngine(Map<String, dynamic> j,
@@ -260,6 +266,7 @@ class ScenarioResult {
       aheadLeads: i('ahead_leads'),
       aheadDiscardedFrames: i('ahead_discarded_frames'),
       aheadHandBacks: i('ahead_hand_backs'),
+      aheadEvents: AheadEventResult.parseList(j['ahead_events']),
       thermalStart: thermalStart,
       thermalEnd: thermalEnd,
       startedAtS: startedAtS,
@@ -328,6 +335,7 @@ class ScenarioResult {
           'ahead_leads': aheadLeads,
           'ahead_discarded_frames': aheadDiscardedFrames,
           'ahead_hand_backs': aheadHandBacks,
+          if (aheadEvents.isNotEmpty) 'ahead_events': [for (final e in aheadEvents) e.toJson()],
           if (thermalStart.isNotEmpty) 'thermal_start': thermalStart,
           if (thermalEnd.isNotEmpty) 'thermal_end': thermalEnd,
           if (startedAtS != null) 'started_at_s': _r1(startedAtS!),
@@ -751,6 +759,112 @@ String scenarioFeature(String id) {
 }
 
 /// One engine part's share of a profiled scenario's process() time (contract API 30, section 2).
+/// One scripted event of the Play-ahead check (the engine's `ahead_events`): a restart (Stop, then Play), an edit (an
+/// effect's value on [track], [muted] muted and unmuted) or a seek, and until the next event: the tracks taken off
+/// their rings ([reRendered], each by its first cause in [causes]), restart leads, hand-backs, underruns, the tracks
+/// ahead before it and after, and the worst callback in the second after it.
+class AheadEventResult {
+  const AheadEventResult({
+    required this.event,
+    this.atS = 0,
+    this.track = '',
+    this.muted = '',
+    this.reRendered = 0,
+    this.causes = const {},
+    this.leads = 0,
+    this.handBacks = 0,
+    this.underruns = 0,
+    this.discardedFrames = 0,
+    this.tracksBefore = 0,
+    this.tracksAfter = 0,
+    this.worstUs = 0,
+    this.worstPct = 0,
+    this.worstAfterMs = 0,
+  });
+  final String event, track, muted;
+  final double atS, worstUs, worstPct, worstAfterMs;
+  final Map<String, int> causes;
+  final int reRendered, leads, handBacks, underruns, discardedFrames, tracksBefore, tracksAfter;
+
+  /// At most this many events are read (the engine's script has three).
+  static const maxEvents = 8;
+
+  /// The events in [raw] (engine JSON): unknown names and ids cut to 32 characters, numbers below 0 or not finite
+  /// read as 0, at most [maxEvents].
+  static List<AheadEventResult> parseList(Object? raw) {
+    if (raw is! List) return const [];
+    String s(Object? v) {
+      final t = v is String ? v : '';
+      return t.length > 32 ? t.substring(0, 32) : t;
+    }
+
+    final out = <AheadEventResult>[];
+    for (final e in raw.whereType<Map>()) {
+      if (out.length >= maxEvents) break;
+      double d(String k) {
+        final v = e[k];
+        final x = v is num ? v.toDouble() : 0.0;
+        return x.isFinite && x > 0 ? x : 0;
+      }
+
+      int i(String k) => d(k).toInt();
+      out.add(AheadEventResult(
+        event: s(e['event']),
+        atS: d('at_s'),
+        track: s(e['track']),
+        muted: s(e['muted']),
+        reRendered: i('re_rendered'),
+        causes: e['causes'] is Map
+            ? {
+                for (final c in (e['causes'] as Map).entries)
+                  if (c.key is String && c.value is num && (c.value as num) > 0) s(c.key): (c.value as num).toInt()
+              }
+            : const {},
+        leads: i('leads'),
+        handBacks: i('hand_backs'),
+        underruns: i('underruns'),
+        discardedFrames: i('discarded_frames'),
+        tracksBefore: i('tracks_before'),
+        tracksAfter: i('tracks_after'),
+        worstUs: d('worst_us'),
+        worstPct: d('worst_pct'),
+        worstAfterMs: d('worst_after_ms'),
+      ));
+    }
+    return out;
+  }
+
+  Map<String, Object?> toJson() => {
+        'event': event,
+        'at_s': (atS * 100).round() / 100,
+        if (track.isNotEmpty) 'track': track,
+        if (muted.isNotEmpty) 'muted': muted,
+        're_rendered': reRendered,
+        if (causes.isNotEmpty) 'causes': causes,
+        'leads': leads,
+        'hand_backs': handBacks,
+        'underruns': underruns,
+        'discarded_frames': discardedFrames,
+        'tracks_before': tracksBefore,
+        'tracks_after': tracksAfter,
+        'worst_us': (worstUs * 10).round() / 10,
+        'worst_pct': (worstPct * 10).round() / 10,
+        'worst_after_ms': (worstAfterMs * 10).round() / 10,
+      };
+
+  /// In words, for the check row's text: "restart at 2.0 s: 8 re-rendered, 8 hand-backs, 0 restart leads, 0
+  /// underruns, 8 → 8 ahead, worst callback 31 % (12 ms after)".
+  String get text {
+    final what = switch (event) {
+      'edit' => 'edit${track.isEmpty ? '' : ' of $track'}${muted.isEmpty ? '' : ' (and $muted muted)'}',
+      _ => event,
+    };
+    return '$what at ${atS.toStringAsFixed(1)} s: $reRendered re-rendered, $handBacks hand-backs, $leads restart leads, '
+        '$underruns underruns, $tracksBefore → $tracksAfter ahead, worst callback ${worstPct.round()} % '
+        '(${worstAfterMs.round()} ms after)';
+  }
+}
+
 class EnginePart {
   const EnginePart({required this.id, required this.pct, this.meanUs = 0, this.p99Us = 0});
   final String id;

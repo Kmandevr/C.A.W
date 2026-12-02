@@ -25,6 +25,7 @@ class StressRequest {
     this.quality = 1,
     this.workDir,
     this.playAhead = false,
+    this.aheadScript = false,
   });
 
   final String scenario;
@@ -43,6 +44,11 @@ class StressRequest {
   /// Play-ahead on for the run (API 49), as the app plays: the live runs (real time, so the ahead thread has a
   /// device's time). A DSP run with it on waits for each callback's deadline.
   final bool playAhead;
+
+  /// The Play-ahead check's script (API 52; plain runs with [playAhead] only): at a third of the timed span Stop, then
+  /// Play 0.25 s later; at half an effect's value moved on a track ahead and another track muted, unmuted 0.5 s later;
+  /// at two thirds a jump. The result's `ahead_events` reports each.
+  final bool aheadScript;
 }
 
 /// A scenario as the engine lists it (caw_stress_scenarios).
@@ -163,7 +169,8 @@ class EngineStressJob implements StressJob {
         ..threads = 0
         ..quality = r.quality
         ..workDir = r.workDir == null ? nullptr : dir
-        ..playAhead = r.playAhead ? 1 : 0;  // the result reports ahead_tracks, _underruns and _load
+        ..playAhead = r.playAhead ? 1 : 0  // the result reports ahead_tracks, _underruns and _load
+        ..aheadScript = r.aheadScript ? 1 : 0;  // ... and ahead_events
       final handle = NativeEngineWorkPool.shared.submitStressRaw(req);
       if (handle == nullptr) return _RefusedJob();
       return EngineStressJob._(b, handle);
