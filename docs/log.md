@@ -6,6 +6,7 @@ updated: 2026-12-01
 
 # Log
 
+- 2026-12-02: 1.1.3-alpha.13: routed, keyed and transport-modulated tracks play ahead, with both audio reviews' fixes; the Benchmark counts dropouts.
 - 2026-12-02: Benchmark: a live row that dropped out counts as over budget, and the plan buttons give the real lengths (about 4 and 10 minutes).
 - 2026-12-01: 1.1.3-alpha.12: the Performance page, the live-first Benchmark and no shedding in the app.
 - 2026-12-01: The Performance page after review: the dot clears on a timer when the transport is stopped, the freeze suggestion skips a track that can no longer be frozen, and the Lightweight on overload setting is removed ([app](app.md), [decisions](decisions.md)).
