@@ -22,6 +22,9 @@ constexpr double kAheadQuietLongSeconds = 3.0;
 // within 20..50 ms; the thread grows the ring to its depth from there.
 constexpr double kAheadLeadLeast = 0.02, kAheadLeadMost = 0.05;
 constexpr double kAheadFadeSeconds = 0.005; // an underrun's fade out, and the fade back in live
+// A held or just-edited stage (per-device stages) stays at least this near the playhead (more with long callbacks):
+// its edits land this soon, and the thread has this much slack for it.
+constexpr double kAheadStageSeconds = 0.04;
 constexpr int64_t kAheadLead = 4096;        // the most lead (kAheadLeadMost caps it lower), and the thread's batch basis (at most a quarter of the depth)
 // Each ring: 300 ms, so an edit parked for an ahead track lands within 0.3 s (docs/decisions.md, 2026-11-28; the
 // Medusa runs in docs/engine-performance.md A10 had no underrun at it).
@@ -761,9 +764,10 @@ void Engine::aheadBegin(int frames) noexcept {
         const int64_t fade = std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_));
         aheadLeadFrames_ = std::min<int64_t>(a->lead(), std::clamp<int64_t>(2 * frames + fade + kBlock, std::llround(kAheadLeadLeast * sr_),
                                                                            std::llround(kAheadLeadMost * sr_)));
-        // A held stage stays this near the playhead: the lead, and never less than two callbacks, an underrun's
-        // margin and two chunks (a long callback), never more than the ring holds.
-        aheadStageFrames_ = std::min<int64_t>(a->depth() - 2 * kBlock, std::max<int64_t>(aheadLeadFrames_, 2 * frames + fade + 2 * kBlock));
+        // A held stage stays this near the playhead: 40 ms, and never less than two callbacks, an underrun's margin
+        // and two chunks (a long callback), never more than the ring holds.
+        aheadStageFrames_ = std::min<int64_t>(a->depth() - 2 * kBlock,
+                                              std::max<int64_t>(std::llround(kAheadStageSeconds * sr_), 2 * frames + fade + 2 * kBlock));
     }
     // Edits seen: a slot's quiet time starts again (control-thread edits bump aheadTouch).
     for (int k = 0; k < liveCount_; ++k) {
