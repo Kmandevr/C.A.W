@@ -109,7 +109,7 @@ void PlayAhead::run() noexcept {
             std::this_thread::sleep_for(milliseconds(1));
             continue;
         }
-        // The callback's scheduling, as the mix pool's workers follow it: a priority never above it.
+        // Tuned against the callback's scheduling: time-sharing by default (tuning::AheadMode), never above it.
         if (const uint32_t gen = cbGen_.load(std::memory_order_acquire); gen != tunedGen) {
             tunedGen = gen;
             tuning::CallbackThread cb;
@@ -118,7 +118,7 @@ void PlayAhead::run() noexcept {
             cb.policy = cbPolicy_.load(std::memory_order_relaxed);
             cb.priority = cbPriority_.load(std::memory_order_relaxed);
             cb.nice = cbNice_.load(std::memory_order_relaxed);
-            tuning::tuneWorker(cb, tuning);
+            tuning::tuneAhead(tuning::aheadMode(), cb, tuning, report);
         }
         // The ring with the least audio first, one batch each, so a new track's short lead is topped up before
         // a full one's: a batch is at most lead / (2 × tracks ahead).
@@ -161,6 +161,7 @@ void PlayAhead::run() noexcept {
             }
             did = true;
         }
+        if (did) report.sample();
         const auto now = steady_clock::now();
         if (now - windowStart >= milliseconds(250)) {
             const uint64_t ns = workNs.load(std::memory_order_relaxed);

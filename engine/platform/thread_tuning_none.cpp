@@ -37,6 +37,8 @@ CallbackThread describeCallbackThread() noexcept {
 }
 uint32_t tuneWorker(const CallbackThread&, WorkerState& state) noexcept { return state.applied; }
 void untuneWorker(WorkerState& state) noexcept { state.applied = 0; }
+CallbackThread describeThread() noexcept { return describeCallbackThread(); }
+uint32_t applyAheadPlan(const AheadPlan&, WorkerState& state) noexcept { return state.applied; }
 UtilClamp raiseUtilMin(int32_t, uint32_t) noexcept {
     UtilClamp c;
     c.state = ClampState::Unsupported;

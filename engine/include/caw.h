@@ -859,7 +859,9 @@ CAW_API char* caw_audio_latency(CawEngine* e);
    MMCSS "Pro Audio", Windows), "callback_tuning" and "worker_tuning" (what the platform granted: "priority",
    "realtime", "fast_cores", "mmcss", "no_power_throttling"), "workers", "active_workers" (those Auto lets take
    work), "wait_share" (the callback's averaged wait for workers, as a share of its budget), "cores", "fast_cores",
-   "hybrid" and "core_source" ("cpu_capacity", "cpuinfo_max_freq", "EfficiencyClass", "none"). Reads the clock from
+   "hybrid" and "core_source" ("cpu_capacity", "cpuinfo_max_freq", "EfficiencyClass", "none"), and "ahead" (play-ahead's
+   thread: "mode" "throughput", "callback" or "fast", "running", then "policy", "priority", "nice", "tuning", "cpu",
+   "core_kind", "clock_khz", "max_khz", "batches", "fast_share"). Reads the clock from
    the system: call it every second or so, not per frame. */
 CAW_API char* caw_audio_threads(CawEngine* e);
 /* The metronome's (and count-in's) click: [volume] 0..1 (1 the default) and its CAW_CLICK_* sound. */

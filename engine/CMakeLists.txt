@@ -449,6 +449,7 @@ target_include_directories(caw_cli PRIVATE src)
   target_sources(caw_tests PRIVATE tests/play_ahead_track_test.cpp)  # play-ahead per track: counters, invalidation
   target_sources(caw_tests PRIVATE tests/play_ahead_stages_test.cpp)  # play-ahead per device: stages
   target_sources(caw_tests PRIVATE tests/play_ahead_routed_test.cpp)  # play-ahead groups: routed, keyed tracks
+  target_sources(caw_tests PRIVATE tests/ahead_thread_test.cpp)  # play-ahead thread: scheduling plan, report, "ahead" JSON
   target_sources(caw_tests PRIVATE tests/component_bench_test.cpp)  # #197: the plug-in benchmark
   target_sources(caw_tests PRIVATE tests/patch_test.cpp)  # the patch model: nulls, block sizes, feedback, latency, limits
   add_library(caw_test_component MODULE tests/native_component_fixture.cpp)
