@@ -1268,9 +1268,6 @@ TEST(play_ahead_rejoining_a_group_is_counted_as_regroup) {
     CHECK_EQ(std::string(Engine::aheadCauseName(Engine::kAheadRegroup)), std::string("regroup"));
 }
 
-// A group just started, and the thread preempted inside the chunk it starts right after a callback until the next
-// callback has run (one core: it runs while the thread holds `producing`): the ring carries that callback by itself,
-// so nothing is cut.
 // A sanitizer build runs the callback and the ahead thread several times slower; only there may the preempted-start
 // test accept a cut, and only when a run with no preemption underruns too (the thread cannot keep up at all).
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
@@ -1285,6 +1282,9 @@ static constexpr bool kSanitized = false;
 static constexpr bool kSanitized = false;
 #endif
 
+// A group just started, and the thread preempted inside the chunk it starts right after a callback until the next
+// callback has run (one core: it runs while the thread holds `producing`): the ring carries that callback by itself,
+// so nothing is cut.
 TEST(play_ahead_group_start_survives_a_thread_preempted_after_the_callback) {
     GroupScope cap(1e9);
     AheadScope off(-1);
