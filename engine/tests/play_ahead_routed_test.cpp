@@ -435,6 +435,8 @@ TEST(play_ahead_routed_group_underrun_is_no_strike) {
         for (int i = 0; i < 200 && e.aheadStats().underruns == 0; ++i) call();
         e.stallPlayAheadForTest(false);
         const uint64_t underruns = e.aheadStats().underruns;
+        // The group back live first (its fast way back), then its sources ahead again.
+        for (int i = 0; i < 200 && e.aheadStats().tracks == static_cast<int>(p.layers.size()); ++i) call();
         int back = -1;
         for (int i = 0; i < 1500 && back < 0; ++i) {  // 8 s at 256 frames (4 s of wall time)
             call();
