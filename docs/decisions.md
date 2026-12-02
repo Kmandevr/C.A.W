@@ -1,10 +1,17 @@
 ---
 title: Decisions
 summary: Dated record of what was chosen and why, newest first.
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # Decisions
+
+## 2026-12-02: Play-ahead's thread is tuned for throughput (Claude, from the S22+ Benchmark)
+
+- **The evidence** (the owner's S22+ Benchmark on 1.1.3-alpha.12, 2026-12-02): live steps, on AAudio's `SCHED_FIFO` callback (nice −16), ran on little (A510) or A710 cores at 1.1–1.8 GHz, and song8 cost 556 µs per 64 frames live against 157 µs in the DSP step, whose time-sharing thread ran on the X2 at 2.99 GHz (3.5×; Kestrel heavy 6×); no hint sessions, the utilization clamp refused for the workers (EPERM). No row had a track ahead, so where the ahead thread ran is not yet measured.
+- **Chosen:** the ahead thread is time-sharing at nice −10 by default (`AheadMode::Throughput`), whatever the callback's policy: its rings are 300 ms deep, so it needs throughput, and **[Fact, docs.kernel.org "Energy Aware Scheduling" and "Capacity Aware Scheduling", read 2026-12-02]** only time-sharing tasks are placed by their utilization and moved up when they outgrow a core; a real-time one is placed by its `uclamp_min` alone. −10 rather than the workers' −19 so the threads that serve the callback's deadline win a shared core. On Android this changes only the nice (an app never got `SCHED_FIFO` there, so the thread was already time-sharing, at −19); on Linux desktops it drops the real-time step below a real-time callback; on Windows it leaves MMCSS for above-normal priority. Its scheduling, core, clock and share of batches on fast cores are now in `caw_audio_threads`' `"ahead"`, so the next Benchmark shows where it runs ([engine](engine.md)).
+- **Not chosen yet:** pinning it to the fast cores on Android (`CAW_AHEAD_THREAD=fast` builds it): Google's advice is against app affinity (1.1.2's decision) and nothing shows the thread on slow cores; decide from `"ahead"`'s `fast_share` and `ahead_underruns` in a play-ahead Benchmark. Adding it to the hint session: the S22+ has none, and its work is not per callback period. `CAW_AHEAD_THREAD=callback` is the way back.
+- **The mix pool's workers stay as they are** (recommendation): they finish inside the callback's own period, so their nice −19 and the callback-matched rules stand; on Android they are already time-sharing, and their cores are not reported yet. Reporting the workers' cores as `"ahead"` does is the next measurement before any change.
 
 ## 2026-12-01: The Performance page (owner)
 

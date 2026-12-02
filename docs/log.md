@@ -1,11 +1,12 @@
 ---
 title: Log
 summary: Dated history of changes, newest first.
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # Log
 
+- 2026-12-02: Play-ahead's thread is time-sharing at nice −10 by default (`CAW_AHEAD_THREAD`), not the callback's policy, and reports its scheduling, core and clock in `caw_audio_threads`' `"ahead"` ([engine](engine.md), [decisions](decisions.md)).
 - 2026-12-02: 1.1.3-alpha.13: routed, keyed and transport-modulated tracks play ahead, with both audio reviews' fixes; the Benchmark counts dropouts.
 - 2026-12-02: Benchmark: a live row that dropped out counts as over budget, and the plan buttons give the real lengths (about 4 and 10 minutes).
 - 2026-12-01: 1.1.3-alpha.12: the Performance page, the live-first Benchmark and no shedding in the app.
