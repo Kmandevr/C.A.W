@@ -3,6 +3,17 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.3-alpha.18 (2026-12-02)
+
+Cut corners, solid sliding motion and a clear folder button on every folder.
+
+### Changed
+- **Solid motion and cut corners:** panels, pages and the effects chain now slide in and out as solid surfaces instead of fading, the same way for the same kind of action, and Settings under Arrange's settings icon animates too.
+  - Corners are cut at 45° on panels, sheets, buttons, chips, effect cards, clips and track headers; Settings › Appearance and feel › Corners switches to Soft or Rounded.
+  - Every folder header has a clear folder button that cycles open, small (thin bars) and collapsed (hidden).
+  - Lists fade softly at an edge with more past it, and the editing panels and effect cards are larger.
+  - Motion Off and Reduced are respected throughout.
+
 ## 1.1.3-alpha.17 (2026-12-02)
 
 The "small room" sound is gone, edits and restarts spike less, other apps pause when C.A.W plays (headset and car buttons work), Back goes back, and the startup is smoother.

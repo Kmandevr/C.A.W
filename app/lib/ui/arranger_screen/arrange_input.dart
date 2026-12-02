@@ -285,14 +285,28 @@ extension _ArrangeInput on _ArrangerScreenState {
   /// The tracks the focus view steps through with a sideways swipe (folders hold no clips or effects).
   List<LayerDoc> get _focusable => widget.state.visibleLayers.where((l) => !l.isFolder).toList();
 
-  void _step(int by) {
+  /// The track a sideways step of [by] (±1) goes to from the focused one, or null at an end. A focused track the list
+  /// no longer shows (a folder above it collapsed) steps to the nearest shown track on that side, by project order.
+  LayerDoc? _neighbour(int by) {
     final list = _focusable;
     final i = list.indexWhere((l) => l.id == _focusId);
-    if (i < 0 || list.isEmpty) return;
-    final next = i + by;
-    if (next < 0 || next >= list.length) return;
+    if (i >= 0) {
+      final next = i + by;
+      return next < 0 || next >= list.length ? null : list[next];
+    }
+    final all = widget.state.project.layers;
+    final at = all.indexWhere((l) => l.id == _focusId);
+    if (at < 0) return null;
+    final before = [for (final l in list) if (all.indexOf(l) < at) l];
+    final after = [for (final l in list) if (all.indexOf(l) > at) l];
+    return by < 0 ? before.lastOrNull : after.firstOrNull;
+  }
+
+  void _step(int by) {
+    final next = _neighbour(by);
+    if (next == null) return;
     Motion.tick();
-    _focus(list[next].id);
+    _focus(next.id);
   }
 
   void _openTrack(LayerDoc layer, {FocusTab? tab}) {

@@ -349,9 +349,42 @@ class EditMotion {
       MotionTransition.standard => standard?.call(animation, child) ?? fade(child),
       MotionTransition.fade => fade(child),
       MotionTransition.scale => scale(child),
-      MotionTransition.slide =>
-        SlideTransition(position: Tween(begin: const Offset(0.12, 0), end: Offset.zero).animate(t), child: fade(child)),
+      MotionTransition.slide => SurfaceSlide(animation: animation, from: const Offset(0.12, 0), curve: t, child: child),
       MotionTransition.fadeScale => fade(scale(child)),
     };
+  }
+}
+
+/// The one slide every solid surface uses to come and go (owner, 2026-12-02: "solid and sliding in smoothly", a
+/// slight fade at most): pages, panels, sheets of the arrangement, the device chain's rows. As [animation] runs from
+/// 0 to 1 the child slides from [from] (a fraction of its own size) to its place, on [curve] (the theme's ease-out by
+/// default, [EditMotion.exitCurve] on the way out), and is solid after the first [fadeShare] of the way. With
+/// [level] Reduced it only fades; Off shows it as it is.
+class SurfaceSlide extends StatelessWidget {
+  const SurfaceSlide({super.key, required this.animation, required this.child, this.from = const Offset(0, 0.1),
+    this.curve, this.level = MotionLevel.full, this.fadeShare = 0.3});
+
+  final Animation<double> animation;
+  final Widget child;
+  final Offset from;
+  final Animation<double>? curve;
+  final MotionLevel level;
+
+  /// How much of the way the slight fade takes (0: none; a whole page sliding across has none).
+  final double fadeShare;
+
+  @override
+  Widget build(BuildContext context) {
+    if (level == MotionLevel.off) return child;
+    if (level == MotionLevel.reduced) {
+      return FadeTransition(opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut), child: child);
+    }
+    final t = curve ?? CurvedAnimation(parent: animation, curve: EditMotion.curveOr(Curves.easeOutCubic),
+        reverseCurve: EditMotion.exitCurve.flipped);
+    final slid = SlideTransition(position: Tween(begin: from, end: Offset.zero).animate(t), child: child);
+    if (fadeShare <= 0) return slid;
+    return FadeTransition(
+        opacity: CurvedAnimation(parent: animation, curve: Interval(0, fadeShare.clamp(0.01, 1.0), curve: Curves.easeOut)),
+        child: slid);
   }
 }

@@ -633,11 +633,12 @@ class ToggleChip extends StatelessWidget {
             height: size >= 48 ? size : size * 0.84,
             alignment: Alignment.center,
             // Glass: on is a faint fill with a solid outline (not a solid block); off is outlined only.
-            decoration: BoxDecoration(
+            // The theme's corners (Cut by default: a small cut, scaled to the chip).
+            decoration: surfaceDecoration(8,
+              extent: size >= 48 ? size : size * 0.84,
               color: on ? (Glass.active ? color.withValues(alpha: 0.22) : color) : Colors.transparent,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: on ? color : Neon.line, width: on && Glass.active ? 1.2 : 1),
-              boxShadow: on && !Glass.active ? Neon.glow(color) : null,
+              side: BorderSide(color: on ? color : Neon.line, width: on && Glass.active ? 1.2 : 1),
+              shadows: on && !Glass.active ? Neon.glow(color) : null,
             ),
             child: Text(label,
                 style: TextStyle(

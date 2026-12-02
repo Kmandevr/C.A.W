@@ -65,22 +65,17 @@ class GlassPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final r = BorderRadius.circular(radius ?? Radii.m);
+    final r = radius ?? Radii.m;
     if (!Glass.active) {
       return DecoratedBox(
-        decoration: BoxDecoration(
-          color: Neon.panel,
-          borderRadius: r,
-          border: Border.all(color: Neon.line),
-        ),
-        child: ClipRRect(borderRadius: r, child: child),
+        decoration: surfaceDecoration(r, color: Neon.panel, side: BorderSide(color: Neon.line)),
+        child: surfaceClip(r, child: child),
       );
     }
     final base = tint == null ? Neon.panel : Color.lerp(Neon.panel, tint, 0.08)!;
     return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: r,
-        border: Border.all(color: Neon.ink.withValues(alpha: 0.08)),
+      decoration: surfaceDecoration(r,
+        side: BorderSide(color: Neon.ink.withValues(alpha: 0.08)),
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
@@ -88,7 +83,7 @@ class GlassPanel extends StatelessWidget {
           stops: const [0, 0.35],
         ),
       ),
-      child: ClipRRect(borderRadius: r, child: child),
+      child: surfaceClip(r, child: child),
     );
   }
 }
@@ -111,33 +106,22 @@ class GlassOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final r = BorderRadius.circular(radius ?? Radii.l);
+    final r = radius ?? Radii.l;
     final blurred = blur && Glass.blur;
     if (!Glass.active) {
       return DecoratedBox(
-        decoration: BoxDecoration(
-          color: Neon.panelHi,
-          borderRadius: r,
-          border: Border.all(color: Neon.line),
-        ),
-        child: ClipRRect(
-          borderRadius: r,
-          child: Padding(padding: padding, child: child),
-        ),
+        decoration: surfaceDecoration(r, color: Neon.panelHi, side: BorderSide(color: Neon.line)),
+        child: surfaceClip(r, child: Padding(padding: padding, child: child)),
       );
     }
     final body = DecoratedBox(
       decoration: blurred
-          ? BoxDecoration(
-              borderRadius: r,
-              color: Neon.panelHi.withValues(alpha: 0.55),
-              border: Border.all(color: Neon.ink.withValues(alpha: 0.14)),
-            )
-          : _unblurred(r, Border.all(color: Neon.ink.withValues(alpha: 0.16))),
+          ? surfaceDecoration(r, color: Neon.panelHi.withValues(alpha: 0.55),
+              side: BorderSide(color: Neon.ink.withValues(alpha: 0.14)))
+          : _unblurred(r, BorderSide(color: Neon.ink.withValues(alpha: 0.16))),
       child: Padding(padding: padding, child: child),
     );
-    return ClipRRect(
-      borderRadius: r,
+    return surfaceClip(r,
       child: blurred
           ? BackdropFilter(filter: ui.ImageFilter.blur(sigmaX: Glass.blurSigma, sigmaY: Glass.blurSigma), child: body)
           : body,
@@ -247,10 +231,35 @@ Future<T?> showGlassSheet<T>({
   );
 }
 
+/// A surface's decoration with corners [radius] round as designed (a cut no more than a quarter of [extent]), in the corner style in force ([Corners]): the
+/// plain rounded box with Rounded, a shape (cut or soft) otherwise. [top]: a sheet's, only its top corners shaped
+/// (and with Rounded only its top edge lined).
+Decoration surfaceDecoration(double radius,
+    {Color? color, Gradient? gradient, BorderSide side = BorderSide.none, bool top = false, List<BoxShadow>? shadows,
+    double? extent}) {
+  if (Corners.style == CornerStyle.rounded) {
+    final c = Radius.circular(radius);
+    return BoxDecoration(color: color, gradient: gradient, boxShadow: shadows,
+        borderRadius: top ? BorderRadius.vertical(top: c) : BorderRadius.all(c),
+        border: side == BorderSide.none ? null : top ? Border(top: side) : Border.fromBorderSide(side));
+  }
+  return ShapeDecoration(color: color, gradient: gradient, shadows: shadows,
+      shape: Corners.shape(radius, side: side, top: top, extent: extent));
+}
+
+/// Clips [child] to a surface's corners ([surfaceDecoration]'s shape).
+Widget surfaceClip(double radius, {bool top = false, required Widget child}) {
+  if (Corners.style == CornerStyle.rounded) {
+    final c = Radius.circular(radius);
+    return ClipRRect(borderRadius: top ? BorderRadius.vertical(top: c) : BorderRadius.all(c), child: child);
+  }
+  return ClipPath(clipper: ShapeBorderClipper(shape: Corners.shape(radius, top: top)), child: child);
+}
+
 /// Glass without blur: a denser tint that is lighter at the top, so it still reads as glass over what is behind.
-BoxDecoration _unblurred(BorderRadius r, Border border) => BoxDecoration(
-      borderRadius: r,
-      border: border,
+Decoration _unblurred(double radius, BorderSide side, {bool top = false}) => surfaceDecoration(radius,
+      side: side,
+      top: top,
       gradient: LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
@@ -268,15 +277,15 @@ class _GlassSheet extends StatelessWidget {
   final Widget child;
   final bool handle;
 
-  static BorderRadius get _radius => BorderRadius.vertical(top: Radius.circular(Radii.l + 6 * Radii.scale));
+  static double get _radius => Radii.l + 6 * Radii.scale;
 
   @override
   Widget build(BuildContext context) {
-    final edge = Border(top: BorderSide(color: Neon.ink.withValues(alpha: 0.16)));
+    final edge = BorderSide(color: Neon.ink.withValues(alpha: 0.16));
     final body = DecoratedBox(
       decoration: Glass.blur
-          ? BoxDecoration(borderRadius: _radius, color: Neon.panelHi.withValues(alpha: 0.62), border: edge)
-          : _unblurred(_radius, edge),
+          ? surfaceDecoration(_radius, top: true, color: Neon.panelHi.withValues(alpha: 0.62), side: edge)
+          : _unblurred(_radius, edge, top: true),
       child: Material(
         type: MaterialType.transparency,
         child: handle
@@ -294,8 +303,7 @@ class _GlassSheet extends StatelessWidget {
             : child,
       ),
     );
-    return ClipRRect(
-      borderRadius: _radius,
+    return surfaceClip(_radius, top: true,
       child: Glass.blur
           ? BackdropFilter(filter: ui.ImageFilter.blur(sigmaX: Glass.blurSigma, sigmaY: Glass.blurSigma), child: body)
           : body,

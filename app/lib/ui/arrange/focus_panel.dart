@@ -370,7 +370,7 @@ class _ClipTab extends StatelessWidget {
 /// Landscape and desktop: the tracks with the focus panel on the right. On a phone in landscape the panel takes
 /// [Settings.focusPanelShare] of the width (two thirds by default, owner 2026-11-10) and its left edge drags: the
 /// edge grows when grabbed, a ghost shows where the panel will land with its share, it snaps to a half and two thirds
-/// with a tick, and the share is saved on release (double-tap: back to two thirds). Desktop keeps 34% (320 to 480 dp).
+/// with a tick, and the share is saved on release (double-tap: back to two thirds). Desktop keeps 40% (360 to 560 dp).
 class FocusSidePane extends StatefulWidget {
   const FocusSidePane({super.key, required this.settings, required this.tracks, required this.panel, this.desktop = false});
   final Settings settings;
@@ -407,7 +407,7 @@ class _FocusSidePaneState extends State<FocusSidePane> {
         final maxShare = ((total - FocusSidePane.minTracks) / total).clamp(0.0, Settings.maxFocusPanelShare);
         double widthOf(double share) => (total * share.clamp(Settings.minFocusPanelShare, maxShare)).toDouble();
         final w = widget.desktop
-            ? math.min((total * 0.34).clamp(320.0, 480.0).toDouble(), total - FocusSidePane.minTracks)
+            ? math.min((total * 0.4).clamp(360.0, 560.0).toDouble(), total - FocusSidePane.minTracks)
             : widthOf(settings.focusPanelShare);
         final pane = SizedBox(
           width: w,

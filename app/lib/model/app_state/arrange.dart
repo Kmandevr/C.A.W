@@ -5,9 +5,25 @@ part of '../app_state.dart';
 extension AppStateArrange on AppState {
   // ---------- layers (Arranger) ----------
 
-  /// The tracks the arrangement shows, in order: every track. A collapsed folder no longer hides the tracks inside
-  /// it but draws them as thin bars ([shownCollapse]; owner, 2026-11-11).
-  List<LayerDoc> get visibleLayers => List.of(project.layers);
+  /// The tracks the arrangement shows, in order: every track but those inside a collapsed folder (at any depth;
+  /// [FolderView.collapsed]). A small folder draws its tracks as thin bars instead ([shownCollapse]; owner, 2026-12-02).
+  List<LayerDoc> get visibleLayers {
+    final layers = project.layers;
+    if (!layers.any((l) => l.isFolder && l.folderView == FolderView.collapsed)) return List.of(layers);
+    final byId = {for (final l in layers) l.id: l};
+    // Whether a track sits inside a collapsed folder: one walk up its parents (bounded, so a cycle can't hang it).
+    bool hidden(LayerDoc l) {
+      var parent = l.parentId;
+      for (var depth = 0; parent != null && depth < layers.length; depth++) {
+        final folder = byId[parent];
+        if (folder == null) return false;
+        if (folder.folderView == FolderView.collapsed) return true;
+        parent = folder.parentId;
+      }
+      return false;
+    }
+    return [for (final l in layers) if (!hidden(l)) l];
+  }
 
   /// How [layer]'s row shows: thin inside a collapsed folder (at any depth), else its own [LayerDoc.collapse], so
   /// opening the folder brings back each track's own state.
@@ -146,12 +162,28 @@ extension AppStateArrange on AppState {
     endUndoStep();
   }
 
-  /// A folder's chevron: collapsed, the tracks inside it show as thin bars ([shownCollapse]); opened, each goes back
-  /// to its own state.
-  void setFolderCollapsed(LayerDoc folder, bool collapsed) {
-    if (!folder.isFolder) return;
-    editLayer(folder, (l) => l.collapsed = collapsed);
+  /// Folds a folder: collapsed, the tracks inside it show as thin bars ([shownCollapse], [FolderView.small]); opened,
+  /// each goes back to its own state.
+  void setFolderCollapsed(LayerDoc folder, bool collapsed) =>
+      setFolderView(folder, collapsed ? FolderView.small : FolderView.open);
+
+  /// Shows a folder's tracks open, small (thin bars) or collapsed (hidden); the folder button's cycle.
+  /// Collapsed, the tracks it hides leave the selection: their clips (a hidden clip is never moved, deleted or
+  /// copied) and the selected track, which becomes the folder.
+  void setFolderView(LayerDoc folder, FolderView view) {
+    if (!folder.isFolder || folder.folderView == view) return;
+    if (view == FolderView.collapsed) {
+      final hidden = [for (final l in project.layers) if (isInside(l, folder.id)) l];
+      final gone = {for (final l in hidden) ...[for (final c in l.clips) c.id, for (final c in l.audioClips) c.id]};
+      selectedClipIds.removeAll(gone);
+      if (gone.contains(selectedClipId)) selectedClipId = selectedClipIds.firstOrNull;
+      if (hidden.any((l) => l.id == selectedLayerId)) selectedLayerId = folder.id;
+    }
+    editLayer(folder, (l) => l.folderView = view);
   }
+
+  /// The folder button: open → small → collapsed → open.
+  void cycleFolderView(LayerDoc folder) => setFolderView(folder, folder.folderView.next);
 
   void addAutomationLane(LayerDoc layer, String target) {
     if (target != 'volume' && target != 'pan') return;
