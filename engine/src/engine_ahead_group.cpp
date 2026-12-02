@@ -201,11 +201,10 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
             const int y = g.slotOrder[o];
             if (!g.aheadOk[y] || find(y) != root) continue;
             if (slotAt(y).ahead >= 0) ++held;
-            // What it cost the thread when last ahead while that is recent; else its live cost as the thread will see
-            // it (aheadSpeedRatio_: a fast core's thread beside a slow callback); aheadFitShare.
-            const Slot& u = slotAt(y);
-            load += aheadFitShare(u.aheadThreadShare, static_cast<double>(aheadNow_ - u.aheadThreadShareAt) / sr_,
-                                  u.aheadCost * 1e-9 * sr_ * aheadSpeedRatio_.load(std::memory_order_relaxed));
+            // Ahead: what its ring costs the thread now; live: what it cost when last ahead while that is recent, else
+            // its live cost as the thread will see it (aheadSpeedRatio_: a fast core's thread beside a slow callback);
+            // aheadSlotShare.
+            load += aheadSlotShare(slotAt(y));
         }
         return size <= AheadTrack::kMembers && freeRings + held >= size && (!threaded || load <= room);
     };
@@ -267,6 +266,17 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
         g.aheadSize[root] = -1;
         if (!groups) continue;
         if (held > 0) {  // tracks or groups ahead in it come back first (staggered, with their bits)
+            // ... not while one plays on from its history (deeper than its depth, aheadDeep): played out exactly it
+            // would come back seconds later, so the group waits (a pass a callback meanwhile).
+            bool deep = false;
+            for (int o2 = 0; o2 < g.orderCount && !deep; ++o2) {
+                const int y = g.slotOrder[o2];
+                deep = g.aheadOk[y] && slotAt(y).ahead >= 0 && find(y) == root && aheadDeep(a.track(slotAt(y).ahead));
+            }
+            if (deep) {
+                went = true;
+                continue;
+            }
             for (int o2 = 0; o2 < g.orderCount; ++o2) {
                 const int y = g.slotOrder[o2];
                 if (!g.aheadOk[y] || slotAt(y).ahead < 0 || find(y) != root) continue;

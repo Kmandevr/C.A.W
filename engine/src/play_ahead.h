@@ -199,32 +199,49 @@ struct AheadTrack {
         return found;
     }
 
-    // Pages are written (zeroed) before the ring first reaches them, so neither the callback (a lead, a group's
-    // catch-up) nor the producer faults them in on the audio thread: the first 2 x depth frames and their records at
-    // allocate, then the producer keeps 2 x depth ahead of its head (prefault) until the whole of each array has been.
-    int64_t touched = 0, metaTouched = 0;
-    // Whoever produces, with no one else writing (PlayAhead::service, under `producing`): never over what is written.
-    // `frontier`: the ring frames written so far (a group member's: its leader's head).
+    // Pages are written (zeroed) before the ring first reaches them, so the callback (a lead, a group's catch-up) never
+    // faults one in: the first 2 x depth frames and their records by the thread before any track goes ahead
+    // (PlayAhead::ready), then the producer keeps 2 x depth ahead of its head after each batch (prefaultAhead, outside
+    // its timing), until the whole of each array has been. `touched` (frames from 0; the records' alike) is released
+    // after the pages are written: the callback's catch-up renders below it only (Engine::planAheadGroup).
+    std::atomic<int64_t> touched{0}, metaTouched{0};
+    // The callback: a chunk of up to kBlock frames may be written at ring frame h (and a record each member) without a
+    // page fault.
+    bool chunkTouched(int64_t h) const noexcept {
+        for (int k = 0; k < members; ++k) {
+            const AheadTrack& e = *member[k];
+            const int64_t to = e.touched.load(std::memory_order_acquire), mto = e.metaTouched.load(std::memory_order_acquire);
+            if (to < e.cap && h + kBlock > to) return false;
+            if (mto < e.metaCap && e.metaWritten.load(std::memory_order_relaxed) + 1 > mto) return false;
+        }
+        return true;
+    }
+    // The producer (never over what is written: `frontier`, the ring frames written so far, a member's its leader's
+    // head; the callback writes only below `touched`).
     void prefault(int64_t to, int64_t metaTo, int64_t frontier) noexcept {
         to = std::min(to, cap);
-        touched = std::max(touched, std::min(frontier, cap));
-        metaTouched = std::max(metaTouched, std::min(metaWritten.load(std::memory_order_relaxed), metaCap));
-        if (to > touched) {
-            std::memset(l.get() + touched, 0, static_cast<size_t>(to - touched) * sizeof(float));
-            std::memset(r.get() + touched, 0, static_cast<size_t>(to - touched) * sizeof(float));
-            touched = to;
+        int64_t from = std::max(touched.load(std::memory_order_relaxed), std::min(frontier, cap));
+        if (to > from) {
+            std::memset(l.get() + from, 0, static_cast<size_t>(to - from) * sizeof(float));
+            std::memset(r.get() + from, 0, static_cast<size_t>(to - from) * sizeof(float));
+            from = to;
         }
+        touched.store(from, std::memory_order_release);
         metaTo = std::min(metaTo, metaCap);
-        if (metaTo > metaTouched) {
-            std::memset(static_cast<void*>(meta.get() + metaTouched), 0, static_cast<size_t>(metaTo - metaTouched) * sizeof(Meta));
-            metaTouched = metaTo;
+        int64_t mfrom = std::max(metaTouched.load(std::memory_order_relaxed),
+                                 std::min(metaWritten.load(std::memory_order_relaxed), metaCap));
+        if (metaTo > mfrom) {
+            std::memset(static_cast<void*>(meta.get() + mfrom), 0, static_cast<size_t>(metaTo - mfrom) * sizeof(Meta));
+            mfrom = metaTo;
         }
+        metaTouched.store(mfrom, std::memory_order_release);
     }
-    // The producer, after a chunk: 2 x depth ahead of its head, in its ring and every member's.
+    // The producer, after a batch: 2 x depth ahead of its head, in its ring and every member's.
     void prefaultAhead() noexcept {
-        const int64_t h = head.load(std::memory_order_relaxed);
+        const int64_t h = head.load(std::memory_order_acquire);
         for (int k = 0; k < members; ++k)
-            if (AheadTrack& e = *member[k]; e.touched < e.cap || e.metaTouched < e.metaCap)
+            if (AheadTrack& e = *member[k]; e.touched.load(std::memory_order_relaxed) < e.cap ||
+                                            e.metaTouched.load(std::memory_order_relaxed) < e.metaCap)
                 e.prefault(h + 2 * size, e.metaWritten.load(std::memory_order_relaxed) + 2 * metaSize, h);
     }
     std::unique_ptr<float[]> l, r;
@@ -381,10 +398,11 @@ struct AheadTrack {
         return !loopConflict.load(std::memory_order_relaxed);
     }
     bool causeCounted = false;  // why it goes back live is counted (Engine::aheadCauses_), once
+    int backCause = -1;         // ... and that first cause (Engine::aheadKeepThreadShare)
     bool grown = false;         // its ring has held a quarter of its depth: an underrun from then on is a strike
 
-    // `history`: frames kept behind the playhead. Only the first 2 x depth frames' pages are touched here (prefault):
-    // the rest as the ring first fills, on the producer, so memory is used only by rings that play.
+    // `history`: frames kept behind the playhead. No page is touched here: the thread writes the first 2 x depth
+    // frames' (PlayAhead::run), the rest as the ring first fills, so memory is used only by rings that play.
     void allocate(int64_t frames, int64_t history = 0) {
         size = frames;
         histCap = history;
@@ -394,8 +412,8 @@ struct AheadTrack {
         l.reset(new float[static_cast<size_t>(cap)]);
         r.reset(new float[static_cast<size_t>(cap)]);
         meta.reset(new Meta[static_cast<size_t>(metaCap)]);
-        touched = metaTouched = 0;
-        prefault(2 * size, 2 * metaSize, 0);
+        touched.store(0, std::memory_order_relaxed);
+        metaTouched.store(0, std::memory_order_relaxed);
     }
     // The callback, with the track Free (no producer): empty.
     void clear() noexcept {
@@ -426,6 +444,7 @@ struct AheadTrack {
         recentFrames.store(0, std::memory_order_relaxed);
         xfadeLeft = xfadeLen = xfadeStart = 0;
         heavyBack = false;
+        backCause = -1;
         landAt = -1;
         pos = 0;
         underrun = dropped = dropCounted = silentBack = stopBack = causeCounted = grown = false;
@@ -478,7 +497,7 @@ struct AheadTrack {
         while (mr + 1 < mw && meta[(mr + 1) % metaCap].at <= last) ++mr;
         const Meta& e = meta[mr % metaCap];
         n0Last = e.n0 + (last - e.at);
-        layerLen = e.layerLen;
+        layerLen = e.layerLen > 0 ? e.layerLen : 1;  // (a record not written yet reads 0)
         return mr;
     }
     // Producer: a rendered chunk (room() was true).
@@ -524,7 +543,7 @@ struct AheadTrack {
         while (mr + 1 < mw && meta[(mr + 1) % metaCap].at <= last) ++mr;
         const Meta& e = meta[mr % metaCap];
         n0Last = e.n0 + (last - e.at);
-        layerLen = e.layerLen;
+        layerLen = e.layerLen > 0 ? e.layerLen : 1;
         metaRead.store(mr, std::memory_order_release);
         read.store(rd + m, std::memory_order_release);
     }
@@ -554,6 +573,9 @@ public:
     int64_t depth() const noexcept { return depth_; }
     int64_t lead() const noexcept { return lead_; }
     int64_t history() const noexcept { return history_; }
+    // Every ring's first pages are written (by the thread as it starts; tests with no thread: at once): no track goes
+    // ahead before (Engine::aheadBegin, aheadEnd).
+    bool ready() const noexcept { return ready_.load(std::memory_order_acquire); }
     // Tests (no thread): on the calling thread, a Worker track to `target` frames in its ring, or let go.
     void serviceSync(AheadTrack& t, int64_t target) noexcept;
     // Callback: how it is scheduled (tuning::describeCallbackThread's), for the thread's own priority, which never
@@ -564,6 +586,7 @@ public:
 
     std::atomic<uint64_t> workNs{0}, workFrames{0};  // the producer's time and the frames it rendered
     std::atomic<bool> stallForTest{false};           // the producer renders nothing while set (underrun tests)
+    std::atomic<bool> prefaultOffForTest{false};     // ... nor writes pages ahead (a thread not scheduled at all)
     // The callback, each callback: the transport plays with play-ahead on. The thread then naps 1 ms when idle (5 ms
     // otherwise), so a group formed at a callback's end has its first frames before the next (Engine::aheadEnd).
     std::atomic<bool> hot{false};
@@ -584,6 +607,8 @@ private:
     void* ctx_;
     std::unique_ptr<AheadTrack[]> tracks_;
     std::atomic<bool> quit_{false};
+    std::atomic<bool> ready_{false};
+    void prefaultAll() noexcept;
     std::atomic<float> busy_{0};
     std::atomic<int32_t> cbTid_{0}, cbPolicy_{0}, cbPriority_{0}, cbNice_{0};
     std::atomic<uint32_t> cbGen_{0};

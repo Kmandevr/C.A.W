@@ -209,8 +209,9 @@ public:
     static void setPlayAheadLeadForTest(bool on) noexcept;
     static void setPlayAheadDepthForTest(double seconds) noexcept;  // tools: the rings' depth of Engines made after it (0: the default)  // ... and each track starts with a lead, as with the thread
     static bool playAheadLeadForTest() noexcept;
-    // Tests: the ahead renderer renders nothing while set (an underrun).
-    void stallPlayAheadForTest(bool on) noexcept;
+    // Tests: the ahead renderer renders nothing while set (an underrun); `prefault` false: nor writes its rings'
+    // pages ahead (a thread not scheduled at all).
+    void stallPlayAheadForTest(bool on, bool prefault = true) noexcept;
     // Tests: the ahead thread does nothing at all while set, not even let a track go (a producer stuck mid-batch).
     void stickPlayAheadForTest(bool on) noexcept;
     // Project modulation (#161, modulation_links.h; API 19): a running modulator's knob or bypass, a link's amount
@@ -1062,6 +1063,12 @@ public:
     // A track's thread cost for a group's fit, from its thread cost when last ahead (`share`, -1: none), its age in
     // seconds and its live cost as the thread would see it (engine_ahead.cpp; public for tests).
     static double aheadFitShare(double share, double age, double live) noexcept;
+    // ... and a ring's: over about its last second (recentNs over recentFrames), the lesser of that and its average
+    // since it went ahead (ns over frames) when `starved` (back for an underrun or a missed catch-up); -1 before a
+    // quarter second.
+    static double aheadShareOf(double recentNs, double recentFrames, double ns, double frames, double sr, bool starved) noexcept;
+    // Tests: what a group's fit counts for the layer now (aheadSlotShare; -1: no such layer or play-ahead off).
+    double aheadFitShareForTest(const std::string& layerId);
     static void slowAheadChunkForTest(uint32_t ms) noexcept;   // tests: groups' chunk time reads this many ms (0: off)
     static uint64_t aheadThreadLoopsForTest() noexcept;  // tests: every ahead thread's loop turns, together
 private:
@@ -1101,6 +1108,8 @@ private:
     void aheadForgetHistory(AheadTrack& t) noexcept;
     int64_t aheadHistoryAt(const AheadTrack& t, int64_t g, int64_t& metaIndex) const noexcept;
     bool aheadDeep(const AheadTrack& t) const noexcept;
+    double aheadRingShare(const AheadTrack& t, bool starved) const noexcept;
+    double aheadSlotShare(const Slot& u) const noexcept;
     int64_t aheadPlayFrame(const Cmd& c) const noexcept;
     void aheadRewindMark(const Cmd& c) noexcept;
     bool aheadRewind(const Cmd& c) noexcept;

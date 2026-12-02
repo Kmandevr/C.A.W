@@ -97,8 +97,11 @@ void Engine::setPlayAhead(bool on) {
     aheadOn_.store(on, std::memory_order_release);
 }
 
-void Engine::stallPlayAheadForTest(bool on) noexcept {
-    if (PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) a->stallForTest.store(on, std::memory_order_relaxed);
+void Engine::stallPlayAheadForTest(bool on, bool prefault) noexcept {
+    if (PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) {
+        a->prefaultOffForTest.store(!prefault, std::memory_order_relaxed);
+        a->stallForTest.store(on, std::memory_order_relaxed);
+    }
 }
 
 void Engine::stickPlayAheadForTest(bool on) noexcept {
@@ -412,6 +415,7 @@ void Engine::aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept {
     if (!fast && aheadDeep(t)) fast = true;
     if (!t.causeCounted) {  // the first reason it goes back live
         t.causeCounted = true;
+        t.backCause = cause;
         aheadCount(cause);
     }
     // A staged track's stages first reach the instrument's frontier (the live bits) only for a drain that keeps them:
@@ -867,11 +871,43 @@ bool Engine::aheadRewind(const Cmd& c) noexcept {
 // Back live: what the track (its `part` of the group t) cost the ahead thread over about its last second, if t
 // rendered long enough to tell (a quarter second, preemptions included), for the next group fit
 // (Slot::aheadThreadShare, aheadFitShare).
+// Back for an underrun or a catch-up the thread missed: its last second was the thread starved, not the track's cost,
+// so the lesser of that and its average since it went ahead.
 void Engine::aheadKeepThreadShare(const AheadTrack& t, Slot& s, double part) noexcept {
-    const double frames = t.recentFrames.load(std::memory_order_relaxed);
-    if (t.costFrames.load(std::memory_order_relaxed) < static_cast<uint64_t>(sr_ / 4) || frames <= 0) return;
-    s.aheadThreadShare = t.recentNs.load(std::memory_order_relaxed) * 1e-9 / (frames / sr_) * part;
+    const double share = aheadRingShare(t, t.backCause == kAheadUnderrun);
+    if (share < 0) return;
+    s.aheadThreadShare = share * part;
     s.aheadThreadShareAt = aheadNow_;
+}
+
+// What t's producer costs the thread, a share of real time: over about its last second (`starved`: the lesser of that
+// and its average since it went ahead); -1 before a quarter second is rendered.
+double Engine::aheadRingShare(const AheadTrack& t, bool starved) const noexcept {
+    return aheadShareOf(t.recentNs.load(std::memory_order_relaxed), t.recentFrames.load(std::memory_order_relaxed),
+                        static_cast<double>(t.costNs.load(std::memory_order_relaxed)),
+                        static_cast<double>(t.costFrames.load(std::memory_order_relaxed)), sr_, starved);
+}
+double Engine::aheadShareOf(double recentNs, double recentFrames, double ns, double frames, double sr, bool starved) noexcept {
+    if (frames < sr / 4 || recentFrames <= 0) return -1;
+    const double recent = recentNs * 1e-9 / (recentFrames / sr);
+    return starved ? std::min(recent, ns * 1e-9 / (frames / sr)) : recent;
+}
+
+// A slot's thread cost for a group's fit: while ahead, its ring's now (its share of its group's by live cost); live,
+// what it cost when last ahead, aged by the time since (aheadFitShare).
+double Engine::aheadSlotShare(const Slot& u) const noexcept {
+    const double live = u.aheadCost * 1e-9 * sr_ * aheadSpeedRatio_.load(std::memory_order_relaxed);
+    if (u.ahead >= 0) {
+        const AheadTrack& t = ahead_->track(u.ahead);
+        const double share = aheadRingShare(t, false);
+        if (share >= 0) {
+            double sum = 0;
+            for (int k = 0; k < t.members; ++k)
+                if (const Slot* m = static_cast<const Slot*>(t.member[k]->slotRef)) sum += m->aheadCost;
+            return share * (sum > 0 ? u.aheadCost / sum : 1.0 / t.members);
+        }
+    }
+    return aheadFitShare(u.aheadThreadShare, static_cast<double>(aheadNow_ - u.aheadThreadShareAt) / sr_, live);
 }
 
 // What a track will cost the thread, for a group's fit: what it cost the thread when last ahead (`share`, `age`
@@ -1081,7 +1117,7 @@ void Engine::aheadBegin(int frames) noexcept {
     }
     // Lone tracks (aheadForm): one with its lead a callback (the thread's), or all at once (tests: no thread, no
     // lead); groups at the callback's end (aheadEnd).
-    if (routingDirty_) return;  // the routing tables are a chunk old: next callback
+    if (routingDirty_ || !a->ready()) return;  // the routing tables are a chunk old, or the rings' pages: next callback
     aheadForm(false, a->threaded() || aheadLeadForTest_, a->threaded() ? static_cast<int64_t>(kAheadQuietSeconds * sr_) : 0);
     aheadPublishWhy();
 }
@@ -1109,7 +1145,7 @@ void Engine::aheadEnd() noexcept {
     if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || countInLeft_ > 0 || stopFade_ > 0 || chunkProfile_ ||
         routingDirty_)
         return;
-    if (a->threaded() && a->busy() > kAheadBusyMost) return;
+    if ((a->threaded() && a->busy() > kAheadBusyMost) || !a->ready()) return;
     aheadForm(true, false, a->threaded() ? static_cast<int64_t>(kAheadQuietSeconds * sr_) : 0);
     aheadPublishWhy();
 }
@@ -1384,7 +1420,9 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
             }
             if (mine) {
                 const int64_t want = std::min<int64_t>(t.size, high);
-                while (fill < want) {
+                // Never into pages the thread has not written yet (a thread starved that long: the group comes back
+                // the underrun's way below rather than fault a page in here).
+                while (fill < want && t.chunkTouched(t.head.load(std::memory_order_relaxed))) {
                     const int n = aheadRenderGroup(t, static_cast<int>(std::min<int64_t>(kBlock, want - fill)));
                     if (n <= 0) break;
                     aheadCatchUpFrames_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);

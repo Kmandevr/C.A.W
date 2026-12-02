@@ -2,6 +2,7 @@
 // with everything that feeds them and play the live render's bits; a track that stays live keeps what it feeds live.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -1353,4 +1354,63 @@ TEST(play_ahead_seek_goes_ahead_again_at_once_on_a_slow_callback) {
         break;
     }
     Engine::setAheadMemoryBudgetForTest(-1);
+}
+
+// A thread not scheduled at all (it renders nothing and writes no page ahead): the callback's catch-ups render only
+// into pages the thread has written (AheadTrack::chunkTouched), so once they run out the group comes back the
+// underrun's way instead of faulting fresh pages in on the audio thread.
+TEST(play_ahead_catch_up_stays_on_written_pages) {
+    GroupScope cap(1e9);
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(routedSong())));
+    e.stallPlayAheadForTest(true, false);
+    e.play();
+    float l[96], r[96];
+    int most = 0;
+    for (int k = 0; k < 1500; ++k) {  // 3 s, five times a ring's first written pages
+        e.process(l, r, 96);
+        most = std::max(most, e.aheadStats().tracks);
+    }
+    e.stallPlayAheadForTest(false);
+    const Engine::AheadStats st = e.aheadStats();
+    std::printf("     %d ahead at most, %llu catch-ups, %llu underruns\n", most, static_cast<unsigned long long>(st.catchUps),
+                static_cast<unsigned long long>(st.underruns));
+    CHECK(most > 1);
+    CHECK(st.catchUps > 0);
+    CHECK(st.underruns > 0);
+}
+
+// A group's fit counts a track ahead by what its ring costs the thread now, not its live cost from before (here every
+// live node's cost read 200 times its time from the start): never measured back live, it was counted at that.
+TEST(play_ahead_fit_counts_a_ring_ahead_by_its_thread_cost) {
+    GroupScope cap(1e9);  // no cost gate: the group forms whatever its live cost reads
+    AheadScope off(-1);
+    Engine::setLiveCostScaleForTest(200.0);
+    Engine e(48000);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(routedSong())));
+    e.play();
+    float l[1024], r[1024];
+    for (int k = 0; k < 100; ++k) {
+        e.process(l, r, 1024);
+        paceAhead(std::chrono::microseconds(10667));  // twice real time
+    }
+    Engine::setLiveCostScaleForTest(1.0);
+    const double share = e.aheadFitShareForTest("pad");
+    std::printf("     %d ahead; the pad counts %.4f of real time\n", e.aheadStats().tracks, share);
+    if (e.aheadStats().tracks < 2) {
+        std::printf("     the group is not ahead here (a slow build): nothing to check\n");
+        return;
+    }
+    CHECK(share >= 0 && share < 0.5);
+}
+
+// Back for an underrun (its thread starved), a track's thread cost is the lesser of its last second and its average.
+TEST(play_ahead_starved_share_is_the_lesser) {
+    // 0.9 s of rendering over its last second, 0.2 of its 10 s in all
+    CHECK(std::fabs(Engine::aheadShareOf(0.9e9, 48000, 2e9, 480000, 48000, false) - 0.9) < 1e-9);
+    CHECK(std::fabs(Engine::aheadShareOf(0.9e9, 48000, 2e9, 480000, 48000, true) - 0.2) < 1e-9);
+    CHECK_EQ(Engine::aheadShareOf(1e8, 4800, 1e8, 4800, 48000, false), -1.0);  // under a quarter second
 }

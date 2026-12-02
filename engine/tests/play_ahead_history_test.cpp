@@ -319,14 +319,17 @@ TEST(play_ahead_fit_share_ages) {
 }
 
 // The records are plain data (allocated untouched), and the ring's pages are written before the ring reaches them:
-// 2 x depth at allocate, then 2 x depth past the head as the producer goes.
+// none at allocate, 2 x depth by the thread before any track goes ahead, then 2 x depth past the head as the producer
+// goes, never over what is written.
 TEST(play_ahead_rings_are_touched_ahead_of_their_head) {
     static_assert(std::is_trivially_default_constructible_v<AheadTrack::Meta>, "records allocated untouched");
     AheadTrack t;
     t.allocate(14400, 48000 * 5);
-    CHECK_EQ(t.touched, 2 * t.size);
-    CHECK_EQ(t.metaTouched, 2 * t.metaSize);
+    CHECK_EQ(t.touched.load(), int64_t{0});
     t.clear();
+    t.prefault(2 * t.size, 2 * t.metaSize, 0);  // PlayAhead::prefaultAll
+    CHECK_EQ(t.touched.load(), 2 * t.size);
+    CHECK_EQ(t.metaTouched.load(), 2 * t.metaSize);
     std::vector<float> buf(AheadTrack::kBlock, 0.25f);
     for (int k = 0; k < 2000; ++k) {
         while (!t.room()) {
@@ -339,9 +342,22 @@ TEST(play_ahead_rings_are_touched_ahead_of_their_head) {
         }
         t.push(buf.data(), buf.data(), AheadTrack::kBlock, 0, 1, k * AheadTrack::kBlock);
         t.prefaultAhead();
-        CHECK(t.touched >= std::min(t.cap, t.head.load() + 2 * t.size));
-        CHECK(t.metaTouched >= std::min(t.metaCap, t.metaWritten.load() + 2 * t.metaSize));
+        CHECK(t.touched.load() >= std::min(t.cap, t.head.load() + 2 * t.size));
+        CHECK(t.metaTouched.load() >= std::min(t.metaCap, t.metaWritten.load() + 2 * t.metaSize));
     }
     // What was written is never zeroed.
     for (int64_t i = std::max<int64_t>(0, t.head.load() - t.cap); i < t.head.load(); i += 101) CHECK_EQ(t.l[i % t.cap], 0.25f);
+}
+
+// A chunk record not written yet (its page zeroed ahead) never reads as a loop of length 0 (the progress meter's
+// division): peekMeta and pop read it as 1.
+TEST(play_ahead_unwritten_record_reads_a_loop_of_one) {
+    AheadTrack t;
+    t.allocate(14400, 0);
+    t.clear();
+    t.prefault(2 * t.size, 2 * t.metaSize, 0);
+    int64_t n0 = 0;
+    double len = -1;
+    t.peekMeta(0, n0, len);
+    CHECK_EQ(len, 1.0);
 }
