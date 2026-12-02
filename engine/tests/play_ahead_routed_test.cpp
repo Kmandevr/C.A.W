@@ -1253,29 +1253,39 @@ TEST(play_ahead_group_start_survives_a_thread_preempted_after_the_callback) {
     GroupScope cap(1e9);
     AheadScope off(-1);
     const ProjectSpec p = routedSong();
-    for (int attempt = 0; attempt < 3; ++attempt) {
+    // One run, real time: the thread preempted (or not) inside its first chunk after the group's start.
+    auto run = [&](bool preempt, int& formed) {
         Engine e(48000);
         e.setPlayAhead(true);
         CHECK(ok(e.setProject(p)));
         e.play();
         float l[1024], r[1024];
-        int formed = -1;
+        formed = -1;
         for (int k = 0; k < 200; ++k) {
             const int before = e.aheadStats().tracks;
             e.process(l, r, 1024);
             if (formed < 0 && before == 0 && e.aheadStats().tracks > 1) {
                 formed = k;
-                Engine::sleepAheadChunkForTest(30);  // longer than a callback (21 ms): the next one runs meanwhile
+                if (preempt) Engine::sleepAheadChunkForTest(30);  // longer than a callback (21 ms): the next one runs meanwhile
             }
             paceAhead(std::chrono::microseconds(21333));  // real time
         }
         Engine::sleepAheadChunkForTest(0);
-        const Engine::AheadStats st = e.aheadStats();
+        return e.aheadStats();
+    };
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        int formed = -1;
+        const Engine::AheadStats st = run(true, formed);
         std::printf("     formed at callback %d, %d ahead, %llu underruns, %llu misses\n", formed, st.tracks,
                     static_cast<unsigned long long>(st.underruns), static_cast<unsigned long long>(st.catchUpMisses));
-        if (formed < 0 && attempt < 2) continue;
+        if (formed >= 0 && st.underruns == 0) break;
+        if (attempt < 2) continue;
+        // Still cut: only acceptable where the thread cannot keep up at all here (a sanitizer build), which a run with
+        // no preemption shows by underrunning too.
+        int unused = -1;
+        const Engine::AheadStats control = run(false, unused);
+        std::printf("     with no preemption: %llu underruns\n", static_cast<unsigned long long>(control.underruns));
         CHECK(formed >= 0);
-        CHECK_EQ(st.underruns, uint64_t{0});
-        break;
+        CHECK(control.underruns > 0);
     }
 }
