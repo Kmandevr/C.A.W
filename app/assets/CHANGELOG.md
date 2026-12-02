@@ -3,6 +3,18 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.3-alpha.17 (2026-12-02)
+
+The "small room" sound is gone, edits and restarts spike less, and other apps pause when C.A.W plays; headset and car buttons work.
+
+### New
+- **Plays nicely with other apps' audio (Android):** pressing Play or Record pauses music or video another app is playing, and when another app starts playing or a call comes in, C.A.W pauses (press Play to carry on).
+  - Headset, car and watch buttons control C.A.W: play, pause, stop, and next or previous to jump to the next or previous marker (with none, the next bar or back to the start).
+  - The playback notification is now a media notification with Previous, Play/Pause, Next and Stop.
+### Fixed
+- **Play-ahead after a jump, Play or an edit:** on phones, when a group of tracks starts playing ahead again it no longer costs the audio thread twice its usual work for a moment, and groups may play ahead again more readily after a jump or Play.
+- **No more "small room" while playing:** after a track or group playing ahead came back live at once (a dropout of its thread, a mute, a fader move inside a folder), the part it had already played ahead went through its echoes and reverbs a second time, so tails sounded doubled, like a small room, until they died away.
+
 ## 1.1.3-alpha.16 (2026-12-02)
 
 Changing an effect on a track inside a folder, send or modulated group no longer re-renders the group.

@@ -6,6 +6,7 @@ updated: 2026-12-02
 
 # Log
 
+- 2026-12-02: 1.1.3-alpha.17: the small-room fix, a group's start costing one callback where the thread runs on another core, regroup counted apart, the thread's speed in the group fit, and Android audio focus with a media session.
 - 2026-12-02: Android: the audio focus (playing pauses other apps' media; their playing or a call pauses C.A.W) and a media session, so headset, car and watch buttons and the media notification drive the transport, Next and Previous by marker or bar ([app](app.md), [decisions](decisions.md)); Windows media keys are a follow-up.
 - 2026-12-02: Play-ahead after the phone's alpha.15 check: a group's start renders one callback on the callback (it rendered two), the group fit uses the ahead thread's measured speed, re-forming is counted as "regroup"; probes for the check on x86 with a slowed callback ([engine](engine.md), [decisions](decisions.md)).
 - 2026-12-02: Play-ahead's "small room" fixed: on the fast way back (an underrun, a mute or mix move on a group member) the live render played again what the producer had already rendered past the playhead, so every echo and reverb tail of it sounded twice, the first copy early; a producer up to 5 ms ahead is now waited out and one further ahead comes back with its devices starting from silence ([engine](engine.md#play-ahead-api-49-50)).
