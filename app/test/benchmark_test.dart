@@ -386,15 +386,15 @@ void main() {
       'ahead_events': [
         {'event': 'restart', 'at_s': 2.0, 're_rendered': 1, 'hand_backs': 8, 'tracks_before': 8, 'tracks_after': 8,
          'worst_pct': 31.4, 'worst_after_ms': 12.2},
-        {'event': 'edit', 'at_s': 3.0, 'track': 'Lead', 'muted': 'Pad', 're_rendered': 1, 'hand_backs': 3, 'leads': 1,
-         'tracks_before': 8, 'tracks_after': 8, 'worst_pct': 12, 'worst_after_ms': 300},
+        {'event': 'edit', 'at_s': 3.0, 'track': 'Lead', 'track_ahead': true, 'staged': 1, 'muted': 'Pad', 're_rendered': 1,
+         'hand_backs': 3, 'leads': 1, 'tracks_before': 8, 'tracks_after': 8, 'worst_pct': 12, 'worst_after_ms': 300},
         {'event': 'seek', 'at_s': 4.0, 'underruns': 1, 'worst_pct': 'bad', 'worst_after_ms': double.nan},
         'not an event',
       ],
     }, name: 'Typical song (8 tracks)', tier: 'normal', buffer: StressBuffer.playing, playAhead: true);
     expect(scenarioEventsText(scripted), [
       'restart at 2.0 s: 1 re-rendered, 8 hand-backs, 0 restart leads, 0 underruns, 8 → 8 ahead, worst callback 31 % (12 ms after)',
-      'edit of Lead (and Pad muted) at 3.0 s: 1 re-rendered, 3 hand-backs, 1 restart leads, 0 underruns, 8 → 8 ahead, worst callback 12 % (300 ms after)',
+      'edit of Lead applied at its device (and Pad muted) at 3.0 s: 1 re-rendered, 3 hand-backs, 1 restart leads, 0 underruns, 8 → 8 ahead, worst callback 12 % (300 ms after)',
       'seek at 4.0 s: 0 re-rendered, 0 hand-backs, 0 restart leads, 1 underruns, 0 → 0 ahead, worst callback 0 % (0 ms after)',
     ]);
     expect(scripted.aheadText, contains('Mid-step: restart at 2.0 s'));
@@ -677,6 +677,8 @@ void main() {
     expect(events[0]['worst_pct'], 6.3);
     expect(events[1]['track'], 'Drums');
     expect(events[1]['muted'], 'Bass');
+    expect(events[1]['track_ahead'], isFalse);  // not in the engine's JSON: read as not ahead
+    expect(events[1].containsKey('staged'), isFalse);
     expect(events[2]['tracks_after'], 10);
   });
 

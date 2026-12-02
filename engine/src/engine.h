@@ -139,6 +139,7 @@ public:
         uint64_t handBacks = 0;    // tracks back live (each drain, drop or stop's end)
         uint64_t catchUps = 0;     // callbacks that rendered a group's shortfall (its thread behind)
         uint64_t catchUpMisses = 0;  // ... or could not, the thread in a chunk: the group came back the fast way
+        uint64_t stageEdits = 0;     // device edits a track ahead with stages took at that device's frontier (no drain)
     };
     // Why an ahead track goes back live (AheadStats::causes; the stress JSON's "ahead_causes" keys: aheadCauseName).
     enum AheadCause : int {
@@ -1040,6 +1041,7 @@ private:
     std::atomic<uint64_t> aheadCauses_[kAheadCauses] = {};
     std::atomic<uint64_t> aheadLeads_{0}, aheadDiscarded_{0}, aheadHandBacks_{0};
     std::atomic<uint64_t> aheadCatchUps_{0};  // a starting group's chunks the callback rendered (the thread behind)
+    std::atomic<uint64_t> aheadStageEdits_{0};  // AheadStats::stageEdits (edits seen a callback, each counted once)
     std::atomic<uint64_t> aheadCatchUpMisses_{0};  // ... and those it could not: the thread in a chunk (the fast way back)
     void aheadCount(int cause) noexcept { aheadCauses_[cause].fetch_add(1, std::memory_order_relaxed); }
     int64_t aheadLeadBudget_ = 0;     // audio thread: the lead's extra frames left this callback

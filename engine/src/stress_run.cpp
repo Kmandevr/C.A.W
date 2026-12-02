@@ -505,6 +505,7 @@ AheadMark aheadMark(const Engine& e) noexcept {
     m.leads = st.leads;
     m.discarded = st.discardedFrames;
     m.handBacks = st.handBacks;
+    m.stageEdits = st.stageEdits;
     return m;
 }
 
@@ -578,11 +579,14 @@ void AheadScript::edit(Engine& e) {
         while (&edited->components[index] != c) ++index;
         for (const auto& [param, value] : c->params) {
             if (param == "mode") continue;
-            e.playAheadIntent(edited->id, Engine::AheadIntent::Edit);  // as the app's knob does before a value
+            // As the app's knob does before a value (a device edit: a track ahead alone with stages takes it at that
+            // device, with no drain; elsewhere it is the track's touch).
+            e.playAheadDeviceIntent(edited->id, index, Engine::AheadIntent::Edit);
             e.setComponentParam(edited->id, index, param, value + std::max(0.01, 0.05 * std::fabs(value)));
             break;
         }
         ev.track = edited->id;
+        ev.trackAhead = isAhead(edited->id);
     }
     for (int pass = 0; pass < 2 && !muted_; ++pass)  // another track ahead; the edited one else
         for (const LayerSpec& l : project_.layers)
@@ -646,6 +650,7 @@ std::vector<AheadEvent> AheadScript::finish(const double* us, int64_t n, const i
         ev.handBacks = to.handBacks - from.handBacks;
         ev.underruns = to.underruns - from.underruns;
         ev.discarded = to.discarded - from.discarded;
+        ev.staged = to.stageEdits - from.stageEdits;
         const int64_t c0 = eventCall_[k];
         if (c0 < 0 || c0 >= n) continue;
         const int64_t window = static_cast<int64_t>(kEventWorstSeconds * rate_);

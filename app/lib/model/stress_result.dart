@@ -770,6 +770,8 @@ class AheadEventResult {
     this.track = '',
     this.muted = '',
     this.reRendered = 0,
+    this.staged = 0,
+    this.trackAhead = false,
     this.causes = const {},
     this.leads = 0,
     this.handBacks = 0,
@@ -785,6 +787,11 @@ class AheadEventResult {
   final double atS, worstUs, worstPct, worstAfterMs;
   final Map<String, int> causes;
   final int reRendered, leads, handBacks, underruns, discardedFrames, tracksBefore, tracksAfter;
+
+  /// Edit: device edits a track ahead with per-device stages took at that device, with no drain (it stayed ahead), and
+  /// whether the edited track was ahead at all.
+  final int staged;
+  final bool trackAhead;
 
   /// At most this many events are read (the engine's script has three).
   static const maxEvents = 8;
@@ -814,6 +821,8 @@ class AheadEventResult {
         track: s(e['track']),
         muted: s(e['muted']),
         reRendered: i('re_rendered'),
+        staged: i('staged'),
+        trackAhead: e['track_ahead'] == true,
         causes: e['causes'] is Map
             ? {
                 for (final c in (e['causes'] as Map).entries)
@@ -839,7 +848,9 @@ class AheadEventResult {
         'at_s': (atS * 100).round() / 100,
         if (track.isNotEmpty) 'track': track,
         if (muted.isNotEmpty) 'muted': muted,
+        if (event == 'edit') 'track_ahead': trackAhead,
         're_rendered': reRendered,
+        if (staged > 0) 'staged': staged,
         if (causes.isNotEmpty) 'causes': causes,
         'leads': leads,
         'hand_backs': handBacks,
@@ -856,7 +867,8 @@ class AheadEventResult {
   /// underruns, 8 → 8 ahead, worst callback 31 % (12 ms after)".
   String get text {
     final what = switch (event) {
-      'edit' => 'edit${track.isEmpty ? '' : ' of $track'}${muted.isEmpty ? '' : ' (and $muted muted)'}',
+      'edit' => 'edit${track.isEmpty ? '' : ' of $track'}${staged > 0 ? ' applied at its device' : ''}'
+          '${muted.isEmpty ? '' : ' (and $muted muted)'}',
       _ => event,
     };
     return '$what at ${atS.toStringAsFixed(1)} s: $reRendered re-rendered, $handBacks hand-backs, $leads restart leads, '

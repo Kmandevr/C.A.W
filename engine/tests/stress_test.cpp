@@ -961,12 +961,14 @@ TEST(stress_ahead_script_reports_each_event) {
             if (restart.number("tracks_before", -1) > 0)
                 CHECK(restart.number("hand_backs", -1) >= restart.number("tracks_before", -1));
             // The edit names the track it moved (any with an effect value) and, with tracks ahead, the one it muted.
+            // An edited track that was ahead took the edit one way or another: drained and back live (re_rendered,
+            // hand_backs), or, ahead alone with per-device stages, at that device's frontier with no drain (staged).
             const Json& edit = events->arr[1];
             CHECK(!edit.string("track").empty());
-            if (edit.number("tracks_before", -1) > 0) {
-                CHECK(!edit.string("muted").empty());
-                CHECK(edit.number("re_rendered", -1) + edit.number("hand_backs", -1) >= 1);
-            }
+            CHECK(edit.get("track_ahead") != nullptr && edit.get("staged") != nullptr);
+            if (edit.number("tracks_before", -1) > 0) CHECK(!edit.string("muted").empty());
+            if (edit.boolean("track_ahead", false))
+                CHECK(edit.number("re_rendered", -1) + edit.number("hand_backs", -1) + edit.number("staged", -1) >= 1);
             // The jump drops what was ahead.
             const Json& seek = events->arr[2];
             if (seek.number("tracks_before", -1) > 0) {
