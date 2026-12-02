@@ -14,6 +14,9 @@ import 'package:caw/ui/arrange/fx_stack.dart';
 import 'package:caw/ui/arrange/note_fx_section.dart';
 import 'package:caw/ui/arrange/track_color.dart';
 import 'package:caw/ui/track_cards_screen.dart';
+import 'package:caw/platform/app_task.dart';
+import 'package:caw/ui/back_dispatcher.dart';
+import 'package:caw/ui/page_closer.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -230,7 +233,11 @@ void main() {
     tester.view.physicalSize = const Size(412, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Column(children: [
+    final back = BackDispatcher(fixedTask: const StayingAppTask());
+    await tester.pumpWidget(MaterialApp(
+        navigatorObservers: [back],
+        builder: (_, child) => PageCloser(observer: back, child: child!),
+        home: Scaffold(body: Column(children: [
       TrackCardsHeader(onBack: () => backs++),
       Expanded(child: TrackCardsScreen(state: s, onOpenModule: (_) {}, onBack: () => backs++)),
     ]))));
