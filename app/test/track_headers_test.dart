@@ -246,7 +246,8 @@ void main() {
       final top = tester.getTopLeft(find.descendant(of: header('c'), matching: find.text('Lead'))).dx;
       final nested = tester.getTopLeft(find.descendant(of: header('b'), matching: find.text('Bass'))).dx;
       expect(nested - top, closeTo(folderIndent(1), 0.5));
-      expect(find.byKey(const ValueKey('folder-guide-b-0')), findsOneWidget);
+      // With cut corners (the default) its own folder's guide is the folder's angled colour edge.
+      expect(find.byKey(const ValueKey('folder-edge-b')), findsOneWidget);
     });
 
     testWidgets('a tap selects; a double tap opens the focus view on its effects', (tester) async {

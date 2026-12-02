@@ -80,8 +80,8 @@ void main() {
     testWidgets('a glass panel takes the corners too', (tester) async {
       for (final style in CornerStyle.values) {
         Corners.style = style;
-        await tester.pumpWidget(const MaterialApp(home: Center(child: SizedBox(width: 100, height: 60,
-            child: GlassPanel(child: SizedBox.expand())))));
+        await tester.pumpWidget(MaterialApp(home: Center(child: SizedBox(width: 100, height: 60,
+            child: GlassPanel(key: ValueKey(style), child: const SizedBox.expand())))));
         final d = tester.widget<DecoratedBox>(find.descendant(of: find.byType(GlassPanel), matching: find.byType(DecoratedBox)).first)
             .decoration;
         expect(d, style == CornerStyle.rounded ? isA<BoxDecoration>() : isA<ShapeDecoration>(), reason: style.name);
@@ -142,6 +142,8 @@ void main() {
       addTearDown(ctl.dispose);
       await tester.pumpWidget(Directionality(textDirection: TextDirection.ltr, child: SizedBox(height: 200,
           child: EdgeFade(child: ListView(controller: ctl, children: [for (var i = 0; i < 30; i++) SizedBox(height: 40, child: Text('$i'))])))));
+      // The scroll view reports its size after its first frame, and the fade follows a frame later.
+      await tester.pump();
       await tester.pump();
       expect(find.byKey(EdgeFade.endKey), findsOneWidget);
       expect(find.byKey(EdgeFade.startKey), findsNothing);
