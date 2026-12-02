@@ -771,11 +771,15 @@ TEST(play_ahead_modulated_start_forms_its_groups_once) {
     const int calls = 900, jump = 450;
     std::vector<int> tracksAt(calls, 0);
     std::vector<uint64_t> projectAt(calls, 0);
+    Engine::AheadStats endStats{};
+    uint64_t causesEnd[Engine::kAheadCauses] = {};
     auto at = [&](Engine& e, int k) {
         if (k == jump) CHECK(e.play(2));
         const Engine::AheadStats st = e.aheadStats();
         tracksAt[static_cast<size_t>(k)] = st.tracks;
         projectAt[static_cast<size_t>(k)] = st.causes[Engine::kAheadProject];
+        endStats = st;
+        for (int c = 0; c < Engine::kAheadCauses; ++c) causesEnd[c] = st.causes[c];
     };
     const std::vector<float> live = render(p, -1, calls, [&](Engine& e, int k) { if (k == jump) CHECK(e.play(2)); });
     const std::vector<float> ahead = render(p, 3000, calls, at);
@@ -794,6 +798,13 @@ TEST(play_ahead_modulated_start_forms_its_groups_once) {
     const int first = allAhead(0), again = allAhead(jump + 1);
     std::printf("     every track ahead %d callbacks after Play, %d after the jump; project drains %llu\n", first, again,
                 static_cast<unsigned long long>(projectAt.back()));
+    for (int k : {0, 10, 20, 40, 59, jump + 1, jump + 10, jump + 20, jump + 40, jump + 59})  // how the tracks went ahead
+        std::printf("       callback %d: %d ahead\n", k, tracksAt[static_cast<size_t>(k)]);
+    std::printf("       causes:");
+    for (int c = 0; c < Engine::kAheadCauses; ++c)
+        if (causesEnd[c] > 0) std::printf(" %s %llu", Engine::aheadCauseName(c), static_cast<unsigned long long>(causesEnd[c]));
+    std::printf("; underruns %llu, catch-up misses %llu\n", static_cast<unsigned long long>(endStats.underruns),
+                static_cast<unsigned long long>(endStats.catchUpMisses));
     CHECK(first > 0 && first < 60);
     CHECK(again > 0 && again < 60);
     CHECK_EQ(projectAt.back(), uint64_t{0});

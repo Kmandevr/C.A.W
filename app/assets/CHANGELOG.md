@@ -5,13 +5,20 @@ Versions keep the `-alpha.N` suffix until the official release.
 
 ## 1.1.3-alpha.17 (2026-12-02)
 
-The "small room" sound is gone, edits and restarts spike less, and other apps pause when C.A.W plays; headset and car buttons work.
+The "small room" sound is gone, edits and restarts spike less, other apps pause when C.A.W plays (headset and car buttons work), Back goes back, and the startup is smoother.
 
 ### New
 - **Plays nicely with other apps' audio (Android):** pressing Play or Record pauses music or video another app is playing, and when another app starts playing or a call comes in, C.A.W pauses (press Play to carry on).
   - Headset, car and watch buttons control C.A.W: play, pause, stop, and next or previous to jump to the next or previous marker (with none, the next bar or back to the start).
   - The playback notification is now a media notification with Previous, Play/Pause, Next and Stop.
+### Changed
+- **A smoother startup:** the crow draws itself more slowly (about 3.5 seconds) and evenly, the loading steps tick off one after another instead of in a burst, and the screen fades away more gently.
+  - If loading takes longer than the animation, the waveform keeps breathing behind the crow until it is done.
+  - Settings › Appearance and feel › Full startup animation off still skips to the app as soon as loading is done.
+- **App icon (Android):** the crow sits in the middle of the home-screen icon.
 ### Fixed
+- **Back goes back:** Android's Back button and its edge-swipe gesture no longer close the app. Each Back takes one step: an open menu, sheet or dialog closes, then Select mode (or a Files subfolder, or the track cards) is left, then the page in front closes, then the section you came from comes back; at Arrange with nothing left the app goes to the background and keeps playing.
+  - On Windows the mouse's Back button and Alt+Left go back the same way.
 - **Play-ahead after a jump, Play or an edit:** on phones, when a group of tracks starts playing ahead again it no longer costs the audio thread twice its usual work for a moment, and groups may play ahead again more readily after a jump or Play.
 - **No more "small room" while playing:** after a track or group playing ahead came back live at once (a dropout of its thread, a mute, a fader move inside a folder), the part it had already played ahead went through its echoes and reverbs a second time, so tails sounded doubled, like a small room, until they died away.
 
