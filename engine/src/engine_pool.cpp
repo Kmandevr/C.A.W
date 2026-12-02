@@ -187,6 +187,7 @@ Engine::Engine(double sampleRate, EngineResourceBudget resourceBudget)
     audioIn_ = std::make_unique<LiveAudio>(sampleRate);
     masterCorrelation_.prepare(sampleRate);
     registerBuiltinComponents(nativeModules_);  // the Library's stereo tools, ready in every chain
+    if (const double cap = groupCapForTest(); cap >= 0) aheadGroupCap_ = aheadGroupCapDefault_ = cap;
     if (const int extra = playAheadForTest(); extra >= 0) {  // tests: play-ahead on, its rings filled on the callback
         aheadSyncExtra_ = extra;
         aheadLeadForTest_ = playAheadLeadForTest();

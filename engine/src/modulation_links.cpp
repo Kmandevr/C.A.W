@@ -427,6 +427,9 @@ struct ModulationRuntime {
     };
     std::vector<Input> inputs;
     std::unique_ptr<std::atomic<float>[]> published;
+    // Play-ahead's copy of the modulators (built with them) and which of them it runs: those that hear no track and
+    // are moved only by such modulators (ModulationHost::runTwin).
+    std::unique_ptr<ComponentChain> twin;
     // Audio thread.
     bool started = false;
     int64_t clock0 = 0, nextCell = 0;
@@ -452,6 +455,7 @@ struct ModulationPlan {
         double curve = 0.0;
     };
     std::vector<Link> links;
+    std::vector<uint8_t> twinOk;  // per modulator: play-ahead's copy runs it (hears no track, moved only by such)
     std::unique_ptr<std::atomic<double>[]> amounts;
     enum class Type : uint8_t { Param, Volume, Pan, Send };
     struct Dest {
@@ -561,13 +565,20 @@ std::string ModulationHost::update(const ModuleRegistry& registry, const Project
     std::shared_ptr<ModulationRuntime> rt;
     if (ctl_ && ctl_->rt && ctl_->rt->key == key) {
         rt = ctl_->rt;  // the same modulators: they keep running and take the new values
+        // New values put play-ahead's copy out of step until the next Play (it ran ahead with the old ones).
+        if (rt->chain && rt->chain->valuesChange(specs)) aheadDirty();
         if (rt->chain) rt->chain->setValues(specs);  // none when the project has links but no modulators
+        if (rt->twin) rt->twin->setValues(specs);
     } else {
         rt = std::make_shared<ModulationRuntime>();
         rt->key = key;
         if (!specs.empty()) {
             std::string error;
             rt->chain = ComponentChain::buildModulators(registry, specs, sampleRate, error);
+            if (rt->chain) {
+                std::string twinError;
+                rt->twin = ComponentChain::buildModulators(registry, specs, sampleRate, twinError);
+            }
             if (!rt->chain) {
                 warnings.push_back("modulators: " + error);
                 rt->key.clear();
@@ -695,6 +706,44 @@ std::string ModulationHost::update(const ModuleRegistry& registry, const Project
         else plan->mixDests.push_back(di);
         plan->dests.push_back(std::move(d));
     }
+    // Which modulators play-ahead's copy runs: those hearing no track, moved only by such (evaluation order: each
+    // after what moves it).
+    plan->twinOk.assign(rt->ids.size(), 1);
+    for (size_t j = 0; j < rt->ids.size(); ++j) {
+        if (rt->input[j] >= 0) plan->twinOk[j] = 0;
+        for (uint32_t di : plan->modDests[j]) {
+            const ModulationPlan::Dest& d = plan->dests[di];
+            for (uint32_t k = d.first; k < d.first + d.count; ++k)
+                for (size_t src = 0; src < rt->ids.size(); ++src)
+                    if (plan->links[k].out >= rt->firstOut[src] && plan->links[k].out < rt->firstOut[src] + rt->outCount[src] &&
+                        !plan->twinOk[src])
+                        plan->twinOk[j] = 0;
+        }
+    }
+    // The same modulators with other links into them: the copy ran ahead with the old ones.
+    auto intoModulators = [](const ModulationPlan& q, const std::vector<double>* amounts) {
+        std::vector<double> sig;
+        for (size_t j = 0; j < q.modDests.size(); ++j)
+            for (uint32_t di : q.modDests[j]) {
+                const ModulationPlan::Dest& d = q.dests[di];
+                sig.push_back(static_cast<double>(j));
+                sig.push_back(static_cast<double>(d.paramIndex));
+                for (uint32_t k = d.first; k < d.first + d.count; ++k) {
+                    sig.push_back(q.links[k].out);
+                    sig.push_back(q.links[k].curve);
+                    sig.push_back(q.links[k].bipolar);
+                    sig.push_back(amounts ? (*amounts)[k] : q.amounts[k].load(std::memory_order_relaxed));
+                }
+            }
+        return sig;
+    };
+    if (ctl_ && ctl_->rt == rt) {
+        std::vector<double> newAmounts(plan->links.size(), 0.0);
+        for (size_t k = 0; k < plan->links.size(); ++k)
+            for (const ModLinkSpec& l : p.modulation)
+                if (l.id == plan->links[k].id) newAmounts[k] = l.amount;
+        if (ctl_->twinOk != plan->twinOk || intoModulators(*ctl_, nullptr) != intoModulators(*plan, &newAmounts)) aheadDirty();
+    }
     plan->amounts = std::make_unique<std::atomic<double>[]>(std::max<size_t>(1, plan->links.size()));
     for (size_t k = 0; k < plan->links.size(); ++k) {
         const uint32_t id = plan->links[k].id;
@@ -706,6 +755,10 @@ std::string ModulationHost::update(const ModuleRegistry& registry, const Project
     if (laneValues_.empty()) {  // made once, kept for the host's life (plans in flight point into lane 0's)
         laneValues_.resize(static_cast<size_t>(MixPool::kLanes) * kValueScratch);
         laneSamples_.resize(static_cast<size_t>(MixPool::kLanes) * kSampleScratch * ComponentChain::kMaxFrames);
+        // Play-ahead's: its copy's outputs and the producer's chain scratch (made once: a producer may read them).
+        twinRing_ = std::make_unique<std::atomic<float>[]>(static_cast<size_t>(kTwinOuts) * kTwinCells);
+        aheadValues_.resize(kValueScratch);
+        aheadSamples_.resize(static_cast<size_t>(kSampleScratch) * ComponentChain::kMaxFrames);
     }
     // Lane 0's here (the modulators run on the callback thread, beginChunk); forChain points a slot's at its lane.
     auto scratch = [&](ChainModulation& cm, std::vector<ChainModulation::Binding>& bindings) {
@@ -748,14 +801,22 @@ std::string ModulationHost::update(const ModuleRegistry& registry, const Project
 bool ModulationHost::setModulatorParam(const std::string& id, const std::string& param, double value) {
     if (!ctl_ || !ctl_->rt->chain) return false;
     for (size_t j = 0; j < ctl_->rt->ids.size(); ++j)
-        if (ctl_->rt->ids[j] == id) return ctl_->rt->chain->setValue(j, param, value);
+        if (ctl_->rt->ids[j] == id) {
+            aheadDirty();  // play-ahead's copy ran ahead with the old value
+            if (ctl_->rt->twin) ctl_->rt->twin->setValue(j, param, value);
+            return ctl_->rt->chain->setValue(j, param, value);
+        }
     return false;
 }
 
 bool ModulationHost::setModulatorBypass(const std::string& id, bool bypass) {
     if (!ctl_ || !ctl_->rt->chain) return false;
     for (size_t j = 0; j < ctl_->rt->ids.size(); ++j)
-        if (ctl_->rt->ids[j] == id) return ctl_->rt->chain->setBypass(j, bypass);
+        if (ctl_->rt->ids[j] == id) {
+            aheadDirty();
+            if (ctl_->rt->twin) ctl_->rt->twin->setBypass(j, bypass);
+            return ctl_->rt->chain->setBypass(j, bypass);
+        }
     return false;
 }
 
@@ -763,6 +824,9 @@ bool ModulationHost::setLinkAmount(uint32_t linkId, double amount) {
     if (!ctl_ || !std::isfinite(amount)) return false;
     for (size_t k = 0; k < ctl_->links.size(); ++k)
         if (ctl_->links[k].id == linkId) {
+            // A link into a modulator changes what the copy ran ahead; one into a chain is checked by the groups
+            // reading it (aheadStill).
+            if (ctl_->dests[ctl_->linkDest[k]].kind == ModChainKind::Modulators) aheadDirty();
             ctl_->amounts[k].store(std::clamp(amount, -1.0, 1.0), std::memory_order_relaxed);
             return true;
         }
@@ -793,9 +857,19 @@ bool ModulationHost::linkOffset(uint32_t linkId, float& out) const {
 
 // ---- audio thread ----
 
+// The song position of a modulator block `ahead` frames on from a chunk's first sample (pos: its first sample plus
+// that), with playback's wraps on the way: the first at `wrap` back to `wrapTo`, each later one at `wrapEach`.
+int64_t ModulationHost::songAt(int64_t pos, int64_t wrap, int64_t wrapTo, int64_t wrapEach) noexcept {
+    if (wrap > wrapTo && pos >= wrap) {
+        pos = wrapTo + (pos - wrap);
+        if (wrapEach > wrapTo && pos >= wrapEach) pos = wrapTo + (pos - wrapEach) % (wrapEach - wrapTo);
+    }
+    return std::max<int64_t>(0, pos);
+}
+
 void ModulationHost::beginChunk(uint32_t m, int64_t songSample, double stepLength, double tempo, uint32_t beatsPerBar,
                                 bool playing, uint64_t playEpoch, int64_t chunk, ChainProfile* profile,
-                                const SongTime* song) noexcept {
+                                const SongTime* song, int64_t wrap, int64_t wrapTo, int64_t wrapEach) noexcept {
     if (m == 0 || m > ComponentChain::kMaxFrames) return;
     // A new plan: the old one goes back to the control thread (or, the queue full, the swap waits a chunk).
     ModulationPlan* incoming = retire_->waiting ? retire_->waiting : next_.exchange(nullptr, std::memory_order_acq_rel);
@@ -813,12 +887,19 @@ void ModulationHost::beginChunk(uint32_t m, int64_t songSample, double stepLengt
         epochSeen_ = true;
         clockNext_ = 0;
         if (r.chain) r.chain->reset();
+        if (r.twin) r.twin->reset();
         r.clearHistory();
         r.started = false;
     }
     if (!r.started) {  // new modulators (or Play): they join the grid where it is
         r.started = true;
         r.nextCell = floor16(clockNext_) - static_cast<int64_t>(kModLookBehindFrames);
+        // Play-ahead's copy starts with them, from the same state (reset at Play, or as newly built), and runs ahead.
+        twinNextCell_ = r.nextCell;
+        twinValid_ = playing && r.twin && r.totalOuts <= static_cast<uint32_t>(kTwinOuts) && twinRing_;
+        twinDirty_.store(false, std::memory_order_relaxed);
+        twinGen_.fetch_add(1, std::memory_order_release);
+        twinFront_.store(INT64_MIN, std::memory_order_release);
     }
     const int64_t clock0 = clockNext_;
     r.clock0 = clock0;
@@ -830,7 +911,7 @@ void ModulationHost::beginChunk(uint32_t m, int64_t songSample, double stepLengt
         for (; r.nextCell <= due; r.nextCell += kModGridFrames) {
             const int64_t g = r.nextCell, tA = g + kModLookBehindFrames;
             ChainTime ct;
-            ct.start = std::max<int64_t>(0, songSample + (tA - clock0));
+            ct.start = songAt(songSample + (tA - clock0), wrap, wrapTo, wrapEach);
             ct.stepLength = stepLength > 0 ? stepLength : 1.0;
             ct.playEpoch = playEpoch;
             ct.tempo = tempo;
@@ -892,6 +973,8 @@ void ModulationHost::beginChunk(uint32_t m, int64_t songSample, double stepLengt
             }
         }
     }
+    if (!playing) twinValid_ = false;  // stopped: the copy ran ahead as if playing on (back in step at Play)
+    if (twinValid_) runTwin(p, m, clock0, songSample, stepLength, tempo, beatsPerBar, playEpoch, chunk, song, wrap, wrapTo, wrapEach);
     // Every target's offset per frame: worked out on the grid and drawn straight between its points.
     const int64_t g0 = floor16(clock0);
     const uint32_t points = static_cast<uint32_t>((clock0 + m - g0 + kModGridFrames - 1) / kModGridFrames) + 1;
@@ -1009,6 +1092,205 @@ void ModulationHost::tapNotes(int slot, const Event* events, uint32_t count) noe
             in.eventAt[k] = r.clock0 + events[e].frame;
         }
     }
+}
+
+// ---- play-ahead: the transport-driven modulators, ahead ----
+
+namespace {
+uint32_t twinCell(int64_t t) noexcept { return ringAt(floor16(t) / static_cast<int64_t>(kModGridFrames), ModulationHost::kTwinCells); }
+}  // namespace
+
+// Audio thread, after the live modulators' blocks: the copy runs the blocks the live ones will run, up to `span`
+// frames past this chunk, a few more a chunk than real time until it gets there. Each block is the live one's: the
+// same component, values, links and time (its own song position, songAt); its outputs go to twinRing_ by time.
+void ModulationHost::runTwin(ModulationPlan& p, uint32_t m, int64_t clock0, int64_t songSample, double stepLength,
+                             double tempo, uint32_t beatsPerBar, uint64_t playEpoch, int64_t chunk, const SongTime* song,
+                             int64_t wrap, int64_t wrapTo, int64_t wrapEach) noexcept {
+    if (twinDirty_.load(std::memory_order_acquire) || aheadSpan_ <= 0 || p.chainDests.empty()) {
+        if (twinDirty_.load(std::memory_order_acquire)) {
+            twinValid_ = false;  // out of step until the next Play
+            twinGen_.fetch_add(1, std::memory_order_release);
+        }
+        return;
+    }
+    ModulationRuntime& r = *p.rt;
+    if (!r.twin || p.twinOk.size() != r.ids.size()) return;
+    const int64_t target = clock0 + static_cast<int64_t>(m) + aheadSpan_;
+    int budget = static_cast<int>(m / kModGridFrames) + 9;
+    float scratch[ComponentChain::kMaxModulatorOutputs][kModGridFrames];
+    for (; budget > 0 && twinNextCell_ + static_cast<int64_t>(kModLookBehindFrames) <= target; --budget) {
+        const int64_t g = twinNextCell_, tA = g + kModLookBehindFrames;
+        ChainTime ct;
+        ct.start = songAt(songSample + (tA - clock0), wrap, wrapTo, wrapEach);
+        ct.stepLength = stepLength > 0 ? stepLength : 1.0;
+        ct.playEpoch = playEpoch;
+        ct.tempo = tempo;
+        ct.beatsPerBar = beatsPerBar;
+        ct.playing = true;
+        ct.chunk = chunk;
+        ct.song = song;
+        r.twin->beginModulators(&ct);
+        for (size_t j = 0; j < r.ids.size(); ++j) {
+            if (!p.twinOk[j]) continue;
+            ChainModulation& cm = p.cm[0];
+            cm.count = 0;
+            for (uint32_t di : p.modDests[j]) {
+                ModulationPlan::Dest& d = p.dests[di];
+                double sum = 0.0;
+                for (uint32_t k = d.first; k < d.first + d.count; ++k) {
+                    const ModulationPlan::Link& l = p.links[k];
+                    const double u = twinRing_[static_cast<size_t>(l.out) * kTwinCells + twinCell(tA)].load(std::memory_order_relaxed);
+                    sum += modRouteOffset(modCurve(u, l.curve), p.amounts[k].load(std::memory_order_relaxed), l.bipolar);
+                }
+                std::fill_n(d.offset, kModGridFrames, static_cast<float>(sum));
+                p.bindings[0][cm.count++] = {static_cast<uint32_t>(j), static_cast<uint32_t>(d.paramIndex), d.offset};
+            }
+            ct.modulation = cm.count ? &cm : nullptr;
+            float* outs[ComponentChain::kMaxModulatorOutputs] = {};
+            const uint32_t n = r.outCount[j];
+            for (uint32_t k = 0; k < n; ++k) outs[k] = scratch[k];
+            r.twin->runModulator(j, kModGridFrames, p.sampleRate, &ct, nullptr, 0, nullptr, nullptr, outs, n);
+            for (uint32_t k = 0; k < n; ++k)
+                twinRing_[static_cast<size_t>(r.firstOut[j] + k) * kTwinCells + twinCell(tA)].store(scratch[k][0], std::memory_order_relaxed);
+        }
+        twinNextCell_ += kModGridFrames;
+    }
+    twinFront_.store(twinNextCell_ + static_cast<int64_t>(kModLookBehindFrames), std::memory_order_release);
+}
+
+bool ModulationHost::aheadReady(int slot) const noexcept {
+    if (!cur_ || !twinValid_ || aheadSpan_ <= 0 || twinDirty_.load(std::memory_order_relaxed)) return false;
+    if (twinFront_.load(std::memory_order_relaxed) < clockNext_ + aheadSpan_) return false;  // not far enough ahead yet
+    const ModulationPlan& p = *cur_;
+    const ModulationRuntime& r = *p.rt;
+    if (p.twinOk.size() != r.ids.size() || slot < 0 || static_cast<size_t>(slot) >= p.slotOut.size() ||
+        p.slotOut[static_cast<size_t>(slot)] < 0)
+        return false;
+    const ModulationPlan::ChainOut& o = p.chainOuts[static_cast<size_t>(p.slotOut[static_cast<size_t>(slot)])];
+    if (o.dests.size() > static_cast<size_t>(AheadModCapture::kDests)) return false;
+    for (uint32_t di : o.dests) {
+        const ModulationPlan::Dest& d = p.dests[di];
+        if (d.kind != ModChainKind::Instrument && d.kind != ModChainKind::Inserts) return false;
+        if (d.count > static_cast<uint32_t>(AheadModCapture::kLinks)) return false;
+        for (uint32_t k = d.first; k < d.first + d.count; ++k) {
+            const uint32_t out = p.links[k].out;
+            if (out >= static_cast<uint32_t>(kTwinOuts)) return false;
+            for (size_t j = 0; j < r.ids.size(); ++j)
+                if (out >= r.firstOut[j] && out < r.firstOut[j] + r.outCount[j] && !p.twinOk[j]) return false;
+        }
+    }
+    return true;
+}
+
+bool ModulationHost::aheadCapture(int slot, const ComponentChain* instrument, const ComponentChain* inserts,
+                                  AheadModCapture& out) const noexcept {
+    out.dests = 0;
+    out.slot = slot;
+    out.plan = cur_;
+    out.gen = twinGen_.load(std::memory_order_relaxed);
+    if (!cur_ || slot < 0 || static_cast<size_t>(slot) >= cur_->slotOut.size() || cur_->slotOut[static_cast<size_t>(slot)] < 0)
+        return true;  // nothing modulates it
+    const ModulationPlan& p = *cur_;
+    const ModulationPlan::ChainOut& o = p.chainOuts[static_cast<size_t>(p.slotOut[static_cast<size_t>(slot)])];
+    for (uint32_t di : o.dests) {
+        const ModulationPlan::Dest& d = p.dests[di];
+        const ComponentChain* chain = d.kind == ModChainKind::Instrument ? instrument : d.kind == ModChainKind::Inserts ? inserts : nullptr;
+        if (!chain) {
+            if (d.kind != ModChainKind::Instrument && d.kind != ModChainKind::Inserts) return false;
+            continue;
+        }
+        const int param = chain->parameterIndexOf(d.entry, d.param);
+        if (param < 0) continue;  // as forChain: a missing parameter binds nothing
+        if (out.dests >= AheadModCapture::kDests || d.count > static_cast<uint32_t>(AheadModCapture::kLinks)) return false;
+        AheadModCapture::Dest& c = out.dest[out.dests++];
+        c.kind = d.kind;
+        c.entry = d.entry;
+        c.param = static_cast<uint32_t>(param);
+        c.links = d.count;
+        for (uint32_t k = 0; k < d.count; ++k) {
+            const ModulationPlan::Link& l = p.links[d.first + k];
+            c.link[k] = {l.out, l.bipolar, l.curve, p.amounts[d.first + k].load(std::memory_order_relaxed), d.first + k};
+        }
+    }
+    for (int w = 0; w < 2; ++w) {
+        ChainModulation& cm = out.cm[w];
+        cm.bindings = out.bindings[w];
+        cm.count = 0;
+        cm.values = const_cast<ParameterValue*>(aheadValues_.data());
+        cm.valueCapacity = kValueScratch;
+        cm.samples = const_cast<double*>(aheadSamples_.data());
+        cm.sampleBuffers = kSampleScratch;
+    }
+    return true;
+}
+
+// Audio thread, every chunk a group plays: whether its capture still holds: the copy in step and the same run, and
+// the same links and amounts into the slot's chains (a new plan is compared, and taken when the same).
+bool ModulationHost::aheadStill(AheadModCapture& cap, const ComponentChain* instrument, const ComponentChain* inserts) const noexcept {
+    if (cap.dests == 0 && cap.plan == cur_) return true;
+    if (!twinValid_ || twinDirty_.load(std::memory_order_relaxed) || cap.gen != twinGen_.load(std::memory_order_relaxed))
+        return cap.dests == 0 && (!cur_ || !modulatesChains(cap.slot));
+    if (cap.plan == cur_) {
+        for (int k = 0; k < cap.dests; ++k)
+            for (uint32_t j = 0; j < cap.dest[k].links; ++j)
+                if (cur_->amounts[cap.dest[k].link[j].index].load(std::memory_order_relaxed) != cap.dest[k].link[j].amount) return false;
+        return true;
+    }
+    AheadModCapture now;
+    if (!aheadCapture(cap.slot, instrument, inserts, now) || now.dests != cap.dests) return false;
+    for (int k = 0; k < cap.dests; ++k) {
+        const AheadModCapture::Dest& a = cap.dest[k];
+        const AheadModCapture::Dest& b = now.dest[k];
+        if (a.kind != b.kind || a.entry != b.entry || a.param != b.param || a.links != b.links) return false;
+        for (uint32_t j = 0; j < a.links; ++j)
+            if (a.link[j].out != b.link[j].out || a.link[j].bipolar != b.link[j].bipolar || a.link[j].curve != b.link[j].curve ||
+                a.link[j].amount != b.link[j].amount)
+                return false;
+    }
+    for (int k = 0; k < cap.dests; ++k)
+        for (uint32_t j = 0; j < cap.dest[k].links; ++j) cap.dest[k].link[j].index = now.dest[k].link[j].index;
+    cap.plan = cur_;
+    return true;
+}
+
+bool ModulationHost::aheadCovers(const AheadModCapture& cap, int64_t t0, uint32_t m) const noexcept {
+    if (cap.dests == 0) return true;
+    if (cap.gen != twinGen_.load(std::memory_order_acquire)) return false;
+    const int64_t g0 = floor16(t0);
+    const int64_t last = g0 + static_cast<int64_t>(kModGridFrames) *
+                                  ((t0 + static_cast<int64_t>(m) - g0 + kModGridFrames - 1) / kModGridFrames);
+    return twinFront_.load(std::memory_order_acquire) > last;
+}
+
+const ChainModulation* ModulationHost::aheadForChain(AheadModCapture& cap, ModChainKind kind, int64_t t0, uint32_t m) noexcept {
+    const int w = kind == ModChainKind::Instrument ? 0 : 1;
+    ChainModulation& cm = cap.cm[w];
+    cm.count = 0;
+    const int64_t g0 = floor16(t0);
+    const uint32_t points = static_cast<uint32_t>((t0 + m - g0 + kModGridFrames - 1) / kModGridFrames) + 1;
+    double grid[ComponentChain::kMaxFrames / kModGridFrames + 2];
+    for (int k = 0; k < cap.dests; ++k) {
+        AheadModCapture::Dest& d = cap.dest[k];
+        if (d.kind != kind) continue;
+        for (uint32_t q = 0; q < points; ++q) {
+            const int64_t t = g0 + static_cast<int64_t>(q) * kModGridFrames;
+            double sum = 0.0;
+            for (uint32_t j = 0; j < d.links; ++j) {
+                const AheadModCapture::Link& l = d.link[j];
+                const double u = twinRing_[static_cast<size_t>(l.out) * kTwinCells + twinCell(t)].load(std::memory_order_relaxed);
+                sum += modRouteOffset(modCurve(u, l.curve), l.amount, l.bipolar);
+            }
+            grid[q] = sum;
+        }
+        for (uint32_t i = 0; i < m; ++i) {
+            const int64_t t = t0 + i;
+            const uint32_t q = static_cast<uint32_t>((t - g0) / kModGridFrames);
+            const double wgt = static_cast<double>((t - g0) % kModGridFrames) / kModGridFrames;
+            d.offset[i] = static_cast<float>(grid[q] + (grid[q + 1] - grid[q]) * wgt);
+        }
+        cap.bindings[w][cm.count++] = {d.entry, d.param, d.offset};
+    }
+    return cm.count ? &cm : nullptr;
 }
 
 }  // namespace caw

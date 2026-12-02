@@ -487,7 +487,7 @@ AheadMark aheadMark(const Engine& e) noexcept {
     return m;
 }
 
-void aheadDelta(const Engine& e, const AheadMark& from, RunResult& out, double playedSeconds) noexcept {
+void aheadDelta(Engine& e, const AheadMark& from, RunResult& out, double playedSeconds) {
     const Engine::AheadStats st = e.aheadStats();
     out.aheadTracks = st.tracks;
     out.aheadUnderruns = st.underruns - from.underruns;
@@ -496,6 +496,9 @@ void aheadDelta(const Engine& e, const AheadMark& from, RunResult& out, double p
     out.aheadLeads = st.leads - from.leads;
     out.aheadDiscarded = st.discardedFrames - from.discarded;
     out.aheadHandBacks = st.handBacks - from.handBacks;
+    if (e.playAhead())
+        for (auto& [layer, why] : e.aheadReasons())
+            if (why != "ahead") out.aheadLive.emplace_back(layer, why);
 }
 
 }  // namespace caw::stress

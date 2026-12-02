@@ -20,12 +20,25 @@ namespace {
 
 // Play-ahead's counters over the timed span (additive keys): "ahead_causes" {seek, loop, ...}, "ahead_leads",
 // "ahead_discarded_frames", "ahead_hand_backs".
+// Each track not ahead at the end and why (Engine::AheadWhy names; layer ids are the scenario's own, made by the
+// engine's stress builders, never user text).
+std::string aheadLiveJson(const caw::stress::RunResult& r) {
+    std::string out = ",\"ahead_live\":{";
+    for (size_t k = 0; k < r.aheadLive.size(); ++k) {
+        std::string id;
+        for (char c : r.aheadLive[k].first)
+            if (c != '"' && c != '\\' && static_cast<unsigned char>(c) >= 0x20) id += c;
+        out += std::string(k ? "," : "") + "\"" + id + "\":\"" + r.aheadLive[k].second + "\"";
+    }
+    return out + "}";
+}
+
 std::string aheadCausesJson(const caw::stress::RunResult& r) {
     std::string out = ",\"ahead_causes\":{";
     for (int k = 0; k < caw::Engine::kAheadCauses; ++k)
         out += std::string(k ? "," : "") + "\"" + caw::Engine::aheadCauseName(k) + "\":" + std::to_string(r.aheadCauses[k]);
     return out + "},\"ahead_leads\":" + std::to_string(r.aheadLeads) + ",\"ahead_discarded_frames\":" +
-           std::to_string(r.aheadDiscarded) + ",\"ahead_hand_backs\":" + std::to_string(r.aheadHandBacks);
+           std::to_string(r.aheadDiscarded) + ",\"ahead_hand_backs\":" + std::to_string(r.aheadHandBacks) + aheadLiveJson(r);
 }
 
 
@@ -197,6 +210,8 @@ RunResult runLive(Job& j) {
     const int32_t xrunsFrom = cawAudioXruns(e);
     const int64_t from = meter->written.load(std::memory_order_acquire);
     const uint64_t pooledFrom = e->engine->mixPooledCallbacks();
+    // Play-ahead over the timed span (the live job never read it before 1.1.3-alpha.11: every live step reported 0).
+    const AheadMark aheadFrom = aheadMark(*e->engine);
     int64_t usedFrom = meter->usedNs.load(std::memory_order_relaxed), budgetFrom = meter->budgetNs.load(std::memory_order_relaxed);
     const int64_t overFrom = meter->overBudget.load(std::memory_order_relaxed);
     const int64_t budgetStart = budgetFrom, framesStart = meter->framesSum.load(std::memory_order_relaxed);
@@ -284,6 +299,7 @@ RunResult runLive(Job& j) {
     }
     // Live: the callback's scheduling and the performance hint as they were at the timed span's end (#234).
     out.audioThreads = e->engine->audioThreadsJson();
+    aheadDelta(*e->engine, aheadFrom, out, std::chrono::duration<double>(Clock::now() - t0).count());
     caw_audio_stop(e);  // the callback has stopped once this returns
     e->stress.store(nullptr, std::memory_order_release);
     const int64_t total = meter->written.load(std::memory_order_acquire);

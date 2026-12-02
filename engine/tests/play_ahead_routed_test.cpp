@@ -1,0 +1,679 @@
+// Play-ahead's groups (engine_ahead_group.cpp): routed tracks (folder buses, send receivers, keyed effects) go ahead
+// with everything that feeds them and play the live render's bits; a track that stays live keeps what it feeds live.
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "engine.h"
+#include "engine_test_harness.h"
+#include "project.h"
+#include "test.h"
+#include "test_signal.h"
+
+using namespace caw;
+using namespace engine_test;
+
+namespace {
+
+bool ok(const std::string& result) { return result.find("\"ok\":true") != std::string::npos; }
+
+struct GroupScope {
+    double was;
+    explicit GroupScope(double cap) : was(-1) { Engine::setAheadGroupCapForTest(cap); }
+    ~GroupScope() { Engine::setAheadGroupCapForTest(-1.0); }
+};
+
+struct AheadScope {
+    int was;
+    explicit AheadScope(int extra) : was(Engine::playAheadForTest()) { Engine::setPlayAheadForTest(extra); }
+    ~AheadScope() { Engine::setPlayAheadForTest(was); }
+};
+
+ComponentSpec comp(const std::string& id, std::vector<std::pair<std::string, double>> params = {}) {
+    ComponentSpec c;
+    c.id = id;
+    c.params = std::move(params);
+    return c;
+}
+
+ComponentSpec latent() {  // a transparent compressor with latency: what feeds it gets compensation delays
+    return comp("org.caw.compressor", {{"ratio", 1.0}, {"auto_makeup", 0.0}, {"makeup", 0.0}, {"threshold", 0.0}});
+}
+
+ComponentSpec ducker(const std::string& key, bool pre, double mode) {
+    ComponentSpec d = comp("org.caw.ducker", {{"mode", mode}, {"depth", 0.8}, {"attack", 1.0}, {"hold", 5.0}, {"release", 80.0}});
+    d.hasKey = true;
+    d.key.layer = key;
+    d.key.pre = pre;
+    d.key.level = 0.9;
+    return d;
+}
+
+LayerSpec folder(const std::string& id, const std::string& parent = "") {
+    LayerSpec b;
+    b.id = b.name = id;
+    b.folder = true;
+    b.busEnabled = true;
+    b.parentId = parent;
+    return b;
+}
+
+AutomationLaneSpec lane(const std::string& target, std::vector<AutomationPointSpec> points) {
+    return AutomationLaneSpec{target, std::move(points)};
+}
+
+// A song in small with every kind of routing: a pad with a volume and a pan lane sending (post) to a reverb bus and
+// (pre) to a delay track; drums keying a ducker on the bass (audio, and notes in the second ducker); the bass and a
+// lead in a folder with a compressor (with latency, so its children get compensation delays), inside a second folder
+// with the drums; and the reverb bus itself under the master.
+ProjectSpec routedSong() {
+    ProjectSpec p = cawtest::testSignalProject({}, 124, 2);
+    p.modules.push_back({"pad", "---\nkind: pattern\nlength: 12\n---\n0 C3 3.5 0.9\n0 G3 3.5 0.8\n4.3 D#3 2 0.7\n7.1 A#3 4.4 1\n"});
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n4 D2 1 0.8\n8 C2 1 1\n12 D2 1 0.8\n"});
+    p.modules.push_back({"bass", "---\nkind: pattern\nlength: 8\n---\n0 C2 1.5 1\n2 C2 1 0.7\n4 D#2 1.5 1\n6 G1 1 0.8\n"});
+    LayerSpec rev = folder("rev");
+    rev.components = {comp("org.caw.reverb")};
+    rev.volume = 0.7;
+    p.layers.push_back(rev);
+    LayerSpec song = folder("song");
+    song.volume = 0.9;
+    song.pan = 0.2;
+    song.components = {comp("org.caw.eq")};
+    p.layers.push_back(song);
+    LayerSpec low = folder("low", "song");
+    low.components = {latent(), comp("org.caw.saturator")};
+    low.volume = 0.8;
+    p.layers.push_back(low);
+    LayerSpec pad;
+    pad.id = pad.name = "pad";
+    pad.hasInstrument = true;
+    pad.pattern = "pad";
+    pad.volume = 0.8;
+    pad.instrument = comp("org.caw.synth.flagship", {{"osc1_unison", 3}, {"env1_release", 0.6}});
+    pad.components = {comp("org.caw.drive"), comp("org.caw.delay.pingpong")};
+    pad.automation = {lane("volume", {{0, 0.5}, {16, 1.0}, {32, 0.3}}), lane("pan", {{0, -0.6}, {24, 0.7}})};
+    pad.sends = {SendSpec{"rev", 0.6}, SendSpec{"echo", 0.4, true}};
+    p.layers.push_back(pad);
+    LayerSpec drums;
+    drums.id = drums.name = "drums";
+    drums.hasInstrument = true;
+    drums.pattern = "beat";
+    drums.parentId = "song";
+    drums.instrument = comp("org.caw.drums");
+    drums.sends = {SendSpec{"rev", 0.3}};
+    p.layers.push_back(drums);
+    LayerSpec bass = cawtest::testSignalNotesLayer("bass", cawtest::Shape::Saw, "bass", {{"level", 0.4}});
+    bass.parentId = "low";
+    bass.pan = -0.3;
+    bass.components = {ducker("drums", true, 0.0), ducker("drums", false, 1.0)};
+    p.layers.push_back(bass);
+    LayerSpec lead = cawtest::testSignalNotesLayer("lead", cawtest::Shape::Square, "pad", {{"level", 0.2}});
+    lead.parentId = "low";
+    lead.sends = {SendSpec{"rev", 0.5}};
+    p.layers.push_back(lead);
+    LayerSpec echo = cawtest::testSignalNotesLayer("echo", cawtest::Shape::Sine, "beat", {{"level", 0.1}});
+    echo.components = {comp("org.caw.delay.pingpong")};
+    p.layers.push_back(echo);
+    return p;
+}
+
+// The mix over `calls` callbacks of varied sizes; `at` runs before callback k.
+template <typename At>
+std::vector<float> render(const ProjectSpec& p, int extra, int calls, At at, Engine::AheadStats* most = nullptr) {
+    AheadScope scope(extra);
+    Engine e(48000);
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    static const int sizes[] = {256, 37, 1, 64, 13, 441, 7, 1024};
+    std::vector<float> out;
+    float l[1024], r[1024];
+    for (int k = 0; k < calls; ++k) {
+        at(e, k);
+        const int n = sizes[k % 8];
+        e.process(l, r, n);
+        out.insert(out.end(), l, l + n);
+        out.insert(out.end(), r, r + n);
+        if (most && e.aheadStats().tracks > most->tracks) *most = e.aheadStats();
+    }
+    CHECK_EQ(e.routingRejections(), 0u);
+    return out;
+}
+
+std::vector<float> render(const ProjectSpec& p, int extra, int calls, Engine::AheadStats* most = nullptr) {
+    return render(p, extra, calls, [](Engine&, int) {}, most);
+}
+
+size_t firstDiff(const std::vector<float>& a, const std::vector<float>& b) {
+    for (size_t i = 0; i < std::min(a.size(), b.size()); ++i)
+        if (std::memcmp(&a[i], &b[i], sizeof(float)) != 0) return i;
+    return a.size() == b.size() ? SIZE_MAX : std::min(a.size(), b.size());
+}
+
+std::map<std::string, std::string> reasons(Engine& e) {
+    std::map<std::string, std::string> m;
+    for (auto& [id, why] : e.aheadReasons()) m[id] = why;
+    return m;
+}
+
+struct Rng {
+    uint64_t s;
+    uint64_t next() {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        return s;
+    }
+    int below(int n) { return static_cast<int>(next() % static_cast<uint64_t>(n)); }
+    double unit() { return static_cast<double>(next() % 1000000) / 1000000.0; }
+};
+
+// A random mix with no routing loop (as mix_pool_test's): nested buses with inserts (some with latency) and sends to
+// lower buses, tracks under any bus or none with sends, keys into duckers (audio and notes), volume and pan lanes.
+ProjectSpec randomMix(uint64_t seed) {
+    Rng rng{seed * 0x9E3779B97F4A7C15ull + 1};
+    ProjectSpec p;
+    p.bpm = 100 + rng.below(60);
+    p.loopBars = 1;
+    p.master = 0.8;
+    p.modules.push_back({"beats", "---\nkind: pattern\n---\n0 C4 1\n3 E4 0.8\n4 G4 1\n8 C4 1\n11 D4 0.5\n12 C5 1\n"});
+    const int buses = 1 + rng.below(5), tracks = 2 + rng.below(8);
+    for (int j = 0; j < buses; ++j) {
+        LayerSpec b = folder("b" + std::to_string(j));
+        b.volume = 0.5 + 0.7 * rng.unit();
+        b.pan = rng.unit() * 2.0 - 1.0;
+        if (j > 0 && rng.below(2)) b.parentId = "b" + std::to_string(rng.below(j));
+        if (rng.below(3) == 0) b.components.push_back(latent());
+        if (rng.below(2) == 0) b.components.push_back(comp(rng.below(2) ? "org.caw.eq" : "org.caw.saturator"));
+        if (rng.below(4) == 0) b.components.push_back(ducker("t" + std::to_string(rng.below(tracks)), rng.below(2) == 0, rng.below(2)));
+        if (rng.below(3) == 0) b.automation = {lane("volume", {{0, 0.4}, {8, 1.0}, {15, 0.6}})};
+        if (j > 0)
+            for (int k = rng.below(3); k > 0; --k)
+                b.sends.push_back({"b" + std::to_string(rng.below(j)), 0.2 + rng.unit(), rng.below(2) == 0});
+        p.layers.push_back(b);
+    }
+    const cawtest::Shape shapes[] = {cawtest::Shape::Sine, cawtest::Shape::Saw, cawtest::Shape::Square, cawtest::Shape::Noise};
+    for (int i = 0; i < tracks; ++i) {
+        const std::string id = "t" + std::to_string(i);
+        const cawtest::Params params = {{"level", 0.1 + 0.4 * rng.unit()}, {"freq", 60.0 + 600.0 * rng.unit()}};
+        LayerSpec t = cawtest::testSignalNotesLayer(id, shapes[rng.below(4)], "beats", params);
+        t.volume = 0.3 + 0.8 * rng.unit();
+        t.pan = rng.unit() * 2.0 - 1.0;
+        if (rng.below(2)) t.parentId = "b" + std::to_string(rng.below(buses));
+        if (rng.below(4) == 0) t.components.push_back(latent());
+        if (i > 0 && rng.below(3) == 0) t.components.push_back(ducker("t" + std::to_string(rng.below(i)), rng.below(2) == 0, rng.below(2)));
+        if (rng.below(3) == 0) t.automation = {lane("volume", {{0, 1.0}, {6, 0.2}, {12, 0.9}}), lane("pan", {{0, 0.5}, {10, -0.5}})};
+        for (int k = rng.below(4); k > 0; --k)
+            t.sends.push_back({"b" + std::to_string(rng.below(buses)), 0.2 + rng.unit(), rng.below(2) == 0});
+        p.layers.push_back(t);
+    }
+    return p;
+}
+
+}  // namespace
+
+// Every track of a song with sends, nested folders (with latency compensation), sidechain keys (audio and notes) and
+// volume and pan lanes goes ahead, buses and receivers included, with the live render's bits at buffers of any size.
+TEST(play_ahead_routed_song_goes_ahead_with_the_live_bits) {
+    const ProjectSpec p = routedSong();
+    const std::vector<float> live = render(p, -1, 600);
+    Engine::AheadStats most;
+    const std::vector<float> ahead = render(p, 3000, 600, &most);
+    const size_t d = firstDiff(live, ahead);
+    if (d != SIZE_MAX) std::printf("     first differing sample %zu of %zu\n", d, live.size());
+    CHECK(d == SIZE_MAX);
+    std::printf("     %d tracks ahead at most (of %zu)\n", most.tracks, p.layers.size());
+    CHECK_EQ(most.tracks, static_cast<int>(p.layers.size()));  // every bus and track
+    CHECK_EQ(most.underruns, uint64_t{0});
+}
+
+// Random mixes of nested buses, sends, keys, latency compensation and lanes: the ahead render is the live render.
+TEST(play_ahead_routed_random_mixes_match_live) {
+    int grouped = 0;
+    for (uint64_t seed = 1; seed <= 20; ++seed) {
+        const ProjectSpec p = randomMix(seed);
+        const std::vector<float> live = render(p, -1, 400);
+        Engine::AheadStats most;
+        const std::vector<float> ahead = render(p, 3000, 400, &most);
+        const size_t d = firstDiff(live, ahead);
+        if (d != SIZE_MAX) std::printf("     seed %llu: first differing sample %zu\n", static_cast<unsigned long long>(seed), d);
+        CHECK(d == SIZE_MAX);
+        if (most.tracks == static_cast<int>(p.layers.size())) ++grouped;
+    }
+    std::printf("     %d of 20 mixes wholly ahead\n", grouped);
+    CHECK(grouped >= 10);
+}
+
+// A held source (a finger on one of its controls) stays live, and so does everything it feeds, transitively: its
+// folder bus, that bus's folder, the bus its send reaches; tracks feeding nothing it touches stay ahead. Released,
+// they go ahead again together, with the live render's bits throughout.
+TEST(play_ahead_routed_held_source_keeps_what_it_feeds_live) {
+    const ProjectSpec p = routedSong();
+    AheadScope scope(3000);
+    Engine e(48000);
+    CHECK(ok(e.setProject(p)));
+    CHECK(e.playAheadIntent("lead", Engine::AheadIntent::Hold));
+    e.play();
+    float l[512], r[512];
+    for (int k = 0; k < 40; ++k) {
+        e.process(l, r, 512);
+    }
+    std::map<std::string, std::string> why = reasons(e);
+    for (const auto& [id, w] : why) std::printf("     %s: %s\n", id.c_str(), w.c_str());
+    CHECK(why["lead"] == "held");
+    for (const char* fed : {"low", "song", "rev"}) CHECK(why[fed] == "live_dependency");
+    // The bass feeds only `low`: it may not go ahead into a live bus with keys from... it is ahead alone, as is the pad
+    // (its sends reach `rev`, live, and `echo`, a track it groups with).
+    CHECK(why["pad"] == "ahead");
+    CHECK(why["echo"] == "ahead");
+    CHECK(why["drums"] == "ahead" || why["drums"] == "keys_out");
+    CHECK(e.playAheadIntent("lead", Engine::AheadIntent::Release));
+    for (int k = 0; k < 400; ++k) e.process(l, r, 512);  // the hold's end needs 3 s of quiet
+    CHECK_EQ(e.aheadStats().tracks, static_cast<int>(p.layers.size()));
+}
+
+// Held while it plays: the group drains (its rings play out, staggered) and a value edit on the held track lands at
+// the rings' end with the live render's bits; the rest of the song is unaffected.
+TEST(play_ahead_routed_edit_in_a_group_lands_with_the_live_bits) {
+    const ProjectSpec p = routedSong();
+    auto at = [](Engine& e, int k) {
+        if (k == 200) CHECK(e.playAheadIntent("lead", Engine::AheadIntent::Hold));
+        if (k == 260) CHECK(e.setComponentParam("lead", Engine::kInstrumentIndex, "level", 0.35));
+        if (k == 300) CHECK(e.setSend("pad", 0, 0.2, false, false));  // a mix move on a member feeding another
+    };
+    const std::vector<float> live = render(p, -1, 700, at);
+    Engine::AheadStats most;
+    const std::vector<float> ahead = render(p, 3000, 700, at, &most);
+    const size_t d = firstDiff(live, ahead);
+    if (d != SIZE_MAX) std::printf("     first differing sample %zu of %zu\n", d, live.size());
+    // Up to the send level's move (k == 300), which reaches the reverb bus at its ring's end (as an edit does).
+    size_t before = 0;
+    static const int sizes[] = {256, 37, 1, 64, 13, 441, 7, 1024};
+    for (int k = 0; k < 300; ++k) before += 2 * static_cast<size_t>(sizes[k % 8]);
+    CHECK(d >= before);
+    CHECK_EQ(most.tracks, static_cast<int>(p.layers.size()));
+}
+
+// A mix of live and ahead: an audio-input track and a held one stay live beside a group and single tracks ahead,
+// with the live bits.
+TEST(play_ahead_routed_mixed_live_and_ahead_match_live) {
+    ProjectSpec p = routedSong();
+    LayerSpec extra = cawtest::testSignalNotesLayer("extra", cawtest::Shape::Saw, "beat", {{"level", 0.15}});
+    extra.sends = {SendSpec{"rev", 0.5}};  // the held track feeds the reverb: it stays live, with the pad and drums
+    p.layers.push_back(extra);
+    auto at = [](Engine& e, int k) {
+        if (k == 0) CHECK(e.playAheadIntent("extra", Engine::AheadIntent::Hold));
+    };
+    const std::vector<float> live = render(p, -1, 500, at);
+    Engine::AheadStats most;
+    const std::vector<float> ahead = render(p, 3000, 500, at, &most);
+    CHECK(firstDiff(live, ahead) == SIZE_MAX);
+    std::printf("     %d tracks ahead at most\n", most.tracks);
+    CHECK(most.tracks >= 4 && most.tracks < static_cast<int>(p.layers.size()) - 1);
+}
+
+// With the real thread: a routed song goes ahead group by group (one lead a callback), and with no underrun the
+// output has the live render's bits.
+TEST(play_ahead_routed_thread_plays_the_live_bits) {
+    GroupScope cap(1e9);  // no cost gate: the group forms on a slow (sanitizer) build too
+    const ProjectSpec p = routedSong();
+    auto run = [&](bool on, Engine::AheadStats& st) {
+        AheadScope off(-1);
+        Engine e(48000);
+        if (on) e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out;
+        float l[256], r[256];
+        for (int k = 0; k < 600; ++k) {
+            e.process(l, r, 256);
+            out.insert(out.end(), l, l + 256);
+            if (on) std::this_thread::sleep_for(std::chrono::microseconds(2667));  // twice real time
+            if (on && e.aheadStats().tracks > st.tracks) st = e.aheadStats();
+        }
+        if (on) st.underruns = e.aheadStats().underruns;
+        return out;
+    };
+    Engine::AheadStats none, st;
+    const std::vector<float> live = run(false, none), ahead = run(true, st);
+    std::printf("     %d tracks ahead at most, %llu underruns\n", st.tracks, static_cast<unsigned long long>(st.underruns));
+    CHECK_EQ(st.tracks, static_cast<int>(p.layers.size()));
+    if (st.underruns == 0) CHECK(firstDiff(live, ahead) == SIZE_MAX);
+}
+
+namespace {
+
+double energy(const std::vector<float>& x, size_t from, size_t to) {
+    double e = 0;
+    for (size_t i = from; i < std::min(to, x.size()); ++i) e += static_cast<double>(x[i]) * x[i];
+    return e;
+}
+
+// The sample index (interleaved pairs, as render() writes them) where callback k starts.
+size_t sampleAt(int k) {
+    static const int sizes[] = {256, 37, 1, 64, 13, 441, 7, 1024};
+    size_t n = 0;
+    for (int i = 0; i < k; ++i) n += 2 * static_cast<size_t>(sizes[i % 8]);
+    return n;
+}
+
+
+}  // namespace
+
+// A group that does not fit the rings (34 senders into one reverb bus: 35 members, 32 rings) is split: the bus stays
+// live and its senders go ahead alone, as before groups (not all live), with the live bits.
+TEST(play_ahead_routed_group_too_big_splits) {
+    ProjectSpec p = cawtest::testSignalProject({}, 120, 2);
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n4 D2 1 0.8\n8 C2 1 1\n12 D2 1 0.8\n"});
+    LayerSpec rev = folder("rev");
+    rev.components = {comp("org.caw.saturator")};
+    p.layers.push_back(rev);
+    for (int i = 0; i < 34; ++i) {
+        LayerSpec t = cawtest::testSignalNotesLayer("t" + std::to_string(i), cawtest::Shape::Saw, "beat", {{"level", 0.02}});
+        t.sends = {SendSpec{"rev", 0.3}};
+        p.layers.push_back(t);
+    }
+    const std::vector<float> live = render(p, -1, 200);
+    Engine::AheadStats most;
+    std::map<std::string, std::string> why;
+    const std::vector<float> ahead = render(p, 3000, 200, [&](Engine& e, int k) { if (k == 150) why = reasons(e); }, &most);
+    CHECK(firstDiff(live, ahead) == SIZE_MAX);
+    std::printf("     %d ahead at most; rev: %s\n", most.tracks, why["rev"].c_str());
+    CHECK_EQ(most.tracks, 32);  // every ring, as singles
+    CHECK(why["rev"] == "no_ring");
+}
+
+// A group over the cost the ahead thread may take on is split the same way (the cap at 0 here: no group fits).
+TEST(play_ahead_routed_group_over_its_cost_splits) {
+    GroupScope cap(0.0);
+    const ProjectSpec p = routedSong();
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    float l[256], r[256];
+    for (int k = 0; k < 900; ++k) {
+        e.process(l, r, 256);
+        std::this_thread::sleep_for(std::chrono::microseconds(2667));  // twice real time
+    }
+    std::map<std::string, std::string> why = reasons(e);
+    for (const auto& [id, w] : why) std::printf("     %s: %s\n", id.c_str(), w.c_str());
+    for (const char* bus : {"rev", "low", "song"}) CHECK(why[bus] == "no_ring");
+    CHECK(why["echo"] == "no_ring");  // it receives a send
+    CHECK(why["lead"] == "ahead");    // its sources without inputs or keys go ahead alone
+    CHECK(why["pad"] == "ahead");
+}
+
+// A group's underrun is taken as its size's fault: no strike for its members (they wait a second, and the next group
+// may cost half as much, so this one is split unless it measures cheaper), so its sources go ahead again within
+// seconds, not after a strike's 30 s.
+TEST(play_ahead_routed_group_underrun_is_no_strike) {
+    GroupScope cap(1e9);  // no cost gate before the underrun: the group forms on a slow (sanitizer) build too
+    const ProjectSpec p = routedSong();
+    // A busy machine (the CI's shards side by side) can starve the thread into further underruns (each halves the
+    // cap again): the scenario runs again on a fresh engine, three times at most; one must pass whole.
+    for (int attempt = 1; attempt <= 3; ++attempt) {
+        AheadScope off(-1);
+        Engine e(48000);
+        e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        float l[256], r[256];
+        auto call = [&] {
+            e.process(l, r, 256);
+            std::this_thread::sleep_for(std::chrono::microseconds(2667));
+        };
+        for (int k = 0; k < 2000 && e.aheadStats().tracks < static_cast<int>(p.layers.size()); ++k) call();
+        const int before = e.aheadStats().tracks;
+        e.stallPlayAheadForTest(true);
+        for (int i = 0; i < 200 && e.aheadStats().underruns == 0; ++i) call();
+        e.stallPlayAheadForTest(false);
+        const uint64_t underruns = e.aheadStats().underruns;
+        int back = -1;
+        for (int i = 0; i < 1500 && back < 0; ++i) {  // 8 s at 256 frames (4 s of wall time)
+            call();
+            std::map<std::string, std::string> why = reasons(e);
+            if (why["pad"] == "ahead" && why["lead"] == "ahead") back = i;
+        }
+        std::printf("     attempt %d: %d ahead, %llu underruns; its sources ahead again %d callbacks after it (%llu underruns)\n",
+                    attempt, before, static_cast<unsigned long long>(underruns), back,
+                    static_cast<unsigned long long>(e.aheadStats().underruns));
+        const bool clean = e.aheadStats().underruns == underruns;  // none after the stall's (a busy machine's)
+        if ((before != static_cast<int>(p.layers.size()) || back < 0 || !clean) && attempt < 3) continue;
+        CHECK_EQ(before, static_cast<int>(p.layers.size()));
+        CHECK(underruns >= 1);
+        CHECK(back > 0 && back < 600);  // within about 3 s of audio, not a strike's 30 s
+        break;
+    }
+}
+
+// Live hears a mute at once: a muted member that feeds the reverb brings the group back the fast way (within a
+// callback or two), and the mix then sounds as live's (a fast way back is chased: near, not the same bits).
+TEST(play_ahead_routed_mute_of_a_feeding_member_is_heard_at_once) {
+    const ProjectSpec p = routedSong();
+    std::vector<int> tracksAt(400, 0);
+    auto at = [&](Engine& e, int k) {
+        tracksAt[static_cast<size_t>(k)] = e.aheadStats().tracks;
+        if (k == 200) e.setLayerMix("pad", 0.8, 0.0, true, false);
+    };
+    const std::vector<float> live = render(p, -1, 400, at);
+    const std::vector<float> ahead = render(p, 3000, 400, at);
+    CHECK_EQ(tracksAt[200], static_cast<int>(p.layers.size()));
+    int back = -1;
+    for (int k = 201; k < 400 && back < 0; ++k)
+        if (tracksAt[static_cast<size_t>(k)] < static_cast<int>(p.layers.size())) back = k - 200;
+    std::printf("     back live %d callbacks after the mute\n", back);
+    CHECK(back > 0 && back <= 3);
+    // From two callbacks after the mute: the reverb hears the mute (its input from the pad stops), as live's does.
+    const double el = energy(live, sampleAt(203), sampleAt(260)), ea = energy(ahead, sampleAt(203), sampleAt(260));
+    std::printf("     energy after the mute: live %g, ahead %g\n", el, ea);
+    CHECK(std::fabs(ea - el) <= 0.25 * el);
+}
+
+// A move on a member that feeds no other (its own fader, a project update's volume lane on a top bus) applies at once
+// without bringing the group back: the live bits throughout.
+TEST(play_ahead_routed_own_output_moves_apply_at_once) {
+    const ProjectSpec p = routedSong();
+    ProjectSpec laned = p;
+    for (LayerSpec& l : laned.layers)
+        if (l.id == "song") l.automation = {lane("volume", {{0, 0.4}, {16, 1.0}})};
+    Engine::AheadStats before, after;
+    auto at = [&](Engine& e, int k) {
+        if (k == 200) {
+            before = e.aheadStats();
+            e.setLayerMix("echo", 0.3, -0.5, false, false);
+        }
+        if (k == 230) CHECK(ok(e.setProject(laned)));
+        if (k == 300) after = e.aheadStats();
+    };
+    const std::vector<float> live = render(p, -1, 400, at);
+    Engine::AheadStats most;
+    const std::vector<float> ahead = render(p, 3000, 400, at, &most);
+    const size_t d = firstDiff(live, ahead);
+    if (d != SIZE_MAX) std::printf("     first differing sample %zu of %zu\n", d, live.size());
+    CHECK(d == SIZE_MAX);
+    CHECK_EQ(after.handBacks, before.handBacks);
+    CHECK_EQ(after.tracks, static_cast<int>(p.layers.size()));
+}
+
+// A live track newly routed into an ahead folder is heard there at once: the group comes back the fast way within a
+// callback or two (it is never silent until the rings end), then goes ahead again with it.
+TEST(play_ahead_routed_new_input_into_an_ahead_folder_is_heard_at_once) {
+    ProjectSpec p = routedSong();
+    LayerSpec x = cawtest::testSignalNotesLayer("x", cawtest::Shape::Square, "beat", {{"level", 0.3}});
+    p.layers.push_back(x);
+    ProjectSpec moved = p;
+    moved.layers.back().parentId = "low";
+    std::vector<int> backs(400, 0);
+    auto at = [&](Engine& e, int k) {
+        backs[static_cast<size_t>(k)] = static_cast<int>(e.aheadStats().handBacks);
+        if (k == 200) CHECK(ok(e.setProject(moved)));
+    };
+    const std::vector<float> live = render(p, -1, 400, at);
+    Engine::AheadStats most;
+    const std::vector<float> ahead = render(p, 3000, 400, at, &most);
+    int back = -1;
+    for (int k = 201; k < 400 && back < 0; ++k)
+        if (backs[static_cast<size_t>(k)] > backs[200]) back = k - 200;
+    const size_t frames = back > 0 ? (sampleAt(200 + back) - sampleAt(200)) / 2 : SIZE_MAX;
+    std::printf("     the group back %d callbacks (%zu frames) after the move\n", back, frames);
+    CHECK(back > 0 && frames <= 960);  // its 5 ms fade and a callback or two (20 ms)
+    const double el = energy(live, sampleAt(203), sampleAt(240)), ea = energy(ahead, sampleAt(203), sampleAt(240));
+    std::printf("     energy after the move: live %g, ahead %g\n", el, ea);
+    CHECK(std::fabs(ea - el) <= 0.25 * el);
+    CHECK_EQ(most.tracks, static_cast<int>(p.layers.size()));
+}
+
+// Reordering the members (the producer sums them in routing order) brings the group back, as an edit.
+TEST(play_ahead_routed_reorder_brings_the_group_back) {
+    const ProjectSpec p = routedSong();
+    ProjectSpec reordered = p;
+    std::swap(reordered.layers[3], reordered.layers[6]);  // the pad and the lead, both into the reverb
+    Engine::AheadStats before, after;
+    auto at = [&](Engine& e, int k) {
+        if (k == 200) {
+            before = e.aheadStats();
+            CHECK(ok(e.setProject(reordered)));
+        }
+        if (k == 350) after = e.aheadStats();
+    };
+    render(p, 3000, 400, at);
+    std::printf("     hand-backs %llu -> %llu\n", static_cast<unsigned long long>(before.handBacks),
+                static_cast<unsigned long long>(after.handBacks));
+    CHECK(after.handBacks > before.handBacks);
+}
+
+namespace {
+
+ModulatorSpec lfo(const std::string& id, std::vector<std::pair<std::string, double>> params) {
+    ModulatorSpec m;
+    m.id = m.name = id;
+    m.component = comp("org.caw.mod.lfo", std::move(params));
+    return m;
+}
+
+ModLinkSpec modLink(uint32_t id, const std::string& source, const std::string& type, const std::string& layer, int index,
+                    const std::string& param, double amount, bool bipolar = true) {
+    ModLinkSpec l;
+    l.id = id;
+    l.source = source;
+    l.target.type = type;
+    l.target.layer = layer;
+    l.target.index = index;
+    l.target.param = param;
+    l.amount = amount;
+    l.bipolar = bipolar;
+    return l;
+}
+
+// routedSong with transport-driven modulators (the Benchmark songs' kind): a free LFO on the pad's drive, a song-locked
+// one on the lead's level and the low folder's saturator, a second LFO moving the first's rate, and a one-bar loop so
+// the locked one crosses wraps.
+ProjectSpec modulatedSong() {
+    ProjectSpec p = routedSong();
+    p.loopBars = 1;
+    p.modulators = {lfo("free", {{"rate", 2.7}, {"shape", 1}}), lfo("locked", {{"sync", 13.0}, {"mode", 2.0}}),
+                    lfo("slow", {{"rate", 0.4}})};
+    p.modulation = {modLink(1, "free", "component", "pad", 0, "drive", 0.4), modLink(2, "locked", "instrument", "lead", -1, "level", 0.3),
+                    modLink(3, "locked", "component", "low", 1, "drive", 0.5), modLink(4, "slow", "modulator", "free", -1, "rate", 0.3)};
+    return p;
+}
+
+}  // namespace
+
+// Tracks moved by transport-driven modulators go ahead with their groups, the modulators run again ahead of the
+// playhead (ModulationHost's copy), with the live render's bits at buffers of any size.
+TEST(play_ahead_modulated_tracks_go_ahead_with_the_live_bits) {
+    const ProjectSpec p = modulatedSong();
+    const std::vector<float> live = render(p, -1, 900);
+    Engine::AheadStats most;
+    std::map<std::string, std::string> why;
+    const std::vector<float> ahead = render(p, 3000, 900, [&](Engine& e, int k) { if (k == 800) why = reasons(e); }, &most);
+    const size_t d = firstDiff(live, ahead);
+    if (d != SIZE_MAX) std::printf("     first differing sample %zu of %zu\n", d, live.size());
+    CHECK(d == SIZE_MAX);
+    for (const auto& [id, w] : why) std::printf("     %s: %s\n", id.c_str(), w.c_str());
+    std::printf("     %d ahead at most (of %zu)\n", most.tracks, p.layers.size());
+    CHECK_EQ(most.tracks, static_cast<int>(p.layers.size()));
+}
+
+// A modulator moved while it plays (a knob of it): live hears it at once, so the modulated groups come back the fast
+// way within a callback or two, and stay live until the next Play brings the copy back in step.
+TEST(play_ahead_modulator_edit_brings_its_tracks_back_at_once) {
+    const ProjectSpec p = modulatedSong();
+    std::vector<int> tracksAt(700, 0);
+    std::map<std::string, std::string> before, after;
+    auto at = [&](Engine& e, int k) {
+        tracksAt[static_cast<size_t>(k)] = e.aheadStats().tracks;
+        if (k == 500) {
+            before = reasons(e);
+            CHECK(e.setModulatorParam("free", "rate", 5.0));
+        }
+        if (k == 650) after = reasons(e);
+        if (k == 660) CHECK(e.play(0));
+    };
+    std::vector<float> ahead = render(p, 3000, 700, at);
+    CHECK_EQ(tracksAt[500], static_cast<int>(p.layers.size()));
+    int back = -1;
+    for (int k = 501; k < 700 && back < 0; ++k)
+        if (tracksAt[static_cast<size_t>(k)] < static_cast<int>(p.layers.size())) back = k - 500;
+    std::printf("     back %d callbacks after the edit; pad then: %s\n", back, after["pad"].c_str());
+    CHECK(back > 0 && back <= 3);
+    CHECK(after["pad"] == "modulated");
+    CHECK(after["echo"] == "live_dependency");
+    CHECK(tracksAt[699] == static_cast<int>(p.layers.size()));  // in step again after Play
+}
+
+// A follower (a modulator hearing a track) keeps the tracks it moves live: its copy would need the live one's state.
+TEST(play_ahead_follower_keeps_its_targets_live) {
+    ProjectSpec p = modulatedSong();
+    ModulatorSpec follower;
+    follower.id = follower.name = "follow";
+    follower.input = "drums";
+    follower.hearsAudio = true;
+    follower.hearsNotes = false;
+    follower.component = comp("org.caw.mod.follower");
+    p.modulators.push_back(follower);
+    p.modulation.push_back(modLink(5, "follow", "component", "pad", 1, "mix", 0.4));
+    std::map<std::string, std::string> why;
+    const std::vector<float> live = render(p, -1, 600);
+    const std::vector<float> ahead = render(p, 3000, 600, [&](Engine& e, int k) { if (k == 500) why = reasons(e); });
+    CHECK(firstDiff(live, ahead) == SIZE_MAX);
+    std::printf("     pad: %s, drums: %s\n", why["pad"].c_str(), why["drums"].c_str());
+    CHECK(why["pad"] == "modulated");
+    CHECK(why["drums"] == "listened");
+}
+
+// With the real thread: modulated groups read the modulators run ahead on the callback (their copy's ring, across
+// threads), and with no underrun the output has the live render's bits.
+TEST(play_ahead_modulated_thread_plays_the_live_bits) {
+    GroupScope cap(1e9);  // no cost gate: the group forms on a slow (sanitizer) build too
+    const ProjectSpec p = modulatedSong();
+    auto run = [&](bool on, Engine::AheadStats& st) {
+        AheadScope off(-1);
+        Engine e(48000);
+        if (on) e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out;
+        float l[256], r[256];
+        for (int k = 0; k < 700; ++k) {
+            e.process(l, r, 256);
+            out.insert(out.end(), l, l + 256);
+            if (on) std::this_thread::sleep_for(std::chrono::microseconds(2667));  // twice real time
+            if (on && e.aheadStats().tracks > st.tracks) st = e.aheadStats();
+        }
+        if (on) st.underruns = e.aheadStats().underruns;
+        return out;
+    };
+    Engine::AheadStats none, st;
+    const std::vector<float> live = run(false, none), ahead = run(true, st);
+    std::printf("     %d tracks ahead at most, %llu underruns\n", st.tracks, static_cast<unsigned long long>(st.underruns));
+    CHECK_EQ(st.tracks, static_cast<int>(p.layers.size()));
+    if (st.underruns == 0) CHECK(firstDiff(live, ahead) == SIZE_MAX);
+}

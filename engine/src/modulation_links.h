@@ -78,6 +78,33 @@ std::vector<NoteLink> noteLinksFor(const ProjectSpec& p, const std::string& laye
 struct ModulationPlan;
 struct ModulationRuntime;
 
+// Play-ahead (docs/engine.md): a slot's chain modulation as a group's producer works it out ahead of the playhead, from
+// the host's copy of the transport-driven modulators that runs ahead (ModulationHost::aheadCapture). Fixed size, no
+// pointers into a plan: the callback captures it when the group forms and checks it every chunk (aheadStill).
+struct AheadModCapture {
+    static constexpr int kDests = 8, kLinks = 32;  // kLinks: kCpuLinksPerTarget, past which a project warns of its cost
+    struct Link {
+        uint32_t out = 0;
+        bool bipolar = false;
+        double curve = 0.0, amount = 0.0;
+        uint32_t index = 0;  // its place in the plan's links (its amount there)
+    };
+    struct Dest {
+        ModChainKind kind = ModChainKind::Inserts;
+        uint32_t entry = 0, param = 0;
+        uint32_t links = 0;
+        Link link[kLinks];
+        float offset[ComponentChain::kMaxFrames] = {};
+    };
+    int slot = -1;
+    int dests = 0;
+    Dest dest[kDests];
+    const void* plan = nullptr;  // the plan it was captured from (another: compared again)
+    uint64_t gen = 0;            // the copy's run it reads (a Play, a new set of modulators: another)
+    ChainModulation::Binding bindings[2][kDests];
+    ChainModulation cm[2];       // the instrument's, the inserts'
+};
+
 // Runs the project's modulators and works out every target's offset for each chunk. The control thread builds a
 // plan (update) and hands it over lock-free; the audio thread swaps it in at the next chunk and hands the old one
 // back to be freed here. Nothing on the audio thread allocates, locks or blocks.
@@ -121,9 +148,12 @@ public:
     // ---- audio thread ----
     // Before the mix graph runs a chunk of m frames (m <= ComponentChain::kMaxFrames): takes a new plan, restarts
     // the modulators at Play, runs every modulator block that is due and works out the chunk's offsets.
+    // `wrap`: where playback goes back next (from songSample), `wrapTo` where it goes to and `wrapEach` where it goes
+    // back from after that (Engine::wrapAt; 0: never), so each modulator block reads the song position of its own time
+    // whatever chunk runs it (the owner's decision, 2026-12-01: the same blocks however the callbacks cut the chunks).
     void beginChunk(uint32_t m, int64_t songSample, double stepLength, double tempo, uint32_t beatsPerBar,
                     bool playing, uint64_t playEpoch, int64_t chunk, ChainProfile* profile = nullptr,
-                    const SongTime* song = nullptr) noexcept;
+                    const SongTime* song = nullptr, int64_t wrap = 0, int64_t wrapTo = 0, int64_t wrapEach = 0) noexcept;
     // The modulation of chain `chain` of `slot` (-1 the master) for this chunk, or null. `which` (0 or 1) picks
     // the scratch, so a chain and the one it replaces (crossfading) can both be modulated in one chunk; 2 is the
     // per-note FX's (ModChainKind::NoteFx), whose bindings the NoteFxHost copies (it runs inside the instrument).
@@ -144,6 +174,28 @@ public:
     // The notes a layer's instrument got this chunk (frames in the chunk; any order).
     void tapNotes(int slot, const Event* events, uint32_t count) noexcept;
 
+    static int64_t songAt(int64_t pos, int64_t wrap, int64_t wrapTo, int64_t wrapEach) noexcept;
+
+    // ---- play-ahead: the transport-driven modulators run again, ahead of the playhead ----
+    // A copy of the modulators that hear no track (LFOs, steps, random: what the transport alone drives, and what only
+    // they modulate) runs on the callback beside them, `span` frames ahead of the playhead (0: none runs), from each
+    // Play, with the same blocks and so the same outputs; a group's producer reads them (aheadForChain). Any change
+    // to them (a value, a bypass, a link into a modulator, the loop or tempo: aheadDirty) puts the copy out of step
+    // until the next Play: the groups reading it come back live.
+    static constexpr int kTwinOuts = 64;     // the copy's outputs at most
+    static constexpr int kTwinCells = 4096;  // the blocks it keeps: 65,536 frames, 1.4 s at 48 kHz
+    void setAheadSpan(int64_t frames) noexcept { aheadSpan_ = frames; }  // audio thread
+    void aheadDirty() noexcept { twinDirty_.store(true, std::memory_order_release); }  // any thread
+    int64_t clock() const noexcept { return clockNext_; }  // audio thread: the modulation clock at the playhead
+    // Audio thread: whether `slot`'s instrument and inserts modulation can be worked out ahead now (every link into
+    // them from a modulator the copy runs, the copy in step and far enough ahead).
+    bool aheadReady(int slot) const noexcept;
+    bool aheadCapture(int slot, const ComponentChain* instrument, const ComponentChain* inserts, AheadModCapture& out) const noexcept;
+    bool aheadStill(AheadModCapture& cap, const ComponentChain* instrument, const ComponentChain* inserts) const noexcept;
+    // Producer: whether the copy has reached a chunk of m frames from modulation clock t0; then the chain's modulation.
+    bool aheadCovers(const AheadModCapture& cap, int64_t t0, uint32_t m) const noexcept;
+    const ChainModulation* aheadForChain(AheadModCapture& cap, ModChainKind kind, int64_t t0, uint32_t m) noexcept;
+
 private:
     ModulationPlan* cur_ = nullptr;          // audio thread
     std::atomic<ModulationPlan*> next_{nullptr};
@@ -154,6 +206,20 @@ private:
     // Made with the first plan and kept, so a plan never outlives them.
     std::vector<ParameterValue> laneValues_;
     std::vector<double> laneSamples_;
+    // Play-ahead's copy: its outputs at each block's time (out x kTwinCells), the run it belongs to (twinGen_), how far
+    // it reached (twinFront_: every block before this modulation clock is written), and its own scratch.
+    std::unique_ptr<std::atomic<float>[]> twinRing_;
+    std::atomic<uint64_t> twinGen_{0};
+    std::atomic<int64_t> twinFront_{INT64_MIN};
+    std::atomic<bool> twinDirty_{false};
+    bool twinValid_ = false;   // audio thread: in step with the live modulators since the last Play
+    int64_t twinNextCell_ = 0;
+    int64_t aheadSpan_ = 0;
+    std::vector<ParameterValue> aheadValues_;  // the producer's chain modulation scratch
+    std::vector<double> aheadSamples_;
+    void runTwin(ModulationPlan& p, uint32_t m, int64_t clock0, int64_t songSample, double stepLength, double tempo,
+                 uint32_t beatsPerBar, uint64_t playEpoch, int64_t chunk, const SongTime* song, int64_t wrap,
+                 int64_t wrapTo, int64_t wrapEach) noexcept;
     // Audio thread: the grid's clock (frames since the last Play) and the Play it counts from.
     int64_t clockNext_ = 0;
     uint64_t epoch_ = 0;

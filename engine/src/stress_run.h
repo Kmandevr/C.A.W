@@ -112,6 +112,8 @@ struct RunResult {
     // and never heard, and tracks handed back.
     uint64_t aheadCauses[kAheadCauseCount] = {};
     uint64_t aheadLeads = 0, aheadDiscarded = 0, aheadHandBacks = 0;
+    // ... and at the end, each track not ahead and why (Engine::aheadReasons: layer id, AheadWhy name).
+    std::vector<std::pair<std::string, std::string>> aheadLive;
     std::vector<CostRow> costs;  // profile: sorted by time, the host row among them
     std::vector<PartRow> parts;  // profile (and live: device_io): every part in Part's order, adding up to 100%
 };
@@ -147,7 +149,7 @@ struct AheadMark {
     uint64_t leads = 0, discarded = 0, handBacks = 0;
 };
 AheadMark aheadMark(const Engine& e) noexcept;
-void aheadDelta(const Engine& e, const AheadMark& from, RunResult& out, double playedSeconds) noexcept;
+void aheadDelta(Engine& e, const AheadMark& from, RunResult& out, double playedSeconds);
 struct RampOutcome {
     int32_t limit = 0;
     int32_t firstFailed = -1;

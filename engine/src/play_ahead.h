@@ -36,6 +36,11 @@ struct TrackClock {
     // On the ahead renderer: no project modulation, per-note FX, device MIDI or Benchmark parts (an ahead track has
     // none of them, Engine::aheadEligible).
     bool ahead = false;
+    // A group with modulated members (Engine::aheadModulation): the modulation clock of the chunk's first frame (frames
+    // since Play, as ModulationHost counts them), and that its members read modulation worked out ahead.
+    int64_t modClock = 0;
+    bool aheadMod = false;
+    void* group = nullptr;  // the group's leading AheadTrack (its members' captures)
     PartProfile* parts() const noexcept;  // the Benchmark's parts (null: none); engine.h
     // Where playback from g goes back (Engine::wrapAt).
     int64_t wrapAt() const noexcept { return loopRange && g < loopTo ? loopTo : loopLen; }
@@ -57,7 +62,9 @@ struct AheadTrack {
     // Free: no slot. Lead: the callback renders it ahead itself (twice its share) until the ring holds the lead.
     // Worker: the ahead thread renders it. Released: the ahead thread saw drain and let go; the callback owns the
     // slot's instrument and inserts again and plays out what the ring holds.
-    enum State : int { Free, Lead, Worker, Released };
+    // Member: a ring of a group's (routed tracks rendered together, in routing order); its leader, the group's first
+    // track, produces into it and holds the group's state (Engine::aheadForm).
+    enum State : int { Free, Lead, Worker, Released, Member };
     std::atomic<int> state{Free};
     std::atomic<bool> drain{false};  // the callback asks the producer to stop and let go ...
     // ... once its ring has this many frames written (-1: at once): hand-backs staggered a callback apart
@@ -89,6 +96,21 @@ struct AheadTrack {
     std::unique_ptr<Meta[]> meta;
     std::atomic<int64_t> written{0}, read{0};          // frames
     std::atomic<int64_t> metaWritten{0}, metaRead{0};  // chunks
+
+    // A group (Engine::aheadForm): the leader's members, itself first, in routing order (1: a single track). Every
+    // member's ring holds the same frames (the leader's written and read count them); each has its own meta.
+    static constexpr int kMembers = 32;
+    int members = 1;
+    bool group = false;  // rendered as a group (aheadRenderGroup), even of one: its members' fader and modulation there
+    AheadTrack* member[kMembers] = {};
+    int index = -1;            // its place in PlayAhead's tracks (the Engine's plan for it: Engine::aheadMembers_)
+    int64_t keyTag = 0;        // the leader's producer: its chunk tag for sidechain keys (never a live chunk's)
+    uint64_t routingSeq = 0;   // the leader's: the routing it was formed on (Engine::aheadGroupCheck)
+    int64_t take = 0;          // the leader's, this chunk: the frames each member's node takes (Engine::aheadPreGraph)
+    int fadeStart = 0;         // ... and the underrun fade left at the chunk's start
+    int64_t plannedChunk = -1; // the leader's: the chunk its group was planned in (Engine::planAheadGroup)
+    bool plannedAhead = false; // ... and whether it still plays from its rings then
+    double groupLoad = 0;      // the leader's: its members' live cost when it formed, a share of real time
 
     // The producer's own (whoever produces).
     int slot = -1;
@@ -210,6 +232,13 @@ struct AheadTrack {
         loopAck.store(0, std::memory_order_relaxed);
         loopConflict.store(false, std::memory_order_relaxed);
         wrapCount = 0;
+        members = 1;
+        group = false;
+        member[0] = this;
+        take = 0;
+        fadeStart = 0;
+        plannedChunk = -1;
+        plannedAhead = false;
     }
     int64_t fill() const noexcept {
         return written.load(std::memory_order_acquire) - read.load(std::memory_order_relaxed);
@@ -218,6 +247,29 @@ struct AheadTrack {
     bool room() const noexcept {
         return written.load(std::memory_order_relaxed) + kBlock - read.load(std::memory_order_acquire) <= size &&
                metaWritten.load(std::memory_order_relaxed) - metaRead.load(std::memory_order_acquire) < metaSize;
+    }
+    // A group's producer: a member's chunk at ring frame w (the leader's written; it stores written once every member
+    // has its chunk), with its own meta.
+    void pushAt(int64_t w, const float* L, const float* R, int m, int64_t n0, double layerLen) noexcept {
+        const int64_t mw = metaWritten.load(std::memory_order_relaxed);
+        meta[mw % metaSize] = {w, n0, layerLen};
+        for (int i = 0; i < m; ++i) {
+            const int64_t at = (w + i) % size;
+            l[at] = L[i];
+            r[at] = R[i];
+        }
+        metaWritten.store(mw + 1, std::memory_order_release);
+    }
+    // A group's consumer: the place in the layer's loop of ring frame `last` (the member's meta from metaRead on), and
+    // the meta index it is in (read only: the callback moves metaRead after the graph, Engine::aheadPostGraph).
+    int64_t peekMeta(int64_t last, int64_t& n0Last, double& layerLen) const noexcept {
+        int64_t mr = metaRead.load(std::memory_order_relaxed);
+        const int64_t mw = metaWritten.load(std::memory_order_acquire);
+        while (mr + 1 < mw && meta[(mr + 1) % metaSize].at <= last) ++mr;
+        const Meta& e = meta[mr % metaSize];
+        n0Last = e.n0 + (last - e.at);
+        layerLen = e.layerLen;
+        return mr;
     }
     // Producer: a rendered chunk (room() was true).
     void push(const float* L, const float* R, int m, int64_t n0, double layerLen) noexcept {
@@ -257,7 +309,10 @@ struct AheadTrack {
 // to it and takes them back without waiting (AheadTrack::state, drain).
 class PlayAhead {
 public:
-    static constexpr int kTracks = 8;  // tracks ahead at once at most (their rings are allocated up front)
+    // Tracks ahead at once at most (their rings are allocated up front: 32 x 300 ms at 48 kHz, 3.7 MB): a group of
+    // routed tracks takes one per member.
+    static constexpr int kTracks = 32;
+    static_assert(kTracks == AheadTrack::kMembers, "a group may hold every ring");
     // Renders the track's next chunk (at most `most` frames, at most kBlock) into its ring; returns its frames.
     using RenderFn = int (*)(void* ctx, AheadTrack& t, int most) noexcept;
     // depth: each ring's frames; lead: the frames a track's ring holds when the thread takes it over (a batch is at
@@ -282,6 +337,9 @@ public:
 
     std::atomic<uint64_t> workNs{0}, workFrames{0};  // the producer's time and the frames it rendered
     std::atomic<bool> stallForTest{false};           // the producer renders nothing while set (underrun tests)
+    // The callback, each callback: the transport plays with play-ahead on. The thread then naps 1 ms when idle (5 ms
+    // otherwise), so a group formed at a callback's end has its first frames before the next (Engine::aheadEnd).
+    std::atomic<bool> hot{false};
     std::atomic<bool> stuckForTest{false};           // the thread does nothing at all, not even let go (a stuck producer)
 
 private:
