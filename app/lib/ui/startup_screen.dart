@@ -262,12 +262,19 @@ class _StartupScreenState extends State<StartupScreen> with TickerProviderStateM
     // The logo decodes while the wave runs (off the UI isolate), so it is ready when it fades in at 70%.
     if (_moving == null) unawaited(precacheImage(_logoImage, context).catchError((Object _) {}));
     _moving = moving;
-    if (moving) {
+    if (moving && _told) {
+      _idle(); // the reveal has ended (or was skipped): it never plays again, but the wait may breathe
+    } else if (moving) {
       // The reveal's clock starts once the first frames are on screen: the first frame is the launch's slowest (the
       // engine's first pipelines, the fonts, the logo decoding), and a clock started on it would jump past the gap.
-      _afterFrames(2, () => _reveal.forward(from: 0));
+      // Motion may leave Full within those frames (the still logo is then shown, and the reveal counts as ended).
+      _afterFrames(2, () {
+        if (_moving == true && !_told) _reveal.forward(from: 0);
+      });
     } else {
-      _reveal.value = 1;
+      _reveal.value = 1; // stops a reveal under way
+      _breath.stop();
+      _breathIn.value = 0;
       _done();
     }
   }

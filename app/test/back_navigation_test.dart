@@ -7,6 +7,7 @@ import 'package:caw/ui/back_dispatcher.dart';
 import 'package:caw/ui/file_manager_screen.dart';
 import 'package:caw/ui/frame/sections.dart';
 import 'package:caw/ui/page_closer.dart';
+import 'package:caw/ui/track_cards_screen.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -307,4 +308,77 @@ void main() {
     expect(h.sections.current, Section.arrange);
     expect(h.task.sent, 0);
   });
+
+  testWidgets('a page that refuses to pop (PopScope canPop: false) neither hangs, loops nor pops', (tester) async {
+    final h = await _pump(tester, home: Builder(builder: (c) => TextButton(
+        onPressed: () => Navigator.of(c).push(MaterialPageRoute<void>(builder: (_) => const _Refusing())),
+        child: const Text('open refusing'))));
+    await tester.tap(find.text('open refusing'));
+    await tester.pumpAndSettle();
+    _Refusing.asked = 0;
+    await _systemBack(tester);
+    expect(find.text('refusing'), findsOneWidget);
+    expect(_Refusing.asked, 1, reason: 'its own handler runs once');
+    await _mouseBack(tester);
+    await _altLeft(tester);
+    expect(find.text('refusing'), findsOneWidget);
+    expect(_Refusing.asked, 3);
+    expect(h.task.sent, 0);
+  });
+
+  testWidgets("a frame screen's own step is one step: Back closes only the browser, then leaves the focus view",
+      (tester) async {
+    final h = await _pump(tester, home: const _Browser());
+    await _systemBack(tester);
+    expect(find.text('browser closed, focused'), findsOneWidget);
+    expect(h.task.sent, 0);
+    await _systemBack(tester);
+    expect(find.text('browser closed, all tracks'), findsOneWidget);
+    expect(h.task.sent, 0);
+    await _systemBack(tester);
+    expect(h.task.sent, 1);
+  });
+
+  testWidgets('the track cards close with one Back and nothing else happens', (tester) async {
+    var closed = 0;
+    final s = AppState();
+    final h = await _pump(tester, home: TrackCardsScreen(state: s, onOpenModule: (_) {}, onBack: () => closed++));
+    h.sections.show(Section.files);
+    h.sections.show(Section.arrange);
+    await _systemBack(tester);
+    expect(closed, 1);
+    expect(h.sections.current, Section.arrange, reason: 'the same Back must not also change section');
+    expect(h.task.sent, 0);
+  });
 }
+
+class _Refusing extends StatelessWidget {
+  const _Refusing();
+  static int asked = 0;
+  @override
+  Widget build(BuildContext context) => PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) asked++;
+        },
+        child: const Scaffold(body: Text('refusing')),
+      );
+}
+
+/// Like Arrange's browser over the focus view: a BackStep closes the browser, then leaves the focus view.
+class _Browser extends StatefulWidget {
+  const _Browser();
+  @override
+  State<_Browser> createState() => _BrowserState();
+}
+
+class _BrowserState extends State<_Browser> {
+  bool browser = true, focused = true;
+  @override
+  Widget build(BuildContext context) => BackStep(
+        active: browser || focused,
+        onBack: () => setState(() => browser ? browser = false : focused = false),
+        child: Text('${browser ? 'browser open' : 'browser closed'}, ${focused ? 'focused' : 'all tracks'}'),
+      );
+}
+

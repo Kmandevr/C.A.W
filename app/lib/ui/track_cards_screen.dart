@@ -14,6 +14,7 @@ import '../model/pattern_doc.dart';
 import '../model/pattern_templates.dart' show PatternTemplate;
 import '../model/drums.dart' show drumsComponentId;
 import '../model/project.dart';
+import 'back_dispatcher.dart';
 import 'arrange/audio_waveform.dart';
 import 'arrange/clip_preview.dart';
 import 'arrange/fx_stack.dart' show FxStack, pickInstrument;
@@ -54,13 +55,8 @@ class TrackCardsScreen extends StatelessWidget {
     );
     final back = onBack;
     if (back == null) return list;
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) back();
-      },
-      child: list,
-    );
+    // Back closes the cards (back_dispatcher.dart).
+    return BackStep(active: true, onBack: back, child: list);
   }
 }
 
