@@ -93,7 +93,9 @@ int64_t Engine::aheadLandsInForTest(const std::string& layerId, uint32_t compone
     const Slot& s = *ctlTable_->slots[it->second.slot];
     if (s.ahead < 0) return -1;
     const AheadTrack& t = ahead_->track(s.ahead);
-    if (!t.staged || stage > t.stages) return -1;
+    if (!t.staged) return -1;
+    if (t.group) return t.head.load(std::memory_order_relaxed) - t.read.load(std::memory_order_relaxed);  // one stage
+    if (stage > t.stages) return -1;
     return t.front[stage] - t.read.load(std::memory_order_relaxed);
 }
 

@@ -230,14 +230,19 @@ void Engine::aheadStagesLevel(AheadTrack& t) noexcept {
 bool Engine::aheadStageable(const Slot& s) noexcept {
     if (!aheadStagesOn_) return false;
     if (s.ahead >= 0) return ahead_->track(s.ahead).staged;
-    if (aheadBlock(s) != kWhyOk || s.insertsFading || s.insertsFadeLeft > 0) return false;
+    // Live: alone or in a group, it will go ahead with stages (a group as one), unless a chain crossfade runs or it has
+    // more inserts than the stages hold (alone).
+    if (s.insertsFading || s.insertsFadeLeft > 0) return false;
+    const ComponentChain* ins = s.inserts;
+    if (!ins || (ins->audioEntries() == ins->size() && ins->size() <= static_cast<size_t>(AheadTrack::kStages))) return true;
+    // More inserts than a single track's stages hold: still one stage in a group (anything routed to or from it).
+    if (aheadBlock(s) != kWhyOk) return true;
     const MixGraph& g = *mixGraph_;
-    if (const int p = g.target[s.index]; p >= 0 && p != g.master) return false;
+    if (const int p = g.target[s.index]; p >= 0 && p != g.master) return true;
     if (s.sends)
         for (int k = 0; k < s.sends->count; ++k)
-            if (s.sends->routes[k].ok) return false;
-    const ComponentChain* ins = s.inserts;
-    return !ins || (ins->audioEntries() == ins->size() && ins->size() <= static_cast<size_t>(AheadTrack::kStages));
+            if (s.sends->routes[k].ok) return true;
+    return false;
 }
 
 // Automation tables the producer swapped out (2: its old one waits here): retired now. `owner`: the callback owns the
@@ -508,9 +513,11 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
             // A staged track's producer swaps the table in itself: each device reads its new lanes from its frontier
             // on (the devices whose lanes stay the same read the same values), and the track stays ahead.
             if (c.slot < slotCount_ && slotAt(c.slot).ahead >= 0) {
-                AheadTrack& t = ahead_->track(slotAt(c.slot).ahead);
+                AheadTrack& lead = ahead_->track(slotAt(c.slot).ahead);
+                // A group's member: its own ring's slots (the leader's producer swaps each member's in).
+                AheadTrack& t = lead.group ? *lead.member[slotAt(c.slot).aheadMember] : lead;
                 const int i = c.flag ? 0 : 1;
-                if (t.staged && t.parked == 0 && !t.drain.load(std::memory_order_relaxed) &&
+                if (lead.staged && lead.parked == 0 && !lead.drain.load(std::memory_order_relaxed) &&
                     t.autoState[i].load(std::memory_order_acquire) == 0) {
                     t.autoPtr[i] = c.componentAutomation;
                     t.autoState[i].store(1, std::memory_order_release);
@@ -797,7 +804,8 @@ void Engine::aheadBegin(int frames) noexcept {
         if (s.ahead >= 0)
             if (AheadTrack& t = a->track(s.ahead); t.staged) {
                 t.limitFrames.store(aheadStageFrames_, std::memory_order_relaxed);
-                t.limitStage.store(std::min(s.aheadStageLimit, AheadTrack::kStages + 1), std::memory_order_relaxed);
+                if (!t.group)  // a group's below, from all its members
+                    t.limitStage.store(std::min(s.aheadStageLimit, AheadTrack::kStages + 1), std::memory_order_relaxed);
             }
         const uint32_t touch = s.aheadTouch.load(std::memory_order_relaxed);
         // The app's held intent (a finger down, a device page open) keeps it live: a touch every callback. A device
@@ -829,6 +837,17 @@ void Engine::aheadBegin(int frames) noexcept {
             }
             s.aheadWhyNot.store(static_cast<uint8_t>(why), std::memory_order_relaxed);
         }
+    }
+    // A group is one stage: held close (the whole group within aheadStageFrames_ of the playhead) while a device of any
+    // member is held or was just edited.
+    for (int i = 0; i < PlayAhead::kTracks; ++i) {
+        AheadTrack& t = a->track(i);
+        if (!t.group || !t.staged || t.state.load(std::memory_order_relaxed) == AheadTrack::Free) continue;
+        bool held = false;
+        for (int k = 0; k < t.members; ++k)
+            if (const AheadTrack* e = t.member[k]; e->slotRef) held = held || static_cast<const Slot*>(e->slotRef)->aheadStageLimit < (1 << 30);
+        if (!held && t.limitStage.load(std::memory_order_relaxed) == 0) t.behind = 0;  // the hold ended: count afresh
+        t.limitStage.store(held ? 0 : AheadTrack::kStages + 1, std::memory_order_relaxed);
     }
     // The lead's extra frames this callback (planAhead): at most a quarter of the callback, so a lead is spread over
     // several callbacks instead of doubling a track's cost in one.
@@ -1063,6 +1082,8 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
     // Tests (no thread): the producer's work, here (a single track's is in its node; a group's members read one ring).
     if (sync && st == AheadTrack::Worker && !a.stallForTest.load(std::memory_order_relaxed))
         a.serviceSync(t, m + std::max(0, aheadSyncExtra_));
+    if (t.staged)  // automation tables the producer swapped out
+        for (int k = 0; k < t.members; ++k) aheadAutomationBack(*t.member[k], st == AheadTrack::Released);
     int64_t fill = t.fill();
     if (st == AheadTrack::Released) {
         if (t.dropped || (t.underrun && t.fadeLeft == 0)) {
@@ -1111,7 +1132,17 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
             const int64_t margin = std::max<int64_t>(fadeFrames, static_cast<int64_t>(2.0 * chunkFrames) + 1);
             low = std::min<int64_t>(t.size / 2, std::max<int64_t>(m, aheadCallback_) + margin);
         }
-        const int64_t high = low + std::max<int64_t>(m, kBlock);
+        int64_t high = low + std::max<int64_t>(m, kBlock);
+        // A member's device held close: the thread stops at the limit (aheadRenderGroup), so `low` and the catch-up's
+        // `high` stay under it (else a slow thread's margin would put them above, and the callback render the group
+        // every callback of the hold), and edits land within it.
+        const bool heldClose = t.staged && t.limitStage.load(std::memory_order_relaxed) == 0;
+        if (heldClose) {
+            const int64_t lim = t.limitFrames.load(std::memory_order_relaxed);
+            // (the ring falls by up to a callback within it, the thread idle meanwhile: under the limit by that and a chunk)
+            low = std::max<int64_t>(m, std::min<int64_t>(low, lim - std::max<int64_t>(m, aheadCallback_) - kBlock));
+            high = low + std::max<int64_t>(m, kBlock);
+        }
         if (a.threaded()) {
             t.callbackWants.store(fill < low, std::memory_order_release);
         }
@@ -1128,9 +1159,11 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
                     fill = t.fill();
                 }
                 t.producing.store(0, std::memory_order_release);
+                t.callbackWants.store(fill < low, std::memory_order_release);  // caught up: the thread may go on
                 aheadCatchUps_.fetch_add(1, std::memory_order_relaxed);
                 // Eight such chunks once its ring grew (before, the thread may still be starting).
-                if (t.grown && ++t.behind >= 8 && !t.drain.load(std::memory_order_relaxed)) {
+                // (Not counted while held close: its short ring is the hold's, not the group's cost.)
+                if (t.grown && !heldClose && ++t.behind >= 8 && !t.drain.load(std::memory_order_relaxed)) {
                     aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad) * 0.5);
                     for (int k = 0; k < t.members; ++k) {
                         Slot& u = slotAt(t.member[k]->slot);
@@ -1148,11 +1181,14 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
             aheadUnderruns_.fetch_add(1, std::memory_order_relaxed);
             // The group's size is taken as the cause (one thread renders all its members): the next group may cost
             // half as much (back at Play), and its members wait a second, with no strike against any of them; once
-            // split, a track that underruns alone takes its strikes.
-            aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad) * 0.5);
+            // split, a track that underruns alone takes its strikes. With a member's device held close (a short ring)
+            // the group stays live until that ends instead (aheadStageMiss), its cost not taken as the cause.
+            const bool heldClose = t.staged && t.limitStage.load(std::memory_order_relaxed) == 0;
+            if (!heldClose) aheadGroupCap_ = std::max(0.02, std::min(aheadGroupCap_, t.groupLoad) * 0.5);
             for (int k = 0; k < t.members; ++k) {
                 Slot& u = slotAt(t.member[k]->slot);
-                u.aheadBanLeft = std::max<int64_t>(u.aheadBanLeft, static_cast<int64_t>(kAheadStartBanSeconds * sr_));
+                if (heldClose) u.aheadStageMiss = u.aheadStageLimit < (1 << 30) || u.aheadStageMiss;
+                else u.aheadBanLeft = std::max<int64_t>(u.aheadBanLeft, static_cast<int64_t>(kAheadStartBanSeconds * sr_));
             }
             aheadRequestDrain(t, true, kAheadUnderrun);
         }
@@ -1249,9 +1285,12 @@ void Engine::aheadPullMember(Slot& s, int m, int64_t& n0Last, double& layerLen) 
 // back (aheadHandBack), its parked commands then run in order.
 bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
     const size_t base = static_cast<size_t>(t.index) * kAheadInbox;
-    size_t need = 0;
+    size_t need = 2 * static_cast<size_t>(t.members);  // the members' automation tables (aheadAutomationBack)
     for (int k = 0; k < t.parked; ++k) need += retirementNeed(aheadInbox_[base + static_cast<size_t>(k)]);
     if (!canRetire(need)) return false;
+    if (t.staged)
+        for (int k = 0; k < t.members; ++k)
+            if (!aheadAutomationBack(*t.member[k], true)) return false;
     const int64_t written = t.written.load(std::memory_order_acquire);
     const bool stopBack = t.stopBack;
     const bool aligned = stopBack || t.pos == written;
@@ -1263,6 +1302,7 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
         Slot& s = slotAt(e.slot);
         slots[k] = e.slot;
         s.aheadOwned.store(false, std::memory_order_seq_cst);
+        s.aheadStaged.store(false, std::memory_order_seq_cst);
         s.ahead = -1;
         s.aheadMember = 0;
         s.mode = s.bus ? Slot::Mode::Bus : Slot::Mode::Play;

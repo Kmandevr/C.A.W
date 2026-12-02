@@ -889,3 +889,274 @@ TEST(play_ahead_modulated_groups_render_beside_the_callbacks_catch_up) {
     CHECK(st.tracks >= 2);
     if (st.underruns == 0) CHECK(firstDiff(live, ahead) == SIZE_MAX);
 }
+
+// ---------- device edits in groups (docs/engine.md, Per-device stages) ----------
+
+namespace {
+
+// routedSong with an effect to turn on a folder child (bass), the keying source (drums), a send source (pad's drive)
+// and a bus (song).
+ProjectSpec editableSong() {
+    ProjectSpec p = routedSong();
+    for (LayerSpec& l : p.layers) {
+        if (l.id == "bass") l.components.push_back(comp("org.caw.compressor"));
+        if (l.id == "drums") l.components = {comp("org.caw.compressor")};
+        if (l.id == "song") l.components.push_back(comp("org.caw.compressor"));
+    }
+    return p;
+}
+
+struct GroupEdit {
+    int64_t at = 0;  // ahead: made at the first callback start at or after it; live: the frame it lands at
+    std::string layer;
+    uint32_t component = 0;
+    std::string param;
+    double value = 0;
+    const ProjectSpec* project = nullptr;  // a project update instead
+    int64_t hold = -1;                     // >= 0: a device hold from this frame on (ahead only)
+};
+
+void applyEdit(Engine& e, const GroupEdit& x) {
+    if (x.project) CHECK(ok(e.setProject(*x.project)));
+    else CHECK(e.setComponentParam(x.layer, x.component, x.param, x.value));
+}
+
+// Ahead (rings filled `extra` past each chunk) or live (extra < 0, each edit cut exactly at its frame), callbacks of
+// `sizes` in turn; ahead fills in each edit's landing frame and checks no member came back live (no hand-back).
+std::vector<float> renderEdits(const ProjectSpec& p, int extra, const std::vector<int>& sizes, int64_t frames,
+                               std::vector<GroupEdit>& edits, Engine::AheadStats* stats = nullptr) {
+    AheadScope scope(extra);
+    Engine e(48000);
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    std::vector<float> out, right;  // left, then right (a cut callback keeps the layout)
+    float l[1024], r[1024];
+    size_t next = 0, call = 0;
+    bool held = false;
+    for (int64_t done = 0; done < frames; ++call) {
+        if (extra >= 0) {
+            for (const GroupEdit& x : edits)
+                if (x.hold >= 0 && !held && done >= x.hold) held = e.playAheadDeviceIntent(x.layer, x.component, Engine::AheadIntent::Hold);
+            while (next < edits.size() && done >= edits[next].at) {
+                GroupEdit& x = edits[next++];
+                const int64_t in = e.aheadLandsInForTest(x.layer, x.component);
+                CHECK(in >= 0);  // ahead, its group staged
+                x.at = done + in;
+                applyEdit(e, x);
+            }
+        } else {
+            while (next < edits.size() && edits[next].at <= done) applyEdit(e, edits[next++]);
+        }
+        int64_t n = std::min<int64_t>(sizes[call % sizes.size()], frames - done);
+        if (extra < 0 && next < edits.size()) n = std::min<int64_t>(n, edits[next].at - done);
+        e.process(l, r, static_cast<int>(n));
+        out.insert(out.end(), l, l + n);
+        right.insert(right.end(), r, r + n);
+        done += n;
+    }
+    if (stats) *stats = e.aheadStats();
+    out.insert(out.end(), right.begin(), right.end());
+    return out;
+}
+
+bool groupEditBits(const ProjectSpec& p, const std::vector<int>& sizes, std::vector<GroupEdit> edits,
+                   Engine::AheadStats* stats = nullptr) {
+    const std::vector<float> ahead = renderEdits(p, 3000, sizes, 48000 * 3, edits, stats);
+    std::stable_sort(edits.begin(), edits.end(), [](const GroupEdit& a, const GroupEdit& b) { return a.at < b.at; });
+    const std::vector<float> live = renderEdits(p, -1, sizes, 48000 * 3, edits);
+    const size_t d = firstDiff(live, ahead);
+    if (d != SIZE_MAX) std::printf("     sizes %d...: first differing sample %zu\n", sizes[0], d);
+    return d == SIZE_MAX;
+}
+
+}  // namespace
+
+// An edit to a device of a folder child, the keying source, a send source and a bus: it lands at the group's next
+// chunk with the live bits, and nothing comes back live (no drain); the edits after it land near the playhead.
+TEST(play_ahead_group_device_edits_land_with_the_live_bits) {
+    GroupScope cap(1e9);
+    const ProjectSpec p = editableSong();
+    struct Case {
+        const char* layer;
+        uint32_t component;
+        const char* param;
+        double a, b;
+    };
+    const Case cases[] = {{"bass", 2, "threshold", -30, -10}, {"drums", 0, "threshold", -28, -6},
+                          {"pad", 0, "drive", 12, 3}, {"song", 1, "threshold", -26, -9}};
+    const std::vector<std::vector<int>> sizeSets = {{1024}, {441}, {256, 37, 1, 64, 13, 441, 7, 1024}, {96}};
+    for (const auto& sizes : sizeSets)
+        for (const Case& c : cases) {
+            Engine::AheadStats st;
+            std::vector<GroupEdit> edits = {{48000, c.layer, c.component, c.param, c.a}, {72000, c.layer, c.component, c.param, c.b},
+                                            {80000, c.layer, c.component, c.param, c.a}};
+            CHECK(groupEditBits(p, sizes, edits, &st));
+            if (st.handBacks != 0) std::printf("     %s: %llu hand-backs\n", c.layer, static_cast<unsigned long long>(st.handBacks));
+            CHECK_EQ(st.handBacks, uint64_t{0});
+            CHECK_EQ(st.underruns, uint64_t{0});
+        }
+}
+
+// A held device on a member keeps the whole group within the held distance of the playhead (its edits land within
+// about 40 ms, with the live bits); automation of a member's device lands at the group's next chunk.
+TEST(play_ahead_group_device_hold_and_automation) {
+    GroupScope cap(1e9);
+    const ProjectSpec p = editableSong();
+    {
+        Engine::AheadStats st;
+        std::vector<GroupEdit> edits = {{60000, "bass", 2, "threshold", -24}, {64000, "bass", 2, "threshold", -12},
+                                        {70000, "bass", 2, "threshold", -30}};
+        edits.front().hold = 9600;
+        std::vector<GroupEdit> ahead = edits;
+        CHECK(groupEditBits(p, {256}, edits, &st));
+        CHECK_EQ(st.handBacks, uint64_t{0});
+        // Where they landed: from the callback each was made at, within the held distance (40 ms) and a chunk.
+        renderEdits(p, 3000, {256}, 48000 * 2, ahead);
+        const int64_t asked[] = {60000, 64000, 70000};
+        for (int k = 0; k < 3; ++k) {
+            const int64_t made = (asked[k] + 255) / 256 * 256;
+            if (ahead[static_cast<size_t>(k)].at - made > 1920 + 64)
+                std::printf("     edit %d landed %lld frames on\n", k, static_cast<long long>(ahead[static_cast<size_t>(k)].at - made));
+            CHECK(ahead[static_cast<size_t>(k)].at - made <= 1920 + 64);
+        }
+    }
+    ProjectSpec q = p;
+    ProjectAutomationLaneSpec l;
+    l.targetType = "component";
+    l.moduleId = "bass";
+    l.component = 2;
+    l.target = "threshold";
+    l.points = {{0.0, -30.0}, {8.0, -6.0}, {24.0, -20.0}};
+    q.automation.push_back(l);
+    for (const auto& sizes : std::vector<std::vector<int>>{{512}, {256, 37, 1, 64, 13, 441, 7, 1024}}) {
+        Engine::AheadStats st;
+        GroupEdit x;
+        x.at = 50000;
+        x.layer = "bass";
+        x.component = 2;
+        x.project = &q;
+        CHECK(groupEditBits(p, sizes, {x}, &st));
+        CHECK_EQ(st.handBacks, uint64_t{0});
+    }
+}
+
+namespace {
+
+// A folder of six tracks: two Kestrels with three effects each, four test signals; the folder bus compresses.
+ProjectSpec folderSix() {
+    ProjectSpec p = cawtest::testSignalProject({}, 128, 2);
+    p.modules.push_back({"pad", "---\nkind: pattern\nlength: 12\n---\n0 C3 3.5 0.9\n0 G3 3.5 0.8\n4.3 D#3 2 0.7\n7.1 A#3 4.4 1\n"});
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n4 D2 1 0.8\n8 C2 1 1\n12 D2 1 0.8\n"});
+    LayerSpec f = folder("f");
+    f.components = {comp("org.caw.compressor")};
+    p.layers.push_back(f);
+    for (int k = 0; k < 2; ++k) {
+        LayerSpec pad;
+        pad.id = pad.name = "pad" + std::to_string(k);
+        pad.hasInstrument = true;
+        pad.pattern = "pad";
+        pad.parentId = "f";
+        pad.volume = 0.5;
+        pad.instrument = comp("org.caw.synth.flagship", {{"osc1_unison", 3}});
+        pad.components = {comp("org.caw.drive"), comp("org.caw.compressor"), comp("org.caw.delay.pingpong")};
+        p.layers.push_back(pad);
+    }
+    for (int k = 0; k < 4; ++k) {
+        LayerSpec s = cawtest::testSignalNotesLayer("sig" + std::to_string(k), cawtest::Shape::Saw, "beat", {{"level", 0.1}});
+        s.parentId = "f";
+        p.layers.push_back(s);
+    }
+    return p;
+}
+
+}  // namespace
+
+// The real thread: a folder of six tracks (two Kestrels with effects, four test signals) with one child's effect page
+// held and its knob turned every 50 ms. With stages the group stays ahead (its device edits land at its next chunk);
+// without, the hold brings the whole group back live. Prints the callback's and the thread's time both ways; an
+// attempt starved into an underrun (a busy machine) is tried again.
+TEST(play_ahead_thread_group_moving_knob_stays_ahead) {
+    GroupScope cap(1e9);
+    const ProjectSpec p = folderSix();
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        bool clean = true;
+        for (bool stages : {true, false}) {
+            Engine::setPlayAheadStagesForTest(stages);
+            Engine e(48000);
+            e.setPlayAhead(true);
+            CHECK(ok(e.setProject(p)));
+            e.play();
+            float l[256], r[256];
+            const int callbacks = 48000 * 6 / 256;
+            double cbNs = 0, cbTurn = 0;
+            uint64_t workAt = 0;
+            for (int i = 0; i < callbacks; ++i) {
+                const bool turning = i >= callbacks / 3;
+                if (i == callbacks / 3) {
+                    e.playAheadDeviceIntent("pad0", 1, Engine::AheadIntent::Hold);
+                    workAt = e.aheadStats().workNs;
+                }
+                if (turning && i % 9 == 0) e.setComponentParam("pad0", 1, "threshold", -30.0 + (i % 13));
+                const auto t0 = std::chrono::steady_clock::now();
+                e.process(l, r, 256);
+                const double ns = static_cast<double>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+                cbNs += ns;
+                if (turning) cbTurn += ns;
+                paceAhead(std::chrono::microseconds(2667));  // twice real time
+            }
+            const Engine::AheadStats st = e.aheadStats();
+            const double turnS = callbacks * 256.0 / 48000.0 * 2.0 / 3.0;
+            std::printf("     stages %s: callback %.0f us per s of audio while turning, thread %.0f; tracks ahead %d, hand-backs %llu, "
+                        "underruns %llu, catch-ups %llu\n",
+                        stages ? "on " : "off", cbTurn / 1000.0 / turnS, static_cast<double>(st.workNs - workAt) / 1000.0 / turnS,
+                        st.tracks, static_cast<unsigned long long>(st.handBacks), static_cast<unsigned long long>(st.underruns),
+                        static_cast<unsigned long long>(st.catchUps));
+            if (stages) {
+                CHECK(st.handBacks <= st.underruns);  // only an underrun brings it back
+                clean = st.handBacks == 0;
+            } else {
+                CHECK(st.handBacks >= 1);
+            }
+            if (stages && !clean && attempt < 2) break;
+        }
+        Engine::setPlayAheadStagesForTest(true);
+        if (clean) break;
+    }
+}
+
+// A member's device held (the group within 40 ms of the playhead) and a slow thread (its chunk time reads high): the
+// callback's catch-up margin stays under the limit, so the thread keeps rendering the group and the
+// callback catches up only now and then, not every callback of the hold (the audio review, 2026-12-02).
+TEST(play_ahead_thread_held_group_survives_a_slow_chunk) {
+    GroupScope cap(1e9);
+    const ProjectSpec p = folderSix();
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        Engine e(48000);
+        e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        float l[256], r[256];
+        auto calls = [&](int n) {
+            for (int i = 0; i < n; ++i) {
+                e.process(l, r, 256);
+                paceAhead(std::chrono::microseconds(5333));  // real time
+            }
+        };
+        e.playAheadDeviceIntent("pad0", 1, Engine::AheadIntent::Hold);
+        calls(300);  // 1.6 s: the group ahead, held close
+        const Engine::AheadStats before = e.aheadStats();
+        Engine::slowAheadChunkForTest(60);  // its margin (twice a chunk) far over the limit's 40 ms, all along
+        calls(375);  // 2 s
+        Engine::slowAheadChunkForTest(0);
+        const Engine::AheadStats after = e.aheadStats();
+        const uint64_t ups = after.catchUps - before.catchUps;
+        std::printf("     %d tracks ahead, %llu catch-ups in 375 callbacks after the slow chunk, %llu underruns, %llu hand-backs\n",
+                    after.tracks, static_cast<unsigned long long>(ups), static_cast<unsigned long long>(after.underruns),
+                    static_cast<unsigned long long>(after.handBacks));
+        if (after.underruns != before.underruns && attempt < 2) continue;  // a busy machine starved it: again
+        CHECK(after.tracks >= 7);
+        CHECK(ups < 375 / 4);
+        break;
+    }
+}

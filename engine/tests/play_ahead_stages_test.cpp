@@ -16,6 +16,20 @@
 #include "test.h"
 #include "test_signal.h"
 
+// The moving-knob measurement's pace: 2 (twice real time) normally, 1 on an AddressSanitizer build, which runs the
+// callback several times slower, so the ahead thread could not keep a ring at twice real time there.
+#if defined(__SANITIZE_ADDRESS__)
+static constexpr long long kPaceDivisor = 1;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+static constexpr long long kPaceDivisor = 1;
+#else
+static constexpr long long kPaceDivisor = 2;
+#endif
+#else
+static constexpr long long kPaceDivisor = 2;
+#endif
+
 using namespace caw;
 using namespace engine_test;
 
@@ -317,7 +331,8 @@ TEST(play_ahead_thread_moving_knob_keeps_the_instrument_ahead) {
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
             cbNs += ns;
             if (turning) cbNsAfter += ns;
-            std::this_thread::sleep_until(t0 + std::chrono::microseconds(256 * 1000000LL / 48000 / 2));
+            // Twice real time; real time on a sanitizer build, whose callback alone takes about half of it.
+            std::this_thread::sleep_until(t0 + std::chrono::microseconds(256 * 1000000LL / 48000 / kPaceDivisor));
         }
         const Engine::AheadStats st = e.aheadStats();
         const double audioS = callbacks * 256.0 / 48000.0, turnS = audioS * 2.0 / 3.0;
