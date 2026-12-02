@@ -25,18 +25,24 @@ class EdgeFade extends StatefulWidget {
 
 class EdgeFadeState extends State<EdgeFade> {
   bool _start = false, _end = false;
-
-  /// Whether the start (top or left) and the end edge fade now.
-  bool get start => _start && _masked;
-  bool get end => _end && _masked;
-
-  // Once the content has run past an edge the mask stays in the tree (opaque where nothing fades), so the scroll view
-  // under it isn't moved again as the edges change.
-  bool _masked = false;
   Axis _axis = Axis.vertical;
 
-  // The scroll view keeps its state (its position, its children's) as the mask first comes in around it.
+  /// Whether the start (top or left) and the end edge fade now.
+  bool get start => _start && _on;
+  bool get end => _end && _on;
+
+  /// Whether the mask is in the tree: only while some edge fades, and never with the Lightweight or Minimal
+  /// profile, so a list that fits (or a slow phone) pays for no layer over its live content.
+  bool get masked => (_start || _end) && _on;
+  bool get _on => Neon.performanceMode < 2;
+
+  // The scroll view keeps its state (its position, its children's) as the mask comes and goes around it: it comes
+  // when the content first runs past an edge and goes only when it all fits again, not as it scrolls.
   final _childKey = GlobalKey();
+
+  // The mask's shader, made again only when its size or its edges change.
+  Shader? _shader;
+  Object? _shaderFor;
 
   bool _onMetrics(ScrollMetrics m, int depth) {
     if (depth != 0) return false;
@@ -50,28 +56,30 @@ class EdgeFadeState extends State<EdgeFade> {
     return false;
   }
 
+  Shader _maskFor(Rect rect) {
+    final key = (rect.size, _start, _end, _axis, widget.extent, widget.floor);
+    if (_shader != null && _shaderFor == key) return _shader!;
+    const opaque = Color(0xFFFFFFFF);
+    final soft = opaque.withValues(alpha: widget.floor);
+    final length = _axis == Axis.vertical ? rect.height : rect.width;
+    final f = length <= 0 ? 0.0 : (widget.extent / length).clamp(0.0, 0.5);
+    _shaderFor = key;
+    // The mask is painted at the layer's origin, so the shader is made for the size alone.
+    return _shader = LinearGradient(
+      begin: _axis == Axis.vertical ? Alignment.topCenter : Alignment.centerLeft,
+      end: _axis == Axis.vertical ? Alignment.bottomCenter : Alignment.centerRight,
+      colors: [_start ? soft : opaque, opaque, opaque, _end ? soft : opaque],
+      stops: [0, f, 1 - f, 1],
+    ).createShader(Offset.zero & rect.size);
+  }
+
   @override
   Widget build(BuildContext context) {
-    Widget body = KeyedSubtree(key: _childKey, child: widget.child);
-    if ((_start || _end) && Neon.performanceMode < 2) _masked = true;
-    if (_masked) {
-      const opaque = Color(0xFFFFFFFF);
-      final soft = opaque.withValues(alpha: widget.floor);
-      final light = Neon.performanceMode < 2;
-      body = ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: (rect) {
-          final length = _axis == Axis.vertical ? rect.height : rect.width;
-          final f = length <= 0 ? 0.0 : (widget.extent / length).clamp(0.0, 0.5);
-          return LinearGradient(
-            begin: _axis == Axis.vertical ? Alignment.topCenter : Alignment.centerLeft,
-            end: _axis == Axis.vertical ? Alignment.bottomCenter : Alignment.centerRight,
-            colors: [_start && light ? soft : opaque, opaque, opaque, _end && light ? soft : opaque],
-            stops: [0, f, 1 - f, 1],
-          ).createShader(rect);
-        },
-        child: body,
-      );
+    // Its own layer: live content under it (meters, heroes) repaints without repainting the mask's parent.
+    Widget body = RepaintBoundary(child: KeyedSubtree(key: _childKey, child: widget.child));
+    if (masked) {
+      // A new callback each build (a build follows an edge change), so the mask repaints with the new edges.
+      body = ShaderMask(blendMode: BlendMode.dstIn, shaderCallback: (rect) => _maskFor(rect), child: body);
     }
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: (n) => _onMetrics(n.metrics, n.depth),

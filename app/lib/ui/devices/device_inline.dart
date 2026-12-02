@@ -7,7 +7,6 @@ import '../../model/device_target.dart';
 import '../../model/mod_matrix.dart';
 import '../../model/user_presets.dart' show UserPresets;
 import '../arrange/track_color.dart';
-import '../frame/frame_widgets.dart' show SlideIn;
 import '../glass.dart';
 import '../motion.dart';
 import '../theme.dart';
@@ -245,10 +244,10 @@ class _DeviceInlineState extends State<DeviceInline> {
 
 /// Grows and shrinks to its child through the motion tokens (an FX chain row opening or folding), the same way for
 /// every device and instrument (owner, 2026-12-02): the card's height glides over [Motion.panel] while what it now
-/// shows ([shown] changing: open or folded) slides in solid from just above ([SlideIn]). Reduced motion keeps the
+/// shows ([shown] changing: open or folded) slides in solid from just above ([SurfaceSlide]), only on that change, never when the card is first built. Reduced motion keeps the
 /// slide's fade and snaps the height; Off snaps both (an AnimatedSize with no duration re-dirties itself in its own
 /// layout, so none is built then).
-class DeviceGrow extends StatelessWidget {
+class DeviceGrow extends StatefulWidget {
   const DeviceGrow({super.key, required this.child, this.shown});
   final Widget child;
 
@@ -256,9 +255,38 @@ class DeviceGrow extends StatelessWidget {
   final Object? shown;
 
   @override
+  State<DeviceGrow> createState() => _DeviceGrowState();
+}
+
+class _DeviceGrowState extends State<DeviceGrow> with SingleTickerProviderStateMixin {
+  // Starts shown: a card built as the FX stack scrolls it into view, or as the focus panel opens, doesn't slide in.
+  late final AnimationController _slide = AnimationController(vsync: this, value: 1, duration: Motion.panel);
+
+  @override
+  void didUpdateWidget(DeviceGrow old) {
+    super.didUpdateWidget(old);
+    if (old.shown == widget.shown || widget.shown == null) return;
+    final d = EditMotion.scaled(Motion.of(context), EditMotionKind.panels, Motion.panel);
+    if (d == null) {
+      _slide.value = 1;
+    } else {
+      _slide.duration = d;
+      _slide.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _slide.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final level = Motion.of(context);
-    final content = shown == null ? child : SlideIn(key: ValueKey(('grow', shown)), from: const Offset(0, -0.04), child: child);
+    final shown = widget.shown;
+    final content = shown == null ? widget.child : SurfaceSlide(animation: _slide, from: const Offset(0, -0.04),
+        level: level, child: KeyedSubtree(key: ValueKey(('grow', shown)), child: widget.child));
     final d = Motion.move(Motion.panel, level);
     if (d == Duration.zero) return content;
     return AnimatedSize(duration: d, curve: EditMotion.curveOr(Curves.easeOutCubic), alignment: Alignment.topCenter,

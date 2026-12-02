@@ -25,16 +25,14 @@ extension _ArrangeLayout on _ArrangerScreenState {
     final shownTrack = focused ?? _closing;
     final layout = focusLayoutFor(MediaQuery.sizeOf(context));
     final callbacks = _callbacks(_patterns);
-    final focusable = _focusable;
-    final fi = focused == null ? -1 : focusable.indexOf(focused);
     Widget panel(bool sheet) => FocusPanel(
       state: s, layer: shownTrack!, tab: _tab, bottomSheetStyle: sheet,
       onTab: (t) => setState(() => _tab = t),
       onClose: () { _panelHigh = false; _focus(null); },
       expanded: _panelHigh,
       onExpand: sheet ? (v) => setState(() => _panelHigh = v) : null,
-      onPrevious: fi > 0 ? () => _step(-1) : null,
-      onNext: fi >= 0 && fi < focusable.length - 1 ? () => _step(1) : null,
+      onPrevious: focused != null && _neighbour(-1) != null ? () => _step(-1) : null,
+      onNext: focused != null && _neighbour(1) != null ? () => _step(1) : null,
       onOpenModule: widget.onOpenModule,
       browsing: _browser,
       onBrowse: () => setState(() => _browser = !_browser),

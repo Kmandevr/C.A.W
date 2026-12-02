@@ -5,6 +5,7 @@ import 'package:caw/model/app_state.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/settings.dart';
 import 'package:caw/ui/arranger_screen.dart';
+import 'package:caw/ui/devices/device_inline.dart';
 import 'package:caw/ui/edge_fade.dart';
 import 'package:caw/ui/frame/sections.dart';
 import 'package:caw/ui/glass.dart';
@@ -119,6 +120,16 @@ void main() {
       expect(find.byType(FadeTransition), findsNothing);
     });
 
+    testWidgets("a device card's grow plays only when it opens or folds, not when it is first built", (tester) async {
+      Widget host(bool open) => Directionality(textDirection: TextDirection.ltr,
+          child: DeviceGrow(shown: open, child: SizedBox(key: const ValueKey('c'), height: open ? 100 : 40)));
+      await tester.pumpWidget(host(true));
+      expect(tester.hasRunningAnimations, isFalse, reason: 'scrolled into view or a panel opening: no slide');
+      await tester.pumpWidget(host(false));
+      expect(tester.hasRunningAnimations, isTrue, reason: 'folding slides the row in');
+      await tester.pumpAndSettle();
+    });
+
     testWidgets('Motion Off: a panel comes and goes at once', (tester) async {
       Motion.setting = MotionLevel.off;
       Widget host(bool on) => Directionality(textDirection: TextDirection.ltr,
@@ -161,6 +172,24 @@ void main() {
       await tester.pump();
       expect(fade().start, isTrue);
       expect(fade().end, isFalse);
+      expect(find.byType(ShaderMask), findsOneWidget);
+    });
+
+    testWidgets('an edge fade adds no mask while its list fits, nor with the Lightweight profile', (tester) async {
+      Widget list(int n) => Directionality(textDirection: TextDirection.ltr, child: SizedBox(height: 200,
+          child: EdgeFade(child: ListView(children: [for (var i = 0; i < n; i++) SizedBox(height: 40, child: Text('$i'))]))));
+      await tester.pumpWidget(list(3));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(ShaderMask), findsNothing);
+      final was = Neon.performanceMode;
+      Neon.performanceMode = 2;
+      addTearDown(() => Neon.performanceMode = was);
+      await tester.pumpWidget(list(30));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(ShaderMask), findsNothing);
+      expect(tester.state<EdgeFadeState>(find.byType(EdgeFade)).end, isFalse);
     });
   });
 
