@@ -1,9 +1,10 @@
-// The startup screen (owner's "waveform reveal", 2026-11-12): the crow draws itself from a moving waveform line, the
-// real loading steps tick off under it, the version shows, and it fades away the moment loading is done.
+// The startup screen (owner's "waveform reveal", 2026-11-12): the crow draws itself from a moving waveform line on its
+// own clock, the real loading steps tick off under it, the version shows, and it fades away once loading is done.
 import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../model/app_state.dart';
 import '../model/easter_eggs.dart';
@@ -26,9 +27,22 @@ const Color _cyan = Color(0xFF1FD8FF);
 const Color _violet = Color(0xFFB46CFF);
 const Color _pink = Color(0xFFFF2BD6);
 
-/// How long the reveal takes: the wave runs in, the crow's outline traces, the logo fades in. It plays to its end
-/// unless Settings › Appearance and feel › Full startup animation is off, when loading that ends sooner cuts it short ([StartupGate]).
-const Duration revealDuration = Duration(milliseconds: 1300);
+/// How long the reveal takes: the wave runs in, the crow's outline traces, the logo fades in (owner, 2026-12-02: 3 to 5
+/// s is fine, smooth over fast). It runs on its own clock, never driven by loading, and plays to its end unless
+/// Settings › Appearance and feel › Full startup animation is off, when loading that ends sooner cuts it short
+/// ([StartupGate]).
+const Duration revealDuration = Duration(milliseconds: 3400);
+
+/// The shortest time between two changes the step list shows (a row appearing, a row ticking off): loading reports
+/// its steps in bursts (the last three often within a frame or two), and the list shows them one after another,
+/// never ahead of loading. Half this once the reveal has ended, so a launch that is waiting catches up promptly.
+const Duration stepPace = Duration(milliseconds: 260);
+
+/// The screen's fade out over the app at Full and Reduced motion (none with motion Off).
+const Duration startupFadeDuration = Duration(milliseconds: 420);
+
+/// One breath of the waveform that idles behind the crow when the reveal has ended and loading has not.
+const Duration idleBreath = Duration(milliseconds: 6000);
 
 /// The crow logo, precached as the reveal starts.
 const AssetImage _logoImage = AssetImage('assets/logo/caw_mark.png');
@@ -38,7 +52,8 @@ const String openAlphaNotice = 'Open alpha: expect rough edges and unexpected is
 const String copyrightLine = '© 2026 AutoStacc';
 
 /// Shows [child] (the app) with the startup screen in front until [state] is ready and, with
-/// [Settings.fullStartupAnimation] on (the default), the reveal has played to its end; then fades the screen out over
+/// [Settings.fullStartupAnimation] on (the default), the reveal has played to its end and the step list has caught up
+/// (the screen is at rest, [StartupScreen.onRest]); then fades the screen out over
 /// the app, which takes input from the moment the fade starts. The app is built only then, under the screen, so its
 /// first build and every rebuild while loading never take a frame from the reveal; the fade starts on the frame after.
 /// A launch still loading after [timeout] shows the app anyway ([AppState.startupTimedOut] says which step stuck).
@@ -56,12 +71,15 @@ class _StartupGateState extends State<StartupGate> with SingleTickerProviderStat
   late bool _ready = widget.state.ready;
   late bool _shown = !_ready;
   late bool _buildChild = _ready; // the app is built once the screen starts to leave
-  bool _revealDone = false;
+  bool _atRest = false;
   bool _leaving = false;
   late final AnimationController _fade = AnimationController(vsync: this, value: 1)
     ..addStatusListener((status) {
       if (status == AnimationStatus.dismissed && mounted) _hide();
     });
+
+  // Eases out of the screen: the app shows through gently, then the last of the crow goes.
+  late final Animation<double> _fadeCurve = CurvedAnimation(parent: _fade, curve: Curves.easeInOutCubic);
 
   Timer? _limit;
 
@@ -94,20 +112,20 @@ class _StartupGateState extends State<StartupGate> with SingleTickerProviderStat
     _maybeLeave();
   }
 
-  void _revealEnded() {
-    _revealDone = true;
+  void _rest(bool atRest) {
+    _atRest = atRest;
     if (mounted) _maybeLeave();
   }
 
-  // Leaves once loading is done and, when the full animation is asked for, the reveal has ended too.
+  // Leaves once loading is done and, when the full animation is asked for, the screen is at rest too.
   void _maybeLeave() {
     if (!_ready || !_shown || _leaving) return;
-    if (widget.state.settings.fullStartupAnimation && !_revealDone) return;
+    if (widget.state.settings.fullStartupAnimation && !_atRest) return;
     setState(() {
       _leaving = true;
       _buildChild = true;
     });
-    final d = Motion.fade(Motion.standard, Motion.of(context));
+    final d = Motion.fade(startupFadeDuration, Motion.of(context));
     if (d == Duration.zero) {
       _hide();
     } else {
@@ -130,11 +148,12 @@ class _StartupGateState extends State<StartupGate> with SingleTickerProviderStat
             child: IgnorePointer(
               ignoring: _leaving,
               child: FadeTransition(
-                  opacity: _fade,
+                  opacity: _fadeCurve,
                   child: StartupScreen(
                       progress: widget.state.startup,
                       version: appVersion,
-                      onRevealDone: _revealEnded,
+                      waiting: !_ready,
+                      onRest: _rest,
                       updateLine: UpdateService.running?.startupLine)),
             ),
           ),
@@ -144,13 +163,18 @@ class _StartupGateState extends State<StartupGate> with SingleTickerProviderStat
 /// The startup screen itself: the logo (revealed from a waveform at Full motion, still otherwise), the loading
 /// steps as [progress] reports them, and [version].
 class StartupScreen extends StatefulWidget {
-  const StartupScreen({super.key, required this.progress, required this.version, this.updateLine, this.onRevealDone,
-      this.now, this.blink});
+  const StartupScreen({super.key, required this.progress, required this.version, this.updateLine, this.onRest,
+      this.waiting = false, this.now, this.blink});
   final StartupProgress progress;
   final String version;
 
-  /// Called once the reveal has ended (at once when motion shows the still logo).
-  final VoidCallback? onRevealDone;
+  /// Called when the screen comes to rest (true: the reveal has ended, at once when motion shows the still logo, and
+  /// the step list shows every change loading has reported) and when a later step moves it again (false).
+  final ValueChanged<bool>? onRest;
+
+  /// Loading is still going ([StartupGate]): once the reveal has ended, the waveform idles behind the crow, breathing,
+  /// so a slow launch never looks frozen.
+  final bool waiting;
 
   /// "Update available: vX" when an earlier launch's check found one (startup never waits on the network).
   final String? updateLine;
@@ -164,12 +188,17 @@ class StartupScreen extends StatefulWidget {
 }
 
 class _StartupScreenState extends State<StartupScreen> with TickerProviderStateMixin {
-  // A Ticker, so the reveal runs at the display's real rate; it stops when the reveal ends.
+  // A Ticker, so the reveal runs at the display's real rate on its own clock; it stops when the reveal ends.
   late final AnimationController _reveal = AnimationController(vsync: this, duration: revealDuration)
     ..addStatusListener((status) {
       if (status == AnimationStatus.completed) _done();
     });
-  bool _told = false;
+  bool _told = false, _ended = false, _caughtUp = true;
+  bool? _restTold;
+
+  // The waveform breathing behind the crow while loading outlasts the reveal: its phase (repeating) and its fade in.
+  late final AnimationController _breath = AnimationController(vsync: this, duration: idleBreath);
+  late final AnimationController _breathIn = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
 
   /// The crow's dress today, and its rare blink (an eyelid 0 to 1, after the reveal).
   late final CrowSeason _season = crowSeasonOn(widget.now ?? DateTime.now());
@@ -181,8 +210,45 @@ class _StartupScreenState extends State<StartupScreen> with TickerProviderStateM
     if (_told) return;
     _told = true;
     if (_blinks && _moving == true) _lid.forward(from: 0);
-    // After this frame: the gate's setState must not run inside this widget's build or layout.
-    WidgetsBinding.instance.addPostFrameCallback((_) => widget.onRevealDone?.call());
+    _ended = true; // the list's pace quickens; the idle may start
+    // From the reveal's last tick, a rebuild; from didChangeDependencies (no motion) the build that follows has it.
+    if (mounted && SchedulerBinding.instance.schedulerPhase != SchedulerPhase.persistentCallbacks) setState(() {});
+    _idle();
+    _tellRest();
+  }
+
+  void _caught(bool caughtUp) {
+    _caughtUp = caughtUp;
+    _tellRest();
+  }
+
+  // Tells the gate when the screen comes to rest or moves again: at once (loading's change has to reach it before
+  // loading's end does), or after this frame when it is building or laying out, where the gate's setState can't run.
+  void _tellRest() {
+    final rest = _told && _caughtUp;
+    if (rest == _restTold) return;
+    _restTold = rest;
+    if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.persistentCallbacks) {
+      widget.onRest?.call(rest);
+      return;
+    }
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _restTold == rest) widget.onRest?.call(rest);
+    });
+    SchedulerBinding.instance.ensureVisualUpdate();
+  }
+
+  // The breathing wave, at Full motion only, while loading is still going once the reveal has ended.
+  void _idle() {
+    if (!_ended || _moving != true || !widget.waiting || _breath.isAnimating) return;
+    _breathIn.forward();
+    _breath.repeat();
+  }
+
+  @override
+  void didUpdateWidget(StartupScreen old) {
+    super.didUpdateWidget(old);
+    _idle();
   }
   late final Animation<double> _logo = CurvedAnimation(parent: _reveal, curve: const Interval(0.7, 1, curve: Curves.easeOut));
   bool? _moving;
@@ -197,17 +263,30 @@ class _StartupScreenState extends State<StartupScreen> with TickerProviderStateM
     if (_moving == null) unawaited(precacheImage(_logoImage, context).catchError((Object _) {}));
     _moving = moving;
     if (moving) {
-      _reveal.forward(from: 0);
+      // The reveal's clock starts once the first frames are on screen: the first frame is the launch's slowest (the
+      // engine's first pipelines, the fonts, the logo decoding), and a clock started on it would jump past the gap.
+      _afterFrames(2, () => _reveal.forward(from: 0));
     } else {
       _reveal.value = 1;
       _done();
     }
   }
 
+  void _afterFrames(int frames, VoidCallback then) {
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (frames <= 1) return then();
+      SchedulerBinding.instance.scheduleFrame();
+      _afterFrames(frames - 1, then);
+    });
+  }
+
   @override
   void dispose() {
     _lid.dispose();
     _reveal.dispose();
+    _breath.dispose();
+    _breathIn.dispose();
     super.dispose();
   }
 
@@ -239,14 +318,20 @@ class _StartupScreenState extends State<StartupScreen> with TickerProviderStateM
                   height: logo,
                   child: _moving == true
                       ? CustomPaint(
-                          painter: WaveformRevealPainter(_reveal, logoSize: logo),
+                          // After the reveal the reveal's painter draws nothing; the idle wave takes its place.
+                          painter: _ended
+                              ? IdleWavePainter(_breath, _breathIn, logoSize: logo)
+                              : WaveformRevealPainter(_reveal, logoSize: logo),
                           child: Center(child: FadeTransition(opacity: _logo, child: image)),
                         )
                       : Center(child: image),
                 ),
               ),
               const SizedBox(height: 28),
-              RepaintBoundary(child: SizedBox(width: listWidth, child: _StepList(progress: widget.progress))),
+              RepaintBoundary(
+                  child: SizedBox(
+                      width: listWidth,
+                      child: _StepList(progress: widget.progress, fast: _ended, onCaughtUp: _caught))),
               const Spacer(flex: 6),
               // The version (and an update an earlier check found), the open-alpha notice and the copyright: small
               // and quiet, fading in with the steps.
@@ -347,39 +432,139 @@ class CrowDressPainter extends CustomPainter {
   bool shouldRepaint(CrowDressPainter old) => old.season != season || old.lid != lid;
 }
 
-/// The steps begun so far, each appearing as it starts and ticking off as it ends.
-class _StepList extends StatelessWidget {
-  const _StepList({required this.progress});
+/// The steps begun so far, each appearing as it starts and ticking off as it ends, one change at a time: loading's
+/// changes in order (a step beginning, then ending), shown no closer together than [stepPace] (half that when [fast])
+/// at Full motion, never ahead of loading and never backwards; Reduced and Off show each change at once. A row's
+/// count and name are always loading's own.
+class _StepList extends StatefulWidget {
+  const _StepList({required this.progress, this.fast = false, this.onCaughtUp});
   final StartupProgress progress;
+  final bool fast;
+
+  /// Called when the list catches up with loading (true) or falls behind it (false).
+  final ValueChanged<bool>? onCaughtUp;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: progress,
-        builder: (context, _) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          // Room for every step from the start, so the logo never moves as steps appear.
-          children: [
-            for (final step in StartupStep.values)
-              SizedBox(
-                height: 24,
-                child: progress.begun(step)
-                    ? _Appear(key: ValueKey(step), child: _StepRow(step: step, progress: progress))
-                    : null,
-              ),
-          ],
-        ),
+  State<_StepList> createState() => _StepListState();
+}
+
+class _StepListState extends State<_StepList> with SingleTickerProviderStateMixin {
+  // The changes shown: 2 per step (begun, ended) in step order; loading's are counted the same way.
+  int _shown = 0;
+  // The gap after each change shown; while it runs, later changes wait.
+  late final AnimationController _gap = AnimationController(vsync: this)
+    ..addStatusListener((status) {
+      if (status == AnimationStatus.completed) _advance();
+    });
+  bool _paced = true;
+  bool? _toldCaughtUp;
+
+  /// How far loading has come in that order: one past its furthest change. A step still running behind a later one
+  /// shows its row unticked ([_StepRow] reads loading's own state for the tick).
+  int get _real {
+    var n = 0;
+    for (final (i, step) in StartupStep.values.indexed) {
+      if (widget.progress.begun(step)) n = 2 * i + 1;
+      if (widget.progress.done(step)) n = 2 * i + 2;
+    }
+    return n;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _shown = _real; // what loading had done before the screen showed, at once
+    widget.progress.addListener(_changed);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _paced = Motion.of(context) == MotionLevel.full;
+    if (!_paced) _shown = _real;
+    _gap.duration = widget.fast ? stepPace ~/ 2 : stepPace;
+    if (_shown < _real && !_gap.isAnimating) _gap.forward(from: 0);
+    _report();
+  }
+
+  @override
+  void didUpdateWidget(_StepList old) {
+    super.didUpdateWidget(old);
+    if (old.progress != widget.progress) {
+      old.progress.removeListener(_changed);
+      widget.progress.addListener(_changed);
+    }
+    _gap.duration = widget.fast ? stepPace ~/ 2 : stepPace;
+  }
+
+  @override
+  void dispose() {
+    widget.progress.removeListener(_changed);
+    _gap.dispose();
+    super.dispose();
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    if (!_paced) {
+      setState(() => _shown = _real);
+    } else if (!_gap.isAnimating && _shown < _real) {
+      _advance(); // the last change was shown long enough ago: this one shows now
+    } else {
+      setState(() {}); // a count or a name, shown live
+    }
+    _report();
+  }
+
+  void _advance() {
+    if (!mounted) return;
+    if (_shown < _real) {
+      setState(() => _shown++);
+      _gap.forward(from: 0);
+    }
+    _report();
+  }
+
+  void _report() {
+    final caughtUp = _shown >= _real;
+    if (caughtUp == _toldCaughtUp) return;
+    _toldCaughtUp = caughtUp;
+    widget.onCaughtUp?.call(caughtUp);
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        // Room for every step from the start, so the logo never moves as steps appear.
+        children: [
+          for (final (i, step) in StartupStep.values.indexed)
+            SizedBox(
+              height: 24,
+              child: _shown > 2 * i
+                  ? _Appear(
+                      key: ValueKey(step),
+                      child: _StepRow(step: step, progress: widget.progress, ended: _shown > 2 * i + 1))
+                  : null,
+            ),
+        ],
       );
 }
 
+/// A step's mark changing (the ring to a tick) and its text dimming.
+const Duration _markFade = Duration(milliseconds: 240);
+
 class _StepRow extends StatelessWidget {
-  const _StepRow({required this.step, required this.progress});
+  const _StepRow({required this.step, required this.progress, required this.ended});
   final StartupStep step;
   final StartupProgress progress;
+
+  /// The list has shown this step's end ([_StepList]'s pace); loading's own state says how it ended.
+  final bool ended;
 
   @override
   Widget build(BuildContext context) {
     final level = Motion.of(context);
-    final done = progress.done(step), failed = progress.failed(step);
+    final done = ended && progress.done(step), failed = ended && progress.failed(step);
     final label = progress.label(step); // with its count, as the work goes ("Loading C++ components 3/7")
     final Widget mark = failed
         ? const Icon(Icons.close_rounded, key: ValueKey('failed'), size: 14, color: _pink)
@@ -390,16 +575,19 @@ class _StepRow extends StatelessWidget {
       SizedBox(
         width: 22,
         child: AnimatedSwitcher(
-          duration: Motion.fade(Motion.small, level),
+          duration: Motion.fade(_markFade, level),
+          // The tick pops a touch past its size and settles; it fades in faster than it grows.
           transitionBuilder: (child, a) => level == MotionLevel.full
-              ? FadeTransition(opacity: a, child: ScaleTransition(scale: a, child: child))
+              ? FadeTransition(
+                  opacity: a.drive(CurveTween(curve: Curves.easeOut)),
+                  child: ScaleTransition(scale: a.drive(CurveTween(curve: Curves.easeOutBack)), child: child))
               : FadeTransition(opacity: a, child: child),
           child: mark,
         ),
       ),
       Expanded(
         child: AnimatedDefaultTextStyle(
-          duration: Motion.fade(Motion.small, level),
+          duration: Motion.fade(_markFade, level),
           // Tabular figures: a count going up doesn't shift the row.
           style: Theme.of(context).textTheme.bodyMedium!.copyWith(
               fontSize: 13, color: done ? _dim : _text, height: 1.2, fontFeatures: const [FontFeature.tabularFigures()]),
@@ -445,7 +633,7 @@ class _AppearState extends State<_Appear> with SingleTickerProviderStateMixin {
     _level = Motion.of(context);
     if (_started) return;
     _started = true;
-    final d = Motion.fade(Motion.standard, _level);
+    final d = Motion.fade(const Duration(milliseconds: 360), _level);
     if (d == Duration.zero) {
       _in.value = 1;
     } else {
@@ -667,6 +855,58 @@ class WaveformRevealPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(WaveformRevealPainter old) => old.reveal != reveal || old.logoSize != logoSize;
+}
+
+/// The waveform idling behind the crow once the reveal has ended and loading has not (Full motion): a quiet line from
+/// the left edge to the back of the crow's head, drifting and breathing on [breath] (0 to 1, repeating; every term
+/// is whole cycles over it, so the loop has no seam), faded in on [fadeIn].
+class IdleWavePainter extends CustomPainter {
+  IdleWavePainter(this.breath, this.fadeIn, {required this.logoSize}) : super(repaint: Listenable.merge([breath, fadeIn]));
+  final Animation<double> breath, fadeIn;
+  final double logoSize;
+
+  static final Path _path = Path();
+  static final Paint _paint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeJoin = StrokeJoin.round
+    ..strokeCap = StrokeCap.round;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final level = Curves.easeInOut.transform(fadeIn.value);
+    if (level <= 0) return;
+    final box = Offset((size.width - logoSize) / 2, (size.height - logoSize) / 2);
+    final k = logoSize / 512;
+    final start = box + WaveformRevealPainter._svg(WaveformRevealPainter._edges.first.first) * k;
+    final tip = start.dx;
+    if (tip <= 1) return;
+    final b = breath.value * 2 * math.pi;
+    // A slow swell (two breaths a loop) and a drift (five phases a loop: the 1.6 partial stays whole, 8 cycles).
+    final swell = 0.55 + 0.45 * math.sin(2 * b - math.pi / 2);
+    final amp = logoSize * 0.07 * swell;
+    final phase = 5 * b;
+    final steps = math.max(64, tip ~/ 3);
+    final wave = _path
+      ..reset()
+      ..moveTo(0, start.dy);
+    for (var i = 1; i <= steps; i++) {
+      final u = i / steps;
+      final x = tip * u;
+      final env = math.sin(math.pi * u) * (0.7 + 0.3 * math.sin(u * 7 + b));
+      final y = math.sin(x / logoSize * 22 - phase) * 0.65 + math.sin(x / logoSize * 57 + phase * 1.6) * 0.35;
+      wave.lineTo(x, start.dy + y * amp * env);
+    }
+    canvas.drawPath(
+        wave,
+        _paint
+          ..strokeWidth = math.max(1.2, logoSize / 110)
+          ..shader = WaveformRevealPainter._waveShaderFor(Rect.fromLTWH(0, start.dy - logoSize / 2, tip, logoSize))
+          ..color = Color.fromRGBO(255, 255, 255, 0.5 * level));
+  }
+
+  @override
+  bool shouldRepaint(IdleWavePainter old) =>
+      old.breath != breath || old.fadeIn != fadeIn || old.logoSize != logoSize;
 }
 
 /// The crow's outline at one logo size: each edge's points, the length along it at each point, and the total.
