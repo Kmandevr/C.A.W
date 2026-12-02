@@ -938,6 +938,8 @@ TEST(stress_ahead_script_reports_each_event) {
         Json r;
         std::string error;
         CHECK(text && parseJson(text, r, error));
+        std::string eventsText;
+        if (text && std::strstr(text, "\"ahead_events\"")) eventsText = std::strstr(text, "\"ahead_events\"");
         caw_free(text);
         CHECK(r.boolean("ok", false));
         const Json* events = r.get("ahead_events");
@@ -967,8 +969,11 @@ TEST(stress_ahead_script_reports_each_event) {
             CHECK(!edit.string("track").empty());
             CHECK(edit.get("track_ahead") != nullptr && edit.get("staged") != nullptr);
             if (edit.number("tracks_before", -1) > 0) CHECK(!edit.string("muted").empty());
-            if (edit.boolean("track_ahead", false))
-                CHECK(edit.number("re_rendered", -1) + edit.number("hand_backs", -1) + edit.number("staged", -1) >= 1);
+            if (edit.boolean("track_ahead", false)) {
+                const bool took = edit.number("re_rendered", -1) + edit.number("hand_backs", -1) + edit.number("staged", -1) >= 1;
+                if (!took) std::printf("     the edit event: %s\n", eventsText.c_str());  // what CI shows of the cause
+                CHECK(took);
+            }
             // The jump drops what was ahead.
             const Json& seek = events->arr[2];
             if (seek.number("tracks_before", -1) > 0) {

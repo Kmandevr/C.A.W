@@ -45,6 +45,7 @@ std::string aheadEventsJson(const caw::stress::RunResult& r, double budgetUs) {
         const caw::stress::AheadEvent& ev = r.aheadEvents[k];
         out += std::string(k ? "," : "") + "{\"event\":\"" + ev.name + "\",\"at_s\":" + n(ev.atS) + ",\"track\":\"" +
                caw::jsonEscape(ev.track) + "\",\"muted\":\"" + caw::jsonEscape(ev.muted) + "\",\"track_ahead\":" + (ev.trackAhead ? "true" : "false") +
+               ",\"track_why\":\"" + ev.trackWhy + "\",\"track_why_end\":\"" + ev.trackWhyEnd + "\"" +
                ",\"re_rendered\":" + u(ev.reRendered) + ",\"staged\":" + u(ev.staged) +
                ",\"causes\":{";
         bool first = true;

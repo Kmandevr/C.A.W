@@ -549,7 +549,14 @@ double AheadScript::nextAt() const noexcept {
     return next_ < actions_.size() ? actions_[next_].at : std::numeric_limits<double>::infinity();
 }
 
-void AheadScript::begin(const Engine& e, const char* name, double atS, int64_t call) {
+void AheadScript::endEdit(Engine& e) {
+    if (events_.empty() || events_.back().name != "edit" || events_.back().track.empty()) return;
+    for (const auto& [layer, why] : e.aheadReasons())
+        if (layer == events_.back().track) events_.back().trackWhyEnd = why;
+}
+
+void AheadScript::begin(Engine& e, const char* name, double atS, int64_t call) {
+    endEdit(e);
     AheadEvent ev;
     ev.name = name;
     ev.atS = atS;
@@ -562,7 +569,8 @@ void AheadScript::begin(const Engine& e, const char* name, double atS, int64_t c
 void AheadScript::edit(Engine& e) {
     // The tracks ahead now, in the project's order: the first with an effect value is edited, the next muted.
     std::vector<std::string> ahead;
-    for (const auto& [layer, why] : e.aheadReasons())
+    const std::vector<std::pair<std::string, std::string>> reasons = e.aheadReasons();
+    for (const auto& [layer, why] : reasons)
         if (why == "ahead") ahead.push_back(layer);
     auto isAhead = [&](const std::string& id) { return std::find(ahead.begin(), ahead.end(), id) != ahead.end(); };
     const LayerSpec* edited = nullptr;
@@ -587,6 +595,8 @@ void AheadScript::edit(Engine& e) {
         }
         ev.track = edited->id;
         ev.trackAhead = isAhead(edited->id);
+        for (const auto& [layer, why] : reasons)
+            if (layer == edited->id) ev.trackWhy = why;
     }
     for (int pass = 0; pass < 2 && !muted_; ++pass)  // another track ahead; the edited one else
         for (const LayerSpec& l : project_.layers)
@@ -627,7 +637,8 @@ void AheadScript::apply(Engine& e, double atS, int64_t call) {
     }
 }
 
-void AheadScript::close(const Engine& e) {
+void AheadScript::close(Engine& e) {
+    endEdit(e);
     end_ = aheadMark(e);
     tracksEnd_ = e.aheadStats().tracks;
 }

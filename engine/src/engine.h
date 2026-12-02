@@ -166,6 +166,7 @@ public:
         kWhyNoInstrument, kWhyLiveInput, kWhyForeign, kWhyFading, kWhyAudition, kWhyKeysOut, kWhyInputs, kWhyNoteFx,
         kWhyListened, kWhyModulated, kWhyStem, kWhyMuted, kWhyHeld, kWhyBanned, kWhyQuiet, kWhyNoRing, kWhyLiveDependency,
         kWhyLatency, kWhyVca, kWhyFeedback, kWhyRoutes,
+        kWhyStarting,  // may go ahead and has not yet (one start a callback, the thread busy, the routing a chunk old)
         kWhyCount
     };
     static const char* aheadBlockName(int why) noexcept;

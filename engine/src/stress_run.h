@@ -95,6 +95,7 @@ struct AheadEvent {
     uint64_t reRendered = 0, leads = 0, handBacks = 0, underruns = 0, discarded = 0;
     uint64_t staged = 0;      // device edits a track ahead with stages took at the device, with no drain (edit)
     bool trackAhead = false;  // edit: the edited track was ahead when it was edited (else it was live: nothing to redo)
+    std::string trackWhy, trackWhyEnd;  // edit: its Engine::aheadReasons word when edited and at the window's end
     int32_t tracksBefore = 0, tracksAfter = 0;
     double worstUs = 0, worstAfterMs = 0;  // the worst callback in [the event, 1 s after], and when after it
 };
@@ -183,7 +184,7 @@ public:
     // Applies every action due by `atS`; `call` is the index (into the timed span) of the callback about to run.
     void apply(Engine& e, double atS, int64_t call);
     // At the span's end: the last window's counters stop here.
-    void close(const Engine& e);
+    void close(Engine& e);
     // Then: n callbacks timed into us, each starting at startFrame[c] frames into the span (null: c * frames); the
     // events with their counters and worst callbacks.
     std::vector<AheadEvent> finish(const double* us, int64_t n, const int64_t* startFrame, int frames);
@@ -201,7 +202,8 @@ private:
     AheadMark end_;
     int32_t tracksEnd_ = 0;
     const LayerSpec* muted_ = nullptr;
-    void begin(const Engine& e, const char* name, double atS, int64_t call);
+    void begin(Engine& e, const char* name, double atS, int64_t call);
+    void endEdit(Engine& e);  // the edited track's word at its window's end
     void edit(Engine& e);
 };
 struct RampOutcome {

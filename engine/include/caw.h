@@ -1236,7 +1236,7 @@ typedef struct CawStressRequest {
    "ahead_causes" {"seek", "loop", "tempo", "project", "stop", "mute", "underrun", "inbox_full", "hold", "edit",
    "preview", "touches", "other"}, "ahead_leads", "ahead_discarded_frames", "ahead_hand_backs" (while timed: why
    tracks went back live, leads started on the callback, frames rendered ahead and never heard, tracks back live),
-   "ahead_live" {layer id: why it is not ahead at the end: "held", "live_dependency", "modulated", "keys_out", ...},
+   "ahead_live" {layer id: why it is not ahead at the end: "held", "live_dependency", "modulated", "keys_out", "starting", ...},
    "ahead_events" (API 53, ahead_script only): [{"event": "restart"|"edit"|"seek", "at_s" (into the timed span),
    "track", "muted" (edit: the layer edited, the layer muted), "track_ahead" (edit: the layer was ahead), "re_rendered"
    (tracks taken off their rings until the next event), "staged" (edits a track ahead with stages took at the device), "causes" {only those seen}, "leads", "hand_backs", "underruns", "discarded_frames", "tracks_before",
