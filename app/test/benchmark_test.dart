@@ -629,7 +629,7 @@ void main() {
         {'event': 'edit', 'at_s': 3.0, 'track': 'Drums', 'muted': 'Bass', 're_rendered': 1, 'causes': {'edit': 1},
          'hand_backs': 10, 'tracks_before': 10, 'tracks_after': 7, 'worst_pct': 3.1, 'worst_after_ms': 506.6},
         {'event': 'seek', 'at_s': 4.0, 're_rendered': 3, 'causes': {'seek': 3}, 'hand_backs': 7, 'tracks_before': 7,
-         'tracks_after': 10, 'worst_pct': 4.4, 'worst_after_ms': 5.3},
+         'tracks_after': 10, 'worst_pct': 4.4, 'worst_after_ms': 5.3, 'live_after': {'held': 1, 'quiet': 2}},
       ],
     });
     final runner = StressRunner(backend: fake);
@@ -680,6 +680,8 @@ void main() {
     expect(events[1]['track_ahead'], isFalse);  // not in the engine's JSON: read as not ahead
     expect(events[1].containsKey('staged'), isFalse);
     expect(events[2]['tracks_after'], 10);
+    expect(events[2]['live_after'], {'held': 1, 'quiet': 2});  // why tracks stay live at the window's end
+    expect(events[0].containsKey('live_after'), isFalse);
   });
 
   test('with the engine: play-ahead runs finish and their result saves (needs CAW_LIB)', () async {

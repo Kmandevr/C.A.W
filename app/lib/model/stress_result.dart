@@ -773,6 +773,7 @@ class AheadEventResult {
     this.staged = 0,
     this.trackAhead = false,
     this.causes = const {},
+    this.liveAfter = const {},
     this.leads = 0,
     this.handBacks = 0,
     this.underruns = 0,
@@ -786,6 +787,9 @@ class AheadEventResult {
   final String event, track, muted;
   final double atS, worstUs, worstPct, worstAfterMs;
   final Map<String, int> causes;
+
+  /// At the window's end, why the tracks not ahead stay live (the engine's reason words), counted.
+  final Map<String, int> liveAfter;
   final int reRendered, leads, handBacks, underruns, discardedFrames, tracksBefore, tracksAfter;
 
   /// Edit: device edits a track ahead with per-device stages took at that device, with no drain (it stayed ahead), and
@@ -829,6 +833,12 @@ class AheadEventResult {
                   if (c.key is String && c.value is num && (c.value as num) > 0) s(c.key): (c.value as num).toInt()
               }
             : const {},
+        liveAfter: e['live_after'] is Map
+            ? {
+                for (final c in (e['live_after'] as Map).entries)
+                  if (c.key is String && c.value is num && (c.value as num) > 0) s(c.key): (c.value as num).toInt()
+              }
+            : const {},
         leads: i('leads'),
         handBacks: i('hand_backs'),
         underruns: i('underruns'),
@@ -852,6 +862,7 @@ class AheadEventResult {
         're_rendered': reRendered,
         if (staged > 0) 'staged': staged,
         if (causes.isNotEmpty) 'causes': causes,
+        if (liveAfter.isNotEmpty) 'live_after': liveAfter,
         'leads': leads,
         'hand_backs': handBacks,
         'underruns': underruns,

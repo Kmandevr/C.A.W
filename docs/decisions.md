@@ -6,6 +6,12 @@ updated: 2026-12-02
 
 # Decisions
 
+## 2026-12-02: Play-ahead's history and seeks (owner's decisions, Claude's choices)
+
+- **A jump back inside a track's history plays it on from there, rings kept** (the owner's "keep the last 15-20 s per track", Hub decisions 2026-12-02). Claude's choice for the first version: the producer is never rewound; a track whose history holds the landing frame moves only its playhead back, and its producer goes on where it was, which is exact because the song from the landing frame on is the same as when it played. So what it plays after the jump is what it played the first time and then what it had rendered, with no render at all; any edit forgets the track's whole history (time-ranged invalidation and background re-rendering are later). This is not a live jump's sound (a live jump restarts the instruments with the current tails); the owner's rule for jumps (tails ringing on) is not built.
+- **Budget:** 256 MB by default, equal for the 32 rings (about 17.6 s each at 48 kHz), memory used only by tracks that play; the costliest-first split and the app's RAM budget UI are later.
+- **After a seek or Play a group's fit reads what its tracks cost the thread when they were last ahead**, so a phone's slow-core live cost no longer keeps the song's group live after a jump (the alpha.15 check: 13 -> 5 tracks ahead after the seek, 16 -> 2 after the restart). **[Assumption]** that was the cause; the check's events now say why tracks stay live at each window's end (`live_after`), to confirm on the next phone run.
+
 ## 2026-12-02: Other apps' audio and the media buttons (owner's goal, Claude's choices)
 
 The owner's goal (Hub decisions, 2026-12-02): C.A.W pauses other apps' media when it plays, pauses itself when another app plays, and headset, car and watch buttons drive its transport ([app](app.md), Other apps' audio and media buttons).
