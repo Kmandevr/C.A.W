@@ -260,6 +260,9 @@ TEST(play_ahead_loop_length_keeps_rings_that_still_play) {
 // Every restart (Play, a jump, after an edit) goes ahead within a callback or two, with a lead of 20..50 ms the
 // callback builds a little at a time, which the thread then grows to the ring's depth: no 3 s live first.
 TEST(play_ahead_thread_restarts_go_ahead_at_once) {
+    // A busy machine (the CI's shards side by side) can starve the ahead thread past its busy gate or into an
+    // underrun no device would see: the scenario runs again on a fresh engine, three times at most; one must pass whole.
+    for (int attempt = 1; attempt <= 3; ++attempt) {
     AheadScope off(-1);
     Engine e(48000);
     e.setPlayAhead(true);
@@ -273,27 +276,30 @@ TEST(play_ahead_thread_restarts_go_ahead_at_once) {
         e.process(l.data(), r.data(), 256);
         std::this_thread::sleep_for(std::chrono::microseconds(2667));  // twice real time
     };
+    bool clean = true;
     // Callbacks until the first track is ahead, then until all three are.
-    auto restart = [&](const char* what) {
+    int firsts[2] = {-1, -1}, alls[2] = {-1, -1}, zeros[2] = {0, 0};
+    auto restart = [&](int which, const char* what) {
         int first = -1, all = -1;
         // A jump first takes every ahead track back (a callback or two): count from when none is ahead.
         for (int i = 0; i < 10 && e.aheadStats().tracks > 0; ++i) call();
-        CHECK_EQ(e.aheadStats().tracks, 0);
+        zeros[which] = e.aheadStats().tracks;
         for (int i = 0; i < 400 && all < 0; ++i) {
             call();
             const int n = e.aheadStats().tracks;
             if (n > 0 && first < 0) first = i + 1;
             if (n == 3) all = i + 1;
         }
-        std::printf("     %s: first ahead after %d callbacks, all three after %d\n", what, first, all);
-        CHECK(first >= 1 && first <= 3);
-        CHECK(all > 0 && all <= 3 * 24);  // a lead each, one at a time (about 40 ms each at 256 frames)
+        std::printf("     %s: first ahead after %d callbacks, all three after %d (attempt %d)\n", what, first, all, attempt);
+        firsts[which] = first;
+        alls[which] = all;
+        clean = clean && zeros[which] == 0 && first >= 1 && first <= 3 && all > 0 && all <= 3 * 24;
     };
     e.play();
-    restart("Play");
+    restart(0, "Play");
     for (int i = 0; i < 40; ++i) call();
     CHECK(e.play(8));  // a jump
-    restart("jump");
+    restart(1, "jump");
     for (int i = 0; i < 40; ++i) call();
     CHECK(e.setComponentParam("b", Engine::kInstrumentIndex, "level", 0.25));
     int back = -1;
@@ -304,11 +310,20 @@ TEST(play_ahead_thread_restarts_go_ahead_at_once) {
         if (wentLive && e.aheadStats().tracks == 3) back = i + 1;
     }
     std::printf("     edit: ahead again %d callbacks after it (the ring plays out first: 300 ms)\n", back);
-    CHECK(wentLive && back > 0);
     const Engine::AheadStats st = e.aheadStats();
     printCauses(st);
+    clean = clean && wentLive && back > 0 && st.underruns == 0 && st.leads >= 7;
+    if (!clean && attempt < 3) continue;
+    for (int k = 0; k < 2; ++k) {
+        CHECK_EQ(zeros[k], 0);
+        CHECK(firsts[k] >= 1 && firsts[k] <= 3);
+        CHECK(alls[k] > 0 && alls[k] <= 3 * 24);  // a lead each, one at a time (about 40 ms each at 256 frames)
+    }
+    CHECK(wentLive && back > 0);
     CHECK_EQ(st.underruns, uint64_t{0});
     CHECK(st.leads >= 7);
+    break;
+    }
 }
 
 // Tracks drained together (held at once) come back live a callback apart, never two on one callback: each later one

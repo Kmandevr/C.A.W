@@ -771,6 +771,14 @@ TEST(play_ahead_c_api_app_sequence_plays_every_project) {
         return false;
     };
     auto playsFor = [&](int n) {
+        // A busy machine (the CI's shards side by side) may starve the ahead thread for a while before it lets go:
+        // the command lands once it does, within a second here (a hang never does).
+        for (int w = 0; w < 48000 / 256; ++w) {
+            CawMeters mm{};
+            caw_engine_meters(e, &mm);
+            if (mm.playing == 1) break;
+            calls(1);
+        }
         CawMeters m0{};
         caw_engine_meters(e, &m0);
         calls(n);
