@@ -1,23 +1,21 @@
 # Handoff
 
-Commit: 19065c2
+Commit: 8d6a633 (Main, #331) + the 1.1.3-alpha.22 version PR
 Branch: ccr-bd7ac4df-86w0bh (the only branch this session may push, in both repositories)
 
 ## Goal
-C.A.W to 1.2.0, performance first (owner, 2026-11-27). Claude merges and releases. Claude asks the owner only about UI looks, one question at a time. The owner delegated every open question (2026-12-02).
-The current plan ends 11 Dec 2026 (owner, relayed 2026-12-02). Ship finished, released work in the order in AutoStacc-Hub docs/caw/decisions.md ("the current plan ends on 11 December"), and leave the project resumable.
+C.A.W to 2.0, release by release in the owner's order (AutoStacc-Hub docs/caw/roadmap.md, 2026-12-03): 1.1.4 live collaboration (with phone hosting and bring-your-own AI), 1.1.5 plug-in hosting, 1.1.6 the Benchmark update and the headless engine, 1.1.7, 1.1.8, 1.1.9 notation. Claude merges and releases; asks the owner one question at a time, and always about UI looks.
 
 ## Done and verified
-- alpha.19 (#319, 7fe6671) and its release; #320 (4a3f977): several producers and the RAM budget (C API 54); alpha.20 (#321, 19065c2, all checks green, release dispatched 07:46 UTC 2026-12-03): edits past the frontier keep a track ahead (three rounds of code and audio review), the version, the four version goldens, and #322's diagnostics. Every 1.1.3 item in the plan is in: background re-render after an edit (from the playhead forward), time-ranged invalidation, several producers, the RAM budget bar. History re-render behind the playhead stays [Not built] for 1.1.4.
+- #328 (first-callback test, Benchmark save, #322, the Performance page with the Play-ahead switch) and #331 (WAV clip tracks ahead, held-stage catch-up; Closes #329, #330) merged 2026-12-03, CI green (Arm64 cost ctests green on one re-run; they had failed on Main d129347 too).
+- 1.1.3-alpha.22 = the complete 1.1.3 (version PR; dispatch the release after merge).
 
 ## Open
-- The owner's lasting "echo" on 1.1.3-alpha.18 is not reproduced (scratchpad echo probe, Medusa older copy, forced stalls). Asked the owner for the project, its effects, the underrun count and a recording. Side lead closed (2026-12-03, Main with the jump fade, play-ahead off): a jump back to step 0 is 15-23 dB quieter than a fresh start for about 250 ms, then within 1 dB. It is the tracks' dynamics carrying their state over the jump (the multiband, the tremolo's and trance gate's envelopes, their releases 150-350 ms): without the multiband the dip halves. Expected behaviour (nothing resets a device's state on a jump), not play-ahead, and not an echo.
-- Issues: #316 (fixed in this branch's PR). CI's Linux x64 runner tripped three different CPU ceilings on 2026-12-03 (Duck, Preen Denoise, the first-callback ratio).
+- Echo (owner, drums/Rook, low end lost, every project with the owner's own simulated kick; present with play-ahead off): engine live = offline export bit for bit and = alpha.7 (scratchpad/echo/). Leading candidate: the project's drum EQ (+24 dB at 36.8 Hz in the starter) beating with the kick into a fast compressor. Asked the owner to zero that band, and to compare an export with live playback.
+- Arm64 cost ceilings (instrument, Rook, Flock, voice, sampler, dynsplit) run 2-25 % over on some Arm64 runner hosts; ask the owner before raising any.
 ## Next
-1. #317 merged (#323); 1.1.3-alpha.21 (build 37, the jump fade) released 2026-12-03; #324's hardening merged (#327; sanitizer shards back to two variants at a time, docs/decisions.md). This branch's PR fixes #316 (the first-callback test against the loop's start): merge when green.
-2. #322 (sanitizer seek test: the group's measured cost under ASan splits it by design; reasons in #322) awaits the owner's go-ahead on the sanitized-only test change; it failed on #320, #321 and #323 (passed on #323's one re-run).
-3. 1.1.3 final (version PR steps, `node scripts/changelog-join.js 1.1.3 <date>`) before 11 Dec, after the owner has had alpha.21; unfinished items go to 1.1.4 with notes.
-4. Disk is tight (~3 GB): one build at a time, deleted after. A 3.5 GB folder of downloaded sample libraries sits in /tmp/claude-0/-home-user-C-A-W/.../scratchpad/dl (from 2026-11-24, re-downloadable).
+1. Merge the alpha.22 PR, dispatch app.yml (installables + release).
+2. 1.1.4: G5 (worktree g5-undo, f6b6ac7, under review), G9 (g9-tree, eff722e + 3e581cc, review fixed), G12 (g12-sync, 346e5f9, review fixes in progress) -> merge the three into one PR (manual merges in caw_collab pubspec.yaml and the docs), then G6, G7, G8, G13-G17, phone hosting, the agent bridge. Owner questions before switch-on: privacy wording, contributions' rights, telemetry, the look (one at a time).
 
 ## Read first
-- `docs/engine.md` (Play-ahead), `docs/app.md` (Back, Motion and shape), AutoStacc-Hub docs/caw/decisions.md (2026-12-02 entries)
+- AutoStacc-Hub docs/caw/collaboration-design.md (Builder steps), docs/caw/decisions.md (2026-12-03 entries)

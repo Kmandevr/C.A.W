@@ -3,6 +3,18 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.3-alpha.22 (2026-12-03)
+
+The complete 1.1.3: a Play-ahead switch and live settings on the Performance page, audio clips playing ahead, cheaper effect edits while playing and Benchmark saving fixed.
+
+### New
+- **Play-ahead switch and settings on the Performance page:** each section ends with the settings you change while a project runs: CPU has Play-ahead on or off, the performance profile and the frame rate; Audio the buffer size and audio mode; Heat Keep awake; Core the Benchmark.
+### Changed
+- **Audio clips play ahead too:** tracks of WAV clips are now worked out ahead like the others, and stay live only while they may play the input (monitoring on, or auto and armed).
+### Fixed
+- **Saving a Benchmark works:** Save JSON now writes to a new file on Android instead of only replacing an existing one, and says why if the system refuses.
+- **Editing an effect while playing costs less CPU:** when play-ahead falls behind on a track whose effect you are changing, the catch-up now runs at the playhead's pace and never waits, so editing no longer pushes the load far above earlier builds.
+
 ## 1.1.3-alpha.21 (2026-12-03)
 
 Jumping the playhead while playing fades the old position out first, so it no longer clicks.

@@ -6,6 +6,11 @@ updated: 2026-12-03
 
 # Decisions
 
+## 2026-12-03: No built-in AI; a user's own AI may connect (owner)
+
+- **The owner:** "This isn't necessarily an in-app AI ... just point your preferred or existing AI to caw and then it can help you with projects."
+- **Decided:** C.A.W still ships no model, provider, AI generation, inference, source separation or cloud audio. Replaces "No in-app AI integration in current scope" (2026-11-01) where it stood: a user's own AI may connect to C.A.W and help with projects (build plug-ins and C++ files, analyse outputs). Not built; how it connects is not decided.
+
 ## 2026-12-03: A held stage the thread falls behind is caught up by the callback (owner's report, Claude's choices)
 
 - **[Fact, owner, 2026-12-03]** on 1.1.3-alpha.20/21 (Galaxy S22+), editing an effect while playing costs about 40 % CPU where an earlier build cost about 12 %; render-ahead should still do as much as it can while plugins are edited.
@@ -2190,7 +2195,7 @@ Built (engine pass, 2026-11-10):
 - Preserve existing projects, modules, sound semantics, deterministic behavior, real-time callback invariants and live/offline render parity.
 - The detailed technical plan is Native engine refactor (private). The canonical sequencing is Roadmap (private).
 
-## 2026-11-01: No in-app AI integration in current scope
+## 2026-11-01: No in-app AI integration in current scope (superseded 2026-12-03: no built-in AI; a user's own AI may connect)
 
 - Do not add AI generation, AI editing, source separation, model inference, cloud audio processing or AI-dependent sound features to C.A.W. for now.
 - AI coding assistants may still be used externally as development tools; that does not authorize AI functionality in the shipped app or engine.
