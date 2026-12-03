@@ -1429,6 +1429,8 @@ TEST(play_ahead_seek_goes_ahead_again_at_once_on_a_slow_callback) {
         // Back ahead within 8 callbacks (0.17 s); before the fast re-ahead it took 3 s of quiet. A sanitizer build
         // renders several times slower, so its thread costs and fit take longer to learn: there the tracks must only go
         // ahead again within the 60 callbacks watched (1.3 s; ThreadSanitizer on CI took 20).
+        if (back < 0)  // why each track stays live, for #322 (the check below is unchanged)
+            for (const auto& [layer, why] : e.aheadReasons()) std::printf("     %s stays live: %s\n", layer.c_str(), why.c_str());
         CHECK(back >= 0);
         if (!kSanitized) CHECK(back <= 8);
         break;
