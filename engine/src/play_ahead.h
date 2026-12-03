@@ -313,6 +313,7 @@ struct AheadTrack {
 
     // The callback's own.
     int64_t pos = 0;        // frames the playhead moved through since the track went ahead
+    int64_t unheard = 0;    // ... of them, since the last frame heard (a fade's end, a drop's wait: silent chunks)
     bool underrun = false;  // fading out or silent until the producer lets go
     int fadeLeft = 0, fadeLen = 0;
     // A jump into its history while heard (Engine::aheadRewind): the frames from xfadeFrom on (what played on before
@@ -446,7 +447,7 @@ struct AheadTrack {
         heavyBack = false;
         starvedBack = false;
         landAt = -1;
-        pos = 0;
+        pos = unheard = 0;
         underrun = dropped = dropCounted = silentBack = stopBack = causeCounted = grown = false;
         fadeLeft = fadeLen = dropWaits = 0;
         dropPos = -1;

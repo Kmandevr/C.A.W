@@ -16,7 +16,9 @@ constexpr double kAheadPlayOutSeconds = 0.005;  // at most this far ahead, a fas
 int64_t Engine::aheadRanAhead(const AheadTrack& t) const noexcept {
     if (t.stopBack || t.silentBack) return 0;
     const int64_t front = std::max(t.written.load(std::memory_order_acquire), t.head.load(std::memory_order_acquire));
-    return std::max<int64_t>(0, front - t.pos);
+    // A drop measures from the last frame heard: the silent chunks it waits through (up to kAheadDropWaitsMost
+    // callbacks) move `pos` on past frames nobody heard, which the instrument and effects still hold.
+    return std::max<int64_t>(0, front - (t.dropped ? t.pos - t.unheard : t.pos));
 }
 
 // Frames the slot (or group) stays silent before it comes back, its ring played out: a producer at most a fade's

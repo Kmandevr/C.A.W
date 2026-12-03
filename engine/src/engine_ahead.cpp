@@ -1299,6 +1299,7 @@ void Engine::aheadPull(Slot& s, int m, int64_t& n0Last, double& layerLen) noexce
         }
         if (heard == 0) t.xfadeLeft = 0;
     }
+    int audible = heard;
     if (t.underrun) {
         int i = 0;
         for (; i < heard && t.fadeLeft > 0; ++i, --t.fadeLeft) {
@@ -1306,6 +1307,7 @@ void Engine::aheadPull(Slot& s, int m, int64_t& n0Last, double& layerLen) noexce
             s.insL[i] *= w;
             s.insR[i] *= w;
         }
+        audible = i;
         if (take > i) aheadDiscarded_.fetch_add(static_cast<uint64_t>(take - i), std::memory_order_relaxed);
         std::fill(s.insL + i, s.insL + m, 0.0f);
         std::fill(s.insR + i, s.insR + m, 0.0f);
@@ -1314,6 +1316,7 @@ void Engine::aheadPull(Slot& s, int m, int64_t& n0Last, double& layerLen) noexce
         std::fill(s.insR + heard, s.insR + m, 0.0f);
         if (take > heard) aheadDiscarded_.fetch_add(static_cast<uint64_t>(take - heard), std::memory_order_relaxed);
     }
+    t.unheard = audible > 0 ? m - audible : t.unheard + m;
     t.pos += m;
 }
 
@@ -1512,9 +1515,11 @@ void Engine::aheadPostGraph(int m) noexcept {
             t.xfadeLeft = heard == 0 ? 0 : t.xfadeLeft - faded;
             t.xfadeFrom += faded;
         }
+        int64_t audible = heard;
         if (t.underrun) {
             const int faded = static_cast<int>(std::min<int64_t>(heard, t.fadeLeft));
             t.fadeLeft -= faded;
+            audible = faded;
             if (take > faded) aheadDiscarded_.fetch_add(static_cast<uint64_t>(take - faded), std::memory_order_relaxed);
         } else if (take > heard) {
             aheadDiscarded_.fetch_add(static_cast<uint64_t>(take - heard), std::memory_order_relaxed);
@@ -1530,6 +1535,7 @@ void Engine::aheadPostGraph(int m) noexcept {
             t.read.store(rd + take, std::memory_order_release);
             for (int k = 0; k < t.members; ++k) t.member[k]->keepUpTo(rd + take);
         }
+        t.unheard = audible > 0 ? m - audible : t.unheard + m;
         t.pos += m;
         t.take = 0;
     }
