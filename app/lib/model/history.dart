@@ -56,6 +56,9 @@ class UndoStack<T> {
 
   void pushRedo(T step, int epoch) => _redo.add((step, epoch));
 
+  (T, int)? peekUndo() => _undo.isEmpty ? null : _undo.last;
+  (T, int)? peekRedo() => _redo.isEmpty ? null : _redo.last;
+
   (T, int)? popUndo() {
     if (_undo.isEmpty) return null;
     final e = _undo.removeLast();
@@ -89,14 +92,19 @@ final class OpStep extends HistoryStep {
   @override
   final int size;
 
-  /// A set or a move is small; an insert holds what a delete took (a track, a device and its state).
+  /// A set is small; an insert holds what a delete took (a track, a device and its state), and an insert or move
+  /// that puts lanes, links and memberships back holds them ([OpRestore.size]).
   static int _opSize(ProjectOp op) {
-    if (op is! ProjectInsert) return 64;
-    try {
-      return jsonEncode(op.toJson()).length + (op.restore == null ? 0 : 256);
-    } on JsonUnsupportedObjectError {
-      return 4096;
+    final restore = switch (op) { ProjectInsert(:final restore) || ProjectMove(:final restore) => restore, _ => null };
+    var size = 64 + (restore?.size ?? 0);
+    if (op is ProjectInsert) {
+      try {
+        size += jsonEncode(op.toJson()).length;
+      } on JsonUnsupportedObjectError {
+        size += 4096;
+      }
     }
+    return size;
   }
 }
 
@@ -156,8 +164,14 @@ class ProjectHistory {
 
   /// A check that an op step's inverses take the project from its JSON after the burst back to its JSON before
   /// (AppState's: a change made outside ops, such as a field set directly before a knob's commit, would not be
-  /// undone). False: the burst keeps the whole project instead, as every step did before ops.
-  bool Function(List<ProjectOp> inverses, String before, String after)? verifyOps;
+  /// undone). [stamp] is [stableStamp]'s value when the project stood at `before`. False: the burst keeps the whole
+  /// project instead, as every step did before ops.
+  bool Function(List<ProjectOp> inverses, String before, String after, Object? stamp)? verifyOps;
+
+  /// What the owner keeps beside the project's JSON each time the history takes it as where the project stands
+  /// (AppState: the project's own stats, which change without an edit), handed to [verifyOps].
+  Object? Function()? stableStamp;
+  Object? _stamp;
 
   /// How many ops other authors made; each step keeps the count from when it was made (its epoch).
   int _foreign = 0;
@@ -181,10 +195,19 @@ class ProjectHistory {
   /// Whether another author's op landed after [epoch].
   bool foreignSince(int epoch) => _foreign > epoch;
 
+  void _setStable(String text) {
+    _stable = text;
+    _stamp = stableStamp?.call();
+  }
+
+  /// The project changed outside ops with no op to undo it (a modulator's knob mid-drag, a native effect's running
+  /// state stored): the burst it falls in keeps the whole project.
+  void changedOutsideOps() => _coarse = true;
+
   /// A new project (or one just opened): no history, and [current] is where it stands.
   void reset(String current) {
     _steps.clear();
-    _stable = current;
+    _setStable(current);
     _open = false;
     _coarse = false;
     _takePending();
@@ -222,22 +245,22 @@ class ProjectHistory {
     final coarse = _coarse;
     _coarse = false;
     final ops = _takePending();
-    final before = _stable;
-    _stable = current;
+    final before = _stable, stamp = _stamp;
+    _setStable(current);
     if (before == null || before == current) return;
-    final whole = coarse || ops.isEmpty || !(verifyOps?.call(ops, before, current) ?? true);
+    final whole = coarse || ops.isEmpty || !(verifyOps?.call(ops, before, current, stamp) ?? true);
     _steps.push(whole ? SnapshotStep(before) : OpStep(ops), _foreign);
   }
 
   /// The snapshot to go back to, given the project now stands at [current]; null when there is none. For a history
   /// of whole-project steps only (an op step needs [undoStep]).
-  String? undo(String current) => switch (undoStep(current, _noApplier)) {
+  String? undo(String current) => switch (_go(true, current, null)) {
         HistoryRestore(:final text) => text,
         _ => null,
       };
 
   /// The snapshot to go forward to; null when there is none.
-  String? redo(String current) => switch (redoStep(current, _noApplier)) {
+  String? redo(String current) => switch (_go(false, current, null)) {
         HistoryRestore(:final text) => text,
         _ => null,
       };
@@ -265,15 +288,23 @@ class ProjectHistory {
         case ProjectMove():
       }
     }
-    _stable = current;
+    _setStable(current);
     _prune();
   }
 
-  HistoryMove? _go(bool back, String current, OpApplier apply) {
-    if (_open) settle(current);
+  HistoryMove? _go(bool back, String current, OpApplier? apply) {
+    if (_open) {
+      settle(current);
+    } else if (_coarse && (back ? _steps.peekUndo() : _steps.peekRedo())?.$1 is OpStep) {
+      // A change outside ops with no burst open: an op step wouldn't take it back (a whole-project step does, as it
+      // always did), so it settles as its own step first and nothing is lost.
+      settle(current);
+    }
     while (true) {
-      final entry = back ? _steps.popUndo() : _steps.popRedo();
-      if (entry == null) return null;
+      final top = back ? _steps.peekUndo() : _steps.peekRedo();
+      if (top == null) return null;
+      if (top.$1 is OpStep && apply == null) throw StateError('an op step needs undoStep or redoStep');
+      final entry = back ? _steps.popUndo()! : _steps.popRedo()!;
       final (step, epoch) = entry;
       switch (step) {
         case SnapshotStep(:final text):
@@ -281,14 +312,14 @@ class ProjectHistory {
           if (_foreign > epoch) continue;
           _takePending();  // live edits not yet in a step are in [current], which the other side keeps
           _other(back, SnapshotStep(current));
-          _stable = text;
+          _setStable(text);
           return HistoryRestore(text);
         case OpStep(:final ops):
           // Live edits not yet in a step go back first (a whole-project step would take them back too).
           final valid = [..._takePending(), for (final op in ops) if (_applies(op, epoch)) op];
           if (valid.isEmpty) continue;
-          final done = apply(valid);
-          _stable = done.current;
+          final done = apply!(valid);
+          _setStable(done.current);
           if (done.inverses.isEmpty) continue;
           _other(back, OpStep(done.inverses));
           return const HistoryApplied();
@@ -341,7 +372,4 @@ class ProjectHistory {
       m.removeWhere((_, at) => at <= low);
     }
   }
-
-  static ({List<ProjectOp> inverses, String current}) _noApplier(List<ProjectOp> ops) =>
-      throw StateError('an op step needs undoStep or redoStep');
 }

@@ -77,7 +77,9 @@ class AppState extends ChangeNotifier implements StressHost {
       ..callbackFrames = (() => engine?.audioStatus().periodFrames ?? 0)
       ..inputName = (() => (engine?.audioStatusJson()['input'] as Map?)?['device'] as String? ?? '')
       ..addListener(_latencyChanged);
-    history.verifyOps = _verifyOpStep;
+    history
+      ..verifyOps = _verifyOpStep
+      ..stableStamp = (() => (project.timeSpentSeconds, project.lastExport));
     _light = this.settings.lightMode;
     _performanceMode = this.settings.performanceMode;
     _density = this.settings.density;
@@ -534,7 +536,18 @@ class AppState extends ChangeNotifier implements StressHost {
     _historyTimer?.cancel();
     if (!starting) history.settle(_snapshot());
     notifyListeners();
+    if (_foreignWaiting.isNotEmpty) {
+      final waiting = List.of(_foreignWaiting);
+      _foreignWaiting.clear();
+      applyForeignOps(waiting);
+    }
   }
+
+  /// Another author's ops that came while the history was held ([applyForeignOps]).
+  final List<ProjectOp> _foreignWaiting = [];
+
+  /// The most project JSON an op step is checked for before it is kept (larger: the burst keeps the whole project).
+  static const verifyMaxChars = 1 << 20;
 
   /// Time with the project open and the app in front (the card's "time spent" in Files), counted from here.
   final Stopwatch _spent = Stopwatch();

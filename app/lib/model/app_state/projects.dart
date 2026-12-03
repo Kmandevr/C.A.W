@@ -82,18 +82,32 @@ extension AppStateProjects on AppState {
   }
 
   /// [ProjectHistory.verifyOps]: the inverses applied to a copy of the project after the burst give the project
-  /// before it (the project's own stats aside). Only bursts of sets and of moves that carry nothing are checked (the
-  /// rest put real objects back, which a copy must not take): they are the knob, fader and clip drags.
-  bool _verifyOpStep(List<ProjectOp> inverses, String before, String after) {
+  /// before it, text for text (with the project's own stats as they stood then, [stamp]: they change without an
+  /// edit). One decode and one encode, on the UI isolate after the burst's pause, so a project over
+  /// [verifyMaxChars] of JSON isn't checked: its burst keeps the whole project. Only bursts of sets and of moves
+  /// that carry nothing are checked (the rest put real objects back, which a copy must not take); a change outside
+  /// ops in theirs makes the burst whole anyway ([changedOutsideOps]).
+  bool _verifyOpStep(List<ProjectOp> inverses, String before, String after, Object? stamp) {
     if (inverses.any((op) => op is! ProjectSet && !(op is ProjectMove && op.restore == null))) return true;
-    final was = ProjectDoc.fromJson(jsonDecode(before) as Map<String, dynamic>);
-    final copy = ProjectDoc.fromJson(jsonDecode(after) as Map<String, dynamic>)
-      ..timeSpentSeconds = was.timeSpentSeconds
-      ..lastExport = was.lastExport;
+    if (after.length > AppState.verifyMaxChars) return false;
+    final copy = ProjectDoc.fromJson(jsonDecode(after) as Map<String, dynamic>);
+    if (stamp case (final int spent, final DateTime? exported)) {
+      copy
+        ..timeSpentSeconds = spent
+        ..lastExport = exported;
+    }
     for (final op in inverses) {
       copy.applyOp(op);
     }
-    return jsonEncode(copy.toJson()) == jsonEncode(was.toJson());
+    return jsonEncode(copy.toJson()) == before;
+  }
+
+  /// The project changed outside ops and saves later, or never as an edit (a modulator's knob mid-drag, a C++
+  /// knob, a native effect's running state stored at a flush): the undo burst it falls in keeps the whole project,
+  /// so the change is undone with it.
+  void changedOutsideOps() {
+    if (starting || _restoring) return;
+    history.changedOutsideOps();
   }
 
   void _recordHistory({bool byOps = false}) {
@@ -134,7 +148,14 @@ extension AppStateProjects on AppState {
   /// Ops another author made (live collaboration; nothing sends them yet): applied as an edit of the project, but
   /// no step of this user's history. This user's open burst settles first; their own steps from before then skip
   /// what these changed (history.dart). Returns the inverses of the ops that applied.
+  ///
+  /// While the history is held (an automation take, a preset preview) they wait, and apply when the last hold ends,
+  /// so the take stays one step of this user's; they return nothing then.
   List<ProjectOp> applyForeignOps(Iterable<ProjectOp> ops) {
+    if (_historyHeld) {
+      _foreignWaiting.addAll(ops);
+      return const [];
+    }
     _historyTimer?.cancel();
     if (!starting) history.settle(_snapshot(reuse: true));
     final applied = <ProjectOp>[];
@@ -161,7 +182,7 @@ extension AppStateProjects on AppState {
     _restoring = true;
     final List<ProjectOp> inverses;
     try {
-      inverses = applyAll(ops);
+      inverses = applyAll(ops, finish: false);  // [_restore] syncs, saves and redraws once
     } finally {
       _restoring = false;
     }
@@ -214,7 +235,7 @@ extension AppStateProjects on AppState {
     // Native effects' running state (save_state) goes into the project, so a reload or an export starts from it.
     final e = engine;
     if (e != null) {
-      project.storeComponentStates(e.componentStates);
+      if (project.storeComponentStates(e.componentStates)) changedOutsideOps();
       _docGen++;
     }
     _foldTimeSpent();

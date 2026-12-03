@@ -1282,14 +1282,18 @@ class ProjectDoc {
 
   /// Stores what [states] reports (Engine.componentStates, per layer id; null for the master) into the
   /// component entries, so the saved project carries each effect's state. Entries it doesn't name keep theirs.
-  void storeComponentStates(Map<int, ({String state, int version})> Function(String? layerId) states) {
+  /// Returns whether any entry changed.
+  bool storeComponentStates(Map<int, ({String state, int version})> Function(String? layerId) states) {
+    var changed = false;
     void store(List<ComponentUseDoc> chain, String? layerId, [ComponentUseDoc? instrument]) {
       if (chain.isEmpty && instrument == null) return;
       states(layerId).forEach((index, s) {
         final use = index == instrumentIndex ? instrument : (index >= 0 && index < chain.length ? chain[index] : null);
         if (use == null) return;
         // An empty state is no state: the component keeps nothing beyond its parameters.
-        use.state = s.state.isEmpty ? null : s.state;
+        final state = s.state.isEmpty ? null : s.state;
+        if (use.state != state || use.stateVersion != s.version) changed = true;
+        use.state = state;
         use.stateVersion = s.version;
       });
     }
@@ -1299,6 +1303,7 @@ class ProjectDoc {
       // A frozen track's chain isn't in the engine (its clip player is): its entries keep what they had.
       if (!l.isFolder && !playsFrozen(l)) store(l.components, l.id, l.instrument);
     }
+    return changed;
   }
 
   /// The loop the engine plays: whole bars reaching [arrangementEndSteps], as [toEngineJson] sends it.

@@ -205,7 +205,43 @@ final class ProjectDelete extends ProjectOp {
 /// tracks a removed folder let go, a removed track's groups. Kept in memory with the inverse, never sent.
 class OpRestore {
   OpRestore._(this._lanes, this._laneState, this._clipLanes, this._links, this._linkTargets, this._children,
-      this._vca);
+      this._vca)
+      : size = _sizeOf(_lanes, _clipLanes, _links, _children, _vca);
+
+  /// About how much memory it holds, in characters of the JSON of what it keeps (the undo history's cap counts it).
+  final int size;
+
+  static int _sizeOf(
+      List<ProjectAutomationLaneDoc>? lanes,
+      List<(ClipDoc, List<ClipAutomationLaneDoc>, List<(ClipAutomationLaneDoc, int?, String?)>)> clipLanes,
+      List<ModLinkDoc>? links,
+      List<(LayerDoc, String?)> children,
+      List<(VcaGroupDoc, List<String>)> vca) {
+    var n = 0;
+    int text(Object? j) {
+      try {
+        return jsonEncode(j).length;
+      } on JsonUnsupportedObjectError {
+        return 256;
+      }
+    }
+    for (final l in lanes ?? const <ProjectAutomationLaneDoc>[]) {
+      n += text(l.toJson(withIds: true)) + 32;
+    }
+    for (final (_, kept, _) in clipLanes) {
+      for (final l in kept) {
+        n += text(l.toJson(withIds: true)) + 32;
+      }
+    }
+    for (final k in links ?? const <ModLinkDoc>[]) {
+      n += text(k.toJson()) + 32;
+    }
+    n += children.length * 32;
+    for (final (_, members) in vca) {
+      n += 32 + members.fold(0, (m, id) => m + id.length + 8);
+    }
+    return n;
+  }
 
   final List<ProjectAutomationLaneDoc>? _lanes;
   final List<(ProjectAutomationLaneDoc, String?, int?, String?)> _laneState;
@@ -779,8 +815,9 @@ extension ProjectOps on AppState {
   }
 
   /// Applies [ops] in order as one edit (one sync, one save) and returns their inverses, last first. [andThen] runs
-  /// after the project changed and before it saves and redraws (a selection that follows the edit).
-  List<ProjectOp> applyAll(Iterable<ProjectOp> ops, {void Function()? andThen}) {
+  /// after the project changed and before it saves and redraws (a selection that follows the edit). With [finish] false
+  /// only the project and the live engine calls change: the caller syncs, saves and redraws (an undo).
+  List<ProjectOp> applyAll(Iterable<ProjectOp> ops, {void Function()? andThen, bool finish = true}) {
     final inverses = <ProjectOp>[];
     var end = _End.live;
     final mixed = <LayerDoc>[];
@@ -860,6 +897,7 @@ extension ProjectOps on AppState {
     // whole (history.dart).
     recordUndo(inverses);
     andThen?.call();
+    if (!finish) return inverses;
     final byOps = andThen == null;
     switch (end) {
       case _End.changed:

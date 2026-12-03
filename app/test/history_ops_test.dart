@@ -8,9 +8,12 @@ import 'package:caw/model/arrange_fx.dart';
 import 'package:caw/model/collab/project_ops.dart';
 import 'package:caw/model/history.dart';
 import 'package:caw/model/instance_ids.dart';
+import 'package:caw/model/modulation.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'perf_fixture.dart';
 
 ProjectDoc _project() => ProjectDoc(id: 'p', name: 'p', bpm: 120, layers: [
       LayerDoc(id: 'a', name: 'A', color: 0, volume: 1, components: [ComponentUseDoc('org.caw.eq', {'gain': 0.5})]),
@@ -225,6 +228,122 @@ void main() {
       expect(s.redo(), isTrue);
       expect(s.redo(), isTrue);
       expect(_json(s.project), edited);
+    });
+  });
+
+  group('review fixes', () {
+    late AppState s;
+    setUp(() {
+      s = AppState(settings: Settings());
+      s.project = _project();
+      s.starting = false;
+      s.history.reset(_json(s.project));
+    });
+    tearDown(() => s.dispose());
+
+    LayerDoc layer(String id) => s.project.layers.firstWhere((l) => l.id == id);
+
+    test('a project\'s JSON reads back to the same text, so an op step is checked against it directly', () {
+      for (final p in [_project(), s.demoProject(), bigProject(s)]) {
+        final text = _json(p);
+        expect(jsonEncode(ProjectDoc.fromJson(jsonDecode(text) as Map<String, dynamic>).toJson()), text);
+      }
+    });
+
+    test('the project\'s own stats changing between steps (time spent, folded at a save) keep a knob an op step', () {
+      final a = layer('a');
+      s.project.timeSpentSeconds += 7;  // as a flush folds the time spent, with no edit
+      s.setNativeParamLive(a, 0, 'gain', 0.9);
+      s.commitNativeParams(a);
+      s.endUndoStep();
+      expect(s.history.undoSteps.single, isA<OpStep>());
+    });
+
+    test('a project over the check\'s size keeps the whole project for a knob, unchecked', () {
+      final a = layer('a');
+      a.components[0].state = 'A' * (AppState.verifyMaxChars + 1);
+      s.history.reset(_json(s.project));
+      s.setNativeParamLive(a, 0, 'gain', 0.9);
+      s.commitNativeParams(a);
+      s.endUndoStep();
+      expect(s.history.undoSteps.single, isA<SnapshotStep>());
+      expect(s.undo(), isTrue);
+      expect(layer('a').components[0].params['gain'], 0.5);
+    });
+
+    test('a device removed and a modulator dragged in one burst: undo puts both back', () {
+      s.project.modulators = [ModulatorDoc(id: 'lfo', name: 'LFO', componentId: 'org.caw.mod.lfo', params: {'rate': 0.1})];
+      s.history.reset(_json(s.project));
+      s.removeNativeEffect(layer('a'), 0);
+      s.setModulatorParamLive('lfo', 'rate', 0.9);  // mid-drag: no save yet
+      s.endUndoStep();
+      expect(s.history.undoSteps.single, isA<SnapshotStep>(), reason: 'a change outside ops makes the burst whole');
+      expect(s.undo(), isTrue);
+      expect(layer('a').components.single.id, 'org.caw.eq');
+      expect(s.project.modulator('lfo')!.params['rate'], 0.1);
+    });
+
+    test('a native effect\'s running state stored at a flush makes the next step whole, so undo takes it back', () {
+      final a = layer('a');
+      s.mixLayer(a, volume: 0.5);
+      a.components[0].state = 'QUJD';  // as Engine.componentStates stores it at a flush
+      s.changedOutsideOps();
+      s.endUndoStep();
+      expect(s.history.undoSteps.single, isA<SnapshotStep>());
+      expect(s.undo(), isTrue);
+      expect((layer('a').volume, layer('a').components[0].state), (1.0, null));
+    });
+
+    test('an op step is weighed with the lanes and links it keeps to put back', () {
+      final a = layer('a');
+      final eq = a.components[0];
+      s.project.automation = [
+        for (var i = 0; i < 20; i++)
+          ProjectAutomationLaneDoc(targetType: 'component', target: 'gain', layerId: 'a', component: 0, points: [
+            for (var k = 0; k < 50; k++) AutomationPointDoc(step: k.toDouble(), value: k / 50),
+          ]),
+      ];
+      s.project.settleIds();
+      final lanes = jsonEncode([for (final l in s.project.automation) l.toJson(withIds: true)]).length;
+      s.history.reset(_json(s.project));
+      s.removeNativeEffect(a, 0);
+      s.endUndoStep();
+      final step = s.history.undoSteps.single as OpStep;
+      expect(step.size, greaterThan(lanes));
+      expect(s.undo(), isTrue);
+      expect(layer('a').components.single.uid, eq.uid);
+    });
+
+    test('the plain undo of whole-project steps refuses an op step before taking it, so it stays', () {
+      final h = s.history;
+      s.mixLayer(layer('a'), volume: 0.5);
+      s.endUndoStep();
+      expect(() => h.undo(_json(s.project)), throwsStateError);
+      expect(h.canUndo, isTrue);
+      expect(s.undo(), isTrue);
+      expect(layer('a').volume, 1.0);
+    });
+
+    test('an undo of ops redraws the screens once', () {
+      s.removeNativeEffect(layer('b'), 0);
+      s.endUndoStep();
+      expect(s.history.undoSteps.single, isA<OpStep>());
+      var notified = 0;
+      s.addListener(() => notified++);
+      expect(s.undo(), isTrue);
+      expect(notified, 1);
+    });
+
+    test('the other author\'s ops wait while the history is held, so a take stays one step of this user\'s', () {
+      s.holdHistory(true);
+      s.mixLayer(layer('a'), volume: 0.5);
+      expect(s.applyForeignOps([const ProjectSet('b', OpField.volume, 0.2)]), isEmpty);
+      expect(layer('b').volume, 1.0, reason: 'not yet');
+      s.mixLayer(layer('a'), pan: 0.3);
+      s.holdHistory(false);
+      expect(layer('b').volume, 0.2, reason: 'applied when the hold ended');
+      expect(s.undo(), isTrue);
+      expect((layer('a').volume, layer('a').pan, layer('b').volume), (1.0, 0.0, 0.2));
     });
   });
 }

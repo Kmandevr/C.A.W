@@ -548,6 +548,7 @@ extension ModulationEdits on AppState {
     if (m == null) return;
     m.params[param] = value;
     engine?.setModulatorParam(id, param, value);
+    changedOutsideOps();
     _touch();
   }
 
@@ -614,6 +615,7 @@ extension ModulationEdits on AppState {
     if (l == null) return;
     l.amount = amount.clamp(-1.0, 1.0);
     engine?.setModulationAmount(id, l.amount);
+    changedOutsideOps();
     _touch();
   }
 
