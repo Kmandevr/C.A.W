@@ -708,8 +708,13 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
         case Cmd::Play: {
             // A jump while playing: tracks whose history holds where it lands play on from there (aheadRewind) and
             // keep their rings; the rest are dropped as before.
-            const bool jump = playing_ && c.countInBeats <= 0;
-            if (jump) aheadRewindMark(c);
+            // (A count-in asked while playing is ignored: that Play is a jump too, #317.)
+            const bool jump = playing_;
+            if (jump) {
+                aheadRewindMark(c);
+            } else {
+                for (int i = 0; i < PlayAhead::kTracks; ++i) ahead_->track(i).keepThroughSeek = false;  // none kept
+            }
             if (!aheadDropAll(kAheadSeek)) return AheadRoute::Wait;
             if (jump && !aheadRewind(c)) return AheadRoute::Wait;
             return AheadRoute::Apply;
@@ -998,7 +1003,8 @@ void Engine::aheadRewindMark(const Cmd& c) noexcept {
     }
 }
 
-// A jump's fade out begins (#317, jumpStart): the thread lets go now of each track the jump will drop (not one whose
+// A jump's fade out begins (#317, jumpStart), or a later Play replaces its target (a cursor dragged): the thread lets go
+// now of each track the jump will drop (not one whose
 // history holds where it lands), with no fade of its own, since the master fades the old position out over it; its
 // ring plays on meanwhile. So when the jump lands, with nothing heard, the drop takes it back at once (aheadDropAll).
 void Engine::aheadJumpLetGo(const Cmd& c) noexcept {
@@ -1007,7 +1013,8 @@ void Engine::aheadJumpLetGo(const Cmd& c) noexcept {
     for (int i = 0; i < PlayAhead::kTracks; ++i) {
         AheadTrack& t = a.track(i);
         const int st = t.state.load(std::memory_order_acquire);
-        if (st != AheadTrack::Worker || t.keepThroughSeek || t.drain.load(std::memory_order_relaxed)) continue;
+        // (One already draining to a later frame, a staggered hand-back, lets go now too.)
+        if (st != AheadTrack::Worker || t.keepThroughSeek) continue;
         t.exact.store(false, std::memory_order_relaxed);
         t.drainAt.store(-1, std::memory_order_relaxed);
         t.drain.store(true, std::memory_order_release);

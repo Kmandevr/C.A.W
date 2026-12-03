@@ -594,8 +594,11 @@ void Engine::applyCommands() noexcept {
     while (cmds_->peek(c)) {
         // A jump (#317): its Play is held while the old position fades out, and a burst of Plays (a cursor dragged)
         // collapses to the last; the commands behind it wait until it lands.
-        if (c.type == Cmd::Play && (jumpWait_ || jumpStart(c))) {
+        const bool replaces = jumpWait_;
+        if (c.type == Cmd::Play && (replaces || jumpStart(c))) {
             if (!cmds_->pop(c)) break;
+            // A Play that replaces the held one may land where the tracks the first kept have no history.
+            if (replaces && aheadTracks_.load(std::memory_order_relaxed) > 0 && ahead_->threaded()) aheadJumpLetGo(c);
             *jumpPlay_ = c;
             continue;
         }
