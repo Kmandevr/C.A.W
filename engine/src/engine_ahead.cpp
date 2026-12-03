@@ -591,14 +591,16 @@ void Engine::aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept {
     // or anything else lets go at once, and a later such cause cancels an earlier exact drain.
     const bool keepsBits = !fast && (cause == kAheadEdit || cause == kAheadHold || cause == kAheadMute || cause == kAheadProject ||
                                      cause == kAheadRegroup);
-    if (!keepsBits) t.exact.store(false, std::memory_order_relaxed);
     if (fast) {
-        t.drainAt.store(-1, std::memory_order_relaxed);  // now (a fast drain cancels a staggered one)
-    } else if (!t.drain.load(std::memory_order_relaxed)) {
-        aheadStagger(t);
-        if (keepsBits) t.exact.store(true, std::memory_order_relaxed);
+        t.askLetGo();  // now (a fast drain cancels a staggered or exact one)
+    } else {
+        if (!keepsBits) t.exact.store(false, std::memory_order_relaxed);
+        if (!t.drain.load(std::memory_order_relaxed)) {
+            aheadStagger(t);
+            if (keepsBits) t.exact.store(true, std::memory_order_relaxed);
+        }
+        t.drain.store(true, std::memory_order_release);
     }
-    t.drain.store(true, std::memory_order_release);
     // Back now: what the ring holds fades out over 5 ms. A ring holding nothing past the playhead (the producer is where
     // the playhead is: a test's ring filled chunk by chunk) has nothing to fade and comes back as it is, with no fade
     // or chase (aheadHandBack: aligned).
@@ -892,9 +894,7 @@ bool Engine::aheadDropAll(int cause) noexcept {
         }
         if (!a.threaded()) {  // tests: no thread runs it now; dropped at once
             t.dropped = true;
-            t.drainAt.store(-1, std::memory_order_relaxed);
-            t.exact.store(false, std::memory_order_relaxed);
-            t.drain.store(true, std::memory_order_release);
+            t.askLetGo();
             if (st == AheadTrack::Worker) t.state.store(AheadTrack::Released, std::memory_order_relaxed);
             st = AheadTrack::Released;
         } else if (!heard || aheadDropGivesUp(t, cause)) {
@@ -904,15 +904,11 @@ bool Engine::aheadDropAll(int cause) noexcept {
             // once, the thread's at its next service() (one chunk). Playing, a fade that has not ended after
             // kAheadDropWaitsMost tries while nothing of the ring is heard is not waited for either.
             if (st == AheadTrack::Lead) {
-                t.drainAt.store(-1, std::memory_order_relaxed);
-                t.exact.store(false, std::memory_order_relaxed);
-                t.drain.store(true, std::memory_order_release);
+                t.askLetGo();
                 t.state.store(AheadTrack::Released, std::memory_order_relaxed);  // the callback was the producer
                 st = AheadTrack::Released;
             } else if (st != AheadTrack::Released) {
-                t.drainAt.store(-1, std::memory_order_relaxed);
-                t.exact.store(false, std::memory_order_relaxed);
-                t.drain.store(true, std::memory_order_release);
+                t.askLetGo();
                 all = false;
                 continue;
             }
@@ -1015,9 +1011,7 @@ void Engine::aheadJumpLetGo(const Cmd& c) noexcept {
         const int st = t.state.load(std::memory_order_acquire);
         // (One already draining to a later frame, a staggered hand-back, lets go now too.)
         if (st != AheadTrack::Worker || t.keepThroughSeek) continue;
-        t.exact.store(false, std::memory_order_relaxed);
-        t.drainAt.store(-1, std::memory_order_relaxed);
-        t.drain.store(true, std::memory_order_release);
+        t.askLetGo();
     }
 }
 

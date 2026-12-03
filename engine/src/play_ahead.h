@@ -104,10 +104,18 @@ struct AheadTrack {
     // stages all reach the instrument's frontier first, so the callback takes the chain over in one state. Stored
     // before drain.
     std::atomic<bool> exact{false};
+    // Callback: let go now, keeping no bits (a drop, a jump, a fast drain). drainAt last, with release (letGo reads it
+    // with acquire): a producer that sees -1 sees exact false too, even on a track already draining, where the drain
+    // store orders nothing new (#324).
+    void askLetGo() noexcept {
+        exact.store(false, std::memory_order_relaxed);
+        drain.store(true, std::memory_order_release);
+        drainAt.store(-1, std::memory_order_release);
+    }
     // Producer: whether to let go now (drain asked, and drainAt reached; staged, every stage at the instrument's).
     bool letGo() const noexcept {
         if (!drain.load(std::memory_order_acquire)) return false;
-        const int64_t at = drainAt.load(std::memory_order_relaxed);
+        const int64_t at = drainAt.load(std::memory_order_acquire);  // askLetGo stores it last
         const int64_t w = written.load(std::memory_order_relaxed);
         if (at >= 0 && w < at) return false;
         return !staged || (at < 0 && !exact.load(std::memory_order_relaxed)) || w == head.load(std::memory_order_relaxed);

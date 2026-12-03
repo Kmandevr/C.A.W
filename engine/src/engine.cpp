@@ -591,6 +591,13 @@ void Engine::applyCommands() noexcept {
     // Commands that replace or release owned objects remain blocked by canRetire().
     Cmd c;
     bool landTried = false;
+    // A burst of replacing Plays lets go once, for the last (only where it lands matters), before the jump may land.
+    bool letGoDue = false;
+    auto letGoNow = [&]() noexcept {
+        if (letGoDue && jumpWait_ && aheadTracks_.load(std::memory_order_relaxed) > 0 && ahead_->threaded())
+            aheadJumpLetGo(*jumpPlay_);
+        letGoDue = false;
+    };
     while (cmds_->peek(c)) {
         // A jump (#317): its Play is held while the old position fades out, and a burst of Plays (a cursor dragged)
         // collapses to the last; the commands behind it wait until it lands.
@@ -598,12 +605,13 @@ void Engine::applyCommands() noexcept {
         if (c.type == Cmd::Play && (replaces || jumpStart(c))) {
             if (!cmds_->pop(c)) break;
             // A Play that replaces the held one may land where the tracks the first kept have no history.
-            if (replaces && aheadTracks_.load(std::memory_order_relaxed) > 0 && ahead_->threaded()) aheadJumpLetGo(c);
+            letGoDue = letGoDue || replaces;
             *jumpPlay_ = c;
             continue;
         }
         if (jumpWait_) {
             if (jumpFade_ > 0) break;
+            letGoNow();
             landTried = true;
             if (!landJump()) break;
         }
@@ -646,6 +654,7 @@ void Engine::applyCommands() noexcept {
         if (!canRetire(retirementNeed(c)) || !cmds_->pop(c)) break;
         applyCommand(c);
     }
+    letGoNow();  // (a burst that broke off with the fade still running)
     if (jumpWait_ && jumpFade_ == 0 && !landTried) landJump();  // faded out in an earlier callback, nothing behind it
 }
 

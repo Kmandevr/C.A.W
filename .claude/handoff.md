@@ -14,7 +14,7 @@ The current plan ends 11 Dec 2026 (owner, relayed 2026-12-02). Ship finished, re
 - The owner's lasting "echo" on 1.1.3-alpha.18 is not reproduced (scratchpad echo probe, Medusa older copy, forced stalls). Asked the owner for the project, its effects, the underrun count and a recording. Side lead: with play-ahead off, a jump to step 0 on that project renders ~15 dB quieter for 250 ms than its real start.
 - Issues: #316 (first-callback timing test at its ceiling), #317 (a jump while playing clicks: no fade-out). CI's Linux x64 runner tripped three different CPU ceilings on 2026-12-03 (Duck, Preen Denoise, the first-callback ratio).
 ## Next
-1. #317 merged (#323); 1.1.3-alpha.21 (build 37, the jump fade, sanitizer shards three at once) merged in #325 and its release dispatched 2026-12-03 ~11:55 UTC: check its assets. #324 holds optional hardening of the jump fade.
+1. #317 merged (#323); 1.1.3-alpha.21 (build 37, the jump fade) released 2026-12-03. #327 (#324: askLetGo, a burst lets go once, a stalled-thread test; sanitizer shards back to two variants at a time, see docs/decisions.md): merge when green.
 2. #322 (sanitizer seek test: the group's measured cost under ASan splits it by design; reasons in #322) awaits the owner's go-ahead on the sanitized-only test change; it failed on #320, #321 and #323 (passed on #323's one re-run).
 3. 1.1.3 final (version PR steps, `node scripts/changelog-join.js 1.1.3 <date>`) before 11 Dec, after the owner has had alpha.20; unfinished items go to 1.1.4 with notes.
 4. Disk is tight (~3 GB): one build at a time, deleted after. A 3.5 GB folder of downloaded sample libraries sits in /tmp/claude-0/-home-user-C-A-W/.../scratchpad/dl (from 2026-11-24, re-downloadable).
