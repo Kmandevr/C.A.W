@@ -324,7 +324,7 @@ class ProjectStorage {
     final meta = jsonEncode({
       'seq': revisionOf(project.id),
       'kind': kind.label,
-      if (author != null) 'by': author,
+      'by': ?author,
       if (label != null) 'label': label.length > RevisionLog.maxLabel ? label.substring(0, RevisionLog.maxLabel) : label,
     });
     final text = json ?? jsonEncode(project.toJson());
