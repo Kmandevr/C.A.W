@@ -66,16 +66,19 @@ bool tryApply(CollabTree t, Op op) {
 }
 
 void main() {
-  test('the coarse project schema takes tracks of whole JSON and has a stable hash', () {
-    final t = CollabTree(coarseProjectSchema);
-    t.apply(SetOp(node: rootId, field: 'json', value: {'tempo': 120}, author: 'kim', clientSeq: 1, baseSeq: 0));
-    t.apply(InsertOp(parent: rootId, list: 'tracks', node: 'l00000001', key: 'V', kind: 'track', fields: {'json': {'name': 'Bass', 'chain': []}}, author: 'kim', clientSeq: 2, baseSeq: 0));
+  test('the project schema takes tracks with their clips and devices, and has a stable hash', () {
+    final t = CollabTree(projectSchema);
+    t.apply(SetOp(node: rootId, field: 'bpm', value: 120, author: 'kim', clientSeq: 1, baseSeq: 0));
+    t.apply(InsertOp(parent: rootId, list: 'tracks', node: 'l00000001', key: 'V', kind: 'track', fields: {'name': 'Bass'}, author: 'kim', clientSeq: 2, baseSeq: 0));
+    t.apply(InsertOp(parent: 'l00000001', list: 'devices', node: 'd00000001', key: 'V', kind: 'device', fields: {'id': 'org.caw.eq'}, author: 'kim', clientSeq: 3, baseSeq: 0));
     expect(t.children(rootId, 'tracks'), ['l00000001']);
-    expect(() => t.apply(InsertOp(parent: 'l00000001', list: 'tracks', node: 'l00000002', key: 'V', kind: 'track', author: 'kim', clientSeq: 3, baseSeq: 0)), rejected(OpRejected.schema));
-    expect(coarseProjectSchema.hash, matches(RegExp(r'^[0-9a-f]{64}$')));
-    expect(coarseProjectSchema.hash, Schema(version: 1, rootKind: 'project', kinds: [...coarseProjectSchema.kinds.values]).hash);
-    expect(coarseProjectSchema.hash, isNot(Schema(version: 2, rootKind: 'project', kinds: [...coarseProjectSchema.kinds.values]).hash));
-    expect(coarseProjectSchema.hash, isNot(folders.hash));
+    expect(t.children('l00000001', 'devices'), ['d00000001']);
+    expect(() => t.apply(InsertOp(parent: 'l00000001', list: 'tracks', node: 'l00000002', key: 'V', kind: 'track', author: 'kim', clientSeq: 4, baseSeq: 0)), rejected(OpRejected.schema));
+    expect(() => t.apply(InsertOp(parent: rootId, list: 'tracks', node: 'd00000002', key: 'W', kind: 'device', author: 'kim', clientSeq: 5, baseSeq: 0)), rejected(OpRejected.schema));
+    expect(projectSchema.hash, matches(RegExp(r'^[0-9a-f]{64}$')));
+    expect(projectSchema.hash, Schema(version: 2, rootKind: 'project', kinds: [...projectSchema.kinds.values]).hash);
+    expect(projectSchema.hash, isNot(Schema(version: 3, rootKind: 'project', kinds: [...projectSchema.kinds.values]).hash));
+    expect(projectSchema.hash, isNot(folders.hash));
   });
 
   test('the schema checks kinds, lists and known fields, and keeps unknown fields', () {

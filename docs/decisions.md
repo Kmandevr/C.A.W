@@ -6,6 +6,16 @@ updated: 2026-12-03
 
 # Decisions
 
+## 2026-12-03: The project as a shared tree (collaboration groundwork, not yet used)
+
+- **Chosen:** `app/lib/model/collab/project_tree.dart` (`ProjectTree.toTree`, `fromTree`, `schemaHash`) maps a `ProjectDoc` to a `caw_collab` tree and back, and `projectSchema` (`app/packages/caw_collab/lib/schema.dart`, version 2) replaces the coarse schema in which a track was one node holding its whole JSON ([app](app.md), "Project as a shared tree"). The adapter lives in the app because `ProjectDoc` is the app's model; `caw_collab` stays pure Dart and knows only the schema.
+- **[Fact]** it works on the project file's JSON, so the tree holds what a save writes and `ProjectDoc.fromJson`, the file's own checked reader, reads it back; `test/collab_project_tree_test.dart` shows `fromTree(toTree(doc), local: doc)` saving the same JSON as `doc` for the blank, starter, demo and benchmark projects, every bundled project and track template and a project using every node kind, also after the snapshot's trip through JSON. Edits to different tracks, devices, sends or lanes write different nodes, and commute in the test.
+- **[Fact]** the schema's SHA-256 (`9c0b2870…`) is pinned in that test, so a schema change updates it on purpose; peers compare it in the session handshake.
+- **[Assumption]** granularity: a node per track, clip, audio clip, pattern, device, send and automation lane, and each project file key its own field. Values stay whole inside their node for now: a lane's points (with their uids), a device's parameters and samples, a pattern's notes (its MIDI, on the pattern node the clips name, not on the clip: clips share patterns), the tempo map, markers, VCA groups and modulation. Two people moving points on one lane, or knobs on one device, still meet on one field.
+- **[Assumption]** node ids: uids as they are; a track's, clip's, audio clip's or pattern's id when it is a well-formed node id not already taken, else one derived from it by SHA-256, so every device derives the same; those keep their own id as an `id` field, which `fromTree` reads.
+- **[Assumption]** view-only fields (library folders, saved searches, recent automation, MIDI mappings; a track's height, collapse, collapsed, show lanes, show takes, take height and space below; a lane's height) stay out of the tree, and `fromTree` keeps the reader's own values (defaults where it has none) until a per-person sidecar holds them. A folder's `hide_children` and a track's `own_color` are treated as shared.
+- **[Assumption]** node fields are left undeclared in the schema (any JSON value); the project reader bounds them. A value over the tree's limits (a device state over 8 MiB) makes `toTree` throw.
+
 ## 2026-12-03: Play-ahead's edits past the frontier (owner's plan, Claude's choices)
 
 - **[Decision, owner]** a note, clip, length or arrangement edit invalidates only the tracks it changes, from the edit's time on: wholly past what the producer has rendered it re-renders nothing (the track stays ahead and the producer renders the new material when it gets there); inside the ring it drains as before.
