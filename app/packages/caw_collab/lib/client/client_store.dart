@@ -14,6 +14,9 @@ abstract interface class ClientStore {
   /// The stored queue, or null when there is none or it fails its check.
   Uint8List? readQueue();
 
+  /// Whether a queue is stored at all, readable or not (a damaged one reads as null but is not an empty store).
+  bool get hasQueue;
+
   /// Replaces the queue; durable when it returns, and never half-written.
   void writeQueue(Uint8List bytes);
 
@@ -34,6 +37,8 @@ class MemoryClientStore implements ClientStore {
 
   @override
   Uint8List? readQueue() => queue.read();
+  @override
+  bool get hasQueue => queue.framed != null;
   @override
   void writeQueue(Uint8List bytes) => queue.write(bytes);
   @override
@@ -62,6 +67,8 @@ class FileClientStore implements ClientStore {
 
   @override
   Uint8List? readQueue() => queue.read();
+  @override
+  bool get hasQueue => queue.file.existsSync();
   @override
   void writeQueue(Uint8List bytes) => queue.write(bytes);
   @override

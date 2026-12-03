@@ -13,12 +13,15 @@ enum ChangeStatus {
   /// Sent, or waiting to be sent, and not yet answered.
   pending,
 
-  /// The host confirmed it ([Change.seq] is its place in the session's order; null when the host had settled it
-  /// so long ago that it no longer remembers how, so the confirmed state already holds its outcome).
+  /// The host confirmed it; [Change.seq] is its place in the session's order.
   confirmed,
 
   /// The host refused it ([Change.reason], [Change.message]), or the person discarded the draft.
   rejected,
+
+  /// The host settled it so long ago that it no longer remembers whether it confirmed or refused it (its answer
+  /// was lost and its dedupe memory has moved on); the confirmed state holds whatever happened.
+  unknown,
 }
 
 /// One local change at one moment (a value: the engine hands out a new one whenever the change moves on).
@@ -40,6 +43,10 @@ class Change {
 
   /// Why a draft was discarded.
   static const discarded = 'discarded';
+
+  /// Why an unanswered change became a draft: the host has handled op ids from this member beyond this device's
+  /// counter (its store was lost or restored from an older copy), so the change's op id may name another op.
+  static const storeBehind = 'store_behind';
 
   @override
   String toString() => 'Change($id ${status.name}${seq == null ? '' : ' seq $seq'}${reason == null ? '' : ' $reason'})';

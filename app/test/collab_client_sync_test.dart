@@ -4,6 +4,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:caw_collab/caw_collab.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -341,7 +342,209 @@ void main() {
     expect(() => restore(rig, store), throwsA(isA<CollabDecodeError>()));
     store.queue.write(utf8.encode('[]'));
     expect(() => restore(rig, store), throwsA(isA<CollabDecodeError>()));
+    // A queue that fails its CRC is damaged, not absent: neither restore nor create starts a fresh member over it.
     store.queue.framed![9] ^= 1;
-    expect(SyncClient.restore(schema: hostSchema, store: store, version: goodVersion()), isNull, reason: 'a failed CRC reads as no record');
+    expect(() => restore(rig, store), throwsA(isA<CollabDecodeError>()));
+    expect(() => client(rig, owner, store: store), throwsStateError);
+    store.clear();
+    expect(SyncClient.restore(schema: hostSchema, store: store, version: goodVersion()), isNull, reason: 'an empty store holds no member');
   });
+
+  group('op ids after a lost store', () {
+    test('the welcome carries the highest op id the host handled from the member, also after a recovery', () async {
+      final rig = HostRig();
+      final c = client(rig, owner);
+      await join(rig, c);
+      c.edit(track(nid(1)));
+      await rig.net.settle();
+      c.edit(setName(nid(1), 'a'));
+      c.edit(setName(nid(1), 'b'));
+      await rig.net.settle();
+      c.disconnect();
+      final seen = <HostMessage>[];
+      final probe = _Probe(seen);
+      final conn = rig.net.open(probe);
+      rig.net.post(conn, Hello(epoch: 1, member: owner, version: goodVersion(), token: ownerToken));
+      await rig.net.settle();
+      expect(seen.whereType<Welcome>().single.lastClientSeq, 3);
+      rig.recover();
+      seen.clear();
+      final conn2 = rig.net.open(probe);
+      rig.net.post(conn2, Hello(epoch: 1, member: owner, version: goodVersion(), token: ownerToken));
+      await rig.net.settle();
+      expect(seen.whereType<Welcome>().single.lastClientSeq, 3, reason: 'the dedupe memory is in the snapshot and log');
+      // The codec: absent reads as null (an older host), negative is refused.
+      final w = decodeHostMessage(encodeMessage(Welcome(epoch: 1, sessionId: 's', seq: 0, grants: const [], owner: owner, lastClientSeq: 7)));
+      expect((w as Welcome).lastClientSeq, 7);
+      final old = decodeHostMessage(encodeMessage(const Welcome(epoch: 1, sessionId: 's', seq: 0, grants: [], owner: owner)));
+      expect((old as Welcome).lastClientSeq, isNull);
+      expect(() => decodeHostMessage(jsonEncode({...Welcome(epoch: 1, sessionId: 's', seq: 0, grants: const [], owner: owner).toJson(), 'lastClientSeq': -1})),
+          throwsA(isA<CollabDecodeError>()));
+    });
+
+    test('a member that lost its store starts above the host\'s op ids, so its edit is not lost', () async {
+      // Snapshots after every op, so the fresh member sees none of its old ops in the catch-up: only the welcome
+      // tells it how far the host has counted.
+      final rig = HostRig(settings: const HostSettings(snapshotEveryOps: 1));
+      final old = client(rig, owner);
+      await join(rig, old);
+      old.edit(track(nid(1)));
+      old.edit(track(nid(2)));
+      await rig.net.settle();
+      old.disconnect();
+      // A reinstall: the same member and token over an empty store.
+      final fresh = client(rig, owner);
+      await join(rig, fresh);
+      final ch = fresh.edit(track(nid(3)));
+      expect(ch.clientSeq, 3);
+      await rig.net.settle();
+      expect(rig.host.tree.node(nid(3)), isNotNull, reason: 'the edit reached the host');
+      expect(fresh.change(ch.id)!.seq, rig.host.seq);
+      expect(text(fresh.view), hostText(rig.host));
+    });
+
+    test('a store older than the host\'s view of the member turns its unanswered changes into drafts', () async {
+      final rig = HostRig();
+      final store = MemoryClientStore();
+      const s = ClientSettings(holdOfflineEdits: false);
+      var c = client(rig, owner, store: store, settings: s);
+      await join(rig, c);
+      c.disconnect();
+      final kept = c.edit(track(nid(1)));
+      final backup = Uint8List.fromList(store.queue.framed!);
+      await join(rig, c);
+      c.edit(track(nid(2)));
+      await rig.net.settle();
+      expect(rig.host.seq, 2);
+      c.disconnect();
+      // The device comes back from the older copy.
+      store.queue.framed = backup;
+      c = restore(rig, store, settings: s);
+      expect(c.change(kept.id)!.status, ChangeStatus.pending);
+      await join(rig, c);
+      final d = c.change(kept.id)!;
+      expect(d.status, ChangeStatus.draft);
+      expect(d.reason, Change.storeBehind);
+      expect(c.edit(track(nid(3))).status, ChangeStatus.draft, reason: 'edits made while drafts wait are drafts');
+      c.publishDrafts();
+      await rig.net.settle();
+      expect(c.changes, isEmpty);
+      expect(rig.host.tree.node(nid(3)), isNotNull);
+      expect(c.history.every((x) => x.clientSeq! > 2), isTrue, reason: 'no op id at or below the host\'s is reused');
+      expect(text(c.view), hostText(rig.host));
+    });
+
+    test('a confirmed op under a reused op id is never taken for another change', () {
+      final t = _FakeTransport();
+      final c = SyncClient.create(schema: hostSchema, member: owner, store: MemoryClientStore(), version: goodVersion(), token: ownerToken);
+      c.connect(t);
+      // An older host: no lastClientSeq in its welcome.
+      c.receive(const Welcome(epoch: 1, sessionId: 'sess1', seq: 0, grants: [], owner: owner), t);
+      c.receive(Catchup(epoch: 1, snapshotSeq: 0, snapshot: CollabTree(hostSchema).snapshot(), ops: const []), t);
+      final mine = c.edit(track(nid(1)));
+      expect(mine.clientSeq, 1);
+      final other = track(nid(9)).withHeader(author: owner, clientSeq: 1, baseSeq: 0, seq: 1, time: 1);
+      c.receive(Ops(epoch: 1, ops: [other]), t);
+      final got = c.change(mine.id)!;
+      expect(got.status, ChangeStatus.draft);
+      expect(got.reason, Change.storeBehind);
+      expect(c.edit(track(nid(2))).status, ChangeStatus.draft);
+      c.publishDrafts();
+      expect(c.changes.map((x) => x.clientSeq), everyElement(greaterThan(1)));
+    });
+  });
+
+  test('an op the host settled long ago and forgot reads as unknown, not confirmed', () async {
+    final rig = HostRig(settings: const HostSettings(dedupeMemory: 1));
+    final c = client(rig, owner, settings: const ClientSettings(holdOfflineEdits: false));
+    final k = client(rig, 'kim');
+    await join(rig, c);
+    c.edit(track(nid(1)));
+    await rig.net.settle();
+    await join(rig, k);
+    c.disconnect();
+    k.edit(DeleteOp(node: nid(1), author: 'x', clientSeq: 0, baseSeq: 0));
+    await rig.net.settle();
+    // Offline, the owner edits the track it hasn't seen deleted (the host will refuse it), then adds another.
+    final refused = c.edit(setName(nid(1), 'late'));
+    final added = c.edit(track(nid(2)));
+    final link = MemoryClientLink.open(rig.net, c);
+    while (rig.host.seq < 3) {
+      await rig.net.deliver();
+    }
+    // Both answers are lost with the connection, and the host's dedupe memory keeps only the newer op id.
+    rig.net.hangUp(link.conn);
+    c.closed(link, 'lost');
+    await join(rig, c);
+    expect(c.change(refused.id)!.status, ChangeStatus.unknown, reason: 'it was refused, so "confirmed" would be wrong');
+    expect(c.change(refused.id)!.reason, HostReject.duplicate);
+    expect(c.change(added.id)!.status, ChangeStatus.confirmed);
+    expect(c.changes, isEmpty);
+    expect(text(c.view), hostText(rig.host));
+  });
+
+  test('a change the host applied before a snapshot is left out of the view until its answer comes', () async {
+    final rig = HostRig(settings: const HostSettings(snapshotEveryOps: 1));
+    final a = client(rig, owner), b = client(rig, 'kim');
+    await join(rig, a);
+    a.edit(track(nid(1)));
+    await rig.net.settle();
+    await join(rig, b);
+    a.edit(setName(nid(1), 'a'));
+    while (rig.host.seq < 2) {
+      await rig.net.deliver();
+    }
+    a.disconnect(); // The ack is lost.
+    b.edit(setName(nid(1), 'b'));
+    await rig.net.settle();
+    expect(rig.host.tree.node(nid(1))!.fields['name'], 'b');
+    MemoryClientLink.open(rig.net, a);
+    while (a.confirmedSeq < 3) {
+      expect(await rig.net.deliver(), isTrue);
+    }
+    expect(a.pendingCount, 1, reason: 'the resend is not answered yet');
+    expect(a.view.node(nid(1))!.fields['name'], 'b', reason: 'the snapshot already holds a\'s set, and b\'s after it');
+    await rig.net.settle();
+    expect(a.changes, isEmpty);
+    expect(text(a.view), hostText(rig.host));
+  });
+
+  test('an acked change a snapshot covers, with nothing after it, is settled', () {
+    final t = _FakeTransport();
+    final c = SyncClient.create(schema: hostSchema, member: owner, store: MemoryClientStore(), version: goodVersion(), token: ownerToken);
+    c.connect(t);
+    c.receive(const Welcome(epoch: 1, sessionId: 'sess1', seq: 0, grants: [], owner: owner, lastClientSeq: 0), t);
+    c.receive(Catchup(epoch: 1, snapshotSeq: 0, snapshot: CollabTree(hostSchema).snapshot(), ops: const []), t);
+    final ch = c.edit(track(nid(1)));
+    expect(t.sent.last, isA<Submit>());
+    // Its ack names seq 2, so it waits for seq 1; then a snapshot at seq 2 arrives with no ops after it.
+    c.receive(Ack(epoch: 1, clientSeq: ch.clientSeq!, seq: 2), t);
+    expect(c.settled, isFalse);
+    final host = CollabTree(hostSchema)
+      ..apply(track(nid(5)).withHeader(author: 'kim', clientSeq: 1, baseSeq: 0, seq: 1))
+      ..apply(track(nid(1)).withHeader(author: owner, clientSeq: 1, baseSeq: 0, seq: 2));
+    c.receive(Catchup(epoch: 1, snapshotSeq: 2, snapshot: host.snapshot(), ops: const []), t);
+    expect(c.confirmedSeq, 2);
+    expect(c.changes, isEmpty);
+    expect(c.settled, isTrue);
+    expect(c.change(ch.id)!.status, ChangeStatus.confirmed);
+    expect(text(c.view), text(host));
+  });
+}
+
+class _FakeTransport implements ClientTransport {
+  final sent = <ClientMessage>[];
+  @override
+  void send(ClientMessage message) => sent.add(message);
+  @override
+  void close() {}
+}
+
+class _Probe implements MemoryEndpoint {
+  _Probe(this.seen);
+  final List<HostMessage> seen;
+  @override
+  void onMessage(HostMessage message) => seen.add(message);
+  @override
+  void onClose(String reason) {}
 }

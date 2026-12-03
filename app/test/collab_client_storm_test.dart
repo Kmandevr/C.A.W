@@ -1,6 +1,6 @@
 // caw_collab's client sync engine under seeded random storms: two or three SyncClients edit their optimistic views
 // against the in-memory host over a network that drops, duplicates and reorders messages, while clients drop
-// off, restart from their stores, lose and regain permission and the host crashes; afterwards every client's
+// off, restart from their stores (or lose them), lose and regain permission and the host crashes; afterwards every client's
 // confirmed state and view equal the host's, nothing is left unanswered and no op id was confirmed twice.
 import 'dart:math';
 
@@ -17,6 +17,7 @@ class Peer {
   late SyncClient client;
   int made = 0;
   int restarts = 0;
+  int lost = 0;
 
   String nextId() => '$prefix${(made++).toRadixString(36).padLeft(8, '0')}';
 }
@@ -117,10 +118,19 @@ Future<void> storm(int seed, {required int clients, bool crashes = false, int st
     } else if (roll < 94) {
       if (c.joined) r.nextInt(4) == 0 ? c.discardDrafts() : c.publishDrafts();
     } else if (roll < 97) {
-      // A restart: the client object is lost and rebuilt from its store.
+      // A restart: the client object is lost and rebuilt from its store; now and then the store is lost too (a
+      // reinstall with the same member token), and the fresh client must not reuse an op id the host handled.
       c.disconnect();
       if (r.nextBool()) c.checkpoint();
-      p.client = SyncClient.restore(schema: hostSchema, store: p.store, version: goodVersion(), settings: settings, clock: rig.clock.call)!;
+      if (r.nextInt(4) == 0) {
+        p.store.clear();
+        p.client = SyncClient.create(
+            schema: hostSchema, member: p.id, store: p.store, version: goodVersion(), token: c.token, settings: settings,
+            clock: rig.clock.call);
+        p.lost++;
+      } else {
+        p.client = SyncClient.restore(schema: hostSchema, store: p.store, version: goodVersion(), settings: settings, clock: rig.clock.call)!;
+      }
       p.client.onChange = c.onChange;
       p.restarts++;
     } else if (crashes) {

@@ -13,6 +13,7 @@ import '../limits.dart';
 import '../ops.dart';
 import '../schema.dart';
 import '../tree.dart';
+import '../values.dart';
 import '../host/host_core.dart' show HostReject, minProposedToken;
 import '../host/messages.dart';
 import '../host/versions.dart';
@@ -37,6 +38,10 @@ class _Entry {
   int? clientSeq;
   int? seq;
   String? reason, message;
+
+  /// The host has handled this op id (its welcome said so) but its answer hasn't come: the op is already in the
+  /// confirmed state or was refused, so the view leaves it out until the answer settles it.
+  bool handled = false;
 
   /// The op's size as JSON, counted against [ClientSettings.maxLocalBytes].
   late int bytes = jsonEncode(op.toJson()).length;
@@ -99,7 +104,7 @@ class SyncClient {
     Random? random,
   }) {
     if (!AuthorIds.isValid(member)) throw ArgumentError.value(member, 'member', 'Not an author id');
-    if (store.readQueue() != null) throw StateError('the store already holds a member: restore it or clear it');
+    if (store.hasQueue) throw StateError('the store already holds a member (readable or not): restore it or clear it');
     final r = random ?? Random.secure();
     final t = token ?? List.generate(32, (_) => r.nextInt(16).toRadixString(16)).join();
     if (t.length < minProposedToken || t.length > 256) throw ArgumentError('the token must be $minProposedToken to 256 characters');
@@ -123,7 +128,11 @@ class SyncClient {
     int Function()? clock,
   }) {
     final q = store.readQueue();
-    if (q == null) return null;
+    if (q == null) {
+      // A damaged queue is not an empty one: starting fresh would forget drafts and unanswered changes.
+      if (store.hasQueue) throw const CollabDecodeError('the stored queue is damaged');
+      return null;
+    }
     final limits = settings.limits;
     final v = _decodeRecord(q, limits, 0);
     if (v['v'] != _queueFormat) throw const CollabDecodeError('not a client queue');
@@ -567,7 +576,43 @@ class SyncClient {
     _epoch = max(_epoch, m.epoch);
     // A host behind this state, or a newer host, sends a snapshot that replaces it even when it is older.
     if (hasState && (_applied > m.seq || m.epoch > _shadowEpoch)) _acceptSnapshot = true;
+    final last = m.lastClientSeq;
+    if (last != null) {
+      if (last >= _nextCs) {
+        // This member's counter is behind the host's: its store was lost or is older than what the host has from
+        // this member (a reinstall, a restored backup, another device with the same token). Every op id up to
+        // [last] may name another op at the host, so the unanswered changes become drafts for the person to check,
+        // and new op ids start above it.
+        _burnIds(last);
+      } else {
+        for (final e in _local.values) {
+          final cs = e.clientSeq;
+          e.handled = e.status == ChangeStatus.pending && e.seq == null && cs != null && cs <= last;
+        }
+        _view = null;
+      }
+    }
     _persistQueue();
+  }
+
+  /// Moves op ids past [last]: every unanswered change whose id is at or below it becomes a draft.
+  void _burnIds(int last) {
+    _nextCs = max(_nextCs, last + 1);
+    for (final e in _local.values) {
+      final cs = e.clientSeq;
+      if (e.status != ChangeStatus.pending || e.seq != null || cs == null || cs > last) continue;
+      _byCs.remove(cs);
+      _inFlight.remove(cs);
+      e
+        ..status = ChangeStatus.draft
+        ..clientSeq = null
+        ..handled = false
+        ..reason = Change.storeBehind
+        ..message = 'This device\'s saved changes are older than what the host has from you: check them and publish again.';
+      _drafts++;
+      _notify(e);
+    }
+    _view = null;
   }
 
   void _catchup(Catchup m) {
@@ -587,6 +632,7 @@ class SyncClient {
         _acceptSnapshot = false;
         _takeConfirmed(m.ops);
         _drain();
+        _sweep();
         _persistShadow();
         return;
       }
@@ -622,6 +668,8 @@ class SyncClient {
     final shadow = _shadow;
     if (shadow == null) return;
     var any = false;
+    // With nothing local the view is the shadow: confirmed ops go to both instead of a rebuild.
+    var incremental = _local.isEmpty && _view != null;
     for (var op = _buffer.remove(_applied + 1); op != null; op = _buffer.remove(_applied + 1)) {
       try {
         shadow.apply(op);
@@ -637,30 +685,56 @@ class SyncClient {
       _applied++;
       _opsSinceShadow++;
       any = true;
+      if (incremental) {
+        try {
+          _view!.apply(op);
+        } on OpRejected {
+          incremental = false;
+        }
+      }
       if (op is AccessOp && op.member == member) grants = op.grants;
       if (op.author == member) {
-        final id = _byCs.remove(op.clientSeq);
+        final id = _byCs[op.clientSeq];
         final e = id == null ? null : _local[id];
-        if (e != null) {
+        if (e != null && _sameChange(e.op, op)) {
+          _byCs.remove(op.clientSeq);
           _inFlight.remove(op.clientSeq);
           e
             ..status = ChangeStatus.confirmed
             ..seq = op.seq
             ..op = op;
           _notify(e);
+        } else if (e != null || op.clientSeq >= _nextCs) {
+          // The host ordered another op under one of this member's op ids: the ids were reused.
+          _burnIds(max(op.clientSeq, _nextCs - 1));
+          _persistQueue();
         }
       }
     }
     _buffer.removeWhere((k, _) => k <= _applied);
     if (!any) return;
-    _view = null;
+    if (!incremental) _view = null;
+    _sweep();
+    if (_opsSinceShadow >= settings.shadowEveryOps) _persistShadow();
+  }
+
+  /// Drops the changes the confirmed state now holds.
+  void _sweep() {
     final done = [for (final e in _local.values) if (e.seq != null && e.seq! <= _applied) e];
+    if (done.isEmpty) return;
     for (final e in done) {
       _local.remove(e.id);
       _localBytes -= e.bytes;
       _record(e);
     }
-    if (_opsSinceShadow >= settings.shadowEveryOps) _persistShadow();
+    _view = null;
+  }
+
+  /// Whether confirmed [b] is local [a] as the host ordered it (only an insert's or move's key may differ).
+  static bool _sameChange(Op a, Op b) {
+    if (a.type != b.type) return false;
+    Map<String, Object?> body(Op o) => {...o.bodyJson()}..remove(o is InsertOp || o is MoveOp ? 'key' : '');
+    return canonicalJson(body(a)) == canonicalJson(body(b));
   }
 
   void _ack(Ack m) {
@@ -713,8 +787,8 @@ class SyncClient {
       ..reason = m.reason
       ..message = m.message;
     if (m.reason == HostReject.duplicate) {
-      // The host settled this op id long ago; the confirmed state already holds whatever it did.
-      e.status = ChangeStatus.confirmed;
+      // The host settled this op id so long ago it no longer knows how; the confirmed state holds whatever it did.
+      e.status = ChangeStatus.unknown;
       _local.remove(e.id);
       _localBytes -= e.bytes;
       _record(e);
@@ -743,7 +817,7 @@ class SyncClient {
     final shadow = confirmed;
     final out = CollabTree.fromSnapshot(schema, jsonDecode(jsonEncode(shadow.snapshot())), opLimits: settings.limits);
     for (final e in _local.values) {
-      if (e.seq != null && e.seq! <= _applied) continue;
+      if ((e.seq != null && e.seq! <= _applied) || e.handled) continue;
       try {
         out.apply(e.op);
       } on OpRejected {
