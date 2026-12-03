@@ -99,6 +99,13 @@ class AheadStats {
   final int tracks, underruns, drops, workNs, workFrames;
 }
 
+/// Play-ahead's memory (API 54, caw_engine_play_ahead_memory): the budget in force, each ring's history under it (in
+/// frames), the rings' arrays now and the pages written in them (what play-ahead holds in memory), in bytes.
+class AheadMemory {
+  const AheadMemory({this.budgetBytes = 0, this.historyFrames = 0, this.ringBytes = 0, this.usedBytes = 0});
+  final int budgetBytes, historyFrames, ringBytes, usedBytes;
+}
+
 /// Where the transport is (caw_engine_position): its sample, beats, seconds, the tempo there, and the 0-based bar,
 /// the beat within it (quarter notes) and the signature.
 class EnginePosition {
@@ -1202,6 +1209,44 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
           workFrames: r.workFrames);
     } finally {
       calloc.free(out);
+    }
+  }
+
+  /// Play-ahead's memory budget in MiB (API 54; 256 on a new engine): its rings' depth and, with what is left, each
+  /// ring's history behind the playhead (at most 20 s). Takes effect while playing: each ring takes its new size
+  /// while no track plays from it.
+  void setPlayAheadMemory(int mib) {
+    if (!_nativeDestroyed) _b.setPlayAheadMemory(_handle, mib.clamp(0, 0xFFFFFFFF));
+  }
+
+  /// What play-ahead's rings hold (API 54; null without an engine). Cheap atomics.
+  AheadMemory? playAheadMemory() {
+    if (_nativeDestroyed) return null;
+    final out = calloc<CawAheadMemoryStruct>();
+    try {
+      if (_b.playAheadMemory(_handle, out) != 1) return null;
+      final r = out.ref;
+      return AheadMemory(budgetBytes: r.budgetBytes, historyFrames: r.historyFrames, ringBytes: r.ringBytes,
+          usedBytes: r.usedBytes);
+    } finally {
+      calloc.free(out);
+    }
+  }
+
+  /// The audio asset store's budget in bytes (API 18, caw_asset_store_set_budget; 1 GiB by default; one store for the
+  /// whole process): decoded clips, sampler zones and previewed samples together. A file that would not fit fails to
+  /// load with an error naming the budget; assets nothing plays are dropped first, least recently used.
+  static void setAssetBudget(int bytes) => AudioBindings.instance.assetStoreSetBudget(bytes);
+
+  /// The asset store's bytes held now and its budget (null if the library can't say).
+  static ({int bytes, int budget})? assetStore() {
+    try {
+      final b = AudioBindings.instance;
+      final j = jsonDecode(b.take(b.assetStoreStatus()));
+      if (j is! Map<String, dynamic>) return null;
+      return (bytes: (j['bytes'] as num?)?.toInt() ?? 0, budget: (j['budget'] as num?)?.toInt() ?? 0);
+    } catch (_) {
+      return null;
     }
   }
 

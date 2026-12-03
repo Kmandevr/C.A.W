@@ -29,6 +29,7 @@ import 'clip_automation.dart';
 import 'default_project.dart';
 import 'device_slot_audio.dart';
 import 'engine_slot_audio.dart';
+import 'engine_memory.dart';
 import 'freeze.dart';
 import 'freeze_hint.dart';
 import 'history.dart';
@@ -290,6 +291,9 @@ class AppState extends ChangeNotifier implements StressHost {
   /// system throttles, not the app).
   final ValueNotifier<double?> thermalHeadroom = ValueNotifier(null);
   Timer? _headroomTimer;
+
+  /// The RAM budget's way to the engine (engine_memory.dart): made when the engine starts.
+  MemoryBudgetSync? memorySync;
   List<LayerMeterValue> layerMeters = const [];
 
   Timer? _saveTimer;
@@ -359,6 +363,8 @@ class AppState extends ChangeNotifier implements StressHost {
     for (final notifier in _moduleValueTicks.values) { notifier.dispose(); }
     for (final notifier in _layerValueTicks.values) { notifier.dispose(); }
     if (engine != null && identical(DeviceSlotAudio.current, EngineSlotAudio.instance)) DeviceSlotAudio.current = null;
+    memorySync?.dispose();
+    if (memorySync != null && identical(EngineMemory.current, memorySync!.sink)) EngineMemory.current = null;
     engine?.dispose();
     super.dispose();
   }

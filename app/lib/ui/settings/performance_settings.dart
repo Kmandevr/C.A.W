@@ -1,5 +1,5 @@
-// Settings › App › Performance (#244): the performance profile, the frame rate, keeping the screen awake, the
-// Benchmark, and the engine's hardware profile and plan.
+// Settings › App › Performance (#244): the performance profile, the frame rate, keeping the screen awake, the RAM
+// budget, the Benchmark, and the engine's hardware profile and plan.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -8,6 +8,7 @@ import '../../model/settings.dart';
 import '../benchmark/benchmark_screen.dart';
 import '../frame_rate.dart';
 import '../theme.dart';
+import 'ram_budget.dart';
 import 'settings_deps.dart';
 import 'settings_registry.dart';
 import 'settings_widgets.dart';
@@ -33,6 +34,19 @@ class PerformanceSettings extends StatelessWidget {
             KeepAwake.playing => 'The screen stays on while playing or recording',
             KeepAwake.always => 'The screen stays on while C.A.W is in front',
           }),
+      SettingRow(
+        id: 'performance.memory',
+        child: ListTile(
+          dense: true,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+          leading: const Icon(Icons.memory, color: Neon.blue, size: 20),
+          title: const Text('RAM budget'),
+          subtitle: Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: RamBudgetEditor(settings: s, deviceMiB: hw?.memoryBudgetMiB),
+          ),
+        ),
+      ),
       Builder(
           builder: (context) => settingAction('performance.benchmark',
               icon: Icons.insights, iconColor: Neon.violet, onTap: () => showBenchmark(context, host: deps.state))),

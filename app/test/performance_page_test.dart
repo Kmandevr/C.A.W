@@ -68,7 +68,7 @@ class _FakeSource implements PerformanceSource {
       aheadLoad: 0.06,
       rssBytes: 412 << 20,
       budgetMiB: 2048,
-      aheadBytes: aheadRingBytes(48000),
+      aheadBytes: 9 << 20,
       core: const CoreReading(cpu: 7, kind: 'big', clockKhz: 2400000, maxKhz: 2995200, workers: 3, activeWorkers: 2,
           cores: 8, fastCores: 4, waitShare: 0.02),
       tracks: const [CostItem('Pad', 0.18, id: 'a'), CostItem('Bass', 0.06, id: 'b')],

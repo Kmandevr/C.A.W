@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
-const int cawApiVersion = 53;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
+const int cawApiVersion = 54;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
 
 /// caw_engine_load_component_ex and caw_engine_scan_component flags (caw.h, API 37).
 const int cawLoadLegacyGrace = 1;
@@ -128,6 +128,18 @@ final class CawAheadStatsStruct extends Struct {
   external int workNs;
   @Uint64()
   external int workFrames;
+}
+
+/// CawAheadMemory (API 54): play-ahead's memory budget and what its rings hold, as caw_engine_play_ahead_memory fills it.
+final class CawAheadMemoryStruct extends Struct {
+  @Uint64()
+  external int budgetBytes;
+  @Uint64()
+  external int historyFrames;
+  @Uint64()
+  external int ringBytes;
+  @Uint64()
+  external int usedBytes;
 }
 
 /// CawLayerMeterStereo (API 25): one layer's meter with each side's peak, as caw_engine_layer_meters fills them.
@@ -345,6 +357,10 @@ class Bindings {
             int Function(Pointer<Void>, Pointer<Utf8>, int, int)>('caw_engine_play_ahead_device_intent'),
         playAheadStats = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<CawAheadStatsStruct>),
             int Function(Pointer<Void>, Pointer<CawAheadStatsStruct>)>('caw_engine_play_ahead_stats'),
+        setPlayAheadMemory = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
+            'caw_engine_set_play_ahead_memory'),
+        playAheadMemory = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<CawAheadMemoryStruct>),
+            int Function(Pointer<Void>, Pointer<CawAheadMemoryStruct>)>('caw_engine_play_ahead_memory'),
         setSend = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32, Double, Int32, Int32),
             int Function(Pointer<Void>, Pointer<Utf8>, int, double, int, int)>('caw_engine_set_send'),
         setComponentBypass = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32, Int32),
@@ -677,6 +693,9 @@ class Bindings {
   final int Function(Pointer<Void>, Pointer<Utf8>, int, int) playAheadDeviceIntent;
   /// caw_engine_play_ahead_stats (API 49): 0 for a null engine or out.
   final int Function(Pointer<Void>, Pointer<CawAheadStatsStruct>) playAheadStats;
+  /// caw_engine_set_play_ahead_memory (API 54, MiB) and caw_engine_play_ahead_memory (0 for a null engine or out).
+  final void Function(Pointer<Void>, int) setPlayAheadMemory;
+  final int Function(Pointer<Void>, Pointer<CawAheadMemoryStruct>) playAheadMemory;
   final int Function(Pointer<Void>, Pointer<Utf8>, int, double, int, int) setSend;
   final int Function(Pointer<Void>, Pointer<Utf8>, int, int) setComponentBypass;
   final Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>) componentStates;

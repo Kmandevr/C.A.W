@@ -17,6 +17,7 @@ import '../ui/theme.dart';
 import '../ui/tokens.dart' show Corners, CornerStyle, Radii;
 import '../ui/widgets.dart' show PeakMeter;
 import 'atomic_file.dart';
+import 'memory_budget.dart';
 
 enum Density { comfortable, compact }
 
@@ -513,6 +514,13 @@ class Settings extends ChangeNotifier {
   /// The live output's safety limiter (API 35, #244): on by default; never in exports.
   bool safetyLimiter = true;
 
+  /// Settings › App › Performance › RAM budget (owner, 2026-12-02): the total and its split between plug-ins, the
+  /// engine and play-ahead, saved as "memory". Null until the person sets it: [memoryFor] the device's default then.
+  MemoryBudget? memory;
+
+  /// The RAM budget in force on a device whose engine work budget is [deviceMiB] (null: unknown).
+  MemoryBudget memoryFor(int? deviceMiB) => memory ?? MemoryBudget.forDevice(deviceMiB);
+
   /// Settings › Sound (device shell, 1.0.8): whether a newly added device starts with its auto gain on. Each device
   /// keeps its own switch after that (the header's ear icon). Off by default.
   bool autoGainNewDevices = false;
@@ -834,6 +842,7 @@ class Settings extends ChangeNotifier {
         'export_naming': exportNaming.name,
         'pause_on_unplug': pauseOnUnplug,
         'safety_limiter': safetyLimiter,
+        if (memory != null) 'memory': memory!.toJson(),
         'auto_gain_new_devices': autoGainNewDevices,
         'keep_awake': keepAwake.name,
         'new_track_monitor': newTrackMonitor,
@@ -1043,6 +1052,7 @@ class Settings extends ChangeNotifier {
     exportNaming = pick(ExportNaming.values, j['export_naming'], exportNaming);
     pauseOnUnplug = flag('pause_on_unplug') ?? pauseOnUnplug;
     safetyLimiter = flag('safety_limiter') ?? safetyLimiter;
+    if (j.containsKey('memory')) memory = MemoryBudget.fromJson(j['memory']);
     autoGainNewDevices = flag('auto_gain_new_devices') ?? autoGainNewDevices;
     if (j['fx_collapsed'] case final Map rows) {
       fxCollapsed.clear();

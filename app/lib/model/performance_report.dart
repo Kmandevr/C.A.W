@@ -162,7 +162,7 @@ class PerformanceReading {
   final AheadStats? ahead;
   final double? aheadLoad;
 
-  /// The app's resident memory, the engine's memory budget and play-ahead's rings (fixed while it is on).
+  /// The app's resident memory, the engine's memory budget and the memory play-ahead's rings hold now (API 54).
   final int? rssBytes, budgetMiB, aheadBytes;
   final CoreReading? core;
 
@@ -174,10 +174,6 @@ class PerformanceReading {
 abstract class PerformanceSource {
   PerformanceReading read();
 }
-
-/// Play-ahead's rings: 8 tracks at most, each 300 ms of stereo float, allocated when it is turned on
-/// (docs/engine.md "Play-ahead").
-int aheadRingBytes(int sampleRate) => 8 * (sampleRate * 0.3).round() * 2 * 4;
 
 /// The app's readings: a few cheap engine reads (the device, its core, play-ahead's atomics) and, while playing, each
 /// track's slot costs (a read keeps the engine timing that chain for 2 s, so only while the page is open).
@@ -218,7 +214,7 @@ class AppPerformanceSource implements PerformanceSource {
       aheadLoad: load,
       rssBytes: rss,
       budgetMiB: budget,
-      aheadBytes: aheadRingBytes(audio.sampleRate > 0 ? audio.sampleRate : s.settings.sampleRate),
+      aheadBytes: e.playAheadMemory()?.usedBytes,
       core: CoreReading.fromJson(e.audioThreads()),
       tracks: tracks..sort((a, b) => b.share.compareTo(a.share)),
       devices: devices..sort((a, b) => b.share.compareTo(a.share)),
