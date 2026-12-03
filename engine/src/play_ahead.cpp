@@ -80,7 +80,11 @@ void PlayAhead::takeRings() noexcept {
     for (int i = 0; i < kTracks; ++i) {
         AheadTrack& t = tracks_[i];
         if (!t.pending.load(std::memory_order_acquire)) continue;
-        if (t.state.load(std::memory_order_acquire) != AheadTrack::Free || !t.takePending()) left = true;
+        // Free and held by no producer: one that stored Released may still be finishing its batch on the old arrays
+        // (serving is released after), and a selection scan holding it only reads its state.
+        if (t.state.load(std::memory_order_acquire) != AheadTrack::Free || t.serving.load(std::memory_order_acquire) ||
+            !t.takePending())
+            left = true;
     }
     if (left) ringsWaiting_.store(true, std::memory_order_relaxed);
 }
