@@ -322,15 +322,16 @@ TEST(play_ahead_edit_of_a_held_note_drains) {
 }
 
 // A jump back (Play while playing) on the callback an edit past the frontier is offered: the track does not play on
-// from its history (that holds the old notes); it comes back live at the landing frame, as the live render does. One
-// test-signal track, no effects, the master bypassed: after Play's 10 ms fade the bits are the live render's.
+// from its history (that holds the old notes). The edit is offered as the jump's fade out begins and refused within it,
+// so the track is live when the jump lands, as in the live render. One test-signal track, no effects, the master
+// bypassed: after Play's 10 ms fade the bits are the live render's.
 TEST(play_ahead_jump_back_with_an_offered_edit_matches_live) {
     ProjectSpec p = cawtest::testSignalProject({}, 128, 4);
     p.modules.push_back({"riff", riffPattern(-1)});
     p.layers.push_back(cawtest::testSignalNotesLayer("riff", cawtest::Shape::Saw, "riff", {{"level", 0.3}}));
     ProjectSpec q = p;
     q.modules[0].source = riffPattern(10);
-    const int at = 190;  // step 33.8: the edit is offered (pending) when the jump lands, on the same callback
+    const int at = 190;  // step 33.8: the edit is offered on the callback the jump begins
     auto renderWith = [&](int extra, bool edit, Engine::AheadStats* st) {
         AheadScope scope(extra);
         Engine::setAheadMemoryBudgetForTest(int64_t{64} << 20);
@@ -356,9 +357,11 @@ TEST(play_ahead_jump_back_with_an_offered_edit_matches_live) {
     CHECK_EQ(plain.rewinds, uint64_t{1});  // with no edit it plays on from its history
     const std::vector<float> ahead = renderWith(3000, true, &edited), live = renderWith(-1, true, nullptr);
     CHECK_EQ(edited.rewinds, uint64_t{0});
-    // Back live once: the jump waits out its 5 ms fade (#317), and the offered edit, refused meanwhile, brings the track
-    // back (project) before the jump lands; it would be the jump's drop (seek) if it landed first.
-    CHECK_EQ(edited.causes[Engine::kAheadSeek] + edited.causes[Engine::kAheadProject], uint64_t{1});
+    // Back live once, for the edit: the jump is held through its 5 ms fade out (#317), and the producer refuses the edit
+    // in the first chunk of it (it lies inside the ring), so the track comes back for it (project) and the jump lands on
+    // a live track, dropping nothing.
+    CHECK_EQ(edited.causes[Engine::kAheadProject], uint64_t{1});
+    CHECK_EQ(edited.causes[Engine::kAheadSeek], uint64_t{0});
     const size_t from = static_cast<size_t>(at * 1000 + 480);
     const size_t d = firstDiff(std::vector<float>(live.begin() + static_cast<long>(from), live.end()),
                                std::vector<float>(ahead.begin() + static_cast<long>(from), ahead.end()));

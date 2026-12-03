@@ -280,7 +280,7 @@ TEST(engine_play_with_more_than_640_layers_retires_every_chain_without_stalling)
     CHECK(e.meters().position > 0);
     e.play();
     for (int k = 0; k < 4; ++k) e.process(l.data(), r.data(), static_cast<int>(kJumpFadeFrames / 4));
-    CHECK_EQ(e.meters().position, 0);  // the Play (a jump) landed in the first callback, after its fade: it did not wait for room
+    CHECK_EQ(e.meters().position, 0);  // the Play (a jump) landed once its 240-frame fade ended: it did not wait for room
     for (int k = 0; k < 20; ++k) {
         e.process(l.data(), r.data(), 64);
         e.meters();  // drains the retired queue, so the overflow moves across

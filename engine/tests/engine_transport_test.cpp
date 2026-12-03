@@ -450,6 +450,49 @@ TEST(a_jump_while_playing_fades_the_old_position_out_first) {
     caw_engine_destroy(c);
 }
 
+// #317: a burst of jumps (a cursor dragged, one Play per move) lands as its last within the callback, and a Stop behind
+// it applies at the next; a Stop just after a jump fades out from the level the jump's fade in had reached.
+TEST(a_burst_of_jumps_lands_its_last_and_a_stop_after_a_jump_fades_from_where_it_is) {
+    const ProjectSpec p = project({sine(110, 0.5)}, 4);
+    const float own = static_cast<float>(0.5 * std::cos(kPi / 4.0) * 2.0 * kPi * 110.0 / 48000.0);
+    {
+        Engine e(48000);
+        e.setProject(p);
+        e.play();
+        std::vector<float> out = run(e, (48000 + 109) / 512 * 512, 512);
+        const size_t from = out.size();
+        for (int k = 0; k < 50; ++k) CHECK(e.play(1.0 + 0.25 * k));
+        CHECK(e.stop());
+        std::vector<float> more = run(e, 512, 512);
+        out.insert(out.end(), more.begin(), more.end());
+        CHECK_EQ(e.meters().position, int64_t{6000 * 1325 / 100} + 512 - kJumpFadeFrames);  // step 13.25, the last
+        CHECK(e.meters().playing);
+        more = run(e, 1024, 512);  // the Stop: at the next callback's start, a fade from the fade in's level
+        out.insert(out.end(), more.begin(), more.end());
+        CHECK(!e.meters().playing);  // (the free-running tone rings on after it, as any instrument still sounding)
+        const float most = maxStep(out, from - 1000, out.size());
+        std::printf("     50 jumps then a Stop: largest step %g (the wave's own %g)\n", static_cast<double>(most), static_cast<double>(own));
+        CHECK(most < 2.0f * own);
+    }
+    for (int in : {64, 256}) {  // a Stop that far into the jump's 480-frame fade in
+        Engine e(48000);
+        e.setProject(p);
+        e.play();
+        std::vector<float> out = run(e, (48000 + 109) / 64 * 64);
+        const size_t from = out.size();
+        CHECK(e.play(5.3));
+        std::vector<float> more = run(e, kJumpFadeFrames + in);
+        out.insert(out.end(), more.begin(), more.end());
+        CHECK(e.stop());
+        more = run(e, 1000);
+        out.insert(out.end(), more.begin(), more.end());
+        const float most = maxStep(out, from - 1000, out.size());
+        std::printf("     a Stop %d frames into the fade in: largest step %g\n", in, static_cast<double>(most));
+        CHECK(most < 2.0f * own);
+        CHECK(!e.meters().playing);
+    }
+}
+
 TEST(play_from_a_position_reaches_a_later_clip_on_time) {
     ProjectSpec p;
     p.bpm = 400;

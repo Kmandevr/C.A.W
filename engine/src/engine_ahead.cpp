@@ -867,8 +867,9 @@ bool Engine::aheadStopped() noexcept {
 bool Engine::aheadDropAll(int cause) noexcept {
     bool all = true;
     PlayAhead& a = *ahead_;
-    // Whether this callback's chunks play the rings (planAhead, aheadPull): playing, past any count-in.
-    const bool heard = playing_ && countInLeft_ == 0;
+    // Whether this callback's chunks play the rings (planAhead, aheadPull): playing, past any count-in, and not a jump
+    // that has faded the old position out (#317: the master is silent until it lands, so no ring fade is waited for).
+    const bool heard = playing_ && countInLeft_ == 0 && !(jumpWait_ && jumpFade_ == 0);
     for (int i = 0; i < PlayAhead::kTracks; ++i) {
         AheadTrack& t = a.track(i);
         int st = t.state.load(std::memory_order_acquire);
@@ -997,6 +998,22 @@ void Engine::aheadRewindMark(const Cmd& c) noexcept {
     }
 }
 
+// A jump's fade out begins (#317, jumpStart): the thread lets go now of each track the jump will drop (not one whose
+// history holds where it lands), with no fade of its own, since the master fades the old position out over it; its
+// ring plays on meanwhile. So when the jump lands, with nothing heard, the drop takes it back at once (aheadDropAll).
+void Engine::aheadJumpLetGo(const Cmd& c) noexcept {
+    PlayAhead& a = *ahead_;
+    aheadRewindMark(c);
+    for (int i = 0; i < PlayAhead::kTracks; ++i) {
+        AheadTrack& t = a.track(i);
+        const int st = t.state.load(std::memory_order_acquire);
+        if (st != AheadTrack::Worker || t.keepThroughSeek || t.drain.load(std::memory_order_relaxed)) continue;
+        t.exact.store(false, std::memory_order_relaxed);
+        t.drainAt.store(-1, std::memory_order_relaxed);
+        t.drain.store(true, std::memory_order_release);
+    }
+}
+
 // The jump lands now: each marked track's (and group's) playhead moves back into its history, its producer going on
 // where it was (what it rendered ahead stays: the song from there on is the same). False when one can't any more
 // (its history slid past the landing frame while the jump waited): it is dropped and the jump waits a callback.
@@ -1020,7 +1037,8 @@ bool Engine::aheadRewind(const Cmd& c) noexcept {
         {
             const int64_t len = std::min<int64_t>(std::llround(kAheadFadeSeconds * sr_), t.written.load(std::memory_order_acquire) - was);
             t.xfadeFrom = was;
-            t.xfadeLeft = t.xfadeLen = t.dropped || t.underrun ? 0 : static_cast<int>(std::max<int64_t>(0, len));
+            // (Not after a jump's fade out, #317: the master has faded that position to silence already.)
+            t.xfadeLeft = t.xfadeLen = jumpWait_ || t.dropped || t.underrun ? 0 : static_cast<int>(std::max<int64_t>(0, len));
         }
         for (int k = 0; k < t.members; ++k) {
             AheadTrack& e = *t.member[k];

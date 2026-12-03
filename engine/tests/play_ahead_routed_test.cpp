@@ -854,6 +854,7 @@ TEST(play_ahead_modulated_start_forms_its_groups_once) {
     std::printf("; underruns %llu, catch-up misses %llu\n", static_cast<unsigned long long>(endStats.underruns),
                 static_cast<unsigned long long>(endStats.catchUpMisses));
     CHECK(first > 0 && first < 60);
+    CHECK(landed - jump <= 8);  // 240 frames: through the callbacks of 1, 1, 64, 64, 13, 13 and 441 frames there
     CHECK(again > 0 && again < 60);
     CHECK_EQ(projectAt.back(), uint64_t{0});
 }

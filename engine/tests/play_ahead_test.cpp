@@ -404,9 +404,49 @@ TEST(play_ahead_jump_fades_the_old_position_out_first) {
                     threaded ? "thread" : "no thread", static_cast<double>(most[0]), ahead[0], static_cast<double>(most[1]),
                     ahead[1], static_cast<unsigned long long>(e.aheadStats().rewinds), static_cast<double>(own));
         CHECK(ahead[1] >= 1);
+        if (threaded) CHECK(e.aheadStats().rewinds >= 1);  // the second jump played on from the history
         CHECK(most[0] < 2.0f * own);
         CHECK(most[1] < 2.0f * own);
     }
+}
+
+// #317 with the thread holding the track and no history (the jump drops the ring): the thread lets go as the old
+// position fades out, so the jump lands with no silence beyond the callback it lands in, then fades in (before, the
+// ring's own 5 ms fade only began once the master was silent, and the jump waited a callback or more in silence).
+TEST(play_ahead_thread_drop_jump_lands_without_a_gap) {
+    AheadScope off(-1);
+    Engine::setAheadMemoryBudgetForTest(0);  // no history: the jump drops the ring
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(dcProject())));
+    e.play();
+    const int block = 256;
+    std::vector<float> out, l(block), r(block);
+    auto play = [&](int calls) {
+        for (int i = 0; i < calls; ++i) {
+            e.process(l.data(), r.data(), block);
+            out.insert(out.end(), l.begin(), l.end());
+            paceAhead(pace(block));
+        }
+    };
+    int silentMost = 0;
+    for (int k = 0; k < 3; ++k) {
+        play(48000 / block);  // 1 s untouched: ahead
+        CHECK_EQ(e.aheadStats().tracks, 1);
+        const size_t from = out.size();
+        CHECK(e.play(k == 1 ? 0.0 : 4.0 + k));
+        play(20);
+        int silent = 0;
+        for (size_t i = from; i < out.size(); ++i) silent += out[i] == 0.0f ? 1 : 0;
+        std::printf("     jump %d: %d silent frames, largest step %g\n", k, silent,
+                    static_cast<double>(maxStep(out, from - 1, out.size())));
+        silentMost = std::max(silentMost, silent);
+        CHECK(maxStep(out, from - 1, out.size()) <= std::fabs(out[from - 1]) / 240.0f * 1.05f);  // one 5 ms fade
+    }
+    CHECK(e.aheadStats().drops >= 3);
+    CHECK(silentMost <= block);  // at most the rest of the callback where the fade ended (its first sample, too)
+    Engine::setAheadMemoryBudgetForTest(-1);
 }
 
 // (10) A mute while ahead, then an unmute: the track comes back live as the live path does once its fader reached

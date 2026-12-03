@@ -596,8 +596,9 @@ private:
     bool send(const Cmd& c);
     std::string setProjectImpl(const ProjectSpec& p, bool offline);
     void applyCommands() noexcept;
-    bool jumpHolds() noexcept;
-    void landJump() noexcept;
+    bool jumpStart(const Cmd& c) noexcept;
+    bool landJump() noexcept;
+    void aheadJumpLetGo(const Cmd& c) noexcept;
     void retire(Slot* freed, std::shared_ptr<const Pattern>* pattern = nullptr, AutomationData* automation = nullptr,
                 std::vector<int>* order = nullptr, SlotTable* table = nullptr,
                 ComponentChain* components = nullptr) noexcept;
@@ -778,10 +779,13 @@ private:
     int previewRampIn_ = 0;       // samples left of the master's fade back in for previews after a stop
     int stopFade_ = 0;  // samples left in the stop fade, 0 when not stopping
     int playRampIn_ = 0;  // samples left of the fade in after a Play mid-loop, a jump or a Play during a stop fade (no click)
-    // A jump (Play while playing, #317): the old position fades out over 5 ms first, its Play waiting at the head of the
-    // queue, and lands as the fade ends (landJump) or, if play-ahead's rings make it wait, at a later callback's start.
-    bool jumpWait_ = false;  // a jump's Play waits at the head of the queue: the master fades out, then stays silent
+    // A jump (Play while playing, #317): the old position fades out over 5 ms first while its Play is held (the commands
+    // behind it wait; a burst of Plays keeps the last), and it lands at the end of the chunk where the fade ends
+    // (landJump) or, if play-ahead's producers have not let go yet, at a later callback's start.
+    bool jumpWait_ = false;  // a jump's Play is held: the master fades out, then stays silent until it lands
     int jumpFade_ = 0;       // samples left of the jump's fade out
+    int jumpLen_ = 1;        // the fade out's whole length (5 ms; shorter from a fade in's level)
+    std::unique_ptr<Cmd> jumpPlay_;  // the held Play; made in the constructor
     int64_t g_ = 0;     // position in the project loop
     int64_t epoch_ = 0; // project loops completed since play
     uint64_t touchEpoch_ = 0;  // the play count of the last Play handled (audio thread); ends touches
