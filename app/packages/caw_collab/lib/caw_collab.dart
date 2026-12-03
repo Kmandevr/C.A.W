@@ -1,5 +1,5 @@
 // The caw_collab library: the shared-document model's ids, keys, ops, codec, schema and tree, and the session
-// host core and the member-side sync engine, in one import.
+// host core, the member-side sync engine and the TLS WebSocket transport with device keys and invites, in one import.
 library;
 
 export 'client/client_store.dart';
@@ -21,6 +21,13 @@ export 'host/storage.dart';
 export 'host/versions.dart';
 export 'ids.dart';
 export 'limits.dart';
+export 'net/certificate.dart';
+export 'net/device_key.dart';
+export 'net/invite.dart';
+export 'net/join.dart';
+export 'net/net_client.dart';
+export 'net/net_host.dart';
+export 'net/websocket.dart' show WsClose;
 export 'ops.dart';
 export 'schema.dart';
 export 'tree.dart';

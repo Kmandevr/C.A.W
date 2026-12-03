@@ -15,3 +15,8 @@ dependencies:
   # SHA-256 for the schema hash, blob checks and password hashing.
   caw_services:
     path: ../caw_services
+  # The transport (lib/net/): the host's P-256 TLS key and certificate, and SHA-1 for the WebSocket handshake
+  # (MIT; docs/decisions.md "Collab transport crypto").
+  pointycastle: 4.0.0
+  # Device keys (lib/net/device_key.dart): Ed25519 in pure Dart (Apache-2.0; docs/decisions.md "Collab transport crypto").
+  cryptography: 2.9.0

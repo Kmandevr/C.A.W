@@ -1,0 +1,381 @@
+// caw_collab's TLS WebSocket transport over real localhost sockets: a host and two members converge, the pinned
+// certificate, wrong invites, knocks admitted and refused, signed joins, frame and message size caps, unknown
+// sessions, and slow-loris and idle connections timing out.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:caw_collab/caw_collab.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'collab_host_fixture.dart';
+
+const _fast = NetSettings(
+  handshakeTimeout: Duration(milliseconds: 1500),
+  idleTimeout: Duration(seconds: 3),
+  pingInterval: Duration(milliseconds: 200),
+  knockTimeout: Duration(seconds: 3),
+  maxJoinBytes: 4096,
+  maxHostInboundBytes: 256 * 1024,
+);
+
+late HostCertificate cert;
+late DeviceKey ownerKey;
+
+/// A listener on localhost with one session whose owner is [ownerKey]'s member id.
+class NetRig {
+  NetRig._(this.net, this.host);
+  final NetHost net;
+  final HostCore host;
+  final knocks = <Knock>[];
+
+  static Future<NetRig> start({Lobby lobby = Lobby.public, Map<String, Role> invites = const {}, NetSettings settings = _fast, String? password}) async {
+    useTestFloor();
+    final net = NetHost(certificate: cert, address: InternetAddress.loopbackIPv4, settings: settings);
+    final cfg = SessionConfig(
+        sessionId: 'sess1', owner: ownerKey.memberId, hostApp: appVersion, fileVersion: 7, lobby: lobby,
+        password: password == null ? null : PasswordHash.create(password, iterations: 50),
+        invites: {for (final e in invites.entries) e.key: Invite(role: e.value, usesLeft: 5)});
+    final host = HostCore.create(
+        config: cfg, schema: hostSchema, storage: MemoryHostStorage(), outbox: net.outboxFor('sess1'), ownerToken: ownerToken,
+        passwordCheck: inlineCheck);
+    net.attach('sess1', host);
+    await net.start();
+    final r = NetRig._(net, host);
+    net.onKnock = r.knocks.add;
+    return r;
+  }
+
+  InviteLink invite({String? secret}) => secret == null
+      ? InviteLink.create(addresses: ['127.0.0.1'], port: net.port, sessionId: 'sess1', fingerprint: cert.fingerprint)
+      : InviteLink(addresses: ['127.0.0.1'], port: net.port, sessionId: 'sess1', fingerprint: cert.fingerprint, secret: secret);
+
+  Future<NetClientLink> connect(SyncClient c, DeviceKey key, {String? invite, String? fingerprint, String session = 'sess1', NetSettings settings = _fast}) =>
+      NetClientLink.connect(
+          addresses: ['127.0.0.1'], port: net.port, sessionId: session, fingerprint: fingerprint ?? cert.fingerprint, key: key,
+          client: c, inviteSecret: invite, settings: settings);
+}
+
+SyncClient client(DeviceKey key, {String? invite}) => SyncClient.create(
+    schema: hostSchema, member: key.memberId, store: MemoryClientStore(), version: goodVersion(), invite: invite,
+    token: key == ownerKey ? ownerToken : null);
+
+Future<void> until(bool Function() f, {Duration within = const Duration(seconds: 5), String what = 'condition'}) async {
+  final end = DateTime.now().add(within);
+  while (!f()) {
+    if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+InsertOp track(String id, {String name = 'n'}) => InsertOp(
+    parent: rootId, list: 'tracks', node: id, key: 'V', kind: 'track', fields: {'name': name}, author: 'x', clientSeq: 0, baseSeq: 0);
+
+Matcher refusedWith(String reason) => throwsA(isA<NetJoinError>().having((e) => e.reason, 'reason', reason));
+
+/// A hand-driven peer for hostile cases: TLS with the pin, then raw HTTP and WebSocket frames.
+class RawPeer {
+  RawPeer._(this.socket) {
+    socket.listen(_in.addAll, onDone: () => done = true, onError: (Object _) => done = true);
+  }
+  final Socket socket;
+  final _in = <int>[];
+  bool done = false;
+
+  static Future<RawPeer> tls(int port) async => RawPeer._(await SecureSocket.connect('127.0.0.1', port,
+      context: SecurityContext(withTrustedRoots: false), onBadCertificate: (c) => certificateMatches(c, cert.fingerprint)));
+
+  static Future<RawPeer> tcp(int port) async => RawPeer._(await Socket.connect('127.0.0.1', port));
+
+  Future<void> upgrade({String session = 'sess1'}) async {
+    socket.add(ascii.encode('GET ${NetSettings.pathFor(session)} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+        'Sec-WebSocket-Key: ${base64.encode(List.filled(16, 7))}\r\nSec-WebSocket-Version: 13\r\n\r\n'));
+    await until(() => ascii.decode(_in, allowInvalid: true).contains('\r\n\r\n'), what: 'the upgrade');
+    final head = ascii.decode(_in, allowInvalid: true);
+    expect(head, startsWith('HTTP/1.1 101'));
+    _in.removeRange(0, head.indexOf('\r\n\r\n') + 4);
+  }
+
+  void frame(int op, List<int> payload, {bool fin = true}) {
+    final mask = [1, 2, 3, 4];
+    final n = payload.length;
+    final head = <int>[(fin ? 0x80 : 0) | op];
+    if (n < 126) {
+      head.add(0x80 | n);
+    } else if (n < 65536) {
+      head.addAll([0x80 | 126, n >> 8, n & 0xff]);
+    } else {
+      head.add(0x80 | 127);
+      for (var i = 7; i >= 0; i--) {
+        head.add((n >> (8 * i)) & 0xff);
+      }
+    }
+    socket.add([...head, ...mask, for (var i = 0; i < n; i++) payload[i] ^ mask[i & 3]]);
+  }
+
+  void text(String s) => frame(1, utf8.encode(s));
+
+  /// The next frame from the host: its opcode and payload.
+  Future<(int, Uint8List)> next() async {
+    await until(() => _in.length >= 2 || done, what: 'a frame');
+    if (_in.length < 2) throw StateError('closed');
+    var len = _in[1] & 0x7f, at = 2;
+    if (len == 126) {
+      await until(() => _in.length >= 4);
+      len = (_in[2] << 8) | _in[3];
+      at = 4;
+    }
+    await until(() => _in.length >= at + len || done, what: 'a frame body');
+    final op = _in[0] & 0x0f;
+    final body = Uint8List.fromList(_in.sublist(at, at + len));
+    _in.removeRange(0, at + len);
+    return (op, body);
+  }
+
+  Future<Map<String, Object?>> json() async {
+    final (op, body) = await next();
+    expect(op, 1);
+    return (jsonDecode(utf8.decode(body)) as Map).cast<String, Object?>();
+  }
+
+  /// The close code the host sent, waiting for its close frame.
+  Future<int> closeCode() async {
+    while (true) {
+      final (op, body) = await next();
+      if (op == 8) return (body[0] << 8) | body[1];
+    }
+  }
+
+  void destroy() => socket.destroy();
+}
+
+void main() {
+  setUpAll(() async {
+    cert = HostCertificate.generate();
+    ownerKey = await DeviceKey.generate();
+  });
+
+  test('a host and two members converge over TLS, and an op round-trips each way', () async {
+    final rig = await NetRig.start();
+    final kimKey = await DeviceKey.generate();
+    final a = client(ownerKey), b = client(kimKey);
+    final la = await rig.connect(a, ownerKey);
+    final lb = await rig.connect(b, kimKey);
+    await until(() => a.joined && b.joined, what: 'both joined');
+    expect(rig.host.connectedMembers, {ownerKey.memberId, kimKey.memberId});
+    a.edit(track(nid(1), name: 'from owner'));
+    await until(() => b.confirmed.node(nid(1)) != null, what: 'the owner\'s op at kim');
+    b.edit(SetOp(node: nid(1), field: 'name', value: 'from kim', author: 'x', clientSeq: 0, baseSeq: 0));
+    await until(() => a.confirmed.node(nid(1))?.fields['name'] == 'from kim', what: 'kim\'s op at the owner');
+    await until(() => a.changes.isEmpty && b.changes.isEmpty);
+    final want = hostText(rig.host);
+    expect(canonicalJson(a.confirmed.snapshot()), want);
+    expect(canonicalJson(b.confirmed.snapshot()), want);
+    expect(rig.host.seq, 2);
+    lb.close();
+    await until(() => !rig.host.connectedMembers.contains(kimKey.memberId), what: 'kim gone');
+    la.close();
+    await rig.net.stop();
+  });
+
+  test('a certificate other than the pinned one is refused before anything is sent', () async {
+    final rig = await NetRig.start();
+    final other = HostCertificate.generate();
+    final c = client(ownerKey);
+    await expectLater(rig.connect(c, ownerKey, fingerprint: other.fingerprint), refusedWith(NetJoinError.pinMismatch));
+    expect(c.joined, isFalse);
+    expect(rig.host.connectedMembers, isEmpty);
+    await rig.net.stop();
+  });
+
+  test('a wrong invite secret is refused at the door, without a knock', () async {
+    final good = InviteLink.create(addresses: ['127.0.0.1'], port: 1, sessionId: 'sess1', fingerprint: cert.fingerprint);
+    final rig = await NetRig.start(lobby: Lobby.private, invites: {good.secretHash: Role.collaborator});
+    final wrong = rig.invite();
+    final key = await DeviceKey.generate();
+    await expectLater(NetClientLink.join(wrong, key: key, client: client(key, invite: wrong.secret), settings: _fast),
+        refusedWith(NetRefusal.badInvite));
+    expect(rig.knocks, isEmpty);
+    expect(rig.host.knownMembers, {ownerKey.memberId});
+    await rig.net.stop();
+  });
+
+  test('a knock is held until the owner admits it; the member then joins with the invite\'s role', () async {
+    final inv = InviteLink.create(addresses: ['127.0.0.1'], port: 1, sessionId: 'sess1', fingerprint: cert.fingerprint);
+    final rig = await NetRig.start(lobby: Lobby.private, invites: {inv.secretHash: Role.worker});
+    final key = await DeviceKey.generate();
+    final c = client(key, invite: inv.secret);
+    var knocking = false;
+    final link = NetClientLink.join(rig.invite(secret: inv.secret), key: key, client: c, settings: _fast, onKnocking: () => knocking = true);
+    await until(() => rig.knocks.isNotEmpty && knocking, what: 'the knock');
+    expect(rig.net.knocks.single.member, key.memberId);
+    expect(rig.net.knocks.single.sessionId, 'sess1');
+    expect(rig.host.connectedMembers, isEmpty, reason: 'a knock is not in the session yet');
+    // Waiting past the handshake deadline: a knock has its own clock.
+    await Future<void>.delayed(const Duration(milliseconds: 1800));
+    expect(rig.net.admit(rig.knocks.single.id), isTrue);
+    await link;
+    await until(() => c.joined, what: 'joined');
+    expect(c.grants.map((g) => g.toJson()), Role.worker.grants.map((g) => g.toJson()));
+    expect(rig.net.knocks, isEmpty);
+    expect(rig.net.admit(rig.knocks.single.id), isFalse, reason: 'answered once');
+    // Known now: it comes back without an invite and without knocking.
+    c.disconnect();
+    await until(() => rig.host.connectedMembers.length <= 1);
+    await rig.connect(c, key);
+    await until(() => c.joined, what: 'rejoined');
+    expect(rig.knocks.length, 1);
+    await rig.net.stop();
+  });
+
+  test('a refused knock gets the owner\'s answer and never reaches the host core', () async {
+    final inv = InviteLink.create(addresses: ['127.0.0.1'], port: 1, sessionId: 'sess1', fingerprint: cert.fingerprint);
+    final rig = await NetRig.start(lobby: Lobby.private, invites: {inv.secretHash: Role.collaborator});
+    final key = await DeviceKey.generate();
+    final link = NetClientLink.join(rig.invite(secret: inv.secret), key: key, client: client(key, invite: inv.secret), settings: _fast);
+    final result = expectLater(link, refusedWith(NetRefusal.notAdmitted));
+    await until(() => rig.knocks.isNotEmpty, what: 'the knock');
+    expect(rig.net.refuse(rig.knocks.single.id), isTrue);
+    await result;
+    expect(rig.host.knownMembers, {ownerKey.memberId});
+    expect(rig.host.config.invites[inv.secretHash]!.usesLeft, 5, reason: 'the invite is not spent');
+    await rig.net.stop();
+  });
+
+  test('a knock nobody answers expires', () async {
+    final inv = InviteLink.create(addresses: ['127.0.0.1'], port: 1, sessionId: 'sess1', fingerprint: cert.fingerprint);
+    const s = NetSettings(handshakeTimeout: Duration(milliseconds: 800), knockTimeout: Duration(milliseconds: 600), pingInterval: Duration(milliseconds: 100));
+    final rig = await NetRig.start(lobby: Lobby.private, invites: {inv.secretHash: Role.collaborator}, settings: s);
+    final key = await DeviceKey.generate();
+    await expectLater(NetClientLink.join(rig.invite(secret: inv.secret), key: key, client: client(key, invite: inv.secret), settings: s),
+        refusedWith(NetRefusal.knockExpired));
+    expect(rig.net.knocks, isEmpty);
+    await rig.net.stop();
+  });
+
+  test('a join with a bad signature, or a hello for another member, is refused', () async {
+    final rig = await NetRig.start();
+    final p = await RawPeer.tls(rig.net.port);
+    await p.upgrade();
+    final ch = await p.json();
+    expect(ch['t'], 'challenge');
+    final key = await DeviceKey.generate();
+    // Signed over another nonce: a replayed join.
+    final sig = await key.sign(joinSigningBytes(sessionId: 'sess1', fingerprint: cert.fingerprint, nonce: 'A' * 43));
+    p.text(jsonEncode(joinMessage(publicKey: key.publicKey, signature: sig)));
+    final r = await p.json();
+    expect([r['t'], r['reason']], ['refused', NetRefusal.invalid]);
+    p.destroy();
+
+    final kimKey = await DeviceKey.generate();
+    final c = client(kimKey);
+    final link = await rig.connect(c, kimKey);
+    await until(() => c.joined);
+    link.send(Hello(epoch: 1, member: ownerKey.memberId, version: goodVersion(), token: ownerToken));
+    await until(() => link.isClosed, what: 'the impostor hello ends the connection');
+    expect(rig.host.connectedMembers, isEmpty);
+    await rig.net.stop();
+  });
+
+  test('a session the host does not serve is refused', () async {
+    final rig = await NetRig.start();
+    final c = client(ownerKey);
+    await expectLater(rig.connect(c, ownerKey, session: 'other'), refusedWith(NetRefusal.noSession));
+    await rig.net.stop();
+  });
+
+  test('messages over the size limit are refused, in one frame or in fragments', () async {
+    final rig = await NetRig.start();
+    // Before the join: the 4 KiB cap.
+    final p = await RawPeer.tls(rig.net.port);
+    await p.upgrade();
+    await p.json();
+    p.text('x' * 5000);
+    expect(await p.closeCode(), WsClose.tooBig);
+    p.destroy();
+    // Fragments that are each small but add up past the cap.
+    final q = await RawPeer.tls(rig.net.port);
+    await q.upgrade();
+    await q.json();
+    q.frame(1, List.filled(3000, 0x61), fin: false);
+    q.frame(0, List.filled(3000, 0x61), fin: false);
+    expect(await q.closeCode(), WsClose.tooBig);
+    q.destroy();
+    // A frame header that claims a huge length is refused before any of it arrives.
+    final h = await RawPeer.tls(rig.net.port);
+    await h.upgrade();
+    await h.json();
+    h.socket.add([0x81, 0x80 | 127, 0, 0, 0, 1, 0, 0, 0, 0, 1, 2, 3, 4]);
+    expect(await h.closeCode(), WsClose.tooBig);
+    h.destroy();
+    // After admission: the member's cap (256 KiB in these settings).
+    final kimKey = await DeviceKey.generate();
+    final c = client(kimKey);
+    final link = await rig.connect(c, kimKey);
+    await until(() => c.joined);
+    link.send(Submit(epoch: 1, ops: [track(nid(5), name: 'y' * 300000)]));
+    await until(() => link.isClosed, what: 'the oversized message ends the connection');
+    expect(rig.host.seq, 0);
+    await rig.net.stop();
+  });
+
+  test('slow-loris peers are dropped at the handshake deadline', () async {
+    final rig = await NetRig.start();
+    // Connects and never starts TLS.
+    final tcp = await RawPeer.tcp(rig.net.port);
+    // Finishes TLS, then sends half an upgrade.
+    final half = await RawPeer.tls(rig.net.port);
+    half.socket.add(ascii.encode('GET ${NetSettings.pathFor('sess1')} HTTP/1.1\r\nHost: x\r\n'));
+    // Finishes the upgrade, then never sends its join.
+    final mute = await RawPeer.tls(rig.net.port);
+    await mute.upgrade();
+    final watch = Stopwatch()..start();
+    await until(() => tcp.done && half.done && mute.done, within: const Duration(seconds: 4), what: 'all three dropped');
+    expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+    expect(rig.net.connectionCount, 0);
+    await rig.net.stop();
+  });
+
+  test('a member that goes quiet is dropped at the idle limit; pings keep a live one in', () async {
+    const host = NetSettings(handshakeTimeout: Duration(seconds: 2), idleTimeout: Duration(milliseconds: 700), pingInterval: Duration(milliseconds: 100));
+    final rig = await NetRig.start(settings: host);
+    final quietKey = await DeviceKey.generate(), liveKey = await DeviceKey.generate();
+    final quiet = client(quietKey), live = client(liveKey);
+    // The quiet one pings far less often than the host's idle limit.
+    final ql = await rig.connect(quiet, quietKey, settings: const NetSettings(pingInterval: Duration(seconds: 30)));
+    final ll = await rig.connect(live, liveKey, settings: const NetSettings(pingInterval: Duration(milliseconds: 150)));
+    await until(() => quiet.joined && live.joined);
+    await until(() => ql.isClosed, within: const Duration(seconds: 4), what: 'the quiet member dropped');
+    expect(quiet.joined, isFalse);
+    expect(ll.isClosed, isFalse);
+    expect(rig.host.connectedMembers, {liveKey.memberId});
+    ll.close();
+    await rig.net.stop();
+  });
+
+  test('the connection caps hold per address and in all', () async {
+    const s = NetSettings(handshakeTimeout: Duration(seconds: 2), maxConnectionsPerAddress: 2);
+    final rig = await NetRig.start(settings: s);
+    final peers = [for (var i = 0; i < 3; i++) await RawPeer.tcp(rig.net.port)];
+    await until(() => peers[2].done, what: 'the third from one address refused');
+    expect(peers[0].done || peers[1].done, isFalse);
+    for (final p in peers) {
+      p.destroy();
+    }
+    await rig.net.stop();
+  });
+
+  test('stopping the transport ends every connection, and a replaced host drops the old one\'s', () async {
+    final rig = await NetRig.start();
+    final kimKey = await DeviceKey.generate();
+    final c = client(kimKey);
+    final link = await rig.connect(c, kimKey);
+    await until(() => c.joined);
+    rig.net.attach('sess1', null);
+    await until(() => link.isClosed, what: 'detached host drops its members');
+    await expectLater(rig.connect(client(ownerKey), ownerKey), refusedWith(NetRefusal.noSession));
+    await rig.net.stop();
+    expect(rig.net.description, startsWith('tls-websocket 127.0.0.1:'));
+    await expectLater(Socket.connect('127.0.0.1', rig.net.port).then((s) => s.destroy()), throwsA(isA<SocketException>()));
+  });
+}
