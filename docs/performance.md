@@ -2,7 +2,7 @@
 title: Performance
 summary: How C.A.W is measured for low-end devices, the audit's ranked bottlenecks with evidence, and fixes with before/after numbers; what remains is kept privately.
 covers: [engine/bench/, engine/src/simd_fx.h, engine/src/meters.cpp, engine/src/load_stabilizer.h, engine/src/buffer_tuner.h, app/lib/model/freeze_hint.dart, app/lib/ui/capped_ticker.dart, app/lib/model/poller.dart, app/lib/model/settings.dart, app/lib/ui/motion.dart, app/lib/ui/devices/kit/param_watch.dart, app/lib/ui/devices/kit/repaint.dart, app/test/poller_test.dart, app/test/rebuild_test.dart, app/test/perf_*, app/test/music_video_profile_test.dart]
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # Performance
@@ -110,7 +110,7 @@ The .caw VM, whose costs the 2026-10-28 engine audit measured (integer conversio
 - **Stopped:** the callback just writes silence; costs about 0 µs.
 - **Offline WAV exports:** run on their own `Engine` instance through the native bounded worker pool, so they never touch live playback state. They compete for CPU only.
 - **Chain changes:** a new instrument or effect list is built and activated on the control thread; for 20 ms the audio thread runs the old and the new one to crossfade.
-- **Memory:** component state is allocated when a chain is built, never in the callback; each instrument also holds a note list of about 370 KB.
+- **Memory:** component state is allocated when a chain is built, never in the callback; each instrument also holds a note list of about 370 KB. The app's RAM budget sets play-ahead's rings and the audio asset store's budget; nothing caps components' own memory ([app](app.md), RAM budget).
 
 ### Hardware limits used by the scheduler
 

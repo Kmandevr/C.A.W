@@ -1,7 +1,7 @@
 ---
 title: Decisions
 summary: Dated record of what was chosen and why, newest first.
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # Decisions
@@ -11,10 +11,17 @@ updated: 2026-12-02
 - **[Decision, owner, 2026-12-02]** multi-core wherever possible, bits identical, the callback never waiting on a worker.
 - **[Decision, Claude, 2026-12-03]** play-ahead's threads number the mix pool's workers (the fast cores less the callback's), at most 3, at least 1: the producers render only while tracks are ahead and nap otherwise, and the pool's workers run only inside the callback, so they share the big cores. A track or group stays one thread's for a batch, so its order and bits are as with one thread ([engine](engine.md), "Several producers"). Revisit the cap of 3 with the phone's Benchmark.
 
+## 2026-12-03: The RAM budget's defaults and what each part enforces (owner's look, Claude's choices)
+
+- **The owner decided** (2026-12-02) the setting and its look: a total split between plug-ins, the engine and play-ahead, play-ahead's part reserved for it alone, on one bar with two dividers, each part's MB, a total slider and an Auto split switch, in Settings › App › Performance and the Performance page ([app](app.md), RAM budget).
+- **Auto split: play-ahead 50%, the engine 30%, plug-ins 20%** (Claude's choice): play-ahead is the heaviest and gets the largest share; the engine's part caps decoded samples and clips, which a long audio clip fills quickly (10 minutes of stereo at 48 kHz is about 230 MB). Note that play-ahead's rings use at most about 250 MB at 48 kHz (20 s a ring), so a larger part leaves memory unused there.
+- **Default total: the engine's work budget on the device** (`CawHardwareProfile.memory_budget_mib`, a quarter of the memory available when the engine started) **between 512 MB and 4 GB, 1 GB when unknown;** the slider reaches about the memory available (four times that, 1 to 16 GB). Before this the asset store's budget was 1 GB whatever the device, so with the default split a device whose work budget is under about 3.3 GB now holds fewer decoded samples at once: a file that doesn't fit is refused by name, and the person can raise the engine's part.
+- **Enforced only where the engine can:** play-ahead's part is its memory budget (made live: each ring takes its new size while no track plays from it, swapped on the callback by pointer, made and freed off it), the engine's part is the existing audio asset store budget, and plug-ins' part caps nothing (in-process code allocating its own memory), so the editor says so and shows the app's measured memory beside it. Not counted in any part: the engine's graph, chains and voices, Starling's recorded banks and the drum pads' sample slots (each has its own fixed limit).
+
 ## 2026-12-02: Play-ahead's history and seeks (owner's decisions, Claude's choices)
 
 - **A jump back inside a track's history plays it on from there, rings kept** (the owner's "keep the last 15-20 s per track", Hub decisions 2026-12-02). Claude's choice for the first version: the producer is never rewound; a track whose history holds the landing frame moves only its playhead back, and its producer goes on where it was, which is exact because the song from the landing frame on is the same as when it played. So what it plays after the jump is what it played the first time and then what it had rendered, with no render at all; any edit forgets the track's whole history, and what the producer may have rendered the old way past its head (time-ranged invalidation and background re-rendering are later). A jump into the history crossfades over 5 ms from what played on, and a ring left deeper than its depth drains fast, so an edit after a jump back is heard at once (the audio review, 2026-12-02). This is not a live jump's sound (a live jump restarts the instruments with the current tails); the owner's rule for jumps (tails ringing on) is not built.
-- **Budget:** 256 MB by default, equal for the 32 rings (about 17.6 s each at 48 kHz), memory used only by tracks that play; the costliest-first split and the app's RAM budget UI are later.
+- **Budget:** 256 MB by default, equal for the 32 rings (about 17.6 s each at 48 kHz), memory used only by tracks that play; the costliest-first split is later (the app's RAM budget sets it since 2026-12-03, below).
 - **After a seek or Play a group's fit reads what its tracks cost the thread over their last second ahead** (alone for 4 s, then never less than their live cost, forgotten after 20 s), so a phone's slow-core live cost no longer keeps the song's group live after a jump (the alpha.15 check: 13 -> 5 tracks ahead after the seek, 16 -> 2 after the restart). **[Assumption]** that was the cause; the check's events now say why tracks stay live at each window's end (`live_after`), to confirm on the next phone run.
 
 ## 2026-12-02: Other apps' audio and the media buttons (owner's goal, Claude's choices)
