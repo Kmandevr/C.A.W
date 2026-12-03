@@ -543,9 +543,10 @@ TEST(play_ahead_thread_dragged_jumps_land_without_a_gap) {
 
 // #324: a jump while the tracks are already draining, staggered (held at once: each later one renders a callback more
 // first, drainAt set, and keeps its bits, exact set): the jump's let-go takes them all at once, so it lands with no
-// callback waited in silence, as for tracks not draining. (Here, paced, the thread also reaches each drain's frame
-// within the 5 ms fade on its own, so this guards the jump through a staggered drain, not the let-go alone: measured
-// 2026-12-03, it passes with draining tracks left out of aheadJumpLetGo too.)
+// callback waited in silence, as for tracks not draining. The thread is stalled from the hold on (it still lets go,
+// but renders nothing), so no drain reaches its frame or its stages the instrument's on its own: only the jump's
+// let-go releases them. (Paced and not stalled, the thread got there within the 5 ms fade by itself, and the test
+// passed with draining tracks left out of aheadJumpLetGo, 2026-12-03.)
 TEST(play_ahead_thread_jump_lets_go_of_a_staggered_drain) {
     AheadScope off(-1);
     Engine e(48000);
@@ -564,6 +565,7 @@ TEST(play_ahead_thread_jump_lets_go_of_a_staggered_drain) {
     play(48000 * 2 / 256, 256);  // 2 s untouched: ahead
     CHECK_EQ(e.aheadStats().tracks, 4);
     const uint64_t backs = e.aheadStats().handBacks, drops = e.aheadStats().drops;
+    e.stallPlayAheadForTest(true);
     for (const char* id : {"l0", "l1", "l2", "l3"}) e.playAheadIntent(id, Engine::AheadIntent::Hold);
     play(1, 256);  // the drains begin, a 256-frame callback apart: each later ring renders that much more first
     const size_t from = out.size();
@@ -577,6 +579,7 @@ TEST(play_ahead_thread_jump_lets_go_of_a_staggered_drain) {
                 static_cast<unsigned long long>(e.aheadStats().drops - drops));
     CHECK(e.aheadStats().drops - drops >= 1);
     CHECK(silent <= 1);  // only the fade in's first frame (0)
+    e.stallPlayAheadForTest(false);
     for (const char* id : {"l0", "l1", "l2", "l3"}) e.playAheadIntent(id, Engine::AheadIntent::Release);
 }
 
