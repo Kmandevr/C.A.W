@@ -1507,10 +1507,12 @@ bool Engine::noteSpan(const Slot& slot, const PatternNote& n, uint32_t sub, int6
 // A held note whose note an edit left as it was (the same index, everything it plays the same): it sounds on, its
 // expression now read from the new pattern (the same values).
 void Engine::keepHeldNote(NoteEvents::Held& h, const Pattern& next) noexcept {
-    if (h.note >= next.notes.size()) return;
-    const PatternNote& n = next.notes[h.note];
-    const bool expressive = n.extra >= 0 && static_cast<size_t>(n.extra) < next.expressions.size();
-    if (!h.rebind) h.ex = expressive ? &next.expressions[static_cast<size_t>(n.extra)] : nullptr;
+    if (h.note >= next.notes.size()) {  // (not one of the kept notes: never left pointing into the old pattern)
+        h.ex = nullptr;
+        h.rebind = true;  // rebindNote releases it at its next chunk
+        return;
+    }
+    if (!h.rebind) h.ex = expressionOf(next, next.notes[h.note]);
 }
 
 // A held note carried across a pattern edit, at the start of its next chunk (n0): if its new note still covers the

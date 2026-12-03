@@ -95,6 +95,9 @@ std::string describePattern(const Pattern& p);
 // on at most one. Past 2^24 pairs of changed notes the second pass is skipped (their sounding notes end).
 std::vector<int> matchPatternNotes(const Pattern& from, const Pattern& to);
 
+// A note's expression in its pattern (PatternNote::extra), or null when it has none.
+const NoteExpression* expressionOf(const Pattern& p, const PatternNote& n) noexcept;
+
 // What an edit (`from` to `to`, either may be null: no notes) changes, for play-ahead (docs/engine.md, "Edits past the
 // frontier"): its first `keep` notes play the same in both (every field the engine reads, their expressions by value),
 // and nothing differs before step `from` (the earliest start of a note from `keep` on, or the first differing event's

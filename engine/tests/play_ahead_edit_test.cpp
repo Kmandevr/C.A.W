@@ -115,7 +115,7 @@ Run render(const ProjectSpec& p, const ProjectSpec& q, int extra, int at, int ca
 
 }  // namespace
 
-// Notes edited well past the frontier (the pad's chord at step 48, the riff's last note inside its next turn): both
+// Notes edited well past the frontier (the pad's chord at step 48, the riff's last note later in its current turn, song step 33-34): both
 // tracks stay ahead, nothing drains, and the render has the bits of a live one with the edit at the same callback.
 TEST(play_ahead_edit_past_the_frontier_keeps_the_track_ahead) {
     const ProjectSpec p = song(padPattern(64, -1), riffPattern(-1));
@@ -279,5 +279,137 @@ TEST(play_ahead_thread_edit_inside_the_ring_drains) {
         CHECK_EQ(st.laterEdits, uint64_t{0});
     } else {
         std::printf("     %d ahead at the edit, %llu underruns: not checked\n", aheadAt, static_cast<unsigned long long>(st.underruns));
+    }
+}
+
+// A change the riff plays only in its later turns, at a step its current turn has passed (its step 2, the playhead at
+// its step 4.4): the producer cannot tell from this turn alone, so it refuses and the track drains, with the live bits
+// of the edit at the ring's end.
+TEST(play_ahead_edit_behind_the_head_in_this_turn_drains) {
+    const ProjectSpec p = song(padPattern(64, -1), riffPattern(-1));
+    ProjectSpec q = p;
+    q.modules[1].source = "---\nkind: pattern\nlength: 12\n---\n0 C2 1 1\n2 F2 1 0.7\n3 D#2 1 0.8\n6 G2 1 1\n9 A#2 1 0.8\n";
+    const int at = 160, calls = 260;
+    const Run ahead = render(p, q, 3000, at, calls), live = render(p, q, -1, at + 3, calls);
+    const size_t d = firstDiff(live.out, ahead.out);
+    if (d != SIZE_MAX) std::printf("     first differing frame %zu\n", d);
+    CHECK(d == SIZE_MAX);
+    CHECK_EQ(ahead.before.tracks, 2);
+    CHECK_EQ(ahead.after.causes[Engine::kAheadProject], uint64_t{1});
+    CHECK_EQ(ahead.after.laterEdits, uint64_t{0});
+}
+
+// An edit to a note still sounding at the playhead (the pad's note from step 24, held to step 30, moved up a tone at step
+// 28.4): refused (a held note the edit changed), drained, the live bits of the edit at the ring's end.
+// (The producer's held-note check can only come second: a changed note that sounds has started, so the first change is
+// behind its head too.)
+TEST(play_ahead_edit_of_a_held_note_drains) {
+    const ProjectSpec p = song(padPattern(64, -1), riffPattern(-1));
+    ProjectSpec q = p;
+    const std::string from = "24.000000 A3 6 0.8\n", to = "24.000000 B3 6 0.8\n";
+    const size_t at24 = q.modules[0].source.find(from);
+    CHECK(at24 != std::string::npos);
+    if (at24 == std::string::npos) return;
+    q.modules[0].source.replace(at24, from.size(), to);
+    const int at = 160, calls = 260;
+    const Run ahead = render(p, q, 3000, at, calls);
+    const Run live = render(p, q, -1, at + 3, calls);
+    CHECK(firstDiff(live.out, ahead.out) == SIZE_MAX);
+    CHECK_EQ(ahead.after.causes[Engine::kAheadProject], uint64_t{1});
+    CHECK_EQ(ahead.after.laterEdits, uint64_t{0});
+    const Run unedited = render(p, p, -1, -1, calls);
+    CHECK(firstDiff(unedited.out, live.out) != SIZE_MAX);  // the edit is heard
+}
+
+// A jump back (Play while playing) on the callback an edit past the frontier is offered: the track does not play on
+// from its history (that holds the old notes); it comes back live at the landing frame, as the live render does. One
+// test-signal track, no effects, the master bypassed: after Play's 10 ms fade the bits are the live render's.
+TEST(play_ahead_jump_back_with_an_offered_edit_matches_live) {
+    ProjectSpec p = cawtest::testSignalProject({}, 128, 4);
+    p.modules.push_back({"riff", riffPattern(-1)});
+    p.layers.push_back(cawtest::testSignalNotesLayer("riff", cawtest::Shape::Saw, "riff", {{"level", 0.3}}));
+    ProjectSpec q = p;
+    q.modules[0].source = riffPattern(10);
+    const int at = 190;  // step 33.8: the edit is offered (pending) when the jump lands, on the same callback
+    auto renderWith = [&](int extra, bool edit, Engine::AheadStats* st) {
+        AheadScope scope(extra);
+        Engine::setAheadMemoryBudgetForTest(int64_t{64} << 20);
+        Engine e(48000);
+        Engine::setAheadMemoryBudgetForTest(-1);
+        e.setMasterBypass(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out, l(1000), r(1000);
+        for (int i = 0; i < 300; ++i) {
+            if (i == at) {
+                if (edit) CHECK(ok(e.setProject(q)));
+                CHECK(e.play(28.0));  // 0.7 s back, inside the history (it went ahead at about 3 s, step 25.6)
+            }
+            e.process(l.data(), r.data(), 1000);
+            out.insert(out.end(), l.begin(), l.end());
+        }
+        if (st) *st = e.aheadStats();
+        return out;
+    };
+    Engine::AheadStats plain, edited;
+    renderWith(3000, false, &plain);
+    CHECK_EQ(plain.rewinds, uint64_t{1});  // with no edit it plays on from its history
+    const std::vector<float> ahead = renderWith(3000, true, &edited), live = renderWith(-1, true, nullptr);
+    CHECK_EQ(edited.rewinds, uint64_t{0});
+    CHECK_EQ(edited.causes[Engine::kAheadSeek], uint64_t{1});
+    const size_t from = static_cast<size_t>(at * 1000 + 480);
+    const size_t d = firstDiff(std::vector<float>(live.begin() + static_cast<long>(from), live.end()),
+                               std::vector<float>(ahead.begin() + static_cast<long>(from), ahead.end()));
+    if (d != SIZE_MAX) std::printf("     first differing frame %zu after the jump's fade\n", d);
+    CHECK(d == SIZE_MAX);
+    CHECK(firstDiff(live, ahead) >= static_cast<size_t>(at * 1000));  // the same up to the jump too
+}
+
+// With the real thread: the pad made longer (48 to 64 steps) in its first turn, the ring (300 ms) short of both ends:
+// it stays ahead, with the live bits.
+TEST(play_ahead_thread_longer_track_stays_ahead) {
+    const ProjectSpec p = song(padPattern(48, -1), riffPattern(-1)), q = song(padPattern(64, -1), riffPattern(-1));
+    const int block = 1024, at = 165, calls = 330;  // step 30; the old end at step 48 (270,000), past at 330
+    std::vector<float> live;
+    {
+        AheadScope off(-1);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> l(block), r(block);
+        for (int i = 0; i < calls; ++i) {
+            if (i == at) CHECK(ok(e.setProject(q)));
+            e.process(l.data(), r.data(), block);
+            live.insert(live.end(), l.begin(), l.end());
+        }
+    }
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+        AheadScope off(-1);
+        Engine e(48000);
+        e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out, l(block), r(block);
+        int aheadAt = 0;
+        for (int i = 0; i < calls; ++i) {
+            if (i == at) {
+                aheadAt = e.aheadStats().tracks;
+                CHECK(ok(e.setProject(q)));
+            }
+            e.process(l.data(), r.data(), block);
+            out.insert(out.end(), l.begin(), l.end());
+            paceAhead(std::chrono::microseconds(block * 1000000LL / 48000 / 2));
+        }
+        const Engine::AheadStats st = e.aheadStats();
+        if ((st.underruns > 0 || aheadAt != 2) && attempt < 2) {
+            std::printf("     %llu underruns, %d ahead at the edit: again\n", static_cast<unsigned long long>(st.underruns), aheadAt);
+            continue;
+        }
+        CHECK_EQ(st.underruns, uint64_t{0});
+        CHECK_EQ(aheadAt, 2);
+        CHECK_EQ(st.handBacks, uint64_t{0});
+        CHECK_EQ(st.laterEdits, uint64_t{1});
+        CHECK(firstDiff(live, out) == SIZE_MAX);
+        break;
     }
 }

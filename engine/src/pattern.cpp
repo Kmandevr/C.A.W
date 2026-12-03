@@ -401,6 +401,10 @@ std::vector<int> matchPatternNotes(const Pattern& from, const Pattern& to) {
     return map;
 }
 
+const NoteExpression* expressionOf(const Pattern& p, const PatternNote& n) noexcept {
+    return n.extra >= 0 && static_cast<size_t>(n.extra) < p.expressions.size() ? &p.expressions[static_cast<size_t>(n.extra)] : nullptr;
+}
+
 namespace {
 
 bool sameCurve(const NoteCurve& a, const NoteCurve& b) {
@@ -410,10 +414,6 @@ bool sameCurve(const NoteCurve& a, const NoteCurve& b) {
         if (x.t != y.t || x.v != y.v || x.k != y.k || x.exponent != y.exponent) return false;
     }
     return true;
-}
-
-const NoteExpression* expressionOf(const Pattern& p, const PatternNote& n) {
-    return n.extra >= 0 && static_cast<size_t>(n.extra) < p.expressions.size() ? &p.expressions[static_cast<size_t>(n.extra)] : nullptr;
 }
 
 // Whether two notes play the same (everything the engine reads: the line it was written on aside).

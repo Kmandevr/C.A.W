@@ -191,10 +191,11 @@ int Engine::aheadRender(void* ctx, AheadTrack& t, int most) noexcept {
     Slot& s = *static_cast<Slot*>(t.slotRef);
     TrackClock& c = t.clock;
     if (!t.loopTaken()) return 0;  // a loop change moved a wrap it rendered: nothing more (the callback drops it)
+    if (t.offerState.load(std::memory_order_acquire) == 3) return 0;  // an edit it refused: the ring ends here
     int m = static_cast<int>(std::min<int64_t>({static_cast<int64_t>(most), kBlock, c.wrapAt() - c.g}));
     if (m <= 0) return 0;
     e.planTrack(s, m, c);
-    e.aheadTakeOffer(s, t, m, c);  // an edit past the frontier
+    if (!e.aheadTakeOffer(s, t, m, c)) return 0;  // an edit past the frontier, or refused: the ring ends here
     if (!c.timeConstant) c.song->tempo.stepsAt(c.g, m, t.steps);
     e.runInstrument(s, m, c);
     std::copy_n(s.instL, m, t.bufL);
@@ -268,7 +269,7 @@ int Engine::aheadRenderStaged(AheadTrack& t, int most) noexcept {
         if (t.stageMay(k, rd)) did = std::max(did, aheadStage(s, t, k));
     // The instrument: room in the ring, its loop change taken, not past a drain's end, within its limit if held.
     const int64_t h = t.head.load(std::memory_order_relaxed);
-    bool inst = t.room() && t.loopTaken();
+    bool inst = t.room() && t.loopTaken() && t.offerState.load(std::memory_order_acquire) != 3;  // (3: an edit refused)
     if (inst && t.drain.load(std::memory_order_acquire)) {
         const int64_t at = t.drainAt.load(std::memory_order_relaxed);
         inst = at >= 0 && h < at;
@@ -279,7 +280,7 @@ int Engine::aheadRenderStaged(AheadTrack& t, int most) noexcept {
     int m = inst ? static_cast<int>(std::min<int64_t>({static_cast<int64_t>(most), kBlock, c.wrapAt() - c.g})) : 0;
     if (m <= 0) return did;
     planTrack(s, m, c);
-    aheadTakeOffer(s, t, m, c);  // an edit past the frontier
+    if (!aheadTakeOffer(s, t, m, c)) return did;  // an edit past the frontier, or refused: the ring ends here
     if (!c.timeConstant) c.song->tempo.stepsAt(c.g, m, t.steps);
     runInstrument(s, m, c);
     std::copy_n(s.instL, m, t.bufL);
@@ -377,12 +378,17 @@ bool Engine::aheadOfferable(const Cmd& c, const AheadTrack& t) const noexcept {
     const int st = t.state.load(std::memory_order_acquire);
     if (st != AheadTrack::Worker && st != AheadTrack::Lead) return false;
     if (t.drain.load(std::memory_order_relaxed) || t.underrun || t.dropped || aheadDeep(t)) return false;
+    // A staged track with no instrument: its producer may never reach the take (the edit would wait for the hand-back).
+    if (t.staged && (!t.slotRef || !static_cast<const Slot*>(t.slotRef)->instrument)) return false;
     return t.loopSeq.load(std::memory_order_relaxed) == t.loopAck.load(std::memory_order_acquire);
 }
 
 // The producer, after planTrack for the chunk at its head (m may shrink: a shorter turn). Producer-owned state only:
 // one producer holds the track at a time (AheadTrack::serving), so the slot's pattern, length and held notes are its.
-void Engine::aheadTakeOffer(Slot& s, AheadTrack& t, int& m, const TrackClock& c) noexcept {
+// False: it refused an edit, and renders nothing more until the callback has parked it and asked it to let go, so the
+// ring ends where the edit came, as a parked edit's always did (planTrack's work for this chunk is done again, the
+// same, by whoever renders it: it depends only on the clock).
+bool Engine::aheadTakeOffer(Slot& s, AheadTrack& t, int& m, const TrackClock& c) noexcept {
     if (c.g != t.runG || s.n0 != t.runN0) t.runFrom = t.head.load(std::memory_order_relaxed);  // a wrap or a new pass
     if (t.offerState.load(std::memory_order_acquire) == 1) {
         Cmd& o = *static_cast<Cmd*>(t.offerCmd);
@@ -423,10 +429,12 @@ void Engine::aheadTakeOffer(Slot& s, AheadTrack& t, int& m, const TrackClock& c)
             t.offerState.store(2, std::memory_order_release);
         } else {
             t.offerState.store(3, std::memory_order_release);
+            return false;
         }
     }
     t.runG = c.g + m;
     t.runN0 = s.n0 + m;
+    return true;
 }
 
 // The callback: an offered edit the producer took (its old pattern retired here) or refused (it waits first in the
@@ -436,12 +444,15 @@ bool Engine::aheadOfferBack(AheadTrack& t, int ring, bool owner) noexcept {
     const int st = t.offerState.load(std::memory_order_acquire);
     if (st == 0 || (st == 1 && !owner)) return true;
     Cmd& o = aheadOffer_[static_cast<size_t>(ring)];
-    if (st == 2) {
-        if (!canRetire(retirementNeed(o))) return false;
-        if (o.type == Cmd::SetPattern) retire(nullptr, o.pattern, nullptr, o.orderList);
+    auto empty = [&]() noexcept {  // the mailbox is free again (its pointers retired or moved on)
         o = Cmd{};
         t.offerCmd = nullptr;
         t.offerState.store(0, std::memory_order_relaxed);
+    };
+    if (st == 2) {
+        if (!canRetire(retirementNeed(o))) return false;
+        if (o.type == Cmd::SetPattern) retire(nullptr, o.pattern, nullptr, o.orderList);
+        empty();
         aheadLaterEdits_.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
@@ -449,9 +460,7 @@ bool Engine::aheadOfferBack(AheadTrack& t, int ring, bool owner) noexcept {
     std::move_backward(inbox, inbox + t.parked, inbox + t.parked + 1);  // room kept for it (applyCommands)
     inbox[0] = o;
     ++t.parked;
-    o = Cmd{};
-    t.offerCmd = nullptr;
-    t.offerState.store(0, std::memory_order_relaxed);
+    empty();
     if (st == 3 && !t.drain.load(std::memory_order_relaxed)) aheadRequestDrain(t, false, aheadCauseOf(inbox[0]));
     return true;
 }

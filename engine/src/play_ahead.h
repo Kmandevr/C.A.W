@@ -2,6 +2,7 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -511,6 +512,9 @@ struct AheadTrack {
         for (int k = 0; k <= kStages; ++k) front[k] = frontMeta[k] = 0;
         runFrom = 0;
         runG = runN0 = INT64_MIN;
+        assert(offerState.load(std::memory_order_relaxed) == 0 && !offerCmd);  // resolved at the hand-back
+        offerState.store(0, std::memory_order_relaxed);
+        offerCmd = nullptr;
         for (int i = 0; i < 2; ++i) {
             autoState[i].store(0, std::memory_order_relaxed);
             autoPtr[i] = nullptr;
