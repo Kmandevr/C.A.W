@@ -6,6 +6,7 @@ updated: 2026-12-03
 
 # Log
 
+- 2026-12-03: The project as a shared tree: `ProjectTree.toTree` and `fromTree` (not yet used) map a project to `caw_collab`'s tree, whose `projectSchema` now has a node per track, clip, audio clip, pattern, device, send and lane; every fixture and template round-trips ([app](app.md), [decisions](decisions.md)).
 - 2026-12-03: Play-ahead renders on several threads at once (as many as the mix pool's workers, at most 3: three on a phone's big cores), each holding a track or group for its batch, so the bits stay the live ones ([engine](engine.md), [decisions](decisions.md)).
 - 2026-12-03: RAM budget (owner's look, 2026-12-02): Settings › App › Performance and the Performance page set a total split into plug-ins, the engine and play-ahead; play-ahead's part resizes its rings while playing (C API 54), the engine's part is the asset store's budget, plug-ins' is the setting only ([app](app.md), [engine](engine.md), [decisions](decisions.md)).
 - 2026-12-02: Motion polish and cut corners (owner): one solid slide (`SurfaceSlide`) for pages, panels and the device chain's expand; pages slide in from the right on every platform; the settings icon's panel animates; soft edge fades on scroll views (`EdgeFade`); larger editing cards; Appearance › Corners: Cut (default), Soft, Rounded from one cut token; REAPER's folder button cycling open, small, collapsed ([app](app.md), [ui](ui.md)).
