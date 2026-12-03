@@ -369,7 +369,8 @@ TEST(rook_kinds_default_kits_differ_in_character_pad_by_pad) {
         }
 }
 
-TEST(rook_every_control_of_each_kinds_default_kit_is_audible) {
+// One kind's default kit (each its own test: the three together were the sanitizer suite's slowest case by far).
+int everyControlIsAudible(const char* kind) {
     // As the owner uses it: each kind's default kit loaded, the bar played, and every setting it uses (the kit's,
     // the Acoustic kit's, each piece's, and every parameter of its kick and snare pads, GM 36 and 38) moved to its
     // ends: the render changes measurably (over -100 dB of the bar, L1); one that changes it less than -70 dB is
@@ -377,7 +378,7 @@ TEST(rook_every_control_of_each_kinds_default_kit_is_audible) {
     // settings audits (drums_audit_test, drums_acoustic_test) hear each in a context where it is.
     const ParameterDescriptor* t = parameterTable();
     int failures = 0, checked = 0;
-    for (const char* name : kKindDefaults) {
+    for (const char* name : {kind}) {
         const Values kit = presetValues(name);
         auto valueOf = [&](uint32_t index) {
             double x = t[index].defaultValue;
@@ -484,9 +485,13 @@ TEST(rook_every_control_of_each_kinds_default_kit_is_audible) {
             }
         }
     }
-    std::printf("rook: %d settings of the kinds' default kits checked, %d dead\n", checked, failures);
-    CHECK(checked > 400);
+    std::printf("rook: %d settings of %s checked, %d dead\n", checked, kind, failures);
+    return checked;
 }
+
+TEST(rook_every_control_of_the_synth_kinds_default_kit_is_audible) { CHECK(everyControlIsAudible(kKindDefaults[0]) > 140); }
+TEST(rook_every_control_of_the_produced_kinds_default_kit_is_audible) { CHECK(everyControlIsAudible(kKindDefaults[1]) > 140); }
+TEST(rook_every_control_of_the_acoustic_kinds_default_kit_is_audible) { CHECK(everyControlIsAudible(kKindDefaults[2]) > 140); }
 
 // ---------- Randomize ----------
 
