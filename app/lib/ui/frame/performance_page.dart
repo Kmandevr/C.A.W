@@ -1,4 +1,4 @@
-// The Performance page (owner, 2026-12-01, "Summary + sections"): a status line and the suggestions (each with a Do button for one existing action), then collapsible CPU, Audio, Memory (with the RAM budget editor), Heat, Top costs and Core sections; it polls only while open and changes nothing by itself.
+// The Performance page (owner, 2026-12-01, "Summary + sections"): a status line and the suggestions (each with a Do button for one existing action), then collapsible CPU (with Play-ahead, the profile and the frame rate), Audio (buffer size and mode), Memory (the RAM budget), Heat (keep the screen awake), Top costs and Core (the Benchmark) sections, the settings changed while a project runs (owner, 2026-12-03); it polls only while open and changes nothing by itself.
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -13,7 +13,12 @@ import '../arrange/freeze_ui.dart';
 import '../glass.dart';
 import '../haptics.dart';
 import '../motion.dart';
+import '../../model/settings.dart';
+import '../benchmark/benchmark_screen.dart';
+import '../frame_rate.dart';
 import '../settings/audio_settings.dart' show audioStatusLine;
+import '../settings/performance_settings.dart' show FrameRateRow;
+import '../settings/settings_widgets.dart';
 import '../settings/ram_budget.dart';
 import '../settings/settings_registry.dart' show AudioBufferLabel;
 import '../theme.dart';
@@ -42,6 +47,11 @@ class _PerformancePageState extends State<PerformancePage> {
   final Set<String> _open = {};
 
   AppState get s => widget.state;
+
+  /// Changes a setting from the page: saved as Settings does, shown at once.
+  void _set(void Function(Settings) change) => s.settings.update(change).then((_) {
+        if (mounted) setState(() {});
+      });
 
   @override
   void initState() {
@@ -245,6 +255,27 @@ class _PerformancePageState extends State<PerformancePage> {
         _Row('Tracks ahead', r.ahead == null ? '—' : '${r.ahead!.tracks}'),
         _Row('Ahead underruns', r.ahead == null ? '—' : '${r.ahead!.underruns}', hint: 'Since the engine started'),
         _Row('Dropouts', '${recentDropouts(s)} in 2 min · $total in all', hint: 'Gaps the device reported while playing'),
+        const _Label('Settings'),
+        SwitchListTile(
+          key: const ValueKey('performance-play-ahead'),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 8),  // in line with the settings rows below
+          dense: true,
+          title: const Text('Play-ahead', style: TextStyle(fontSize: 13)),
+          subtitle: Text(
+              s.settings.playAhead
+                  ? 'Untouched tracks render early on another thread, so the live load stays low'
+                  : 'Off: every track renders live, as before 1.1.3',
+              style: const TextStyle(color: Neon.dim, fontSize: 11)),
+          value: s.settings.playAhead,
+          onChanged: (v) {
+            Haptics.tap();
+            _set((x) => x.playAhead = v);
+          },
+        ),
+        settingDropdown<PerformanceMode>('performance.profile', s.settings.performanceMode,
+            [for (final m in PerformanceMode.values) (m, m.label)], (v) => _set((x) => x.performanceMode = v),
+            subtitle: s.settings.performanceMode.description),
+        FrameRateRow(settings: s.settings, controller: FrameRateController.current),
       ]),
     );
   }
@@ -277,6 +308,12 @@ class _PerformancePageState extends State<PerformancePage> {
           ),
         ] else
           const _Row('Device', 'Closed'),
+        const _Label('Settings'),
+        settingDropdown<int>('audio.buffer', s.settings.bufferFrames,
+            [for (final f in Settings.bufferSizes) (f, f == 0 ? 'Auto (the mode)' : '$f frames')],
+            (v) => _set((x) => x.bufferFrames = v)),
+        settingChoice<AudioBuffer>('audio.mode', s.settings.audioBuffer,
+            [for (final b in AudioBuffer.values) (b, b.label)], (v) => _set((x) => x.audioBuffer = v)),
       ]),
     );
   }
@@ -341,6 +378,9 @@ class _PerformancePageState extends State<PerformancePage> {
           child: Text('Heat is the system\'s job: a warm phone need not stutter, and C.A.W changes nothing for it.',
               style: TextStyle(color: Neon.dim, fontSize: 11)),
         ),
+        const _Label('Settings'),
+        settingChoice<KeepAwake>('performance.keepAwake', s.settings.keepAwake,
+            [for (final k in KeepAwake.values) (k, k.label)], (v) => _set((x) => x.keepAwake = v)),
       ]),
     );
   }
@@ -393,6 +433,9 @@ class _PerformancePageState extends State<PerformancePage> {
         _Row('Cores', c == null || c.cores <= 0 ? '—' : '${c.cores}${c.fastCores > 0 ? ' · ${c.fastCores} fast' : ''}'),
         _Row('Mix workers', c == null ? '—' : '${c.activeWorkers} of ${c.workers} working'),
         if (c?.waitShare != null) _Row('Waiting for workers', _pct(c!.waitShare!)),
+        const _Label('Settings'),
+        Builder(
+            builder: (context) => settingAction('performance.benchmark', onTap: () => showBenchmark(context, host: s))),
       ]),
     );
   }

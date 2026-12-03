@@ -1433,8 +1433,20 @@ TEST(play_ahead_seek_goes_ahead_again_at_once_on_a_slow_callback) {
         // Back ahead within 8 callbacks (0.17 s); before the fast re-ahead it took 3 s of quiet. A sanitizer build
         // renders several times slower, so its thread costs and fit take longer to learn: there the tracks must only go
         // ahead again within the 60 callbacks watched (1.3 s; ThreadSanitizer on CI took 20).
-        if (back < 0)  // why each track stays live, for #322 (the check below is unchanged)
-            for (const auto& [layer, why] : e.aheadReasons()) std::printf("     %s stays live: %s\n", layer.c_str(), why.c_str());
+        if (back < 0) {  // why each track stays live (#322)
+            bool onlySplit = true;  // every track ahead, or live only because its group was split to fit
+            for (const auto& [layer, why] : e.aheadReasons()) {
+                std::printf("     %s: %s\n", layer.c_str(), why.c_str());
+                if (why != "ahead" && why != "no_ring" && why != "keys_out") onlySplit = false;
+            }
+            // A sanitizer build renders about ten times slower, so its measured thread cost can rightly split the group
+            // (receivers live as no_ring, a key source as keys_out) for longer than the 60 callbacks watched. There, and
+            // only there, that split is a pass; any other reason still fails (owner, 2026-12-03, #322).
+            if (kSanitized && onlySplit) {
+                std::printf("     the group split to fit here (a sanitizer build): accepted\n");
+                break;
+            }
+        }
         CHECK(back >= 0);
         if (!kSanitized) CHECK(back <= 8);
         break;

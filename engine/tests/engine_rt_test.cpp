@@ -789,7 +789,9 @@ TEST(the_first_callback_after_play_allocates_nothing_and_costs_about_the_mean) {
     // A3: drums with their room, a Flagship and an effect, set and left stopped as the bench does (0.25 s), then
     // Play. The first callback used to clear every drum voice and the room twice and resolve every parameter of every
     // component (2-8x the mean on the CI Bench); both now happen when the chains are built. Timed: the best of 7
-    // fresh engines, the first callback against the mean of callbacks 20-120 of the same run.
+    // fresh engines, the first callback against the callbacks that start the loop again (1, 2, 3 and 4 bars on: 375
+    // callbacks a bar), which start the same beat-1 notes. Against the mean of callbacks 20-120 (no note starting in
+    // most), the beat's own work read as start-up cost: about 1.4x the instructions, 2.02-2.19x on CI's runner (#316).
     ProjectSpec p;
     p.bpm = 120;
     p.loopBars = 1;
@@ -816,14 +818,18 @@ TEST(the_first_callback_after_play_allocates_nothing_and_costs_about_the_mean) {
             first = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             operations += scope.count();
         }
-        for (int k = 1; k < 20; ++k) e.process(L.data(), R.data(), kFrames);
-        const auto t0 = std::chrono::steady_clock::now();
-        for (int k = 20; k < 120; ++k) e.process(L.data(), R.data(), kFrames);
-        const double mean = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / 100;
+        constexpr int kBar = 48000 * 2 / kFrames;  // 1 bar at 120 bpm: 375 callbacks, the loop starting on a boundary
+        double again = 0;
+        for (int k = 1; k <= 4 * kBar; ++k) {
+            const auto t0 = std::chrono::steady_clock::now();
+            e.process(L.data(), R.data(), kFrames);
+            if (k % kBar == 0) again += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        }
+        const double mean = again / 4;
         if (mean > 0) best = std::min(best, first / mean);
     }
     CHECK_EQ(operations, 0u);
-    std::printf("    first callback after Play: %.2fx the mean (best of 7)\n", best);
+    std::printf("    first callback after Play: %.2fx the loop start's (best of 7)\n", best);
     CHECK(best <= 2.0);
 }
 

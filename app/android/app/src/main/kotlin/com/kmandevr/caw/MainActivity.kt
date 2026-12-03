@@ -335,7 +335,7 @@ class MainActivity : FlutterActivity() {
         Thread {
             try {
                 java.io.FileInputStream(path).use { input ->
-                    val output = contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("cannot open the destination")
+                    val output = openForWrite(uri) ?: throw java.io.IOException("cannot open the destination")
                     output.use { input.copyTo(it, 1 shl 16) }
                 }
                 main.post { result.success(uri.toString()) }
@@ -370,7 +370,7 @@ class MainActivity : FlutterActivity() {
                     val doc = android.provider.DocumentsContract.createDocument(contentResolver, parent, save.mime, save.names[i])
                         ?: throw java.io.IOException("cannot create " + save.names[i])
                     java.io.FileInputStream(save.paths[i]).use { input ->
-                        val output = contentResolver.openOutputStream(doc, "wt") ?: throw java.io.IOException("cannot open " + save.names[i])
+                        val output = openForWrite(doc) ?: throw java.io.IOException("cannot open " + save.names[i])
                         output.use { input.copyTo(it, 1 shl 16) }
                     }
                     copied++
@@ -381,6 +381,17 @@ class MainActivity : FlutterActivity() {
             }
         }.start()
     }
+
+    /** Opens a picked document for writing. "wt" truncates a file being replaced (plain "w" leaves an older, longer
+     *  file's tail on some Android versions), but not every documents provider takes "wt" for a file it has just
+     *  created, so a refusal tries "w", which a new, empty file needs no truncation for. */
+    private fun openForWrite(uri: android.net.Uri): java.io.OutputStream? =
+        try {
+            contentResolver.openOutputStream(uri, "wt")
+        } catch (e: Exception) {
+            if (e !is java.io.FileNotFoundException && e !is IllegalArgumentException && e !is UnsupportedOperationException) throw e
+            contentResolver.openOutputStream(uri, "w")
+        }
 
     override fun onDestroy() {
         stopMonitoring()

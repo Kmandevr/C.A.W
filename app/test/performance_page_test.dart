@@ -241,6 +241,42 @@ void main() {
       expect(find.text('3 in 2 min · 3 in all'), findsOneWidget);
     });
 
+    testWidgets('the CPU section switches play-ahead off and on, saved in the settings', (tester) async {
+      await pumpPage(tester, const Size(360, 800));
+      await tester.tap(find.byKey(const ValueKey('section-cpu')));
+      await tester.pumpAndSettle();
+      final sw = find.byKey(const ValueKey('performance-play-ahead'));
+      await tester.ensureVisible(sw);
+      await tester.pumpAndSettle();
+      expect(s.settings.playAhead, isTrue);
+      await tester.tap(sw);
+      await tester.pumpAndSettle();
+      expect(s.settings.playAhead, isFalse);
+      expect(find.text('Off: every track renders live, as before 1.1.3'), findsOneWidget);
+      expect(s.settings.toJson()['play_ahead'], isFalse);
+      await tester.tap(sw);
+      await tester.pumpAndSettle();
+      expect(s.settings.playAhead, isTrue);
+    });
+
+    testWidgets('each section holds the settings changed while a project runs', (tester) async {
+      await pumpPage(tester, const Size(1280, 3000));  // tall: every open section on screen
+      for (final id in ['cpu', 'audio', 'heat', 'core']) {
+        await tester.tap(find.byKey(ValueKey('section-$id')));
+        await tester.pumpAndSettle();
+      }
+      for (final title in ['Play-ahead', 'Performance profile', 'Frame rate', 'Buffer size', 'Buffer mode',
+        'Keep the screen awake', 'Benchmark']) {
+        expect(find.text(title), findsWidgets, reason: title);
+      }
+      final always = find.text(KeepAwake.always.label);
+      await tester.ensureVisible(always);
+      await tester.pumpAndSettle();
+      await tester.tap(always);
+      await tester.pumpAndSettle();
+      expect(s.settings.keepAwake, KeepAwake.always);
+    });
+
     testWidgets('it polls only while open', (tester) async {
       final source = _FakeSource();
       await pumpPage(tester, const Size(360, 800), source: source);

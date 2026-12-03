@@ -11,6 +11,7 @@ import 'package:caw_services/telemetry/report_schema.dart';
 import 'package:caw/ui/benchmark/benchmark_screen.dart';
 import 'package:caw/ui/benchmark/benchmark_summary.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _scenarios = [
@@ -561,6 +562,27 @@ void main() {
     expect(row.skipped, contains('256 MiB'));
     expect(res.tier('extreme'), isNull);
     expect((res.toTelemetryStress()['scenarios'] as Map).containsKey('song32_heavy'), isFalse);
+  });
+
+  testWidgets('a save the system refuses says why', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final runner = StressRunner(backend: FakeStress());
+    await tester.pumpWidget(MaterialApp(
+        home: BenchmarkScreen(
+            runner: runner,
+            saveJson: (_) async => throw PlatformException(code: 'failed', message: 'cannot open the destination'),
+            share: (_) async => true)));
+    await tester.tap(find.byKey(const ValueKey('bench-quick')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const ValueKey('bench-save')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('bench-save')));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text("Couldn't save the benchmark: cannot open the destination"), findsOneWidget);
+    await tester.pumpAndSettle(const Duration(seconds: 5));
   });
 
   testWidgets('the screen at 360 dp: Quick run, then tiers, limits, costs, rows, Share and Save', (tester) async {
