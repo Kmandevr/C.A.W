@@ -9,7 +9,7 @@ covers: [app/pubspec.yaml, app/packages/caw_services/pubspec.yaml, app/packages/
 
 The technical plan for the owner's brief (the vision is tracked privately). The C++ language, SDK and shared component architecture are specified in [C++ creation platform](cpp-creation-platform.md). The build order is planned privately. Why each choice was made: [decisions](decisions.md).
 
-**[Fact, 2026-11-26]** The app's version is set in `app/pubspec.yaml` and mirrored in `app/lib/version.dart` (a test keeps them equal): 1.1.3-alpha.21 (build 37) now. Each change adds its own file to `changes/`, and the version pull request joins them into the release's entry in the repository's `CHANGELOG.md` (`node scripts/changelog-join.js`, [how](../changes/README.md)), bundled in the app as What's new and placed at the top of the release's notes ([README](../README.md)). Versions keep the `-alpha.N` suffix until the owner calls the official release ([decisions](decisions.md)).
+**[Fact, 2026-11-26]** The app's version is set in `app/pubspec.yaml` and mirrored in `app/lib/version.dart` (a test keeps them equal): 1.1.3-alpha.22 (build 38) now. Each change adds its own file to `changes/`, and the version pull request joins them into the release's entry in the repository's `CHANGELOG.md` (`node scripts/changelog-join.js`, [how](../changes/README.md)), bundled in the app as What's new and placed at the top of the release's notes ([README](../README.md)). Versions keep the `-alpha.N` suffix until the owner calls the official release ([decisions](decisions.md)).
 
 Labels used below:
 - **[Fact]** is verified, either in this repo or from a primary source. The date is noted when it matters.
@@ -162,7 +162,7 @@ The current repository contains the portable C++20 engine and CLI, platform audi
 
 ## 5. AI and GitHub integration — deferred, not implemented
 
-**Current owner direction (2026-11-01): no in-app AI integration.** Do not build AI generation, editing, model inference, source separation or cloud audio processing. AI coding assistants may be used externally as development tools; that does not make them a C.A.W. product feature.
+**Current owner direction (2026-12-03): no built-in AI.** C.A.W ships no model, provider, AI generation, model inference, source separation or cloud audio processing. A user's own AI may connect to C.A.W and help with projects like any outside tool **[Proposal, not built]**. AI coding assistants used to develop C.A.W are development tools, not a product feature.
 
 The GitHub library-sync/source-picker workflow described in earlier proposals is also not implemented. The app currently works with local project files and operating-system import/export; the beta's telemetry and feedback go to the C.A.W-Telemetry relay ([app](app.md#privacy-telemetry-and-feedback)). Any future GitHub integration requires a separate owner decision, security review and implementation plan.
 
