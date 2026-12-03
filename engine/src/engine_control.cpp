@@ -98,7 +98,10 @@ int64_t Engine::aheadLandsInForTest(const std::string& layerId, uint32_t compone
     std::lock_guard<std::mutex> lock(ctl_);
     const int stage = stageOf(component);
     auto it = layers_.find(layerId);
-    if (stage < 0 || !ahead_ || ahead_->threaded() || it == layers_.end() || it->second.slot < 0) return -1;
+    // (with the thread: only while it is stuck, stickPlayAheadForTest, and still)
+    if (stage < 0 || !ahead_ || (ahead_->threaded() && !ahead_->stuckForTest.load(std::memory_order_relaxed)) ||
+        it == layers_.end() || it->second.slot < 0)
+        return -1;
     const Slot& s = *ctlTable_->slots[it->second.slot];
     if (s.ahead < 0) return -1;
     const AheadTrack& t = ahead_->track(s.ahead);

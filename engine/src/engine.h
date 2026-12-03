@@ -137,13 +137,18 @@ public:
         uint64_t leads = 0;
         uint64_t discardedFrames = 0;
         uint64_t handBacks = 0;    // tracks back live (each drain, drop or stop's end)
-        uint64_t catchUps = 0;     // callbacks that rendered a group's or a held stage's shortfall (its thread behind)
+        uint64_t catchUps = 0;     // callbacks that rendered a group's shortfall (its thread behind)
         uint64_t catchUpFrames = 0;  // ... the frames they rendered (each group's once, whatever its members)
         uint64_t rewinds = 0;        // tracks that played on from their history through a jump (none rendered again)
         uint64_t rewoundFrames = 0;  // ... the frames of history they played again (each group's once)
         uint64_t catchUpMisses = 0;  // ... or could not, the thread in a chunk: the group came back the fast way
         uint64_t stageEdits = 0;     // device edits a track ahead with stages took at that device's frontier (no drain)
         uint64_t laterEdits = 0;     // pattern or length edits wholly past a ring's frontier, taken by its producer (no drain)
+        // A track ahead alone with a stage held close (a device's page open) whose thread fell behind: the callback ran
+        // the held stages' shortfall itself (aheadCatchUpStages; the instrument stays at the ring's depth) ...
+        uint64_t stageCatchUps = 0;       // ... this many times
+        uint64_t stageCatchUpFrames = 0;  // ... for these frames (each stage's once)
+        uint64_t stageCatchUpMisses = 0;  // ... or could not, the thread inside a chunk of the track: an underrun
     };
     // Why an ahead track goes back live (AheadStats::causes; the stress JSON's "ahead_causes" keys: aheadCauseName).
     enum AheadCause : int {
@@ -1089,6 +1094,9 @@ private:
 public:
     static void setAheadGroupCapForTest(double cap) noexcept;  // tests: every new Engine's group cap (<0: default)
     static void holdAheadChunkForTest(uint32_t callbacks) noexcept;  // tests: the thread's next group chunk waits out callbacks (once)
+    // tests: the thread's next chunk of a staged track with a stage held close waits out callbacks inside the chunk
+    // (holding `producing`, as a thread preempted there), once
+    static void holdAheadStageChunkForTest(uint32_t callbacks) noexcept;
     // Tests: the cores play-ahead reads (thread 0: the callback's, 1 + k: ahead thread k's; -1 unknown) come from this
     // instead (null: the real ones).
     using CoreReaderForTest = int (*)(int thread);
@@ -1117,6 +1125,7 @@ private:
     std::atomic<uint64_t> aheadCauses_[kAheadCauses] = {};
     std::atomic<uint64_t> aheadLeads_{0}, aheadDiscarded_{0}, aheadHandBacks_{0};
     std::atomic<uint64_t> aheadCatchUpFrames_{0};
+    std::atomic<uint64_t> aheadStageCatchUps_{0}, aheadStageCatchUpFrames_{0}, aheadStageCatchUpMisses_{0};  // AheadStats
     std::atomic<uint64_t> aheadCatchUps_{0};  // a starting group's chunks the callback rendered (the thread behind)
     std::atomic<uint64_t> aheadLaterEdits_{0};  // AheadStats::laterEdits
     std::atomic<uint64_t> aheadStageEdits_{0};  // AheadStats::stageEdits (edits seen a callback, each counted once)
@@ -1143,6 +1152,7 @@ private:
         const double now = aheadSpeedRatio_.load(std::memory_order_relaxed);
         if (now < 1.0) aheadSpeedRatio_.store(now + (1.0 - now) * 0.5, std::memory_order_relaxed);
     }
+    int64_t aheadStageCatchUpBudget_ = 0;  // audio thread: held stages' catch-up frames left this callback (planAhead)
     int aheadPoolSlot_ = -1;          // audio thread: a heavy track back live last callback (-1: none)
     bool mixAheadOn_ = false;         // audio thread: the pool was turned on for a returning track, its load not seen yet
     void aheadStagger(AheadTrack& t) noexcept;
