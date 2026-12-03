@@ -3,6 +3,13 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.3-alpha.21 (2026-12-03)
+
+Jumping the playhead while playing fades the old position out first, so it no longer clicks.
+
+### Fixed
+- **No click when you jump:** pressing Play at another spot while the song plays now fades the old spot out over 5 ms before the new one fades in, instead of cutting it off mid-wave.
+
 ## 1.1.3-alpha.20 (2026-12-03)
 
 Play-ahead works on several cores, a RAM budget sets how much memory C.A.W uses, and edits further along keep tracks playing ahead.
