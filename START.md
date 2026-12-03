@@ -1,12 +1,12 @@
 # C.A.W start file for chat agents
 
-Generated from `32ca79d5e1bf9ef82d1c333c55ce458c49853a79` on the default branch at 2026-11-27T11:27:48Z by `scripts/agent-context.js`. Don't edit it; edit the files it bundles.
+Generated from `20ac0f6c824b693e3e1309d02889a84cff68009b` on the default branch at 2026-12-03T22:23:04Z by `scripts/agent-context.js`. Don't edit it; edit the files it bundles.
 
 Read this whole file before doing anything else. It replaces separately reading `AGENTS.md`, `CLAUDE.md`, `docs/roadmap.md` and `.claude/rules/*.md`.
 
 ## Before you start: confirm in your first reply
 
-1. The commit this file was generated from (`32ca79d`).
+1. The commit this file was generated from (`20ac0f6`).
 2. The task issue number and your branch (`gpt/<issue>-<short-name>`).
 3. The progress comment's next action, or "new task" if there is none yet.
 4. Which area rules below apply to the files you will touch.
@@ -175,7 +175,7 @@ The owner's decisions and repository documentation take precedence over an agent
 
 # C.A.W
 
-**C.A.W** (Code Auditioning Workspace; crow logo) is an experimental code-driven sound-design and music workspace. The Flutter app ships Android and Windows builds; Linux/Windows CI also builds and tests the C++20 engine. The app has three sections: Build, Files and Arrange. [docs/app.md](docs/app.md) is shipped app behaviour, [docs/engine-build-status.md](docs/engine-build-status.md) the native side and its boundaries; the vision and plans are private (docs/caw/ in Kmandevr/AutoStacc-Hub); [docs/roadmap.md](docs/roadmap.md) is what is promised. The beta sends anonymous telemetry and optional feedback through a relay; audio stays local, and there is no in-app AI or cloud audio. AI coding assistants are development tools, not a feature.
+**C.A.W** (Code Auditioning Workspace; crow logo) is an experimental code-driven sound-design and music workspace. The Flutter app ships Android and Windows builds; Linux/Windows CI also builds and tests the C++20 engine. The app has three sections: Build, Files and Arrange. [docs/app.md](docs/app.md) is shipped app behaviour, [docs/engine-build-status.md](docs/engine-build-status.md) the native side and its boundaries; the vision and plans are private (docs/caw/ in Kmandevr/AutoStacc-Hub); [docs/roadmap.md](docs/roadmap.md) is what is promised. The beta sends anonymous telemetry and optional feedback through a relay; audio stays local, and there is no built-in AI or cloud audio. AI coding assistants are development tools, not a feature.
 
 **Data and services:** Kmandevr/C.A.W-Telemetry holds what C.A.W collects (telemetry, feedback Issues, privacy policy, terms) and the beta relay; its PLAN.md is the contract's other copy. The private Kmandevr/AutoStacc-Hub holds the companion and C.A.W's vision, plans and owner questions (docs/caw/). Work cross-repo changes in one session (add_repo).
 
