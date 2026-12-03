@@ -56,13 +56,48 @@ void Engine::setPlayAheadLeadForTest(bool on) noexcept { gTestAheadLead.store(on
 bool Engine::playAheadLeadForTest() noexcept { return gTestAheadLead.load(std::memory_order_relaxed); }
 void Engine::setPlayAheadStagesForTest(bool on) noexcept { gAheadStages.store(on, std::memory_order_relaxed); }
 void Engine::setAheadMemoryBudgetForTest(int64_t bytes) noexcept { gTestAheadBudget.store(bytes, std::memory_order_relaxed); }
+namespace {
+// What a budget leaves each ring after its depth (`depth` frames), at most kAheadHistorySeconds (docs/engine.md,
+// "History").
+int64_t aheadHistoryFor(uint64_t budget, int64_t depth, double sr) noexcept {
+    const double perRing = static_cast<double>(budget) / PlayAhead::kTracks;
+    const double depthBytes = static_cast<double>(depth) * 2 * sizeof(float) + (depth / 16 + 4) * sizeof(AheadTrack::Meta);
+    const double perFrame = 2 * sizeof(float) + sizeof(AheadTrack::Meta) / 32.0;
+    return std::clamp<int64_t>(static_cast<int64_t>((perRing - depthBytes) / perFrame), 0,
+                               static_cast<int64_t>(kAheadHistorySeconds * sr));
+}
+}  // namespace
+
 void Engine::setAheadMemoryBudget(uint64_t bytes) {
     std::lock_guard<std::mutex> lock(ctl_);
-    aheadBudget_ = bytes;
+    aheadBudget_.store(bytes, std::memory_order_relaxed);
+    aheadBudgetSet_ = true;
+    if (!ahead_) return;  // makePlayAhead reads it
+    ahead_->collectRings();
+    // An Engine whose rings tests fill on the callback keeps none unless asked (makePlayAhead): asked now.
+    const int64_t history = aheadHistoryFor(bytes, ahead_->depth(), sr_);
+    if (history != ahead_->history()) ahead_->resizeHistory(history);
 }
 uint64_t Engine::aheadHistoryFrames() const noexcept {
     const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
     return a ? static_cast<uint64_t>(a->history()) : 0;
+}
+Engine::AheadMemory Engine::aheadMemory() const noexcept {
+    AheadMemory m;
+    m.budget = aheadBudget_.load(std::memory_order_relaxed);
+    if (const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) {
+        m.historyFrames = a->history();
+        m.ringBytes = a->ringBytes();
+        m.usedBytes = a->usedBytes();
+    }
+    return m;
+}
+void Engine::aheadCollect() noexcept {
+    if (PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) a->collectRings();
+}
+bool Engine::aheadRingsSettledForTest() const noexcept {
+    const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
+    return a && a->ringsSettledForTest();
 }
 void Engine::setCoreReaderForTest(CoreReaderForTest reader) noexcept { gCoreReader.store(reader, std::memory_order_relaxed); }
 void Engine::setPlayAheadProducersForTest(int n) noexcept { gTestProducers.store(n, std::memory_order_relaxed); }
@@ -81,13 +116,11 @@ void Engine::makePlayAhead(bool thread) {
     // starts (PlayAhead::ready), the rest as rings fill, so memory is used only as tracks play ahead.
     // (Engines made for tests with no thread keep none unless a test asks: `--play-ahead N` compares every render with
     // the live one, and a jump back that plays history on is not a live jump.)
+    // (setAheadMemoryBudget's budget wins over a test's.)
     const int64_t testBudget = gTestAheadBudget.load(std::memory_order_relaxed);
-    const uint64_t budget = testBudget >= 0 ? static_cast<uint64_t>(testBudget) : thread ? aheadBudget_ : 0;
-    const double perRing = static_cast<double>(budget) / PlayAhead::kTracks;
-    const double depthBytes = static_cast<double>(depth) * 2 * sizeof(float) + (depth / 16 + 4) * sizeof(AheadTrack::Meta);
-    const double perFrame = 2 * sizeof(float) + sizeof(AheadTrack::Meta) / 32.0;
-    const int64_t history = std::clamp<int64_t>(static_cast<int64_t>((perRing - depthBytes) / perFrame), 0,
-                                                static_cast<int64_t>(kAheadHistorySeconds * sr_));
+    const uint64_t own = aheadBudget_.load(std::memory_order_relaxed);
+    const uint64_t budget = aheadBudgetSet_ ? own : testBudget >= 0 ? static_cast<uint64_t>(testBudget) : thread ? own : 0;
+    const int64_t history = aheadHistoryFor(budget, depth, sr_);
     // Its threads (docs/engine.md, "Several producers"): as many as the mix pool's workers (the fast cores less the
     // callback's, a core left free on 4 or fewer), at most kAheadProducersMost, at least one. Each takes whichever ring
     // needs it most; a track or group is rendered by one thread at a time, so its bits never depend on which.
@@ -993,6 +1026,7 @@ bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
 void Engine::aheadBegin(int frames) noexcept {
     PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
     if (!a) return;
+    a->takeRings();  // a new memory budget's arrays, into the rings no track plays from (pointer swaps)
     // Stopped while a producer still held a track (aheadStopped): it comes back now.
     if (!playing_ && stopFade_ == 0 && aheadTracks_.load(std::memory_order_relaxed) > 0) aheadStopped();
     bool modWanted = false;  // a slot reads play-ahead's modulator copy, or could go ahead but for it

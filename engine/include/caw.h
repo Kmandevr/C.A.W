@@ -233,8 +233,12 @@ extern "C" {
    held or edited. Nothing else changes.
    53 (2026-12-02): CawStressRequest gains ahead_script: a PLAIN run with play_ahead also restarts (Stop, Play), edits
    (an effect's value, a mute toggle) and seeks in its timed span, and its result gains "ahead_events" (each event's
-   re-rendered tracks, restart leads, hand-backs, underruns and worst callback). Nothing else changes. */
-#define CAW_API_VERSION 53
+   re-rendered tracks, restart leads, hand-backs, underruns and worst callback). Nothing else changes.
+   54 (2026-12-03): play-ahead's memory budget (docs/engine.md "Memory budget"): caw_engine_set_play_ahead_memory sets
+   it in MiB on a running engine (256 by default, as before), each ring taking its new size while no track plays from
+   it; caw_engine_play_ahead_memory fills a CawAheadMemory (the budget, each ring's history, the rings' arrays and the
+   pages written in them). Nothing else changes. */
+#define CAW_API_VERSION 54
 /* The component index that names a layer's native instrument rather than one of its "components". */
 #define CAW_INSTRUMENT_INDEX 0xFFFFFFFFu
 /* A component index with this bit (API version 22) names component (index & ~CAW_NOTE_COMPONENT) of the layer's
@@ -783,6 +787,21 @@ CAW_API int32_t caw_engine_play_ahead_intent(CawEngine* e, const char* layer_id,
    that plays ahead only with others (a group), and for a per-note component, it is the layer's intent. Returns as
    caw_engine_play_ahead_intent. */
 CAW_API int32_t caw_engine_play_ahead_device_intent(CawEngine* e, const char* layer_id, uint32_t component, int32_t intent);
+/* API 54: play-ahead's memory budget, in MiB (256 on a new engine): its 32 rings' 300 ms depth (kept whatever the
+   budget: about 3.7 MB at 48 kHz) and, with what is left, each ring's history behind the playhead (at most 20 s; a
+   jump back inside it plays on with nothing rendered again). Any thread but the audio callback, playing or not: the
+   new arrays are made on the calling thread, each ring takes its own in at a callback while no track plays from it
+   (the next callback for a ring not in use; when its track goes back live otherwise), and the arrays replaced are
+   freed off the audio thread (by this call, a meter read or a project update). Pages are written only as tracks play
+   ahead. caw_engine_play_ahead_memory fills `out` (0 for a null engine or out). */
+typedef struct CawAheadMemory {
+    uint64_t budget_bytes;    /* the budget in force */
+    uint64_t history_frames;  /* each ring's history under it (0 before play-ahead is first on) */
+    uint64_t ring_bytes;      /* every ring's arrays now, allocated */
+    uint64_t used_bytes;      /* ... of which written: what play-ahead holds in memory now */
+} CawAheadMemory;
+CAW_API void caw_engine_set_play_ahead_memory(CawEngine* e, uint32_t mib);
+CAW_API int32_t caw_engine_play_ahead_memory(CawEngine* e, CawAheadMemory* out);
 
 /* The device buffer: Auto uses a larger one (about 21 ms) while not recording and the smallest the device
    gives while recording; Low latency always the smallest; Battery

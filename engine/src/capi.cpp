@@ -658,6 +658,21 @@ extern "C" int32_t caw_engine_play_ahead_device_intent(CawEngine* e, const char*
     return 0;
 }
 
+extern "C" void caw_engine_set_play_ahead_memory(CawEngine* e, uint32_t mib) try {
+    if (e && e->engine) e->engine->setAheadMemoryBudget(static_cast<uint64_t>(mib) << 20);
+} catch (...) {  // (out of memory: the rings keep what they have)
+}
+
+extern "C" int32_t caw_engine_play_ahead_memory(CawEngine* e, CawAheadMemory* out) {
+    if (!e || !e->engine || !out) return 0;
+    const caw::Engine::AheadMemory m = e->engine->aheadMemory();
+    out->budget_bytes = m.budget;
+    out->history_frames = static_cast<uint64_t>(m.historyFrames);
+    out->ring_bytes = m.ringBytes;
+    out->used_bytes = m.usedBytes;
+    return 1;
+}
+
 extern "C" int32_t caw_engine_play_ahead_stats(CawEngine* e, CawAheadStats* out) {
     if (!e || !e->engine || !out) return 0;
     const caw::Engine::AheadStats st = e->engine->aheadStats();

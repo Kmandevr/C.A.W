@@ -409,15 +409,84 @@ struct AheadTrack {
     // frames' (PlayAhead::run), the rest as the ring first fills, so memory is used only by rings that play.
     void allocate(int64_t frames, int64_t history = 0) {
         size = frames;
-        histCap = history;
-        cap = frames + history;
         metaSize = frames / 16 + 4;
-        metaCap = metaSize + history / 32 + 4;  // a chunk is 64 frames but at a pass's end or a wrap
-        l.reset(new float[static_cast<size_t>(cap)]);
-        r.reset(new float[static_cast<size_t>(cap)]);
-        meta.reset(new Meta[static_cast<size_t>(metaCap)]);
+        Rings n(frames, history);
+        std::swap(l, n.l);
+        std::swap(r, n.r);
+        std::swap(meta, n.meta);
+        cap = n.cap;
+        histCap = n.histCap;
+        metaCap = n.metaCap;
         touched.store(0, std::memory_order_relaxed);
         metaTouched.store(0, std::memory_order_relaxed);
+        bytes.store(n.bytes(), std::memory_order_relaxed);
+    }
+
+    // A new memory budget (Engine::setAheadMemoryBudget): arrays for another history, made and their first pages
+    // written on the control thread (PlayAhead::resizeHistory), taken in by the callback while the track is Free
+    // (takePending: pointers swapped, nothing allocated or freed there), the arrays they replace handed back in
+    // `retired` and freed on the control thread (PlayAhead::collectRings). No producer reads a Free track's arrays.
+    struct Rings {
+        std::unique_ptr<float[]> l, r;
+        std::unique_ptr<Meta[]> meta;
+        int64_t cap = 0, histCap = 0, metaCap = 0, touched = 0, metaTouched = 0;
+        Rings(int64_t frames, int64_t history)
+            : cap(frames + history), histCap(history), metaCap(frames / 16 + 4 + history / 32 + 4) {  // a chunk is 64 frames but at a pass's end or a wrap
+            l.reset(new float[static_cast<size_t>(cap)]);
+            r.reset(new float[static_cast<size_t>(cap)]);
+            meta.reset(new Meta[static_cast<size_t>(metaCap)]);
+        }
+        uint64_t bytes() const noexcept { return bytesOf(cap, metaCap); }
+        static uint64_t bytesOf(int64_t cap, int64_t metaCap) noexcept {
+            return static_cast<uint64_t>(cap) * 2 * sizeof(float) + static_cast<uint64_t>(metaCap) * sizeof(Meta);
+        }
+        static uint64_t bytesFor(int64_t frames, int64_t history) noexcept {
+            return bytesOf(frames + history, frames / 16 + 4 + history / 32 + 4);
+        }
+        // Control thread: the first 2 x depth frames and records written, as the thread does for the first arrays
+        // (PlayAhead::prefaultAll), so the callback's lead never faults a page in.
+        void prefault(int64_t frames) noexcept {
+            touched = std::min(cap, 2 * frames);
+            metaTouched = std::min(metaCap, 2 * (frames / 16 + 4));
+            std::memset(l.get(), 0, static_cast<size_t>(touched) * sizeof(float));
+            std::memset(r.get(), 0, static_cast<size_t>(touched) * sizeof(float));
+            std::memset(static_cast<void*>(meta.get()), 0, static_cast<size_t>(metaTouched) * sizeof(Meta));
+        }
+    };
+    std::atomic<Rings*> pending{nullptr}, retired{nullptr};
+    std::atomic<uint64_t> bytes{0};  // the arrays' size now (any thread reads it)
+    AheadTrack() = default;
+    AheadTrack(const AheadTrack&) = delete;
+    AheadTrack& operator=(const AheadTrack&) = delete;
+    ~AheadTrack() {
+        delete pending.load(std::memory_order_acquire);
+        delete retired.load(std::memory_order_acquire);
+    }
+    // The callback, with the track Free: the pending arrays in place of its own. False while the last ones it
+    // replaced are not freed yet (it tries again at a later callback).
+    bool takePending() noexcept {
+        if (retired.load(std::memory_order_acquire)) return pending.load(std::memory_order_relaxed) == nullptr;
+        Rings* p = pending.exchange(nullptr, std::memory_order_acq_rel);
+        if (!p) return true;
+        std::swap(l, p->l);
+        std::swap(r, p->r);
+        std::swap(meta, p->meta);
+        std::swap(cap, p->cap);
+        std::swap(histCap, p->histCap);
+        std::swap(metaCap, p->metaCap);
+        const int64_t to = touched.load(std::memory_order_relaxed), mto = metaTouched.load(std::memory_order_relaxed);
+        touched.store(p->touched, std::memory_order_relaxed);
+        metaTouched.store(p->metaTouched, std::memory_order_relaxed);
+        p->touched = to;
+        p->metaTouched = mto;
+        bytes.store(Rings::bytesOf(cap, metaCap), std::memory_order_relaxed);
+        retired.store(p, std::memory_order_release);
+        return true;
+    }
+    // The pages written in the arrays now (bytes): what the ring holds in memory.
+    uint64_t usedBytes() const noexcept {
+        return static_cast<uint64_t>(touched.load(std::memory_order_relaxed)) * 2 * sizeof(float) +
+               static_cast<uint64_t>(metaTouched.load(std::memory_order_relaxed)) * sizeof(Meta);
     }
     // The callback, with the track Free (no producer): empty.
     void clear() noexcept {
@@ -583,7 +652,20 @@ public:
     int producers() const noexcept { return threaded() ? producers_.load(std::memory_order_relaxed) : 0; }
     int64_t depth() const noexcept { return depth_; }
     int64_t lead() const noexcept { return lead_; }
-    int64_t history() const noexcept { return history_; }
+    // The history every ring takes (Engine::setAheadMemoryBudget; a ring a track plays from keeps its own until the
+    // track lets go).
+    int64_t history() const noexcept { return history_.load(std::memory_order_relaxed); }
+    // Control thread: every ring to `history` frames (AheadTrack::Rings), taken in by the callback while each is Free.
+    void resizeHistory(int64_t history);
+    // Callback (aheadBegin): the Free tracks take their pending arrays (pointer swaps only).
+    void takeRings() noexcept;
+    // Any thread but the callback: frees the arrays the callback handed back.
+    void collectRings() noexcept;
+    // The rings' arrays now and the pages written in them, in bytes.
+    uint64_t ringBytes() const noexcept;
+    uint64_t usedBytes() const noexcept;
+    // Tests: every ring has the history asked for (none pending).
+    bool ringsSettledForTest() const noexcept;
     // Every ring's first pages are written (by the thread as it starts; tests with no thread: at once): no track goes
     // ahead before (Engine::aheadBegin, aheadEnd).
     bool ready() const noexcept { return ready_.load(std::memory_order_acquire); }
@@ -618,7 +700,9 @@ private:
     bool serveHeld(AheadTrack& t, int64_t target, int64_t minBatch, int64_t batch) noexcept;
     void run(int id) noexcept;
 
-    const int64_t depth_, lead_, history_;
+    const int64_t depth_, lead_;
+    std::atomic<int64_t> history_;
+    std::atomic<bool> ringsWaiting_{false};  // a track may have pending arrays (resizeHistory)
     RenderFn render_;
     void* ctx_;
     std::unique_ptr<AheadTrack[]> tracks_;

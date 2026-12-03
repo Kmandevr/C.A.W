@@ -21,7 +21,7 @@ PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, 
     : depth_(std::max<int64_t>(depth, 4 * AheadTrack::kBlock)), lead_(std::max<int64_t>(lead, 2 * AheadTrack::kBlock)),
       history_(std::max<int64_t>(0, history)), render_(render), ctx_(ctx), tracks_(new AheadTrack[kTracks]) {
     for (int i = 0; i < kTracks; ++i) {
-        tracks_[i].allocate(depth_, history_);
+        tracks_[i].allocate(depth_, history_.load(std::memory_order_relaxed));
         tracks_[i].index = i;
     }
     if (thread) {
@@ -51,6 +51,56 @@ void PlayAhead::prefaultAll() noexcept {
         t.prefault(2 * t.size, 2 * t.metaSize, 0);
     }
     ready_.store(true, std::memory_order_release);
+}
+
+void PlayAhead::resizeHistory(int64_t history) {
+    history = std::max<int64_t>(0, history);
+    history_.store(history, std::memory_order_relaxed);
+    collectRings();
+    // Every ring gets new arrays (any not taken yet are replaced): a ring's own size is the callback's to know, and
+    // Engine::setAheadMemoryBudget calls this only when the history changes.
+    for (int i = 0; i < kTracks; ++i) {
+        auto made = std::make_unique<AheadTrack::Rings>(depth_, history);
+        made->prefault(depth_);
+        delete tracks_[i].pending.exchange(made.release(), std::memory_order_acq_rel);
+    }
+    ringsWaiting_.store(true, std::memory_order_release);
+}
+
+void PlayAhead::takeRings() noexcept {
+    if (!ringsWaiting_.load(std::memory_order_acquire) || !ready()) return;  // (before ready the thread writes every ring)
+    ringsWaiting_.store(false, std::memory_order_relaxed);
+    bool left = false;
+    for (int i = 0; i < kTracks; ++i) {
+        AheadTrack& t = tracks_[i];
+        if (!t.pending.load(std::memory_order_acquire)) continue;
+        if (t.state.load(std::memory_order_acquire) != AheadTrack::Free || !t.takePending()) left = true;
+    }
+    if (left) ringsWaiting_.store(true, std::memory_order_relaxed);
+}
+
+void PlayAhead::collectRings() noexcept {
+    for (int i = 0; i < kTracks; ++i) delete tracks_[i].retired.exchange(nullptr, std::memory_order_acq_rel);
+}
+
+uint64_t PlayAhead::ringBytes() const noexcept {
+    uint64_t n = 0;
+    for (int i = 0; i < kTracks; ++i) n += tracks_[i].bytes.load(std::memory_order_relaxed);
+    return n;
+}
+
+uint64_t PlayAhead::usedBytes() const noexcept {
+    uint64_t n = 0;
+    for (int i = 0; i < kTracks; ++i) n += tracks_[i].usedBytes();
+    return n;
+}
+
+bool PlayAhead::ringsSettledForTest() const noexcept {
+    const uint64_t want = AheadTrack::Rings::bytesFor(depth_, history_.load(std::memory_order_relaxed));
+    for (int i = 0; i < kTracks; ++i)
+        if (tracks_[i].pending.load(std::memory_order_acquire) || tracks_[i].bytes.load(std::memory_order_relaxed) != want)
+            return false;
+    return true;
 }
 
 PlayAhead::~PlayAhead() {
