@@ -484,6 +484,36 @@ void main() {
     await rig.net.stop();
   });
 
+  test('pending knocks are capped per invite and per address, not only in all', () async {
+    final invs = [for (var i = 0; i < 3; i++) InviteLink.create(addresses: ['127.0.0.1'], port: 1, sessionId: 'sess1', fingerprint: cert.fingerprint)];
+    Future<NetRig> rig(int perInvite, int perAddress) => NetRig.start(
+        lobby: Lobby.private, invites: {for (final inv in invs) inv.secretHash: Role.collaborator},
+        settings: NetSettings(handshakeTimeout: const Duration(seconds: 3), knockTimeout: const Duration(seconds: 10),
+            maxKnocksPerInvite: perInvite, maxKnocksPerAddress: perAddress));
+    final peers = <RawPeer>[];
+    Future<Object?> knock(InviteLink inv, NetRig r) async {
+      final p = await RawPeer.tls(r.net.port);
+      peers.add(p);
+      final m = await p.join(await DeviceKey.generate(), invite: inv.secret);
+      return m['t'] == 'knock' ? 'knock' : m['reason'];
+    }
+
+    // One invite with fresh device keys: two knocks wait, the third is turned away; another invite still knocks.
+    var r = await rig(2, 10);
+    expect([await knock(invs[0], r), await knock(invs[0], r), await knock(invs[0], r)], ['knock', 'knock', NetRefusal.busy]);
+    expect(await knock(invs[1], r), 'knock');
+    expect(r.net.knocks, hasLength(3));
+    await r.net.stop();
+    // One address with several invites: two knocks wait, the third is turned away.
+    r = await rig(10, 2);
+    expect([await knock(invs[0], r), await knock(invs[1], r), await knock(invs[2], r)], ['knock', 'knock', NetRefusal.busy]);
+    expect(r.net.knocks, hasLength(2));
+    await r.net.stop();
+    for (final p in peers) {
+      p.destroy();
+    }
+  });
+
   test('pongs to a flood of pings from a peer that does not read are not queued without bound', () async {
     final server = await RawServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final accepted = server.first;

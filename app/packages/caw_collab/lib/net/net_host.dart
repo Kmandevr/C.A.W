@@ -260,7 +260,13 @@ class NetHost implements HostTransport {
     for (final other in _peers.values.where((o) => o != p && o.stage == _Stage.knocking && o.member == member).toList()) {
       _refuseJoin(other, NetRefusal.replaced, 'You knocked again from another connection.');
     }
-    if (_knocks.length >= settings.maxKnocks) return _refuseJoin(p, NetRefusal.busy, 'Too many people are waiting to join: try again shortly.');
+    // One invite, or one address group, can't fill the door with fresh device keys.
+    final waiting = _peers.values.where((o) => o != p && o.stage == _Stage.knocking).toList();
+    if (_knocks.length >= settings.maxKnocks ||
+        waiting.where((o) => o.invite == join.invite).length >= settings.maxKnocksPerInvite ||
+        waiting.where((o) => o.group == p.group).length >= settings.maxKnocksPerAddress) {
+      return _refuseJoin(p, NetRefusal.busy, 'Too many people are waiting to join: try again shortly.');
+    }
     p.deadline?.cancel();
     p.deadline = Timer(settings.knockTimeout, () => _refuseJoin(p, NetRefusal.knockExpired, 'Nobody answered your knock.'));
     p.stage = _Stage.knocking;
