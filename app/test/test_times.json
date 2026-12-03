@@ -33,6 +33,8 @@
   "test/clip_migration_test.dart": 1.7,
   "test/clip_roll_test.dart": 3.6,
   "test/code_editor_ime_test.dart": 5.9,
+  "test/collab_client_storm_test.dart": 6.5,
+  "test/collab_client_sync_test.dart": 1.5,
   "test/collab_codec_test.dart": 4.5,
   "test/collab_fractional_key_test.dart": 2.7,
   "test/collab_host_admission_test.dart": 1.7,

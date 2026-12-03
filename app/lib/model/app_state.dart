@@ -77,6 +77,9 @@ class AppState extends ChangeNotifier implements StressHost {
       ..callbackFrames = (() => engine?.audioStatus().periodFrames ?? 0)
       ..inputName = (() => (engine?.audioStatusJson()['input'] as Map?)?['device'] as String? ?? '')
       ..addListener(_latencyChanged);
+    history
+      ..verifyOps = _verifyOpStep
+      ..stableStamp = (() => (project.timeSpentSeconds, project.lastExport));
     _light = this.settings.lightMode;
     _performanceMode = this.settings.performanceMode;
     _density = this.settings.density;
@@ -226,10 +229,9 @@ class AppState extends ChangeNotifier implements StressHost {
   ProjectDoc project = ProjectDoc(id: newId('p'), name: 'Untitled');
   Map<String, ModuleInfo> info = {};
   String? selectedModuleId;
-  final List<_LibrarySnapshot> _libraryUndo = [];
-  final List<_LibrarySnapshot> _libraryRedo = [];
-  final List<_AutomationSnapshot> _automationUndo = [];
-  final List<_AutomationSnapshot> _automationRedo = [];
+  // The library's and the automation screen's own undo (projects.dart): their own buttons, the history's stacks.
+  final UndoStack<_LibrarySnapshot> _libraryUndo = UndoStack(limit: 50);
+  final UndoStack<_AutomationSnapshot> _automationUndo = UndoStack(limit: 64);
 
   // Shared tap history keeps the toolbar and keyboard action on the same tempo measurement.
   final List<DateTime> _tempoTaps = [];
@@ -501,7 +503,8 @@ class AppState extends ChangeNotifier implements StressHost {
 
   // ---------- undo and redo (the whole project) ----------
 
-  /// Every project edit saves, so every edit lands here: a burst of edits, until a 600 ms pause, is one step.
+  /// Every project edit saves, so every edit lands here: a burst of edits, until a 600 ms pause, is one step (the
+  /// inverses of its ops, or the project from before it when an edit no op covers was in it).
   final ProjectHistory history = ProjectHistory();
   Timer? _historyTimer;
   bool _restoring = false;
@@ -533,7 +536,18 @@ class AppState extends ChangeNotifier implements StressHost {
     _historyTimer?.cancel();
     if (!starting) history.settle(_snapshot());
     notifyListeners();
+    if (_foreignWaiting.isNotEmpty) {
+      final waiting = List.of(_foreignWaiting);
+      _foreignWaiting.clear();
+      applyForeignOps(waiting);
+    }
   }
+
+  /// Another author's ops that came while the history was held ([applyForeignOps]).
+  final List<ProjectOp> _foreignWaiting = [];
+
+  /// The most project JSON an op step is checked for before it is kept (larger: the burst keeps the whole project).
+  static const verifyMaxChars = 1 << 20;
 
   /// Time with the project open and the app in front (the card's "time spent" in Files), counted from here.
   final Stopwatch _spent = Stopwatch();
@@ -702,10 +716,11 @@ class AppState extends ChangeNotifier implements StressHost {
 
   /// The end of an edit [ProjectOps.apply] made: [sync] sends the project to the engine (after its debounce), every
   /// edit autosaves and opens an undo burst, and [notify] redraws the screens. The edit methods and the ops call it;
-  /// screens edit through them.
-  void finishEdit({bool sync = true, bool notify = true}) {
+  /// screens edit through them. [byOps]: every change since the last one came from ops whose inverses the history
+  /// holds ([recordUndo]), so the burst can keep those instead of the whole project.
+  void finishEdit({bool sync = true, bool notify = true, bool byOps = false}) {
     if (sync) _sync();
-    _save();
+    _save(byOps: byOps);
     if (notify) notifyListeners();
   }
 
@@ -730,9 +745,7 @@ class AppState extends ChangeNotifier implements StressHost {
     _transportOn = false;
     _lastGoodRunSources.clear();
     _libraryUndo.clear();
-    _libraryRedo.clear();
     _automationUndo.clear();
-    _automationRedo.clear();
     for (final notifier in _moduleValueTicks.values) { notifier.dispose(); }
     for (final notifier in _layerValueTicks.values) { notifier.dispose(); }
     _moduleValueTicks.clear();

@@ -205,7 +205,7 @@ void main() {
       (kind['nodes'] as Map)[nid(2)]['kind'] = 'bogus';
       final range = copy();
       (range['nodes'] as Map)[nid(1)]['fields'] = {'gain': 9};
-      final schema = copy()..['schema'] = coarseProjectSchema.hash;
+      final schema = copy()..['schema'] = projectSchema.hash;
       final blob = copy();
       (blob['blobs'] as Map)['a' * 64]['size'] = -1;
       for (final bad in [cycle, orphan, kind, range, schema, blob, 'x', {}]) {

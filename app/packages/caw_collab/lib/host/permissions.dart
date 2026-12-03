@@ -39,8 +39,8 @@ enum Role {
 /// the host is model-agnostic, so the mapping goes by node kind: an insert, move, delete or revive of a
 /// [structuralKinds] node needs `add_remove_tracks`; a `set` on a [settingsKinds] node needs `routing_settings`;
 /// `text` needs `edit_code`; everything else on nodes needs `edit_content`. A `blob` or `checkpoint` needs
-/// `edit_content` on some scope; `access` needs `manage_access` on the project. The coarse schema's defaults:
-/// `track` is structural and `project` (which holds everything not yet mapped) is settings.
+/// `edit_content` on some scope; `access` needs `manage_access` on the project. The project schema's defaults:
+/// `track` is structural and `project` (the project's own fields: tempo, key, markers...) is settings.
 class PermissionPolicy {
   const PermissionPolicy({this.structuralKinds = const {'track'}, this.settingsKinds = const {'project'}});
   final Set<String> structuralKinds;

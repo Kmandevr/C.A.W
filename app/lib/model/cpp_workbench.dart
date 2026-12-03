@@ -702,7 +702,10 @@ class CppWorkbench extends ChangeNotifier {
         if (index != null) state.engine?.setComponentParam(u.layer?.id, index, p.id, p.defaultValue);
       }
     }
-    if (changed) unawaited(state.flush());
+    if (changed) {
+      state.changedOutsideOps();
+      unawaited(state.flush());
+    }
   }
 
   // ---------- where it plays ----------
@@ -766,6 +769,7 @@ class CppWorkbench extends ChangeNotifier {
     state.aheadIntent.edit(u.layer?.id);
     if (index != null) state.engine?.setComponentParam(u.layer?.id, index, parameterId, value);
     u.use.params[parameterId] = value;
+    state.changedOutsideOps();
     if (commit) {
       state.editProject((_) {});
     } else {

@@ -658,7 +658,7 @@ class HostCore {
     _scores[m] = score.clamp(0, settings.maxScore).toDouble();
     outbox.send(connection, Welcome(
         epoch: _epoch, sessionId: config.sessionId, seq: _seq, grants: permissions.grantsOf(m), owner: config.owner,
-        token: issued, fence: _fence));
+        token: issued, fence: _fence, lastClientSeq: _lastHandled(m)));
     _catchup(connection, h.lastSeq, h.epoch);
     _sendSessionUpdates();
   }
@@ -710,6 +710,13 @@ class HostCore {
   // The op pipeline
 
   _Seen _seenOf(String member) => _seen[member] ??= _Seen();
+
+  /// The highest clientSeq handled from [member] that the host still dedupes against (0 for none).
+  int _lastHandled(String member) {
+    final s = _seen[member];
+    if (s == null) return 0;
+    return s.recent.keys.fold(s.floor, max);
+  }
 
   bool _takeToken(String member) {
     final now = _now;

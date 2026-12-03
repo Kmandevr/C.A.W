@@ -120,7 +120,7 @@ sealed class Op {
   String toString() => canonicalJson(toJson());
 }
 
-/// Replace one field; a coarse node has one field, `json`. A null value clears the field.
+/// Replace one field. A null value clears the field.
 final class SetOp extends Op {
   const SetOp({required this.node, required this.field, required this.value, required super.author, required super.clientSeq, required super.baseSeq, super.seq, super.time});
   final String node;

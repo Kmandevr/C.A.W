@@ -224,7 +224,7 @@ extension ArrangeFx on AppState {
     apply(ProjectSet(layer.components[index].uid, OpField.param(param), value));
   }
 
-  void commitNativeParams(LayerDoc layer) => editLayer(layer, (_) {});
+  void commitNativeParams(LayerDoc layer) => finishEdit(byOps: true);  // the knob's moves were ops
 
   /// Gives native effect [index] of [layer] a new saved state, [bytes] at [version] (the convolver's WAV impulse):
   /// the engine rebuilds the effect's chain off the UI thread, and once it took the state the project keeps it
