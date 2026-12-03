@@ -9,6 +9,12 @@ C.A.W to 2.0 in the owner's order (AutoStacc-Hub docs/caw/roadmap.md, 2026-12-03
 ## How to work (owner, 2026-12-03, to cut usage)
 The main session coordinates only: plan, merge, record decisions, keep this file. Each sizeable piece goes to a sub-agent in its own worktree with a self-contained brief; only results come back. Refresh this file and compact at every merged PR. Don't spend turns re-reading state while CI runs.
 
+## CI durations (measured 2026-12-03; schedule one wake-up near the expected end, check once more if late)
+- app.yml on a PR (Dart analysis + 4 Dart test shards): about 7 min.
+- engine.yml on a PR (Linux x64/Arm64, Windows, 14 sanitizer shards, TSan): about 60 min; Arm64 about 25 min.
+- app.yml release dispatch (installables + GitHub release): about 10 min.
+- Sub-agents: routine work (docs, merges, version bumps, CI fixes) on Sonnet; engine, real-time, design and risky reviews on the strongest model.
+
 ## Done and verified
 - 1.1.3-alpha.22 (the complete 1.1.3) released 2026-12-03 (GitHub pre-release, 6 assets).
 - #333 merged: G5 op-based undo, G9 ProjectTree adapter, G12 SyncClient (full app suite 3169 passed; each independently reviewed and fixed).
