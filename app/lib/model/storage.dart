@@ -2,6 +2,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
 
@@ -11,6 +12,7 @@ import 'atomic_file.dart';
 import 'audio_clips.dart' show saveSessionPaths;
 import 'project_library.dart';
 import 'project_view.dart';
+import 'revision_log.dart';
 
 class ProjectSummary {
   const ProjectSummary(this.id, this.name, this.modified);
@@ -19,10 +21,16 @@ class ProjectSummary {
 }
 
 class RestorePointSummary {
-  const RestorePointSummary(this.id, this.name, this.createdAt);
+  const RestorePointSummary(this.id, this.name, this.createdAt,
+      {this.seq = 0, this.kind = CheckpointKind.manual, this.author, this.label});
   final String id;
   final String name;
   final DateTime createdAt;
+
+  /// The project's revision ([RevisionLog]) it holds (0: made before the log, or with no revision yet).
+  final int seq;
+  final CheckpointKind kind;
+  final String? author, label;
 }
 
 class ProjectStorage {
@@ -63,8 +71,8 @@ class ProjectStorage {
       // Reading and decoding a big project runs off the UI isolate; the decoded map comes back without a copy. The
       // person's view comes from the sidecar when it has one ([ProjectView.merge]: a missing or damaged one changes
       // nothing; an old project's view fields stay in its own file until the next save moves them).
-      final path = f.path, viewPath = _viewFile(id).path;
-      final (decoded, shared, view, moved) = await Isolate.run(() {
+      final path = f.path, viewPath = _viewFile(id).path, logPath = _logFile(id).path;
+      final (decoded, shared, view, moved, seq, logEnd, recovered) = await Isolate.run(() {
         final pf = File(path);
         final t = pf.readAsStringSync();
         String? v;
@@ -72,15 +80,41 @@ class ProjectStorage {
           final vf = File(viewPath);
           if (vf.existsSync() && vf.lengthSync() <= ProjectView.maxBytes) v = vf.readAsStringSync();
         } catch (_) {}
-        final merged = ProjectView.merge(jsonDecode(t) as Map<String, dynamic>, v);
+        final fileJson = jsonDecode(t) as Map<String, dynamic>;
+        // The revision the file was saved at; the log's revisions after it (a crash before the next save) bring
+        // the project to its newest state. A log that can't be read, or holds nothing newer, changes nothing.
+        final saved = switch (fileJson[revisionKey]) { final int n when n > 0 => n, _ => 0 };
+        var seq = saved;
+        int? logEnd;
+        Map<String, dynamic>? recovered;
+        try {
+          final lf = File(logPath);
+          if (lf.existsSync() && lf.lengthSync() <= RevisionLog.maxLogBytes) {
+            final scan = RevisionLog.scan(lf.readAsBytesSync(), id, after: saved);
+            if (scan.headOk) logEnd = scan.validBytes;
+            if (scan.lastSeq > seq) seq = scan.lastSeq;
+            final state = scan.lastState?.$2;
+            if (state != null && state['id'] == id) {
+              ProjectDoc.fromJson(state);  // a state this build can't read recovers nothing
+              recovered = state;
+            }
+          }
+        } catch (_) {
+          recovered = null;
+        }
+        if (recovered != null) return (recovered, '', '', null, seq, logEnd, true);
+        final merged = ProjectView.merge(fileJson, v);
         // The two files as a save of this project would write them: when the disk has them otherwise (an old
         // project's view still in its file), the next save moves it and keeps the file's modified time.
         final (s, w) = ProjectView.split(merged);
         final (st, wt) = (jsonEncode(s), jsonEncode(w));
-        return (merged, st, wt, st == t && wt == v ? null : pf.lastModifiedSync());
+        return (merged, st, wt, st == t && wt == v ? null : pf.lastModifiedSync(), seq, logEnd, false);
       });
       final doc = ProjectDoc.fromJson(decoded);
-      _written = (id, null, shared, view, moved);
+      // A recovered project is newer than its files: the next save writes them.
+      _written = recovered ? null : (id, null, shared, view, moved);
+      _revisions[id] = seq;
+      logEnd == null ? _logEnds.remove(id) : _logEnds[id] = logEnd;
       return doc;
     } on NewerProjectFormat {
       rethrow; // not damaged: the caller says so and leaves the file alone
@@ -97,9 +131,13 @@ class ProjectStorage {
   /// When both files would get the text last read or written for that project, nothing is written, so the file's
   /// modified time is when its content last changed: Files › Projects shows it as last edited (opening a project
   /// doesn't touch it, and moving an old project's view to the sidecar keeps its time). Saves land in call order.
+  ///
+  /// Once the project has revisions ([appendRevision]), the file records the newest one it holds ([revisionKey],
+  /// first in it), so a load after a crash knows which of the log's revisions it lacks.
   Future<void> save(ProjectDoc p, {String? json}) {
     final id = p.id;
     final text = saveSessionPaths(json ?? jsonEncode(p.toJson()));
+    final seq = _revisions[id] ?? 0;
     final last = _written;
     // The same text may still be on its way to disk (an autosave the caller didn't wait for): a save returns only
     // once it has landed.
@@ -107,7 +145,9 @@ class ProjectStorage {
     // A future made here, in the caller's zone, as writeFileAtomically does (a test's fake clock never runs another's).
     late final Future<void> mine;
     final done = (_saving ?? Future<void>.value()).then((_) async {
-      final (shared, view) = text.length < 64 << 10 ? ProjectView.splitText(text) : await _splitOffThread(text);
+      final (plain, view) = text.length < 64 << 10 ? ProjectView.splitText(text) : await _splitOffThread(text);
+      final shared = seq > 0 && plain.length > 2 && plain.startsWith('{')
+          ? '{"$revisionKey":$seq,${plain.substring(1)}' : plain;
       final f = _file(id), v = _viewFile(id);
       final had = _written;
       final same = had != null && had.$1 == id && had.$3 == shared && had.$4 == view;
@@ -117,6 +157,7 @@ class ProjectStorage {
       await writeFileAtomically(f, shared);
       // Only the view moved out of an old project's file: its content didn't change, so neither does its date.
       if (same && had.$5 != null) await f.setLastModified(had.$5!);
+      if (seq > 0 && (_logEnds[id] ?? 0) > RevisionLog.compactBytes) _compactLog(id, seq);
     });
     mine = done.catchError((Object _) {}).whenComplete(() {
       if (identical(_saving, mine)) _saving = null;
@@ -138,6 +179,119 @@ class ProjectStorage {
 
   File _viewFile(String id) => File('${_root.path}${Platform.pathSeparator}${ProjectView.fileName(id)}');
 
+  // ---------- the revision log ----------
+
+  /// The key, first in a saved project file, of the newest revision the file holds.
+  static const revisionKey = 'log_seq';
+
+  File _logFile(String id) => File('${_root.path}${Platform.pathSeparator}${RevisionLog.fileName(id)}');
+
+  /// The newest revision of each project read or given one this run.
+  final Map<String, int> _revisions = {};
+
+  /// Each log's readable length once this run has read or written it (an append cuts what follows it).
+  final Map<String, int> _logEnds = {};
+
+  /// The log's writes and compactions, one after another.
+  Future<void> _logging = Future<void>.value();
+
+  /// The newest revision of project [id] this run knows of (0: none).
+  int revisionOf(String id) => _revisions[id] ?? 0;
+
+  /// Adds a revision to project [id]'s log: a change of kind [kind] ([RevisionLog.edit], `undo`, `redo`,
+  /// `restore`, `remote`) by [author], after which the project stands at [state] (its whole JSON, kept until a save
+  /// covers it, so a crash before the save loses nothing). Returns its number at once; the write follows in order,
+  /// framed off the UI isolate when large. Nothing is written for a project with no file (trashed or deleted).
+  int appendRevision(String id, String state, {String kind = RevisionLog.edit, String? author, String? label, DateTime? at}) {
+    final seq = (_revisions[id] ?? 0) + 1;
+    _revisions[id] = seq;
+    final when = at ?? DateTime.now();
+    final text = saveSessionPaths(state);
+    _logging = _logging.then((_) async {
+      if (!await _file(id).exists()) return;
+      final record = text.length < 64 << 10
+          ? RevisionLog.frame(RevisionLog.revisionJson(seq, when, kind, author: author, label: label, state: text))
+          : await _frameOffThread(seq, when, kind, author, label, text);
+      await _append(id, seq, record);
+    }).catchError((Object _) {});
+    return seq;
+  }
+
+  static Future<Uint8List> _frameOffThread(int seq, DateTime at, String kind, String? author, String? label, String state) =>
+      Isolate.run(() => RevisionLog.frame(RevisionLog.revisionJson(seq, at, kind, author: author, label: label, state: state)));
+
+  /// Completes once every revision and compaction queued so far has landed.
+  Future<void> revisionsWritten() => _logging;
+
+  Future<void> _append(String id, int seq, Uint8List record) async {
+    final f = _logFile(id);
+    var end = _logEnds[id];
+    // A log this run hasn't read, or that changed under it, is read again (bounded): its readable prefix stays,
+    // and one that isn't this project's, can't be read or already holds this number starts over.
+    if (end == null || !await f.exists() || await f.length() < end) {
+      end = null;
+      if (await f.exists() && await f.length() <= RevisionLog.maxLogBytes) {
+        final (ok, last, valid) = await _scanOffThread(f.path, id);
+        if (ok && last < seq) end = valid;
+      }
+    }
+    if (end == null) {
+      final head = RevisionLog.frame(RevisionLog.headJson(id));
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsBytes((BytesBuilder(copy: false)..add(head)..add(record)).takeBytes(), flush: true);
+      await tmp.rename(f.path);
+      _logEnds[id] = head.length + record.length;
+      return;
+    }
+    final raf = await f.open(mode: FileMode.append);
+    try {
+      await raf.truncate(end);
+      await raf.setPosition(end);
+      await raf.writeFrom(record);
+      await raf.flush();
+    } finally {
+      await raf.close();
+    }
+    _logEnds[id] = end + record.length;
+  }
+
+  /// Rewrites project [id]'s log without the states its file now holds (everything up to [saved]).
+  void _compactLog(String id, int saved) {
+    _logging = _logging.then((_) async {
+      final f = _logFile(id);
+      if (!await f.exists() || await f.length() > RevisionLog.maxLogBytes) return;
+      _logEnds[id] = await _compactOffThread(f.path, id, saved);
+    }).catchError((Object _) {});
+  }
+
+  // Static, so each isolate's closure holds only its arguments (not this storage and its pending writes).
+  static Future<(bool, int, int)> _scanOffThread(String path, String id) => Isolate.run(() {
+        final s = RevisionLog.scan(File(path).readAsBytesSync(), id);
+        return (s.headOk, s.lastSeq, s.validBytes);
+      });
+
+  static Future<int> _compactOffThread(String path, String id, int saved) => Isolate.run(() {
+        final out = RevisionLog.compact(File(path).readAsBytesSync(), id, saved);
+        File('$path.tmp').writeAsBytesSync(out, flush: true);
+        File('$path.tmp').renameSync(path);
+        return out.length;
+      });
+
+  static Future<List<Revision>> _revisionsOffThread(String path, String id) =>
+      Isolate.run(() => RevisionLog.scan(File(path).readAsBytesSync(), id).revisions);
+
+  /// The revisions in project [id]'s log, oldest first (read off the UI isolate; an unreadable log lists none).
+  Future<List<Revision>> revisions(String id) async {
+    await _logging;
+    final f = _logFile(_validatedProjectId(id));
+    try {
+      if (!await f.exists() || await f.length() > RevisionLog.maxLogBytes) return const [];
+      return await _revisionsOffThread(f.path, id);
+    } catch (_) {
+      return const [];
+    }
+  }
+
   String _validatedProjectId(String id) {
     if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(id)) {
       throw ArgumentError.value(id, 'projectId', 'Invalid project identifier.');
@@ -148,57 +302,97 @@ class ProjectStorage {
   Directory _restoreDirectory(String projectId) => Directory(
     '${_root.path}${Platform.pathSeparator}restore-points${Platform.pathSeparator}${_validatedProjectId(projectId)}');
 
-  /// Creates an explicit restore point atomically and keeps the newest [keep] per project (Settings › Projects and
-  /// files; 20 by default).
-  Future<String> createRestorePoint(ProjectDoc project, {int keep = 20}) async {
+  /// A restore point's id: `rp_<µs>_<n>`, then `_<kind code>` for one that isn't manual.
+  static final RegExp _restorePointId = RegExp(r'^rp_([0-9]{1,20})_[0-9]{1,8}(?:_([a-z]{1,12}))?$');
+
+  /// The key, first in a restore point's file, of what it is: `{"seq", "kind", "by"?, "label"?}`.
+  static const checkpointKey = 'checkpoint';
+
+  /// Creates a restore point (a checkpoint of the revision log) atomically: the project as [json] (its JSON text,
+  /// when the caller has it) or [project], with the revision it holds, its [kind], [author] and [label]. Manual
+  /// ones (and those before an update or a restore) beyond the newest [keep] go (Settings › Projects and files; 20
+  /// by default); automatic ones are thinned by age ([RevisionLog.checkpointsToDrop]).
+  Future<String> createRestorePoint(ProjectDoc project, {int keep = 20, CheckpointKind kind = CheckpointKind.manual,
+      String? author, String? label, String? json, DateTime? now}) async {
     final directory = _restoreDirectory(project.id);
     await directory.create(recursive: true);
+    final at = now ?? DateTime.now();
     final sequence = (_restorePointSequence++).toString().padLeft(4, '0');
-    final id = 'rp_${DateTime.now().microsecondsSinceEpoch}_$sequence';
+    final id = 'rp_${at.microsecondsSinceEpoch}_$sequence${kind.code.isEmpty ? '' : '_${kind.code}'}';
     final file = File('${directory.path}${Platform.pathSeparator}$id.json');
     final temporary = File('${file.path}.tmp');
+    final meta = jsonEncode({
+      'seq': revisionOf(project.id),
+      'kind': kind.label,
+      if (author != null) 'by': author,
+      if (label != null) 'label': label.length > RevisionLog.maxLabel ? label.substring(0, RevisionLog.maxLabel) : label,
+    });
+    final text = json ?? jsonEncode(project.toJson());
     await temporary.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(project.toJson()),
+      text.length > 2 && text.startsWith('{') ? '{"$checkpointKey":$meta,${text.substring(1)}' : text,
       flush: true,
     );
     await temporary.rename(file.path);
 
-    final snapshots = (await directory.list().where(
-      (entity) => entity is File && entity.path.endsWith('.json'),
-    ).cast<File>().toList())
-      ..sort((a, b) => b.path.compareTo(a.path));
-    for (final stale in snapshots.skip(keep.clamp(1, 100))) {
-      await stale.delete();
+    final points = <(String, DateTime, CheckpointKind)>[];
+    await for (final entity in directory.list()) {
+      if (entity is! File || !entity.path.endsWith('.json')) continue;
+      final name = entity.uri.pathSegments.last;
+      final m = _restorePointId.firstMatch(name.substring(0, name.length - 5));
+      if (m == null) continue;
+      final us = int.tryParse(m.group(1)!);
+      if (us == null || us > 8640000000000000000) continue;
+      points.add((m.group(0)!, DateTime.fromMicrosecondsSinceEpoch(us), CheckpointKind.fromCode(m.group(2))));
+    }
+    for (final stale in RevisionLog.checkpointsToDrop(points, keep: keep, now: at)) {
+      if (stale == id) continue;
+      try {
+        await File('${directory.path}${Platform.pathSeparator}$stale.json').delete();
+      } catch (_) {}
     }
     return id;
   }
 
+  /// Project [projectId]'s restore points, newest first. Read off the UI isolate; a damaged one is skipped.
   Future<List<RestorePointSummary>> listRestorePoints(String projectId) async {
     final directory = _restoreDirectory(projectId);
     if (!await directory.exists()) return const [];
-    final points = <RestorePointSummary>[];
-    await for (final entity in directory.list()) {
-      if (entity is! File || !entity.path.endsWith('.json')) continue;
-      try {
-        final decoded = jsonDecode(await entity.readAsString());
-        if (decoded is! Map<String, dynamic> || decoded['id'] != projectId) continue;
-        final fileName = entity.uri.pathSegments.last;
-        final id = fileName.substring(0, fileName.length - 5);
-        points.add(RestorePointSummary(
-          id,
-          (decoded['name'] as String?) ?? 'Untitled',
-          await entity.lastModified(),
-        ));
-      } catch (_) {
-        // A corrupt restore point is skipped without hiding valid history.
-      }
-    }
+    final points = await _listRestorePointsOffThread(directory.path, projectId);
     points.sort((a, b) => b.id.compareTo(a.id));
     return points;
   }
 
+  static Future<List<RestorePointSummary>> _listRestorePointsOffThread(String dir, String projectId) => Isolate.run(() {
+        final points = <RestorePointSummary>[];
+        for (final entity in Directory(dir).listSync(followLinks: false)) {
+          if (entity is! File || !entity.path.endsWith('.json')) continue;
+          try {
+            if (entity.lengthSync() > RevisionLog.maxRecordBytes) continue;
+            final decoded = jsonDecode(entity.readAsStringSync());
+            if (decoded is! Map<String, dynamic> || decoded['id'] != projectId) continue;
+            final fileName = entity.uri.pathSegments.last;
+            final id = fileName.substring(0, fileName.length - 5);
+            final meta = decoded[checkpointKey];
+            final m = meta is Map<String, dynamic> ? meta : const <String, dynamic>{};
+            final seq = m['seq'], by = m['by'], label = m['label'];
+            points.add(RestorePointSummary(
+              id,
+              (decoded['name'] as String?) ?? 'Untitled',
+              entity.lastModifiedSync(),
+              seq: seq is int && seq > 0 ? seq : 0,
+              kind: CheckpointKind.fromCode(m['kind'] as String? ?? _restorePointId.firstMatch(id)?.group(2)),
+              author: by is String && by.length <= RevisionLog.maxAuthor ? by : null,
+              label: label is String && label.length <= RevisionLog.maxLabel ? label : null,
+            ));
+          } catch (_) {
+            // A corrupt restore point is skipped without hiding valid history.
+          }
+        }
+        return points;
+      });
+
   Future<ProjectDoc?> loadRestorePoint(String projectId, String restorePointId) async {
-    if (!RegExp(r'^rp_[0-9]{1,20}_[0-9]{1,8}$').hasMatch(restorePointId)) return null;
+    if (!_restorePointId.hasMatch(restorePointId)) return null;
     try {
       final file = File(
         '${_restoreDirectory(projectId).path}${Platform.pathSeparator}$restorePointId.json',
@@ -284,6 +478,11 @@ class ProjectStorage {
     if (await f.exists()) await f.delete();
     final view = _viewFile(id);
     if (await view.exists()) await view.delete();
+    await _logging;
+    _revisions.remove(id);
+    _logEnds.remove(id);
+    final log = _logFile(id);
+    if (await log.exists()) await log.delete();
     if (RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(id)) {
       final history = _restoreDirectory(id);
       if (await history.exists()) await history.delete(recursive: true);
