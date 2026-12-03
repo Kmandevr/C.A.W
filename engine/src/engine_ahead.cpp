@@ -11,9 +11,10 @@ namespace {
 std::atomic<int> gTestPlayAhead{-1};  // tests: every new Engine's sync play-ahead (setPlayAheadForTest)
 std::atomic<bool> gTestAheadLead{false};  // ... with a lead first (setPlayAheadLeadForTest)
 std::atomic<double> gTestAheadDepth{0.0};  // tools: every new Engine's ring depth in seconds (0: kAheadDepthSeconds)
-std::atomic<bool> gAheadStages{true};
+std::atomic<bool> gAheadStages{true};  // tests and tools: per-device stages (setPlayAheadStagesForTest)
 std::atomic<int64_t> gTestAheadBudget{-1};  // tests: every new Engine's play-ahead memory budget (bytes; -1: its own)
-std::atomic<Engine::CoreReaderForTest> gCoreReader{nullptr};  // tests: the cores read instead (setCoreReaderForTest)      // tests and tools: per-device stages (setPlayAheadStagesForTest)
+std::atomic<Engine::CoreReaderForTest> gCoreReader{nullptr};  // tests: the cores read instead (setCoreReaderForTest)
+std::atomic<int> gTestProducers{-1};  // tests and tools: every new Engine's ahead threads (-1: by the machine)
 // A track goes ahead this long after the last edit or note aimed at it, Play or a jump: a callback or two (owner,
 // 2026-12-01: every restart goes ahead at once with a small ring that grows; holds still keep a track live).
 constexpr double kAheadQuietSeconds = 0.01;
@@ -31,6 +32,7 @@ constexpr double kAheadSpeedLeast = 0.5, kAheadSpeedLoadLeast = 0.01;
 // A track's thread cost when last ahead (Slot::aheadThreadShare) is read alone this long, then with its live cost, and
 // not at all after this (Engine::aheadFitShare).
 constexpr double kAheadShareFreshSeconds = 4.0, kAheadShareOldSeconds = 20.0;
+constexpr uint32_t kAheadProducersMost = 3;  // [Proposal] the ahead threads at most (a phone's big cores less the callback's)
 constexpr double kAheadApartSeconds = 0.5;  // the callback and the thread on different cores this long: apart
 constexpr double kAheadHistorySeconds = 20.0;  // the most each ring keeps behind the playhead (the owner's 15-20 s)
 // A held or just-edited stage (per-device stages) stays at least this near the playhead (more with long callbacks):
@@ -54,15 +56,51 @@ void Engine::setPlayAheadLeadForTest(bool on) noexcept { gTestAheadLead.store(on
 bool Engine::playAheadLeadForTest() noexcept { return gTestAheadLead.load(std::memory_order_relaxed); }
 void Engine::setPlayAheadStagesForTest(bool on) noexcept { gAheadStages.store(on, std::memory_order_relaxed); }
 void Engine::setAheadMemoryBudgetForTest(int64_t bytes) noexcept { gTestAheadBudget.store(bytes, std::memory_order_relaxed); }
+namespace {
+// What a budget leaves each ring after its depth (`depth` frames), at most kAheadHistorySeconds (docs/engine.md,
+// "History").
+int64_t aheadHistoryFor(uint64_t budget, int64_t depth, double sr) noexcept {
+    const double perRing = static_cast<double>(budget) / PlayAhead::kTracks;
+    const double depthBytes = static_cast<double>(depth) * 2 * sizeof(float) + (depth / 16 + 4) * sizeof(AheadTrack::Meta);
+    const double perFrame = 2 * sizeof(float) + sizeof(AheadTrack::Meta) / 32.0;
+    return std::clamp<int64_t>(static_cast<int64_t>((perRing - depthBytes) / perFrame), 0,
+                               static_cast<int64_t>(kAheadHistorySeconds * sr));
+}
+}  // namespace
+
 void Engine::setAheadMemoryBudget(uint64_t bytes) {
     std::lock_guard<std::mutex> lock(ctl_);
-    aheadBudget_ = bytes;
+    aheadBudget_.store(bytes, std::memory_order_relaxed);
+    aheadBudgetSet_ = true;
+    if (!ahead_) return;  // makePlayAhead reads it
+    ahead_->collectRings();
+    // An Engine whose rings tests fill on the callback keeps none unless asked (makePlayAhead): asked now.
+    const int64_t history = aheadHistoryFor(bytes, ahead_->depth(), sr_);
+    if (history != ahead_->history()) ahead_->resizeHistory(history);
 }
 uint64_t Engine::aheadHistoryFrames() const noexcept {
     const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
     return a ? static_cast<uint64_t>(a->history()) : 0;
 }
+Engine::AheadMemory Engine::aheadMemory() const noexcept {
+    AheadMemory m;
+    m.budget = aheadBudget_.load(std::memory_order_relaxed);
+    if (const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) {
+        m.historyFrames = a->history();
+        m.ringBytes = a->ringBytes();
+        m.usedBytes = a->usedBytes();
+    }
+    return m;
+}
+void Engine::aheadCollect() noexcept {
+    if (PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) a->collectRings();
+}
+bool Engine::aheadRingsSettledForTest() const noexcept {
+    const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
+    return a && a->ringsSettledForTest();
+}
 void Engine::setCoreReaderForTest(CoreReaderForTest reader) noexcept { gCoreReader.store(reader, std::memory_order_relaxed); }
+void Engine::setPlayAheadProducersForTest(int n) noexcept { gTestProducers.store(n, std::memory_order_relaxed); }
 
 // Control thread (or the constructor): the rings and, unless a test fills them on the callback, the thread.
 void Engine::makePlayAhead(bool thread) {
@@ -78,16 +116,20 @@ void Engine::makePlayAhead(bool thread) {
     // starts (PlayAhead::ready), the rest as rings fill, so memory is used only as tracks play ahead.
     // (Engines made for tests with no thread keep none unless a test asks: `--play-ahead N` compares every render with
     // the live one, and a jump back that plays history on is not a live jump.)
+    // (setAheadMemoryBudget's budget wins over a test's.)
     const int64_t testBudget = gTestAheadBudget.load(std::memory_order_relaxed);
-    const uint64_t budget = testBudget >= 0 ? static_cast<uint64_t>(testBudget) : thread ? aheadBudget_ : 0;
-    const double perRing = static_cast<double>(budget) / PlayAhead::kTracks;
-    const double depthBytes = static_cast<double>(depth) * 2 * sizeof(float) + (depth / 16 + 4) * sizeof(AheadTrack::Meta);
-    const double perFrame = 2 * sizeof(float) + sizeof(AheadTrack::Meta) / 32.0;
-    const int64_t history = std::clamp<int64_t>(static_cast<int64_t>((perRing - depthBytes) / perFrame), 0,
-                                                static_cast<int64_t>(kAheadHistorySeconds * sr_));
+    const uint64_t own = aheadBudget_.load(std::memory_order_relaxed);
+    const uint64_t budget = aheadBudgetSet_ ? own : testBudget >= 0 ? static_cast<uint64_t>(testBudget) : thread ? own : 0;
+    const int64_t history = aheadHistoryFor(budget, depth, sr_);
+    // Its threads (docs/engine.md, "Several producers"): as many as the mix pool's workers (the fast cores less the
+    // callback's, a core left free on 4 or fewer), at most kAheadProducersMost, at least one. Each takes whichever ring
+    // needs it most; a track or group is rendered by one thread at a time, so its bits never depend on which.
+    const int testProducers = gTestProducers.load(std::memory_order_relaxed);
+    const int producers = testProducers > 0 ? testProducers
+                                            : std::max(1, static_cast<int>(tuning::poolWorkers(tuning::topology(), kAheadProducersMost)));
     // The lead (and with it the thread's batch, at most lead / 2) is at most a quarter of the depth.
     ahead_ = std::make_unique<PlayAhead>(depth, std::min<int64_t>(kAheadLead, depth / 4), thread, &Engine::aheadRender, this,
-                                         history);
+                                         history, producers);
     aheadPtr_.store(ahead_.get(), std::memory_order_release);
 }
 
@@ -984,6 +1026,7 @@ bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
 void Engine::aheadBegin(int frames) noexcept {
     PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
     if (!a) return;
+    a->takeRings();  // a new memory budget's arrays, into the rings no track plays from (pointer swaps)
     // Stopped while a producer still held a track (aheadStopped): it comes back now.
     if (!playing_ && stopFade_ == 0 && aheadTracks_.load(std::memory_order_relaxed) > 0) aheadStopped();
     bool modWanted = false;  // a slot reads play-ahead's modulator copy, or could go ahead but for it
@@ -1088,15 +1131,25 @@ void Engine::aheadBegin(int frames) noexcept {
     // callback's: sched_getcpu or GetCurrentProcessorNumber; the thread's: its latest batch's, an atomic), apart only
     // after half a second of fresh readings that differ, and together again at once on one that doesn't or an unknown.
     {
+        // (Several threads: only those that made a batch since the last look count, so one idle for minutes, or not
+        // started on a batch yet, says nothing; apart while every one of them read a core other than the callback's.)
         const CoreReaderForTest reader = gCoreReader.load(std::memory_order_relaxed);
         const int cb = reader ? reader(0) : tuning::currentCpu();
-        const int th = reader ? reader(1) : a->threaded() ? a->report.cpu.load(std::memory_order_relaxed) : -1;
-        const uint64_t batches = a->report.batches.load(std::memory_order_relaxed);
-        if (cb < 0 || th < 0 || cb == th) {
+        bool together = !a->threaded() && !reader, fresh = reader != nullptr;
+        static_assert(PlayAhead::kMaxProducers <= 8, "aheadApartSeen_ holds one per producer");
+        const int n = std::min(std::max(1, a->producers()), PlayAhead::kMaxProducers);
+        for (int k = 0; k < n && !together; ++k) {
+            const uint64_t batches = a->reportOf(k).batches.load(std::memory_order_relaxed);
+            if (!reader && batches == aheadApartSeen_[k]) continue;  // nothing new from this one
+            aheadApartSeen_[k] = batches;
+            fresh = true;
+            const int th = reader ? reader(1 + k) : a->reportOf(k).cpu.load(std::memory_order_relaxed);
+            together = th < 0 || th == cb;
+        }
+        if (cb < 0 || together) {
             aheadApartFrames_ = 0;
             aheadCoresApart_ = false;
-        } else if (reader || batches != aheadApartBatches_) {  // a reading the thread has made since the last
-            aheadApartBatches_ = batches;
+        } else if (fresh) {  // a reading a thread has made since the last
             aheadApartFrames_ += frames;
             aheadCoresApart_ = aheadApartFrames_ >= static_cast<int64_t>(kAheadApartSeconds * sr_);
         }

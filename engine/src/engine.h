@@ -129,7 +129,7 @@ public:
         int tracks = 0;          // tracks rendered ahead now
         uint64_t underruns = 0;  // since the Engine was made
         uint64_t drops = 0;      // rings dropped by a seek, loop, tempo or project change
-        uint64_t workNs = 0;     // the ahead thread's render time (tests: the callback's fills; not the lead) ...
+        uint64_t workNs = 0;     // the ahead threads' render time, summed (tests: the callback's fills; not the lead) ...
         uint64_t workFrames = 0; // ... for this many frames, summed over the tracks
         // Why tracks left their rings (each drain, fast drain or drop counted once, by its first cause), the tracks
         // that started a lead on the callback, and the frames rendered ahead that were never heard (dropped or cut).
@@ -191,12 +191,24 @@ public:
     bool playAheadDeviceIntent(const std::string& layerId, uint32_t component, AheadIntent intent);
     // Tests and tools: whether Engines made after this split an ahead track into per-device stages (on by default).
     static void setPlayAheadStagesForTest(bool on) noexcept;
-    // Play-ahead's memory (docs/engine.md, "History"): its rings, their history behind the playhead (at most 20 s a
-    // ring) and their chunk records, in bytes; 256 MB by default. Read when play-ahead is first turned on (later
-    // changes take effect with the next Engine). Pages are used only by the rings of tracks that play ahead.
+    // Play-ahead's memory (docs/engine.md, "Memory budget"): its rings, their history behind the playhead (at most 20 s
+    // a ring) and their chunk records, in bytes; 256 MB by default. Any thread but the callback, any time: a change
+    // makes every ring's new arrays here, each ring takes its own in at a callback while no track plays from it (the
+    // next callback for one not in use, when its track lets go otherwise), and the arrays it replaced are freed off
+    // the callback (aheadCollect, setAheadMemoryBudget, meters). Pages are used only by the rings of tracks that play
+    // ahead; the rings' 300 ms depth is kept whatever the budget.
     void setAheadMemoryBudget(uint64_t bytes);
     static void setAheadMemoryBudgetForTest(int64_t bytes) noexcept;  // tests: every new Engine's (-1: its own)
     uint64_t aheadHistoryFrames() const noexcept;  // each ring's history in frames (0: none, or play-ahead never on)
+    struct AheadMemory {
+        uint64_t budget = 0;       // the budget in force (bytes)
+        int64_t historyFrames = 0; // each ring's history under it (0 before play-ahead is first on)
+        uint64_t ringBytes = 0;    // the rings' arrays now (allocated; their pages are written only as tracks use them)
+        uint64_t usedBytes = 0;    // ... of which written: what play-ahead holds in memory now
+    };
+    AheadMemory aheadMemory() const noexcept;
+    void aheadCollect() noexcept;  // frees arrays the callback handed back (any thread but the callback)
+    bool aheadRingsSettledForTest() const noexcept;  // every ring at the budget's history
     double aheadSpeedRatioForTest() const noexcept { return aheadSpeedRatio_.load(std::memory_order_relaxed); }
     // Tests: frames past the playhead at which an edit to the layer's device (as setComponentParam takes it) made now
     // would land, if the layer plays ahead with stages and nothing renders before the next callback (no thread); -1
@@ -1054,10 +1066,11 @@ private:
 public:
     static void setAheadGroupCapForTest(double cap) noexcept;  // tests: every new Engine's group cap (<0: default)
     static void holdAheadChunkForTest(uint32_t callbacks) noexcept;  // tests: the thread's next group chunk waits out callbacks (once)
-    // Tests: the cores play-ahead reads (thread 0: the callback's, 1: the ahead thread's; -1 unknown) come from this
+    // Tests: the cores play-ahead reads (thread 0: the callback's, 1 + k: ahead thread k's; -1 unknown) come from this
     // instead (null: the real ones).
     using CoreReaderForTest = int (*)(int thread);
     static void setCoreReaderForTest(CoreReaderForTest reader) noexcept;
+    static void setPlayAheadProducersForTest(int n) noexcept;  // tests and tools: every new Engine's ahead threads (0: by the machine)
     // Tests: every live node's measured cost (Slot::aheadCost) reads as this many times its time (1: off): a phone's
     // slow-core callback beside a fast ahead thread, as the group fit sees it.
     static void setLiveCostScaleForTest(double scale) noexcept;
@@ -1071,7 +1084,10 @@ public:
     // Tests: what a group's fit counts for the layer now (aheadSlotShare; -1: no such layer or play-ahead off).
     double aheadFitShareForTest(const std::string& layerId);
     static void slowAheadChunkForTest(uint32_t ms) noexcept;   // tests: groups' chunk time reads this many ms (0: off)
-    static uint64_t aheadThreadLoopsForTest() noexcept;  // tests: every ahead thread's loop turns, together
+    static uint64_t aheadThreadLoopsForTest() noexcept;  // tests: turns of every ahead thread (PlayAhead::loopsForTest)
+    // Tests: the batches ahead thread k has rendered (0 when it doesn't exist), and how many threads there are.
+    uint64_t aheadProducerBatchesForTest(int k) const noexcept;
+    int aheadProducersForTest() const noexcept;
 private:
     std::atomic<int> aheadTracks_{0};
     std::atomic<uint64_t> aheadUnderruns_{0}, aheadDrops_{0};
@@ -1094,10 +1110,11 @@ private:
     // every callback: the callback's own, the thread's latest batch's), so a chunk the thread starts after a callback
     // can't be preempted by the next one; a group's start then needn't carry the next callback (planAheadGroup).
     bool aheadCoresApart_ = false;
-    uint64_t aheadBudget_ = 256ull << 20;  // control thread: setAheadMemoryBudget
+    std::atomic<uint64_t> aheadBudget_{256ull << 20};  // setAheadMemoryBudget (under ctl_); any thread reads it
+    bool aheadBudgetSet_ = false;  // under ctl_: setAheadMemoryBudget was called (it wins over a test's budget)
     std::atomic<uint64_t> aheadCallbacksForTest_{0};  // callbacks ended (holdAheadChunkForTest's clock)
     int64_t aheadApartFrames_ = 0;
-    uint64_t aheadApartBatches_ = 0;
+    uint64_t aheadApartSeen_[8] = {};  // audio thread: each ahead thread's batches at the last look (PlayAhead::kMaxProducers)
     void aheadSpeedDoubt() noexcept {  // a group's underrun or catch-up miss: halfway back to 1
         const double now = aheadSpeedRatio_.load(std::memory_order_relaxed);
         if (now < 1.0) aheadSpeedRatio_.store(now + (1.0 - now) * 0.5, std::memory_order_relaxed);

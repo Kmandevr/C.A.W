@@ -162,6 +162,7 @@ void Engine::drainRetired() {
         delete r.vca;
         if (r.freed) r.freed->ctlBusy = false;
     }
+    aheadCollect();  // play-ahead's arrays a new memory budget replaced
 }
 
 bool Engine::send(const Cmd& c) {

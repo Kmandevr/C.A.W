@@ -2,10 +2,13 @@
 // audio again with nothing rendered, the producers going on where they were; an edit forgets a track's history; the
 // memory budget sizes it.
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <cmath>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -360,4 +363,125 @@ TEST(play_ahead_unwritten_record_reads_a_loop_of_one) {
     double len = -1;
     t.peekMeta(0, n0, len);
     CHECK_EQ(len, 1.0);
+}
+
+// The memory budget on a running engine (caw_engine_set_play_ahead_memory): the history follows it (seconds scale with
+// it, at most 20 s), each ring takes its new arrays at a callback while no track plays from it (rings in use keep
+// theirs until their track lets go), what the rings hold stays within the budget, and the bits are those of a render
+// whose budget never changed.
+TEST(play_ahead_memory_budget_resizes_the_rings_live) {
+    AheadScope scope(3000);
+    BudgetScope b(int64_t{32} << 20);
+    {
+        Engine e(48000);
+        double last = 0;
+        for (uint64_t mib : {32u, 64u, 128u, 256u, 1024u}) {
+            e.setAheadMemoryBudget(mib << 20);
+            const double s = static_cast<double>(e.aheadHistoryFrames()) / 48000.0;
+            std::printf("     %llu MiB: %.2f s of history a ring\n", static_cast<unsigned long long>(mib), s);
+            if (mib == 64) CHECK(s > 1.9 * last && s < 2.2 * last);  // twice the budget, about twice the history
+            if (mib == 128) CHECK(s > 2.0 * last && s < 2.2 * last);  // (the depth's share stays: a little more)
+            if (mib == 1024) CHECK(std::abs(s - 20.0) < 1e-9);   // at most 20 s
+            last = s;
+            float l[256], r[256];
+            e.process(l, r, 256);  // stopped: every ring takes its new arrays at once
+            CHECK(e.aheadRingsSettledForTest());
+            const Engine::AheadMemory m = e.aheadMemory();
+            CHECK_EQ(m.budget, static_cast<uint64_t>(mib) << 20);
+            if (mib < 1024) CHECK(static_cast<double>(m.ringBytes) <= static_cast<double>(mib << 20) * 1.01);
+            CHECK(m.usedBytes <= m.ringBytes);
+        }
+        e.setAheadMemoryBudget(0);  // none: the depth alone
+        CHECK_EQ(e.aheadHistoryFrames(), uint64_t{0});
+    }
+    // While playing: shrinking and growing it mid-song changes nothing heard; the rings of tracks ahead keep theirs
+    // until a restart lets them go, then every ring has the new size.
+    const ProjectSpec spec = song();
+    auto render = [&](bool change) {
+        Engine e(48000);
+        e.setMasterBypass(true);
+        CHECK(ok(e.setProject(spec)));
+        e.play();
+        std::vector<float> out, l(512), r(512);
+        bool settledWhileAhead = false;
+        for (int i = 0; i < 48000 * 6 / 512; ++i) {
+            if (change && i == 150) e.setAheadMemoryBudget(uint64_t{8} << 20);
+            if (change && i == 200) e.setAheadMemoryBudget(uint64_t{512} << 20);
+            if (change && i == 210) settledWhileAhead = e.aheadRingsSettledForTest();
+            if (i == 300) e.stop();
+            if (i == 330) e.play();
+            if (change && i == 340) e.meters();  // (frees the arrays replaced)
+            e.process(l.data(), r.data(), 512);
+            out.insert(out.end(), l.begin(), l.end());
+        }
+        if (change) {
+            CHECK(e.aheadStats().tracks >= 2);
+            CHECK(!settledWhileAhead);  // the tracks ahead kept their rings ...
+            CHECK(e.aheadRingsSettledForTest());  // ... until the Stop let them go
+            CHECK_EQ(e.aheadHistoryFrames(), uint64_t{48000 * 20});
+        }
+        return out;
+    };
+    const std::vector<float> same = render(false), changed = render(true);
+    CHECK_EQ(same.size(), changed.size());
+    CHECK(std::memcmp(same.data(), changed.data(), same.size() * sizeof(float)) == 0);
+}
+
+// The same with the ahead thread, the budget changed every few ms from another thread while the song plays, stops and
+// plays again: nothing crashes or races (the sanitizer builds), and with no underrun the bits up to the Stop are the
+// live render's.
+TEST(play_ahead_memory_budget_changes_beside_the_thread) {
+    AheadScope off(-1);
+    const ProjectSpec spec = song();
+    const int block = 512, calls = 48000 * 6 / block;
+    auto render = [&](bool ahead) {
+        Engine e(48000);
+        e.setMasterBypass(true);
+        if (ahead) e.setPlayAhead(true);
+        CHECK(ok(e.setProject(spec)));
+        e.play();
+        std::atomic<bool> done{false};
+        std::thread changer;
+        if (ahead)
+            changer = std::thread([&] {
+                static const uint64_t mib[] = {0, 16, 256, 64, 1024, 8};
+                for (int k = 0; !done.load(); ++k) {
+                    e.setAheadMemoryBudget(mib[k % 6] << 20);
+                    if (k % 3 == 0) e.aheadCollect();
+                    (void)e.aheadMemory();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+                }
+            });
+        std::vector<float> out, l(static_cast<size_t>(block)), r(static_cast<size_t>(block));
+        for (int i = 0; i < calls; ++i) {
+            if (i == calls / 2) e.stop();
+            if (i == calls / 2 + 20) e.play();
+            e.process(l.data(), r.data(), block);
+            out.insert(out.end(), l.begin(), l.end());
+            if (ahead) paceAhead(std::chrono::milliseconds(3));
+        }
+        done.store(true);
+        if (changer.joinable()) changer.join();
+        const Engine::AheadStats st = e.aheadStats();
+        if (ahead) {
+            std::printf("     %d ahead at the end, %llu underruns, %llu MiB budget\n", st.tracks,
+                        static_cast<unsigned long long>(st.underruns),
+                        static_cast<unsigned long long>(e.aheadMemory().budget >> 20));
+            CHECK(st.workFrames > 0);
+            // A last budget, then a Stop: every ring lets go, so the callback swaps the arrays in (beside the thread).
+            e.setAheadMemoryBudget(uint64_t{64} << 20);
+            e.stop();
+            for (int i = 0; i < 400 && !e.aheadRingsSettledForTest(); ++i) {
+                e.process(l.data(), r.data(), block);
+                paceAhead(std::chrono::milliseconds(3));
+            }
+            CHECK(e.aheadRingsSettledForTest());
+        }
+        return std::make_pair(out, st.underruns);
+    };
+    const auto live = render(false), ahead = render(true);
+    // Up to the Stop (whose fade plays the rings out, not the live bits: play_ahead_stop_plays_the_rings_under_the_fade).
+    const size_t upToStop = static_cast<size_t>(calls / 2) * block;
+    if (ahead.second == 0) CHECK(std::memcmp(live.first.data(), ahead.first.data(), upToStop * sizeof(float)) == 0);
+    else std::printf("     %llu underruns on this machine: bits not compared\n", static_cast<unsigned long long>(ahead.second));
 }

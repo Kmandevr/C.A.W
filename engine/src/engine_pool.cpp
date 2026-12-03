@@ -299,6 +299,7 @@ Engine::Engine(double sampleRate, EngineResourceBudget resourceBudget)
 
 Engine::~Engine() {
     stopLiveMixPool();  // the workers first: they could run nodes that read what is freed below
+    aheadPtr_.store(nullptr, std::memory_order_release);
     ahead_.reset();  // play-ahead's thread too: it renders tracks' chains
     if (aheadInbox_)  // commands parked for ahead tracks (play-ahead)
         for (int i = 0; i < PlayAhead::kTracks * kAheadInbox; ++i) {

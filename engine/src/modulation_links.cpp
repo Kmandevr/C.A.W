@@ -787,8 +787,8 @@ std::string ModulationHost::update(const ModuleRegistry& registry, const Project
         laneSamples_.resize(static_cast<size_t>(MixPool::kLanes) * kSampleScratch * ComponentChain::kMaxFrames);
         // Play-ahead's: its copy's outputs and the producer's chain scratch (made once: a producer may read them).
         twinRing_ = std::make_unique<std::atomic<float>[]>(static_cast<size_t>(kTwinOuts) * kTwinCells);
-        aheadValues_.resize(2 * kValueScratch);
-        aheadSamples_.resize(2 * static_cast<size_t>(kSampleScratch) * ComponentChain::kMaxFrames);
+        aheadValues_.resize(static_cast<size_t>(kAheadScratches) * kValueScratch);
+        aheadSamples_.resize(static_cast<size_t>(kAheadScratches) * kSampleScratch * ComponentChain::kMaxFrames);
     }
     // Lane 0's here (the modulators run on the callback thread, beginChunk); forChain points a slot's at its lane.
     auto scratch = [&](ChainModulation& cm, std::vector<ChainModulation::Binding>& bindings) {
@@ -1337,8 +1337,8 @@ const ChainModulation* ModulationHost::aheadForChain(AheadModCapture& cap, ModCh
     const int w = kind == ModChainKind::Instrument ? 0 : 1;
     ChainModulation& cm = cap.cm[w];
     cm.count = 0;
-    // The producer's own scratch (two threads may each render a group at once).
-    const size_t at = producer == 1 ? 1 : 0;
+    // The producer's own scratch (the callback and the threads may each render a group at once).
+    const size_t at = static_cast<size_t>(std::clamp(producer, 0, kAheadScratches - 1));
     cm.values = aheadValues_.data() + at * kValueScratch;
     cm.valueCapacity = kValueScratch;
     cm.samples = aheadSamples_.data() + at * static_cast<size_t>(kSampleScratch) * ComponentChain::kMaxFrames;

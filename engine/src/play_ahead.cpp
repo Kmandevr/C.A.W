@@ -1,6 +1,8 @@
 // Play-ahead's thread: renders the tracks the callback handed over into their rings, and lets go when asked.
 #include "play_ahead.h"
 
+#include <array>
+
 #include <algorithm>
 #include <chrono>
 
@@ -11,15 +13,34 @@ namespace caw {
 
 std::atomic<uint64_t> PlayAhead::loopsForTest{0};
 
-PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx, int64_t history)
+namespace {
+thread_local int tProducer = 0;  // PlayAhead::run's id on a producer thread
+}
+
+int PlayAhead::currentProducer() noexcept { return tProducer; }
+
+PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx, int64_t history, int producers)
     : depth_(std::max<int64_t>(depth, 4 * AheadTrack::kBlock)), lead_(std::max<int64_t>(lead, 2 * AheadTrack::kBlock)),
       history_(std::max<int64_t>(0, history)), render_(render), ctx_(ctx), tracks_(new AheadTrack[kTracks]) {
     for (int i = 0; i < kTracks; ++i) {
-        tracks_[i].allocate(depth_, history_);
+        tracks_[i].allocate(depth_, history_.load(std::memory_order_relaxed));
         tracks_[i].index = i;
     }
     if (thread) {
-        thread_ = std::thread([this] { run(); });
+        const int want = std::clamp(producers, 1, kMaxProducers);
+        extraReports_.reset(new tuning::AheadReport[static_cast<size_t>(std::max(1, want - 1))]);
+        thread_ = std::thread([this] { run(0); });  // as before: a failure here throws with nothing started
+        // The others as far as the system lets (a thread or memory limit): those started are the producers (thread 0
+        // reads the count for busy(), an atomic it may see grow).
+        int started = 1;
+        try {
+            extra_.reserve(static_cast<size_t>(want - 1));
+            for (int k = 1; k < want; ++k, ++started) {
+                extra_.emplace_back([this, k] { run(k); });
+                producers_.store(started + 1, std::memory_order_relaxed);
+            }
+        } catch (...) {
+        }
     } else {  // tests: filled on the calling thread
         prefaultAll();
     }
@@ -34,8 +55,67 @@ void PlayAhead::prefaultAll() noexcept {
     ready_.store(true, std::memory_order_release);
 }
 
+void PlayAhead::resizeHistory(int64_t history) {
+    history = std::max<int64_t>(0, history);
+    collectRings();
+    // Every ring gets new arrays (any not taken yet are replaced): a ring's own size is the callback's to know, and
+    // Engine::setAheadMemoryBudget calls this only when the history changes. All are made first, so a failed
+    // allocation (it throws) publishes nothing: the history and the rings stay as they were and a retry is not skipped.
+    std::array<std::unique_ptr<AheadTrack::Rings>, kTracks> made;
+    for (auto& m : made) {
+        m = std::make_unique<AheadTrack::Rings>(depth_, history);
+        m->prefault(depth_);
+    }
+    for (int i = 0; i < kTracks; ++i)
+        delete tracks_[i].pending.exchange(made[static_cast<size_t>(i)].release(), std::memory_order_acq_rel);
+    history_.store(history, std::memory_order_relaxed);
+    ringsWaiting_.store(true, std::memory_order_release);
+}
+
+void PlayAhead::takeRings() noexcept {
+    if (!ready() || !ringsWaiting_.load(std::memory_order_relaxed)) return;  // (before ready the thread writes every ring)
+    // Taken with an exchange: a resize publishing between a load and a store would lose its flag.
+    if (!ringsWaiting_.exchange(false, std::memory_order_acq_rel)) return;
+    bool left = false;
+    for (int i = 0; i < kTracks; ++i) {
+        AheadTrack& t = tracks_[i];
+        if (!t.pending.load(std::memory_order_acquire)) continue;
+        // Free and held by no producer. The release store of Released (or Free) already orders every write to the
+        // arrays before this; `serving` only covers a selection scan holding the track, which reads its state alone.
+        if (t.state.load(std::memory_order_acquire) != AheadTrack::Free || t.serving.load(std::memory_order_acquire) ||
+            !t.takePending())
+            left = true;
+    }
+    if (left) ringsWaiting_.store(true, std::memory_order_relaxed);
+}
+
+void PlayAhead::collectRings() noexcept {
+    for (int i = 0; i < kTracks; ++i) delete tracks_[i].retired.exchange(nullptr, std::memory_order_acq_rel);
+}
+
+uint64_t PlayAhead::ringBytes() const noexcept {
+    uint64_t n = 0;
+    for (int i = 0; i < kTracks; ++i) n += tracks_[i].bytes.load(std::memory_order_relaxed);
+    return n;
+}
+
+uint64_t PlayAhead::usedBytes() const noexcept {
+    uint64_t n = 0;
+    for (int i = 0; i < kTracks; ++i) n += tracks_[i].usedBytes();
+    return n;
+}
+
+bool PlayAhead::ringsSettledForTest() const noexcept {
+    const uint64_t want = AheadTrack::Rings::bytesFor(depth_, history_.load(std::memory_order_relaxed));
+    for (int i = 0; i < kTracks; ++i)
+        if (tracks_[i].pending.load(std::memory_order_acquire) || tracks_[i].bytes.load(std::memory_order_relaxed) != want)
+            return false;
+    return true;
+}
+
 PlayAhead::~PlayAhead() {
     quit_.store(true, std::memory_order_release);
+    for (std::thread& x : extra_) x.join();
     if (thread_.joinable()) thread_.join();
 }
 
@@ -47,7 +127,18 @@ void PlayAhead::noteCallback(int32_t tid, int policy, int priority, int nice) no
     cbGen_.fetch_add(1, std::memory_order_release);
 }
 
+// One producer at a time holds a track for its whole batch (letting go, its loop change, its stages and chunks): the
+// others pass it over. The acquire and release order each batch after the previous one, whichever thread ran it.
 bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t batch) noexcept {
+    if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) return false;
+    bool free = false;
+    if (!t.serving.compare_exchange_strong(free, true, std::memory_order_acq_rel)) return false;
+    const bool did = serveHeld(t, target, minBatch, batch);
+    t.serving.store(false, std::memory_order_release);
+    return did;
+}
+
+bool PlayAhead::serveHeld(AheadTrack& t, int64_t target, int64_t minBatch, int64_t batch) noexcept {
     if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) return false;
     if (t.letGo()) {
         t.state.store(AheadTrack::Released, std::memory_order_release);
@@ -113,7 +204,7 @@ void PlayAhead::serviceSync(AheadTrack& t, int64_t target) noexcept {
             if (!service(t, target, 1, t.size / 4)) break;
 }
 
-void PlayAhead::run() noexcept {
+void PlayAhead::run(int id) noexcept {
     using namespace std::chrono;
     const ScopedFlushDenormals flush;  // as the callback renders (fp_mode.h): the same bits
     tuning::WorkerState tuning;
@@ -123,9 +214,22 @@ void PlayAhead::run() noexcept {
     const int64_t minBatch = std::max<int64_t>(AheadTrack::kBlock, depth_ / 16);
     auto windowStart = steady_clock::now();
     uint64_t windowNs = workNs.load(std::memory_order_relaxed);
-    prefaultAll();  // before any track goes ahead (ready), off the control thread and the callback
+    tProducer = id;
+    tuning::AheadReport& mine = id == 0 ? report : extraReports_[static_cast<size_t>(id - 1)];
+    // Before any track goes ahead (ready), off the control thread and the callback: the first producer writes the
+    // rings' first pages; the others wait for it.
+    if (id == 0) prefaultAll();
+    while (id != 0 && !ready_.load(std::memory_order_acquire) && !quit_.load(std::memory_order_acquire))
+        tuning::nap(napper, 1000000LL);
     while (!quit_.load(std::memory_order_acquire)) {
-        loopsForTest.fetch_add(1, std::memory_order_relaxed);
+        {  // a turn of every producer (loopsForTest); one starting a turn meanwhile is left for the next
+            const uint32_t all = (1u << producers_.load(std::memory_order_acquire)) - 1, bit = 1u << id;
+            const uint32_t was = turnMask_.fetch_or(bit, std::memory_order_acq_rel);
+            if (was != all && (was | bit) == all) {
+                loopsForTest.fetch_add(1, std::memory_order_acq_rel);
+                turnMask_.store(0, std::memory_order_release);
+            }
+        }
         if (stuckForTest.load(std::memory_order_relaxed)) {
             std::this_thread::sleep_for(milliseconds(1));
             continue;
@@ -139,7 +243,7 @@ void PlayAhead::run() noexcept {
             cb.policy = cbPolicy_.load(std::memory_order_relaxed);
             cb.priority = cbPriority_.load(std::memory_order_relaxed);
             cb.nice = cbNice_.load(std::memory_order_relaxed);
-            tuning::tuneAhead(tuning::aheadMode(), cb, tuning, report);
+            tuning::tuneAhead(tuning::aheadMode(), cb, tuning, mine);
         }
         // The ring with the least audio first, one batch each, so a new track's short lead is topped up before
         // a full one's: a batch is at most lead / (2 × tracks ahead).
@@ -157,15 +261,25 @@ void PlayAhead::run() noexcept {
                 AheadTrack& t = tracks_[i];
                 if ((skip >> i) & 1u) continue;
                 if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) continue;
+                // Its plain fields (stages, frontiers) are read only while held, as service() reads them: no other
+                // producer writes them meanwhile, and one that let it go did so before releasing it (state re-read).
+                bool free = false;
+                if (!t.serving.compare_exchange_strong(free, true, std::memory_order_acq_rel)) continue;  // another has it
+                if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) {
+                    t.serving.store(false, std::memory_order_release);
+                    continue;
+                }
                 const int64_t f = t.headFill();
                 // Letting go, or rendering up to a staggered hand-back's frame (Engine::aheadStagger): first, so a ring
                 // the callback is told ends later never runs dry before it does.
-                if (t.letGo() || (t.drain.load(std::memory_order_acquire) && (t.size - f >= AheadTrack::kBlock || t.stageWork()))) {
+                const bool first = t.letGo() || (t.drain.load(std::memory_order_acquire) && (t.size - f >= AheadTrack::kBlock || t.stageWork()));
+                // A staged track's stages held near the playhead: what the callback plays next, before any ring's depth.
+                const bool urgent = !first && t.staged && t.fill() < f && t.stageWork();
+                t.serving.store(false, std::memory_order_release);
+                if (first) {
                     next = &t;
                     break;
                 }
-                // A staged track's stages held near the playhead: what the callback plays next, before any ring's depth.
-                const bool urgent = t.staged && t.fill() < f && t.stageWork();
                 if ((t.size - f >= minBatch || urgent) && (urgent ? -1 : f) < least) {
                     least = urgent ? -1 : f;
                     next = &t;
@@ -182,12 +296,12 @@ void PlayAhead::run() noexcept {
             }
             did = true;
         }
-        if (did) report.sample();
+        if (did) mine.sample();
         const auto now = steady_clock::now();
-        if (now - windowStart >= milliseconds(250)) {
+        if (id == 0 && now - windowStart >= milliseconds(250)) {  // every producer's work, over all of them
             const uint64_t ns = workNs.load(std::memory_order_relaxed);
             busy_.store(static_cast<float>(static_cast<double>(ns - windowNs) /
-                                           static_cast<double>(duration_cast<nanoseconds>(now - windowStart).count())),
+                                           (static_cast<double>(duration_cast<nanoseconds>(now - windowStart).count()) * producers_.load(std::memory_order_relaxed))),
                         std::memory_order_relaxed);
             windowStart = now;
             windowNs = ns;

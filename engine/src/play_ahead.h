@@ -6,6 +6,7 @@
 #include <cstring>
 #include <memory>
 #include <thread>
+#include <vector>
 
 #include "thread_tuning.h"
 
@@ -75,6 +76,8 @@ struct AheadTrack {
     std::atomic<int> producing{0};
     // The callback waits for the thread's chunk to take the next one itself: the thread starts no chunk meanwhile.
     std::atomic<bool> callbackWants{false};
+    // A producer thread holds the track for its batch (PlayAhead::service): with several threads, one renders it at a time.
+    std::atomic<bool> serving{false};
     int behind = 0;  // the callback's: chunks it rendered for the group after its ring had grown (the thread behind)
     // The thread's longest recent chunk (ns, decaying by 1/16 each chunk): a chunk it is in lands within this.
     std::atomic<uint64_t> chunkNsMost{0};
@@ -406,15 +409,84 @@ struct AheadTrack {
     // frames' (PlayAhead::run), the rest as the ring first fills, so memory is used only by rings that play.
     void allocate(int64_t frames, int64_t history = 0) {
         size = frames;
-        histCap = history;
-        cap = frames + history;
         metaSize = frames / 16 + 4;
-        metaCap = metaSize + history / 32 + 4;  // a chunk is 64 frames but at a pass's end or a wrap
-        l.reset(new float[static_cast<size_t>(cap)]);
-        r.reset(new float[static_cast<size_t>(cap)]);
-        meta.reset(new Meta[static_cast<size_t>(metaCap)]);
+        Rings n(frames, history);
+        std::swap(l, n.l);
+        std::swap(r, n.r);
+        std::swap(meta, n.meta);
+        cap = n.cap;
+        histCap = n.histCap;
+        metaCap = n.metaCap;
         touched.store(0, std::memory_order_relaxed);
         metaTouched.store(0, std::memory_order_relaxed);
+        bytes.store(n.bytes(), std::memory_order_relaxed);
+    }
+
+    // A new memory budget (Engine::setAheadMemoryBudget): arrays for another history, made and their first pages
+    // written on the control thread (PlayAhead::resizeHistory), taken in by the callback while the track is Free
+    // (takePending: pointers swapped, nothing allocated or freed there), the arrays they replace handed back in
+    // `retired` and freed on the control thread (PlayAhead::collectRings). No producer reads a Free track's arrays.
+    struct Rings {
+        std::unique_ptr<float[]> l, r;
+        std::unique_ptr<Meta[]> meta;
+        int64_t cap = 0, histCap = 0, metaCap = 0, touched = 0, metaTouched = 0;
+        Rings(int64_t frames, int64_t history)
+            : cap(frames + history), histCap(history), metaCap(frames / 16 + 4 + history / 32 + 4) {  // a chunk is 64 frames but at a pass's end or a wrap
+            l.reset(new float[static_cast<size_t>(cap)]);
+            r.reset(new float[static_cast<size_t>(cap)]);
+            meta.reset(new Meta[static_cast<size_t>(metaCap)]);
+        }
+        uint64_t bytes() const noexcept { return bytesOf(cap, metaCap); }
+        static uint64_t bytesOf(int64_t cap, int64_t metaCap) noexcept {
+            return static_cast<uint64_t>(cap) * 2 * sizeof(float) + static_cast<uint64_t>(metaCap) * sizeof(Meta);
+        }
+        static uint64_t bytesFor(int64_t frames, int64_t history) noexcept {
+            return bytesOf(frames + history, frames / 16 + 4 + history / 32 + 4);
+        }
+        // Control thread: the first 2 x depth frames and records written, as the thread does for the first arrays
+        // (PlayAhead::prefaultAll), so the callback's lead never faults a page in.
+        void prefault(int64_t frames) noexcept {
+            touched = std::min(cap, 2 * frames);
+            metaTouched = std::min(metaCap, 2 * (frames / 16 + 4));
+            std::memset(l.get(), 0, static_cast<size_t>(touched) * sizeof(float));
+            std::memset(r.get(), 0, static_cast<size_t>(touched) * sizeof(float));
+            std::memset(static_cast<void*>(meta.get()), 0, static_cast<size_t>(metaTouched) * sizeof(Meta));
+        }
+    };
+    std::atomic<Rings*> pending{nullptr}, retired{nullptr};
+    std::atomic<uint64_t> bytes{0};  // the arrays' size now (any thread reads it)
+    AheadTrack() = default;
+    AheadTrack(const AheadTrack&) = delete;
+    AheadTrack& operator=(const AheadTrack&) = delete;
+    ~AheadTrack() {
+        delete pending.load(std::memory_order_acquire);
+        delete retired.load(std::memory_order_acquire);
+    }
+    // The callback, with the track Free: the pending arrays in place of its own. False while the last ones it
+    // replaced are not freed yet (it tries again at a later callback).
+    bool takePending() noexcept {
+        if (retired.load(std::memory_order_acquire)) return pending.load(std::memory_order_relaxed) == nullptr;
+        Rings* p = pending.exchange(nullptr, std::memory_order_acq_rel);
+        if (!p) return true;
+        std::swap(l, p->l);
+        std::swap(r, p->r);
+        std::swap(meta, p->meta);
+        std::swap(cap, p->cap);
+        std::swap(histCap, p->histCap);
+        std::swap(metaCap, p->metaCap);
+        const int64_t to = touched.load(std::memory_order_relaxed), mto = metaTouched.load(std::memory_order_relaxed);
+        touched.store(p->touched, std::memory_order_relaxed);
+        metaTouched.store(p->metaTouched, std::memory_order_relaxed);
+        p->touched = to;
+        p->metaTouched = mto;
+        bytes.store(Rings::bytesOf(cap, metaCap), std::memory_order_relaxed);
+        retired.store(p, std::memory_order_release);
+        return true;
+    }
+    // The pages written in the arrays now (bytes): what the ring holds in memory.
+    uint64_t usedBytes() const noexcept {
+        return static_cast<uint64_t>(touched.load(std::memory_order_relaxed)) * 2 * sizeof(float) +
+               static_cast<uint64_t>(metaTouched.load(std::memory_order_relaxed)) * sizeof(Meta);
     }
     // The callback, with the track Free (no producer): empty.
     void clear() noexcept {
@@ -550,30 +622,50 @@ struct AheadTrack {
     }
 };
 
-// The ahead thread and the tracks it renders. Built on the control thread (setPlayAhead); the callback hands tracks
-// to it and takes them back without waiting (AheadTrack::state, drain).
+// The ahead threads (one or more producers, each taking whichever track needs it most and holding it for a batch) and
+// the tracks they render. Built on the control thread (setPlayAhead); the callback hands tracks to them and takes them
+// back without waiting (AheadTrack::state, drain). A track or group is only ever rendered by one producer at a time and
+// in order, so which thread renders it never changes its bits.
 class PlayAhead {
 public:
     // Tracks ahead at once at most (their rings are allocated up front: 32 x 300 ms at 48 kHz, 3.7 MB): a group of
     // routed tracks takes one per member.
     static constexpr int kTracks = 32;
     static_assert(kTracks == AheadTrack::kMembers, "a group may hold every ring");
+    static constexpr int kMaxProducers = 8;
+    // The calling thread's producer number (0 on any thread that is not a producer: the callback, tests' sync fills).
+    static int currentProducer() noexcept;
     // Renders the track's next chunk (at most `most` frames, at most kBlock) into its ring; returns its frames.
     using RenderFn = int (*)(void* ctx, AheadTrack& t, int most) noexcept;
     // depth: each ring's frames; lead: the frames a track's ring holds when the thread takes it over (a batch is at
     // most lead / (2 × tracks ahead), so no ring is left waiting long); thread: false for tests, which fill the rings
     // on the callback (serviceSync).
-    // history: frames each ring keeps behind the playhead (AheadTrack::allocate).
-    PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx, int64_t history = 0);
+    // history: frames each ring keeps behind the playhead (AheadTrack::allocate). producers: threads rendering (with
+    // `thread`; at least 1).
+    PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx, int64_t history = 0, int producers = 1);
     ~PlayAhead();
     PlayAhead(const PlayAhead&) = delete;
     PlayAhead& operator=(const PlayAhead&) = delete;
 
     AheadTrack& track(int i) noexcept { return tracks_[i]; }
     bool threaded() const noexcept { return thread_.joinable(); }
+    int producers() const noexcept { return threaded() ? producers_.load(std::memory_order_relaxed) : 0; }
     int64_t depth() const noexcept { return depth_; }
     int64_t lead() const noexcept { return lead_; }
-    int64_t history() const noexcept { return history_; }
+    // The history every ring takes (Engine::setAheadMemoryBudget; a ring a track plays from keeps its own until the
+    // track lets go).
+    int64_t history() const noexcept { return history_.load(std::memory_order_relaxed); }
+    // Control thread: every ring to `history` frames (AheadTrack::Rings), taken in by the callback while each is Free.
+    void resizeHistory(int64_t history);
+    // Callback (aheadBegin): the Free tracks take their pending arrays (pointer swaps only).
+    void takeRings() noexcept;
+    // Any thread but the callback: frees the arrays the callback handed back.
+    void collectRings() noexcept;
+    // The rings' arrays now and the pages written in them, in bytes.
+    uint64_t ringBytes() const noexcept;
+    uint64_t usedBytes() const noexcept;
+    // Tests: every ring has the history asked for (none pending).
+    bool ringsSettledForTest() const noexcept;
     // Every ring's first pages are written (by the thread as it starts; tests with no thread: at once): no track goes
     // ahead before (Engine::aheadBegin, aheadEnd).
     bool ready() const noexcept { return ready_.load(std::memory_order_acquire); }
@@ -582,7 +674,7 @@ public:
     // Callback: how it is scheduled (tuning::describeCallbackThread's), for the thread's own priority, which never
     // goes above it (thread_tuning.h, as the mix pool's workers). Atomics only.
     void noteCallback(int32_t tid, int policy, int priority, int nice) noexcept;
-    // The share of its time the thread spent rendering over the last quarter second or so (0..1).
+    // The share of their time the threads spent rendering over the last quarter second or so (0..1, their average).
     float busy() const noexcept { return busy_.load(std::memory_order_relaxed); }
 
     std::atomic<uint64_t> workNs{0}, workFrames{0};  // the producer's time and the frames it rendered
@@ -592,18 +684,25 @@ public:
     // otherwise), so a group formed at a callback's end has its first frames before the next (Engine::aheadEnd).
     std::atomic<bool> hot{false};
     std::atomic<bool> stuckForTest{false};           // the thread does nothing at all, not even let go (a stuck producer)
-    // Tests: every ahead thread's turns of its loop, together (a test tells a starved thread from a slow command).
+    // Tests: the ahead threads' turns of their loops, a turn counted once every producer has started one since the
+    // last (a test tells a starved thread from a slow command; paceAhead's two turns: each thread, one that was in a
+    // chunk too, has finished what it was doing).
     static std::atomic<uint64_t> loopsForTest;
-    // How the thread is scheduled and where its batches ran (thread_tuning.h; caw_audio_threads' "ahead").
+    // How the first thread is scheduled and where its batches ran (thread_tuning.h; caw_audio_threads' "ahead"), and
+    // each producer's (reportOf(0) is `report`).
     tuning::AheadReport report;
+    const tuning::AheadReport& reportOf(int k) const noexcept { return k <= 0 ? report : extraReports_[static_cast<size_t>(k - 1)]; }
 
 private:
     // A Worker track: let go if asked, else render up to `target` frames ahead in one batch of at most `batch`
     // frames; true if it did anything.
     bool service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t batch) noexcept;
-    void run() noexcept;
+    bool serveHeld(AheadTrack& t, int64_t target, int64_t minBatch, int64_t batch) noexcept;
+    void run(int id) noexcept;
 
-    const int64_t depth_, lead_, history_;
+    const int64_t depth_, lead_;
+    std::atomic<int64_t> history_;
+    std::atomic<bool> ringsWaiting_{false};  // a track may have pending arrays (resizeHistory)
     RenderFn render_;
     void* ctx_;
     std::unique_ptr<AheadTrack[]> tracks_;
@@ -613,7 +712,11 @@ private:
     std::atomic<float> busy_{0};
     std::atomic<int32_t> cbTid_{0}, cbPolicy_{0}, cbPriority_{0}, cbNice_{0};
     std::atomic<uint32_t> cbGen_{0};
-    std::thread thread_;
+    std::atomic<int> producers_{1};  // the threads started (thread 0 reads it for busy())
+    std::atomic<uint32_t> turnMask_{0};  // the producers that started a turn since loopsForTest last counted one
+    std::unique_ptr<tuning::AheadReport[]> extraReports_;  // producers 1.. (producer 0 reports in `report`)
+    std::thread thread_;                    // producer 0: it writes the rings' first pages (ready) and measures busy
+    std::vector<std::thread> extra_;        // producers 1..
 };
 
 }  // namespace caw

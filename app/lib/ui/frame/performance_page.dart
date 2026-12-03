@@ -1,4 +1,4 @@
-// The Performance page (owner, 2026-12-01, "Summary + sections"): a status line and the suggestions (each with a Do button for one existing action), then collapsible CPU, Audio, Memory, Heat, Top costs and Core sections; it polls only while open and changes nothing by itself.
+// The Performance page (owner, 2026-12-01, "Summary + sections"): a status line and the suggestions (each with a Do button for one existing action), then collapsible CPU, Audio, Memory (with the RAM budget editor), Heat, Top costs and Core sections; it polls only while open and changes nothing by itself.
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -14,6 +14,7 @@ import '../glass.dart';
 import '../haptics.dart';
 import '../motion.dart';
 import '../settings/audio_settings.dart' show audioStatusLine;
+import '../settings/ram_budget.dart';
 import '../settings/settings_registry.dart' show AudioBufferLabel;
 import '../theme.dart';
 import '../tokens.dart';
@@ -304,7 +305,9 @@ class _PerformancePageState extends State<PerformancePage> {
           ),
         _Row('The app', rss == null ? '—' : mb(rss), hint: 'Everything C.A.W holds in memory now'),
         _Row('Budget', budget == null ? '—' : '$budget MB', hint: 'What the engine plans for on this device'),
-        _Row('Play-ahead', r.aheadBytes == null ? '—' : mb(r.aheadBytes!), hint: 'Its rings: 8 tracks × 300 ms'),
+        _Row('Play-ahead', r.aheadBytes == null ? '—' : mb(r.aheadBytes!), hint: 'What its rings hold now'),
+        const SizedBox(height: Space.s),
+        RamBudgetEditor(settings: s.settings, deviceMiB: budget),
       ]),
     );
   }
