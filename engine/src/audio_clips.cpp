@@ -339,6 +339,10 @@ public:
         expected_ = -1;
     }
     bool monitoringStopped() const noexcept override { return monitorStopped_.load(std::memory_order_relaxed); }
+    // Monitoring on, or auto and armed: what keeps it playing while stopped is what may play the input while playing
+    // (auto and armed: once a recording starts, which needs no project update).
+    bool usesInput() const noexcept override { return monitorStopped_.load(std::memory_order_relaxed); }
+    void setBlockTime(const InputUserTime& time) noexcept override { block_ = time; }
 
     // Control thread.
     void setTrack(const AudioTrackSpec& spec, double rate, std::string* warnings) {
@@ -425,9 +429,11 @@ public:
             return true;
         }
         const bool playing = b.transport && b.transport->playing;
-        // Monitoring: the device input through the track (on, or auto while armed and stopped or recording).
+        // Monitoring: the device input through the track (on, or auto while armed and stopped or recording). Never
+        // ahead of the playhead (play-ahead keeps such a track live; a block rendered ahead while it comes back hears
+        // none: the device's frames are the live chunk's, on the callback's thread).
         const TrackInputSpec& in = tl->input;
-        if (in.present && live_ && in.monitor != 0 &&
+        if (in.present && live_ && !block_.ahead && in.monitor != 0 &&
             (in.monitor == 1 || (in.armed && (!playing || live_->recordingNow())))) {
             for (int i = 0; i < m; ++i) {
                 const float a = live_->input(in.channel, i);
@@ -446,7 +452,8 @@ public:
         // With a tempo map of more than one tempo (1.0.3), clip positions come from the map; with one tempo, from the
         // transport's tempo, as before the map. A musical clip follows the map chunk by chunk (API 32, below); a
         // fixed one plays at the file's speed (over its stretch_ratio).
-        const SongTime* song = live_ ? live_->songTime() : nullptr;
+        // (The track clock's map, which play-ahead's producer reads too; else the LiveAudio's, as the Engine set it.)
+        const SongTime* song = block_.song ? block_.song : live_ ? live_->songTime() : nullptr;
         const TempoMap* tm = song && !song->tempo.constant() ? &song->tempo : nullptr;
         auto frameOf = [&](double step) {
             return static_cast<int64_t>(tm ? tm->roundFrame(step) : sampletime::roundFrames(step, stepLen));
@@ -528,7 +535,10 @@ public:
                 if (playingVoices() >= kAudioClipVoices) continue;  // more clips at once than that: this one is skipped
                 v = freeVoice();
                 if (!v) continue;
-                startVoice(*v, ctx, static_cast<int>(ci), pl, a, shift, std::max(a, cs));
+                // A clip following a map starts by the map at its own first frame, not the block's (a Signalsmith
+                // voice is seeked at the tempo there), so where the blocks fall changes nothing: a live render at
+                // any buffer, and play-ahead's chunks, have the same bits.
+                startVoice(*v, ctx, static_cast<int>(ci), pl.follows && a != pos ? plan(ctx, c, a) : pl, a, shift, std::max(a, cs));
                 v->inLen = a > cs ? declick_ : 0;  // started mid-clip: faded in
             }
             follow(*v, ctx, c, pl, shift, a + shift);
@@ -742,8 +752,10 @@ private:
     // Before a wrap, the clips that sound where the loop lands get silent Signalsmith voices started a pre-roll ahead
     // of it (in the time they will have after the wrap), so the wrap needs no WSOLA bridge for them.
     void prerollWrap(const Ctx& x, int64_t pos, int64_t end, int64_t shift, int64_t preroll) noexcept {
-        if (!live_ || preroll <= 0) return;
-        const int64_t wrap = live_->loopWrapAt(), lands = live_->loopLandsAt();
+        if ((!live_ && !block_.loopKnown) || preroll <= 0) return;
+        // The track clock's loop (exact ahead of the playhead too), else the LiveAudio's (set for the live chunk).
+        const int64_t wrap = block_.loopKnown ? block_.wrapAt : live_->loopWrapAt();
+        const int64_t lands = block_.loopKnown ? block_.landsAt : live_->loopLandsAt();
         // From a pre-roll and a block before the wrap, so each spare starts a whole pre-roll ahead of the loop's start.
         if (wrap <= lands || wrap - lands < 2 * preroll || end > wrap || end + preroll + 64 < wrap) {
             for (Voice& v : voices_)
@@ -866,6 +878,7 @@ private:
 
     double sr_ = 48000;
     LiveAudio* live_ = nullptr;
+    InputUserTime block_;  // the next block's place in the song (setBlockTime; the chain's thread)
     Voice voices_[2 * kAudioClipVoices];  // the playing ones, and room for as many fading out
     float scratchL_[64] = {}, scratchR_[64] = {};  // a spare's silent output
     int64_t spareLands_ = -1;  // the song frame the spares were pre-rolled for (-1: none)
@@ -921,3 +934,4 @@ bool monitorsStopped(const ModuleProcessor& processor) noexcept {
 void registerAudioTrack(ModuleRegistry& registry) { registry.addInternal(playerDescriptor(), &makePlayer); }
 
 }  // namespace caw
+

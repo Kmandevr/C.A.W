@@ -551,6 +551,10 @@ int Engine::aheadGroupCheck(AheadTrack& t, bool& fast) noexcept {
             return kAheadPreview;
         }
         if (why == kWhyInactive) return kAheadProject;
+        if (why == kWhyLiveInput) {  // an audio track armed or monitoring (a project update): its input heard at once
+            fast = true;
+            return kAheadProject;
+        }
         if (why != kWhyOk && why != kWhyModulated) return kAheadOther;
         // Its modulation (aheadStill: the copy in step, the same links and amounts), as live hears it: at once.
         if (!modulation_->aheadStill(aheadPlan(*t.member[k]).mod, s.instrument, s.inserts)) {

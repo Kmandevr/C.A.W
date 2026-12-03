@@ -382,7 +382,8 @@ std::unique_ptr<ComponentChain> ComponentChain::make(const ModuleRegistry& regis
             error = "native component " + quoted(spec.id) + " could not create a processor instance";
             return nullptr;
         }
-        chain->liveInput_ = chain->liveInput_ || dynamic_cast<const LiveInputUser*>(e->processor.get()) != nullptr;
+        e->inputUser = dynamic_cast<LiveInputUser*>(e->processor.get());
+        chain->liveInput_ = chain->liveInput_ || e->inputUser != nullptr;
         if (midiEffect) {
             if (!e->processor->usesProcessPorts()) {
                 error = "native component " + quoted(spec.id) + " has event ports but does not process ports";
@@ -1022,6 +1023,14 @@ void ComponentChain::processRange(float* left, float* right, uint32_t m, double 
     if (playing) playEpoch_ = time->playEpoch;
     Transport transport;  // what each component sees of the song: the tempo always, the position while playing
     if (time) transport = time->transportAt(playing);
+    InputUserTime inputTime;  // an audio track's place in the song (LiveInputUser::setBlockTime)
+    if (time) {
+        inputTime.song = time->song;
+        inputTime.loopKnown = time->loopKnown;
+        inputTime.wrapAt = time->wrapAt;
+        inputTime.landsAt = time->landsAt;
+        inputTime.ahead = time->ahead;
+    }
     const double bypassStep = 1.0 / std::max(1.0, kBypassSeconds * sampleRate);
     ChainProfile* const profile = time ? time->profile : nullptr;
     const std::size_t audioEntries = entries_.size() - midiCount_;  // an instrument's MIDI effects ran before
@@ -1109,6 +1118,7 @@ void ComponentChain::processRange(float* left, float* right, uint32_t m, double 
         }
         block.parameterCount = static_cast<uint32_t>(count);
         block.transport = time ? &transport : nullptr;
+        if (e.inputUser) e.inputUser->setBlockTime(inputTime);
         bool processed;
         if (e.key) {
             static const float silence[kMaxFrames] = {};
@@ -1191,6 +1201,13 @@ void ComponentChain::processRange(float* left, float* right, uint32_t m, double 
     if (notes_) notes_->clearEvents();  // delivered (or dropped while bypassed): the next block starts empty
     noteEvents_ = nullptr;  // per-note FX: set again before each call
     noteEventCount_ = 0;
+}
+
+bool ComponentChain::liveInput() const noexcept {
+    if (!liveInput_) return false;
+    for (const auto& e : entries_)
+        if (e->inputUser && e->inputUser->usesInput()) return true;
+    return false;
 }
 
 bool ComponentChain::monitorsStopped() const noexcept {

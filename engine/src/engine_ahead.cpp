@@ -562,6 +562,7 @@ std::vector<std::pair<std::string, std::string>> Engine::aheadReasons() {
 int Engine::aheadWhy(const Slot& s) noexcept {
     if (s.previewing || samplePreview_->route() == s.index) return kAheadPreview;
     if (s.removing || mixGraph_->inCount[s.index] > 0 || (s.sends && s.sends->keys)) return kAheadProject;
+    if (s.instrument && s.instrument->liveInput()) return kAheadProject;  // armed or monitoring (a project update)
     if (s.overloaded || slotTarget(s) <= 0.0) return kAheadMute;
     return kAheadOther;
 }
@@ -1377,6 +1378,9 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
         const int why = aheadWhy(s);
         aheadRequestDrain(t, why == kAheadPreview, why);
     }
+    // An audio track that may play the device input now (armed or monitoring, by a project update): back at once, as
+    // live hears it, even past the drain the update's touch started (its ring plays no input).
+    if (!t.underrun && s.instrument && s.instrument->liveInput()) aheadRequestDrain(t, true, kAheadProject);
     // Muted (or soloed out, shed, removed) and faded to silence: the live path goes Silent here (its instrument idles,
     // and an unmute starts it afresh and chases), so the track comes back now with what is left unheard.
     if (s.target == 0.0 && s.gain == 0.0 && !(s.sends && s.sends->keys)) t.silentBack = true;
