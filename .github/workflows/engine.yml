@@ -85,7 +85,7 @@ jobs:
 
   # ASan and UBSan (a Debug build): the slowest suite (75-110 minutes as one job), so split across jobs. CAW_TEST_SHARDS
   # registers 14 caw_tests shards (each case in exactly one, by its name's hash; 14 keeps the two slowest cases apart) and
-  # each job runs one shard on one thread and on the mix pool, then compares that shard's render digests; the last job
+  # each job runs one shard on one thread, on the mix pool and with play-ahead (all three at once), then compares that shard's render digests; the last job
   # runs every other CTest test. Each job builds for itself: with the compiler cache the build takes 1-2 minutes, less
   # than building once and passing the 580 MB test binary (and its libraries) to the other jobs as an artifact.
   sanitizers:
@@ -154,7 +154,9 @@ jobs:
             ctest --test-dir engine/build --build-config Release --output-on-failure --no-tests=error --parallel 4 \
               -E '^(caw_tests_(parallel_|ahead_)?shard_[0-9]+|caw_parallel_identity|caw_play_ahead_identity)$' 2>&1 | tee engine/build/ctest.log
           else
-            ctest --test-dir engine/build --build-config Release --output-on-failure --no-tests=error --parallel 2 \
+            # All three variants at once: with two slots the third waited for a whole variant (shard 14: 34 of its
+            # 37 minutes, 2026-12-03). The runner's 4 CPUs and 16 GB hold three (docs/decisions.md); only the build ran it out of memory.
+            ctest --test-dir engine/build --build-config Release --output-on-failure --no-tests=error --parallel 3 \
               -R "^caw_tests_(parallel_|ahead_)?shard_${SHARD}\$" 2>&1 | tee engine/build/ctest.log
             # caw_parallel_identity for this shard: its renders have the same bits on one thread and on the mix pool,
             # and caw_play_ahead_identity's: and with play-ahead.
