@@ -15,29 +15,34 @@ class MemoryBudget {
   /// The least a part may hold, and the total's range ([maxTotalFor] is the device's ceiling).
   static const int minPart = 32, minTotal = 256, step = 16;
 
-  /// The auto split (docs/decisions.md, 2026-12-03): play-ahead, the heaviest, the largest share; the engine's
-  /// decoded samples and clips next; plug-ins the rest.
-  static const double autoPlugins = 0.2, autoEngine = 0.3, autoAhead = 0.5;
+  /// The auto split (docs/decisions.md, 2026-12-03): play-ahead half, at most [autoAheadMost] (what its rings can use
+  /// at 48 kHz: 20 s of history each); plug-ins a fifth; the engine's decoded samples and clips the rest.
+  static const double autoPlugins = 0.2, autoAhead = 0.5;
+  static const int autoAheadMost = 256;
+
+  /// The default total's floor: the auto split of it leaves the engine the asset store's old 1 GiB.
+  static const int defaultTotalLeast = 1600;
 
   /// The total when the person has set none: the engine's measured work budget on this device
-  /// (CawHardwareProfile.memory_budget_mib, a quarter of the memory available when it started), between 512 MiB and
-  /// 4 GiB; 1 GiB when unknown (0 or null).
-  static int defaultTotalFor(int? deviceMiB) =>
-      deviceMiB == null || deviceMiB <= 0 ? 1024 : _round(deviceMiB.clamp(512, 4096));
+  /// (CawHardwareProfile.memory_budget_mib, a quarter of the memory available when it started), between
+  /// [defaultTotalLeast] (so the engine keeps the asset store's old 1 GiB) and 4 GiB; the floor when unknown.
+  static int defaultTotalFor(int? deviceMiB) => deviceMiB == null || deviceMiB <= 0
+      ? defaultTotalLeast
+      : _round(deviceMiB.clamp(defaultTotalLeast, 4096));
 
   /// The total slider's top: about the memory available when the engine measured it (four times its budget), between
-  /// 1 and 16 GiB; 4 GiB when unknown.
+  /// 2 and 16 GiB; 4 GiB when unknown.
   static int maxTotalFor(int? deviceMiB) =>
-      deviceMiB == null || deviceMiB <= 0 ? 4096 : _round((deviceMiB * 4).clamp(1024, 16384));
+      deviceMiB == null || deviceMiB <= 0 ? 4096 : _round((deviceMiB * 4).clamp(2048, 16384));
 
   static int _round(num mib) => (mib / step).round() * step;
 
   /// [total] split by the auto shares.
   factory MemoryBudget.autoSplit(int total) {
     final t = math.max(minTotal, total);
+    final ahead = math.max(minPart, math.min(autoAheadMost, (t * autoAhead).round()));
     final plugins = math.max(minPart, (t * autoPlugins).round());
-    final engine = math.max(minPart, (t * autoEngine).round());
-    return MemoryBudget._(t, plugins, engine, t - plugins - engine, true);
+    return MemoryBudget._(t, plugins, t - plugins - ahead, ahead, true);
   }
 
   /// The default for a device ([defaultTotalFor], auto split).
@@ -61,7 +66,11 @@ class MemoryBudget {
     final engine = math.max(minPart, (engineMiB * t / totalMiB).round());
     final ahead = t - plugins - engine;
     if (ahead >= minPart) return MemoryBudget._(t, plugins, engine, ahead, false);
-    return MemoryBudget._(t, plugins, t - plugins - minPart, minPart, false);  // (t >= 3 x minPart)
+    // Play-ahead short of its least: the shortfall comes from the larger of the other two (t >= 3 x minPart).
+    final short = minPart - ahead;
+    return plugins >= engine
+        ? MemoryBudget._(t, plugins - short, engine, minPart, false)
+        : MemoryBudget._(t, plugins, engine - short, minPart, false);
   }
 
   /// Divider [index] moved to [atMiB] from the bar's start: MB move between its two neighbours only, each keeping at

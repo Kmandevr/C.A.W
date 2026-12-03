@@ -156,8 +156,8 @@ class _RamBudgetEditorState extends State<RamBudgetEditor> {
         transitionBuilder: (c, a) => SurfaceSlide(animation: a, from: const Offset(0, 0.25), level: level, child: c),
         child: Text(
           b.auto
-              ? 'Play-ahead ${(MemoryBudget.autoAhead * 100).round()}%, the engine '
-                  '${(MemoryBudget.autoEngine * 100).round()}%, plug-ins ${(MemoryBudget.autoPlugins * 100).round()}%. '
+              ? 'Play-ahead ${(MemoryBudget.autoAhead * 100).round()}% up to ${MemoryBudget.autoAheadMost} MB, '
+                  'plug-ins ${(MemoryBudget.autoPlugins * 100).round()}%, the engine the rest. '
                   'Dragging a divider turns Auto off.'
               : 'Your split: a divider moves MB between its two neighbours, ${MemoryBudget.minPart} MB each at least.',
           key: ValueKey('ram-caption-${b.auto}'),

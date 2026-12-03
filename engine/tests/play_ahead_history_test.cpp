@@ -468,6 +468,14 @@ TEST(play_ahead_memory_budget_changes_beside_the_thread) {
                         static_cast<unsigned long long>(st.underruns),
                         static_cast<unsigned long long>(e.aheadMemory().budget >> 20));
             CHECK(st.workFrames > 0);
+            // A last budget, then a Stop: every ring lets go, so the callback swaps the arrays in (beside the thread).
+            e.setAheadMemoryBudget(uint64_t{64} << 20);
+            e.stop();
+            for (int i = 0; i < 400 && !e.aheadRingsSettledForTest(); ++i) {
+                e.process(l.data(), r.data(), block);
+                paceAhead(std::chrono::milliseconds(3));
+            }
+            CHECK(e.aheadRingsSettledForTest());
         }
         return std::make_pair(out, st.underruns);
     };

@@ -22,15 +22,21 @@ class _FakeMemory implements EngineMemory {
 
 void main() {
   group('MemoryBudget', () {
-    test('the default total follows the device, the auto split gives play-ahead the most', () {
-      expect(MemoryBudget.defaultTotalFor(null), 1024);
-      expect(MemoryBudget.defaultTotalFor(0), 1024);
-      expect(MemoryBudget.defaultTotalFor(100), 512);
-      expect(MemoryBudget.defaultTotalFor(900), 896);
+    test('the default total follows the device and never leaves the engine less than the old 1 GiB', () {
+      expect(MemoryBudget.defaultTotalFor(null), 1600);
+      expect(MemoryBudget.defaultTotalFor(0), 1600);
+      expect(MemoryBudget.defaultTotalFor(100), 1600);
+      expect(MemoryBudget.defaultTotalFor(3000), 3008);
       expect(MemoryBudget.defaultTotalFor(8192), 4096);
       expect(MemoryBudget.maxTotalFor(900), 3600);
+      expect(MemoryBudget.maxTotalFor(300), 2048);
+      for (final device in [null, 0, 512, 768, 3000, 8192]) {
+        final d = MemoryBudget.forDevice(device);
+        expect(d.engineMiB, greaterThanOrEqualTo(1024), reason: 'device $device');
+        expect(d.aheadMiB, lessThanOrEqualTo(MemoryBudget.autoAheadMost));
+      }
       final b = MemoryBudget.forDevice(null);
-      expect([b.pluginsMiB, b.engineMiB, b.aheadMiB], [205, 307, 512]);
+      expect([b.pluginsMiB, b.engineMiB, b.aheadMiB], [320, 1024, 256]);
       expect(b.pluginsMiB + b.engineMiB + b.aheadMiB, b.totalMiB);
       expect(b.auto, isTrue);
     });
@@ -38,7 +44,8 @@ void main() {
     test('a divider moves MB between its neighbours only, keeps the minimum and turns Auto off', () {
       final b = MemoryBudget.autoSplit(1024);
       final m = b.moveDivider(0, 100);
-      expect([m.pluginsMiB, m.engineMiB, m.aheadMiB], [100, 412, 512]);
+      expect([b.pluginsMiB, b.engineMiB, b.aheadMiB], [205, 563, 256]);
+      expect([m.pluginsMiB, m.engineMiB, m.aheadMiB], [100, 668, 256]);
       expect(m.auto, isFalse);
       final n = m.moveDivider(1, 2000);  // past the end: play-ahead keeps its minimum
       expect([n.pluginsMiB, n.engineMiB, n.aheadMiB], [100, 1024 - 100 - MemoryBudget.minPart, MemoryBudget.minPart]);
@@ -56,6 +63,8 @@ void main() {
       final small = MemoryBudget.parts(32, 32, 936).withTotal(256);
       expect(small.pluginsMiB + small.engineMiB + small.aheadMiB, 256);
       expect([small.pluginsMiB, small.engineMiB].every((v) => v >= MemoryBudget.minPart), isTrue);
+      final tight = MemoryBudget.parts(200, 32, 32).withTotal(256);  // play-ahead short: the largest part gives
+      expect([tight.pluginsMiB, tight.engineMiB, tight.aheadMiB], [192, 32, 32]);
     });
 
     test('settings.json keeps it under "memory"; a missing or broken block is the device default', () {
@@ -101,7 +110,7 @@ void main() {
       final fake = _FakeMemory();
       final sync = MemoryBudgetSync(settings, fake, deviceMiB: 1024);
       addTearDown(sync.dispose);
-      expect(fake.applied.single, MemoryBudget.autoSplit(1024));  // the default, at once
+      expect(fake.applied.single, MemoryBudget.forDevice(1024));  // the default, at once
 
       await pumpGolden(
           tester,
@@ -127,7 +136,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(fake.applied, hasLength(2));
       final total = fake.applied.last.totalMiB;
-      expect(total, greaterThan(1024));
+      expect(total, isNot(MemoryBudget.forDevice(1024).totalMiB));
       expect(fake.applied.last, MemoryBudget.autoSplit(total));
       expect(find.text('$total MB'), findsWidgets);
 

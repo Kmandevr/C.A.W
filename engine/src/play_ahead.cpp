@@ -1,6 +1,8 @@
 // Play-ahead's thread: renders the tracks the callback handed over into their rings, and lets go when asked.
 #include "play_ahead.h"
 
+#include <array>
+
 #include <algorithm>
 #include <chrono>
 
@@ -55,21 +57,25 @@ void PlayAhead::prefaultAll() noexcept {
 
 void PlayAhead::resizeHistory(int64_t history) {
     history = std::max<int64_t>(0, history);
-    history_.store(history, std::memory_order_relaxed);
     collectRings();
     // Every ring gets new arrays (any not taken yet are replaced): a ring's own size is the callback's to know, and
-    // Engine::setAheadMemoryBudget calls this only when the history changes.
-    for (int i = 0; i < kTracks; ++i) {
-        auto made = std::make_unique<AheadTrack::Rings>(depth_, history);
-        made->prefault(depth_);
-        delete tracks_[i].pending.exchange(made.release(), std::memory_order_acq_rel);
+    // Engine::setAheadMemoryBudget calls this only when the history changes. All are made first, so a failed
+    // allocation (it throws) publishes nothing: the history and the rings stay as they were and a retry is not skipped.
+    std::array<std::unique_ptr<AheadTrack::Rings>, kTracks> made;
+    for (auto& m : made) {
+        m = std::make_unique<AheadTrack::Rings>(depth_, history);
+        m->prefault(depth_);
     }
+    for (int i = 0; i < kTracks; ++i)
+        delete tracks_[i].pending.exchange(made[static_cast<size_t>(i)].release(), std::memory_order_acq_rel);
+    history_.store(history, std::memory_order_relaxed);
     ringsWaiting_.store(true, std::memory_order_release);
 }
 
 void PlayAhead::takeRings() noexcept {
-    if (!ringsWaiting_.load(std::memory_order_acquire) || !ready()) return;  // (before ready the thread writes every ring)
-    ringsWaiting_.store(false, std::memory_order_relaxed);
+    if (!ready() || !ringsWaiting_.load(std::memory_order_relaxed)) return;  // (before ready the thread writes every ring)
+    // Taken with an exchange: a resize publishing between a load and a store would lose its flag.
+    if (!ringsWaiting_.exchange(false, std::memory_order_acq_rel)) return;
     bool left = false;
     for (int i = 0; i < kTracks; ++i) {
         AheadTrack& t = tracks_[i];
