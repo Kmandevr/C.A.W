@@ -6,6 +6,17 @@ updated: 2026-12-04
 
 # Decisions
 
+## 2026-12-04: A revision log beside each project, with checkpoints (collaboration groundwork)
+
+- **Chosen:** each project gets `projects/<id>.log` (`app/lib/model/revision_log.dart`, [app](app.md), Storage): a head record, then numbered revisions (edit, undo, redo, restore, remote) with time, author, kind, label and the project's whole state, one per line as `<byte length>:<crc32 hex>:<JSON>`. CRC-32 is written in Dart (the IEEE polynomial; no new dependency).
+- **Chosen:** a revision carries the whole project state rather than its ops: most undo steps are still whole-project snapshots (`SnapshotStep`) and the forward ops of an op step are not kept, so the state is the one record that always replays. It stays cheap on disk because a save covers it: the saved file records the newest revision it holds (`log_seq`, first in the file), and a log past 1 MiB is compacted after a save to the revisions' details and the one state the file lacks. Op groups in the log come with sessions.
+- **Chosen:** `log_seq` is an extra key in the project file rather than a new `ProjectDoc` field or a "saved" record in the log: the file then says exactly which revisions it holds (a marker after the save could be lost in a crash between the two and replay an older state over newer, unsettled edits), and the project format version is unchanged.
+- **[Fact]** recovery: a load replays the newest state after `log_seq`; a torn, damaged (CRC), junk, out-of-order, oversized or other project's log recovers what precedes the damage and never fails the load (`test/revision_log_test.dart`, `test/revision_storage_test.dart`).
+- **Chosen:** restore points are the checkpoints: the kind in the id (`rp_<µs>_<n>_<kind>`, none for manual, so older ids still parse) lets thinning read kinds from file names; the revision, kind, author and label are in a `checkpoint` key at the start of the file. Manual, pre-update and pre-restore points keep the existing count limit; automatic and session ones are thinned by age (all for an hour, hourly for a day, daily for 30 days).
+- **Chosen:** a restore is a new change (one undo step and one revision) after a pre-restore checkpoint, replacing the earlier reopen of the restore point, which dropped the undo history (`test/revision_app_test.dart`).
+- **[Assumption]** an automatic checkpoint every 5 minutes of activity: on a revision at least 5 minutes after the project opened or last got a checkpoint. Session start and end checkpoints have their kinds but nothing makes them until the app runs sessions; `AppState.revisionAuthor` is unset until the app has a collaboration identity, so revisions are this device's.
+- **[Assumption]** no new UI: the restore-point list shows names and dates as before; showing kinds, labels or authors there is UI work for the owner to shape.
+
 ## 2026-12-04: Swiping C.A.W from Recents closes it; ducks are ignored; notification sounds can be silenced (owner)
 
 - **The owner:** "When the app is closed I want to actually close its processes. So if you swipe away the app to close it it should stop the audio. And if possible it should silence notifications and not pause for them. Not make it so that the drop-downs don't show but silence them so no sound plays."
