@@ -19,12 +19,28 @@ namespace caw {
 
 inline constexpr int kMaxInputChannels = 32;
 
-// A component that plays the device input (an audio track monitoring): the Engine keeps its track running while
-// the transport is stopped as long as it says so. Audio thread.
+// Where a block plays, as the track's own clock has it (the Engine's, or play-ahead's producer's): the chain hands it
+// to a LiveInputUser just before each process. `loopKnown` false: not given (outside an Engine's track node: the
+// component reads its LiveAudio, as the Engine set it for the live chunk).
+struct InputUserTime {
+    const SongTime* song = nullptr;  // the tempo map the block plays by (null: the LiveAudio's)
+    bool loopKnown = false;
+    int64_t wrapAt = 0, landsAt = 0;  // where playback from the block goes back, and where it lands (TrackClock::wrapAt)
+    bool ahead = false;               // play-ahead renders it, ahead of the playhead: no device input is heard
+};
+
+// A component that can play the device input (an audio track): the Engine keeps its track running while the
+// transport is stopped as long as monitoringStopped says so, and keeps it live (never rendered ahead) while usesInput
+// does. Audio thread (or play-ahead's producer, which owns the chain while its track is ahead).
 class LiveInputUser {
 public:
     virtual ~LiveInputUser() = default;
     virtual bool monitoringStopped() const noexcept = 0;
+    // Whether it may play the device input now or at any moment (an input with monitoring on, or auto and armed: a
+    // recording may start at any time). Any thread (an atomic the control thread sets with the input).
+    virtual bool usesInput() const noexcept = 0;
+    // The next process's place in the song (ComponentChain, before each process).
+    virtual void setBlockTime(const InputUserTime& time) noexcept = 0;
 };
 
 // A float ring between the audio thread (push) and the writer thread (pop).

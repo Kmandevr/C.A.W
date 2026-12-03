@@ -80,6 +80,7 @@ struct ChainModulation {
 };
 
 struct ChainProfile;  // below
+class LiveInputUser;  // audio_input.h
 
 // Where the transport is for a block, so automation lanes can be read. Null while stopped.
 struct ChainTime {
@@ -97,6 +98,12 @@ struct ChainTime {
     const SongTime* song = nullptr;
     // With a tempo map, the song step at each frame of the block from `start` (the Engine's chunk; null: worked out).
     const double* steps = nullptr;
+    // The track clock's loop at `start` (TrackClock::wrapAt and where it lands), for an audio track's pre-roll of the
+    // loop's start; and whether play-ahead renders the block (ahead of the playhead: no device input). loopKnown
+    // false: not given (an audio track reads the Engine's LiveAudio, set for the live chunk).
+    bool loopKnown = false;
+    int64_t wrapAt = 0, landsAt = 0;
+    bool ahead = false;
     double stepAt(int64_t frame) const noexcept {
         return song && !song->tempo.constant() ? song->tempo.stepAt(static_cast<double>(frame))
                                                : static_cast<double>(frame) / stepLength;
@@ -237,7 +244,9 @@ public:
     // Whether it holds a third-party native component (one loaded from a library, not a built-in): the mixer runs
     // its node in a serial lane, on the callback thread (speed phase 5c, docs/decisions.md).
     bool foreign() const noexcept { return foreign_; }
-    bool liveInput() const noexcept { return liveInput_; }  // plays the device input (an audio track: LiveInputUser)
+    // Audio thread: it may play the device input now (an audio track with an input it monitors, or may when armed:
+    // LiveInputUser::usesInput); play-ahead keeps its track live.
+    bool liveInput() const noexcept;
     bool effects() const noexcept { return effectChain(); }
     // Audio thread: an audio track monitoring its input wants to run while the transport is stopped.
     bool monitorsStopped() const noexcept;
@@ -357,6 +366,7 @@ private:
     struct Entry {
         std::string id;
         bool samplePlayer = false;  // an audio track's clip player or the sampler: the Benchmark's "samples" part
+        LiveInputUser* inputUser = nullptr;  // the processor, when it can play the device input (an audio track)
         std::unique_ptr<ModuleProcessor> processor;
         std::vector<ParameterResolver> resolvers;
         std::unique_ptr<std::atomic<uint64_t>[]> held;    // control-thread values, as double bits
@@ -433,7 +443,7 @@ private:
     bool modNewPlay_ = false;   // audio thread: beginModulators saw a new Play
     bool noteFx_ = false;       // built by buildNoteEffects
     bool foreign_ = false;      // holds a loaded (third-party) component
-    bool liveInput_ = false;    // holds a component that plays the device input (play-ahead keeps its track live)
+    bool liveInput_ = false;    // holds a component that can play the device input (an audio track: LiveInputUser)
     const VoiceBus* voices_ = nullptr;   // audio thread: an instrument's voice bus for the next process()
     const Event* noteEvents_ = nullptr;  // audio thread: per-note FX events for the next process()
     uint32_t noteEventCount_ = 0;
