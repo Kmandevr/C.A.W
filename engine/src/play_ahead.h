@@ -285,17 +285,23 @@ struct AheadTrack {
     // The producer's own: where its current run started (the ring frame from which every chunk continued the last one
     // in the song and in the layer's pass: no wrap, no new pass), and where the next chunk would continue it.
     int64_t runFrom = 0, runG = INT64_MIN, runN0 = INT64_MIN;
-    // The producer's own: each stage's frontier (front[0] the instrument's, front[stages] = written) and the meta index
-    // of its next chunk.
-    int64_t front[kStages + 1] = {};
+    // Whoever renders the track (`producing`): each stage's frontier (front[0] the instrument's, front[stages] =
+    // written) and the meta index of its next chunk. The frontiers are atomics (relaxed) because a producer holding the
+    // track (`serving`) reads them between its chunks (stageWork) while the callback may be the one rendering
+    // (Engine::aheadCatchUpStages).
+    std::atomic<int64_t> front[kStages + 1] = {};
     int64_t frontMeta[kStages + 1] = {};
+    int64_t frontAt(int k) const noexcept { return front[k].load(std::memory_order_relaxed); }
     // Producer: whether stage k may run a chunk starting at ring frame `at` (within its limit; a drain lifts limits).
     bool stageFree(int k, int64_t at, int64_t rd) const noexcept {
         return k < limitStage.load(std::memory_order_relaxed) || drain.load(std::memory_order_relaxed) ||
                at < rd + limitFrames.load(std::memory_order_relaxed);
     }
     // Producer: whether stage k may run its next chunk now (it trails the stage before it, within its limit).
-    bool stageMay(int k, int64_t rd) const noexcept { return front[k] < front[k - 1] && stageFree(k, front[k], rd); }
+    bool stageMay(int k, int64_t rd) const noexcept {
+        const int64_t at = frontAt(k);
+        return at < frontAt(k - 1) && stageFree(k, at, rd);
+    }
     // Producer: whether any stage after the instrument has a chunk it may run now.
     bool stageWork() const noexcept {
         if (!staged) return false;
@@ -517,7 +523,10 @@ struct AheadTrack {
         stages = 0;
         limitStage.store(kStages + 1, std::memory_order_relaxed);
         limitFrames.store(0, std::memory_order_relaxed);
-        for (int k = 0; k <= kStages; ++k) front[k] = frontMeta[k] = 0;
+        for (int k = 0; k <= kStages; ++k) {
+            front[k].store(0, std::memory_order_relaxed);
+            frontMeta[k] = 0;
+        }
         runFrom = 0;
         runG = runN0 = INT64_MIN;
         assert(offerState.load(std::memory_order_relaxed) == 0 && !offerCmd);  // resolved at the hand-back

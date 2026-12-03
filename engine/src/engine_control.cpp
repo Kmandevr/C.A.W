@@ -105,7 +105,7 @@ int64_t Engine::aheadLandsInForTest(const std::string& layerId, uint32_t compone
     if (!t.staged) return -1;
     if (t.group) return t.head.load(std::memory_order_relaxed) - t.read.load(std::memory_order_relaxed);  // one stage
     if (stage > t.stages) return -1;
-    return t.front[stage] - t.read.load(std::memory_order_relaxed);
+    return t.frontAt(stage) - t.read.load(std::memory_order_relaxed);
 }
 
 int Engine::aheadEdit(const std::string& layerId, ComponentChain* chain, uint32_t at, int kind, int param, double value,

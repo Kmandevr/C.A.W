@@ -226,7 +226,7 @@ int Engine::aheadStage(Slot& s, AheadTrack& t, int k) noexcept {
     const int64_t mw = t.metaWritten.load(std::memory_order_relaxed);
     const int64_t end = idx + 1 < mw ? t.meta[(idx + 1) % t.metaCap].at : t.head.load(std::memory_order_relaxed);
     const int m = static_cast<int>(end - e.at);
-    assert(e.at == t.front[k] && m > 0 && m <= kBlock);
+    assert(e.at == t.frontAt(k) && m > 0 && m <= kBlock);
     for (int i = 0; i < m; ++i) {
         const int64_t at = (e.at + i) % t.cap;
         t.bufL[i] = t.l[at];
@@ -245,7 +245,7 @@ int Engine::aheadStage(Slot& s, AheadTrack& t, int k) noexcept {
         t.l[at] = t.bufL[i];
         t.r[at] = t.bufR[i];
     }
-    t.front[k] = end;
+    t.front[k].store(end, std::memory_order_relaxed);
     t.frontMeta[k] = idx + 1;
     if (k == t.stages) t.written.store(end, std::memory_order_release);
     return m;
@@ -254,9 +254,9 @@ int Engine::aheadStage(Slot& s, AheadTrack& t, int k) noexcept {
 // The producer's next step for a staged track: each later stage's next chunk it may run (they hold what the callback
 // plays next), then the instrument's next chunk with every stage level with it run on it at once. Returns the frames
 // it rendered (the instrument's, or a stage's), 0 when nothing may run.
-int Engine::aheadRenderStaged(AheadTrack& t, int most) noexcept {
-    Slot& s = *static_cast<Slot*>(t.slotRef);
-    // Automation tables handed over (aheadRoute): each device reads the new lanes from its own frontier on.
+// Automation tables handed over (aheadRoute), before a staged track's next chunk: each device reads the new lanes from
+// its own frontier on. Whoever renders the track (`producing`).
+void Engine::aheadStagedTables(Slot& s, AheadTrack& t) noexcept {
     for (int i = 0; i < 2; ++i)
         if (t.autoState[i].load(std::memory_order_acquire) == 1) {
             ComponentChain* chain = i == 0 ? s.instrument : s.inserts;
@@ -264,6 +264,11 @@ int Engine::aheadRenderStaged(AheadTrack& t, int most) noexcept {
             t.autoPtr[i] = chain ? chain->swapAutomation(static_cast<ComponentAutomation*>(next)) : next;
             t.autoState[i].store(2, std::memory_order_release);
         }
+}
+
+int Engine::aheadRenderStaged(AheadTrack& t, int most) noexcept {
+    Slot& s = *static_cast<Slot*>(t.slotRef);
+    aheadStagedTables(s, t);
     int did = 0;
     const int64_t rd = t.read.load(std::memory_order_acquire);
     for (int k = 1; k <= t.stages; ++k)
@@ -290,14 +295,14 @@ int Engine::aheadRenderStaged(AheadTrack& t, int most) noexcept {
     std::copy_n(s.instR, m, t.bufR);
     // The stages level with the instrument (and free to run) take the chunk now, with no trip through the ring.
     int level = 1;
-    while (level <= t.stages && t.front[level] == h && t.stageFree(level, h, rd)) ++level;
+    while (level <= t.stages && t.frontAt(level) == h && t.stageFree(level, h, rd)) ++level;
     if (level > 1) runInsertsRange(s, t.bufL, t.bufR, m, c, 0, static_cast<size_t>(level - 1));
     const int64_t mw = t.metaWritten.load(std::memory_order_relaxed);
     t.pushHead(t.bufL, t.bufR, m, s.n0, s.layerLen, c);
-    t.front[0] = h + m;
+    t.front[0].store(h + m, std::memory_order_relaxed);
     t.frontMeta[0] = mw + 1;
     for (int k = 1; k < level; ++k) {
-        t.front[k] = h + m;
+        t.front[k].store(h + m, std::memory_order_relaxed);
         t.frontMeta[k] = mw + 1;
     }
     if (level > t.stages) t.written.store(h + m, std::memory_order_release);
@@ -312,7 +317,19 @@ void Engine::aheadStagesLevel(AheadTrack& t) noexcept {
     if (!t.staged) return;
     Slot& s = *static_cast<Slot*>(t.slotRef);
     for (int k = 1; k <= t.stages; ++k)
-        while (t.front[k] < t.front[k - 1]) aheadStage(s, t, k);
+        while (t.frontAt(k) < t.frontAt(k - 1)) aheadStage(s, t, k);
+}
+
+// The callback, holding the track (`producing` 2, the producer starting no chunk meanwhile): the held stages' shortfall,
+// each later stage run on the instrument's frames the ring already holds, as the producer would run them (its chunks,
+// its clock: the same bits), until every stage reaches `to` (a ring frame) or the stage before it. The instrument is
+// never run here. At most `to` minus the playhead frames per stage: a held stage's limit (tens of ms).
+void Engine::aheadCatchUpStages(AheadTrack& t, int64_t to) noexcept {
+    Slot& s = *static_cast<Slot*>(t.slotRef);
+    aheadStagedTables(s, t);
+    for (int k = 1; k <= t.stages; ++k)
+        while (t.frontAt(k) < std::min(t.frontAt(k - 1), to))
+            if (aheadStage(s, t, k) <= 0) break;
 }
 
 // Whether a device hold or edit may leave the slot ahead (it plays, or would play, ahead alone with stages): a track
@@ -1452,6 +1469,43 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
         int64_t fadeFrames = std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_));
         if (!a.threaded()) fadeFrames = std::min<int64_t>(fadeFrames, std::max(0, aheadSyncExtra_));
         if (fill >= t.size / 4) t.grown = true;
+        // A stage held near the playhead (the app works on a device) whose stages the thread has not run far enough (a
+        // thread kept off the CPU for longer than the hold's ~40 ms: a phone's time-shared thread behind its UI): the
+        // callback runs them itself on the instrument's frames the ring holds (the instrument stays at the ring's
+        // depth), rather than underrun and bring the whole track back live for as long as the page stays open. Never at
+        // once with the thread (`producing`), never waiting for it, and no further than the hold's limit.
+        const bool heldClose = t.staged && t.limitStage.load(std::memory_order_relaxed) <= t.stages;
+        if (a.threaded() && t.staged) {
+            int64_t low = 0, high = 0;
+            if (heldClose && !t.drain.load(std::memory_order_relaxed)) {
+                const int64_t lim = t.limitFrames.load(std::memory_order_relaxed);
+                const double chunkFrames = static_cast<double>(t.chunkNsMost.load(std::memory_order_relaxed)) * 1e-9 * sr_;
+                const int64_t margin = std::max<int64_t>(fadeFrames, static_cast<int64_t>(2.0 * chunkFrames) + 1);
+                // What is left of this callback (at its first chunk all of it), and at its last chunk the next callback
+                // too, unless the thread runs on another core (planAheadGroup's cover): the thread may be in a chunk at
+                // the next look. Under the limit by a callback and a chunk (the producer runs the stages no further).
+                const int64_t left = std::max<int64_t>(m, aheadCallbackLeft_);
+                const int64_t cover = left <= m && !aheadCoresApart_ ? m + std::max<int64_t>(aheadCallback_, m) : left;
+                low = std::max<int64_t>(m + fadeFrames, std::min<int64_t>(cover + margin, lim - std::max<int64_t>(m, aheadCallback_) - kBlock));
+                high = std::min<int64_t>(lim, low + std::max<int64_t>(m, kBlock));
+            }
+            const bool short_ = fill < low && t.headFill() > fill;
+            t.callbackWants.store(short_, std::memory_order_release);
+            if (short_) {
+                int idle = 0;
+                if (t.producing.compare_exchange_strong(idle, 2, std::memory_order_acq_rel)) {
+                    const int64_t was = fill;
+                    aheadCatchUpStages(t, t.read.load(std::memory_order_relaxed) + high);
+                    fill = t.fill();
+                    t.producing.store(0, std::memory_order_release);
+                    t.callbackWants.store(false, std::memory_order_release);
+                    if (fill > was) {
+                        aheadCatchUps_.fetch_add(1, std::memory_order_relaxed);
+                        aheadCatchUpFrames_.fetch_add(static_cast<uint64_t>(fill - was), std::memory_order_relaxed);
+                    }
+                }
+            }
+        }
         if (fill < m + fadeFrames) {
             // An underrun: the producer fell behind. What is left fades out, and the track plays live from then on.
             aheadUnderruns_.fetch_add(1, std::memory_order_relaxed);
@@ -1459,7 +1513,6 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
             // no strike; a second such one within 10 s is (a core that misses every start would drop out every second).
             // A stage held near the playhead (the app works on a device) is no strike either: the track stays live
             // until that hold and its 3 s after the last edit end (aheadStageMiss), then goes ahead as any track.
-            const bool heldClose = t.staged && t.limitStage.load(std::memory_order_relaxed) <= t.stages;
             const bool startMiss = !t.grown;
             const bool again = startMiss && s.aheadStartMissAt >= 0 &&
                                aheadNow_ - s.aheadStartMissAt < static_cast<int64_t>(kAheadStartAgainSeconds * sr_);
@@ -1473,6 +1526,7 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
             } else {
                 s.aheadBanLeft = std::max<int64_t>(s.aheadBanLeft, static_cast<int64_t>(kAheadStartBanSeconds * sr_));
             }
+            t.callbackWants.store(false, std::memory_order_release);  // (the producer lets go: nothing to wait for)
             aheadRequestDrain(t, true, kAheadUnderrun);
         }
     }

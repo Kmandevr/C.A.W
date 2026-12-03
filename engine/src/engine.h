@@ -137,7 +137,7 @@ public:
         uint64_t leads = 0;
         uint64_t discardedFrames = 0;
         uint64_t handBacks = 0;    // tracks back live (each drain, drop or stop's end)
-        uint64_t catchUps = 0;     // callbacks that rendered a group's shortfall (its thread behind)
+        uint64_t catchUps = 0;     // callbacks that rendered a group's or a held stage's shortfall (its thread behind)
         uint64_t catchUpFrames = 0;  // ... the frames they rendered (each group's once, whatever its members)
         uint64_t rewinds = 0;        // tracks that played on from their history through a jump (none rendered again)
         uint64_t rewoundFrames = 0;  // ... the frames of history they played again (each group's once)
@@ -687,6 +687,8 @@ private:
     // instrument's with the stages level with it; stage k > 0's next chunk from the ring (aheadStage).
     int aheadRenderStaged(AheadTrack& t, int most) noexcept;
     int aheadStage(Slot& s, AheadTrack& t, int k) noexcept;
+    void aheadStagedTables(Slot& s, AheadTrack& t) noexcept;  // automation tables handed over, before a staged chunk
+    void aheadCatchUpStages(AheadTrack& t, int64_t to) noexcept;  // the callback: a held stage's shortfall
     void aheadStagesLevel(AheadTrack& t) noexcept;  // the callback, the producer: every stage to the instrument's frontier
     bool aheadStageable(const Slot& s) noexcept;     // a device hold or edit may keep it ahead (it goes ahead alone)
     bool aheadAutomationBack(AheadTrack& t, bool owner) noexcept;  // automation tables the producer handed back

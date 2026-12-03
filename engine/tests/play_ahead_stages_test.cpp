@@ -351,11 +351,11 @@ TEST(play_ahead_thread_moving_knob_keeps_the_instrument_ahead) {
         const Engine::AheadStats st = e.aheadStats();
         const double audioS = callbacks * 256.0 / 48000.0, turnS = audioS * 2.0 / 3.0;
         std::printf("     stages %s: callback %.0f us per s of audio (%.0f while turning), thread %.0f us per s; tracks ahead %d, "
-                    "hand-backs %llu, underruns %llu, leads %llu\n",
+                    "hand-backs %llu, underruns %llu, leads %llu, catch-ups %llu\n",
                     stages ? "on " : "off", cbNs / 1000.0 / audioS, cbNsAfter / 1000.0 / turnS,
                     static_cast<double>(st.workNs) / 1000.0 / audioS, st.tracks,
                     static_cast<unsigned long long>(st.handBacks), static_cast<unsigned long long>(st.underruns),
-                    static_cast<unsigned long long>(st.leads));
+                    static_cast<unsigned long long>(st.leads), static_cast<unsigned long long>(st.catchUps));
         if (stages) {
             CHECK(st.tracks >= 1 || (kSanitized && st.underruns > 0));  // (only a sanitizer build may starve it into an underrun: back live)
             CHECK(st.handBacks <= st.underruns);  // only an underrun brings it back
@@ -364,6 +364,160 @@ TEST(play_ahead_thread_moving_knob_keeps_the_instrument_ahead) {
         } else {
             CHECK(st.handBacks >= 1);
         }
+    }
+}
+
+// A copy of kestrelFour with insert `component`'s `param` at `value` (the project the app sends at a gesture's end).
+ProjectSpec withParam(const ProjectSpec& p, uint32_t component, const std::string& param, double value) {
+    ProjectSpec q = p;
+    for (LayerSpec& l : q.layers) {
+        if (l.id != "pad") continue;
+        std::vector<std::pair<std::string, double>>& ps = l.components[component].params;
+        bool found = false;
+        for (auto& [k, v] : ps)
+            if (k == param) v = value, found = true;
+        if (!found) ps.push_back({param, value});
+    }
+    return q;
+}
+
+// The app's way to turn an effect's knob while its page is open (project_ops.dart _deviceLive, arrange_fx.dart
+// commitNativeParams): the page's device hold, then per step the device's Edit intent and setComponentParam, and at
+// the gesture's end a project update carrying the values the steps set. Nothing comes back live, and every track
+// (the other one too) stays ahead.
+TEST(play_ahead_app_knob_gesture_keeps_tracks_ahead) {
+    const ProjectSpec p = kestrelFour();
+    AheadScope scope(3000);
+    Engine e(48000);
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    std::vector<float> l(256), r(256);
+    for (int i = 0; i < 120; ++i) e.process(l.data(), r.data(), 256);
+    CHECK_EQ(e.aheadStats().tracks, 2);
+    CHECK(e.playAheadDeviceIntent("pad", 2, Engine::AheadIntent::Hold));
+    double v = 0.3;
+    for (int gesture = 0; gesture < 4; ++gesture) {
+        for (int step = 0; step < 8; ++step) {
+            v = 0.2 + 0.07 * ((gesture * 8 + step) % 11);
+            CHECK(e.playAheadDeviceIntent("pad", 2, Engine::AheadIntent::Edit));
+            CHECK(e.setComponentParam("pad", 2, "mix", v));
+            for (int i = 0; i < 9; ++i) e.process(l.data(), r.data(), 256);
+        }
+        CHECK(ok(e.setProject(withParam(p, 2, "mix", v))));  // the gesture's end: commitNativeParams
+        for (int i = 0; i < 9; ++i) e.process(l.data(), r.data(), 256);
+    }
+    const Engine::AheadStats st = e.aheadStats();
+    std::printf("     app knob gesture: tracks ahead %d, hand-backs %llu (project %llu, edit %llu, hold %llu), stage edits %llu\n",
+                st.tracks, static_cast<unsigned long long>(st.handBacks),
+                static_cast<unsigned long long>(st.causes[Engine::kAheadProject]),
+                static_cast<unsigned long long>(st.causes[Engine::kAheadEdit]),
+                static_cast<unsigned long long>(st.causes[Engine::kAheadHold]), static_cast<unsigned long long>(st.stageEdits));
+    CHECK_EQ(st.handBacks, uint64_t{0});
+    CHECK_EQ(st.tracks, 2);
+    CHECK(e.aheadLandsInForTest("pad", 2) >= 0);
+    CHECK(e.aheadLandsInForTest("pad", 2) < 3000);  // the held device near the playhead
+}
+
+// The owner's report (2026-12-03, a phone): an effect's page open and its knob turned while playing cost about 40 %
+// CPU where it had cost about 12 %. A held stage is only ~40 ms ahead of the playhead, so a producer thread held off the
+// CPU for longer than that (a phone's time-shared thread behind the UI) ran it short, and the underrun brought the whole
+// track back live, its instrument too, for as long as the page stayed open. Now the callback renders the held stages'
+// shortfall itself from the instrument's frames in the ring (as a group's catch-up): the producer stalled for ~43 ms
+// of audio every second, the track stays ahead and the callback runs only the held device and those after it.
+TEST(play_ahead_thread_held_stage_survives_a_stalled_thread) {
+    const ProjectSpec p = kestrelFour();
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        Engine e(48000);
+        e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> l(256), r(256);
+        const int callbacks = 48000 * 8 / 256;
+        double cbNs = 0, cbTurn = 0;
+        int turnCalls = 0, before = 0;
+        double v = 0.3;
+        for (int i = 0; i < callbacks; ++i) {
+            const bool turning = i >= callbacks / 4;
+            if (i == callbacks / 4) {
+                before = e.aheadStats().tracks;
+                CHECK(e.playAheadDeviceIntent("pad", 2, Engine::AheadIntent::Hold));  // the page opens
+            }
+            if (turning && i % 9 == 0) {  // a knob step every 50 ms, as the app sends it (project_ops.dart _deviceLive)
+                v = 0.2 + 0.05 * (i % 13);
+                CHECK(e.playAheadDeviceIntent("pad", 2, Engine::AheadIntent::Edit));
+                CHECK(e.setComponentParam("pad", 2, "mix", v));
+            }
+            if (turning && i % 90 == 45) CHECK(ok(e.setProject(withParam(p, 2, "mix", v))));  // a gesture's end
+            // The thread off the CPU for 8 callbacks (43 ms of audio) once a second, playing or not.
+            if (i % 188 == 100) e.stickPlayAheadForTest(true);
+            if (i % 188 == 108) e.stickPlayAheadForTest(false);
+            const auto t0 = std::chrono::steady_clock::now();
+            e.process(l.data(), r.data(), 256);
+            const double ns = static_cast<double>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+            cbNs += ns;
+            if (turning) cbTurn += ns, ++turnCalls;
+            std::this_thread::sleep_until(t0 + std::chrono::microseconds(256 * 1000000LL / 48000 / kPaceDivisor));
+        }
+        e.stickPlayAheadForTest(false);
+        const Engine::AheadStats st = e.aheadStats();
+        std::printf("     stalled thread, page held: callback %.0f us per s of audio while turning; tracks ahead %d (%d before), "
+                    "hand-backs %llu, underruns %llu, catch-ups %llu\n",
+                    cbTurn / 1000.0 / (turnCalls * 256.0 / 48000.0), st.tracks, before,
+                    static_cast<unsigned long long>(st.handBacks), static_cast<unsigned long long>(st.underruns),
+                    static_cast<unsigned long long>(st.catchUps));
+        if (kSanitized) break;  // (a sanitizer build's thread may be too slow to keep any ring: only the run is checked)
+        // A busy machine may starve the instrument's own ring (300 ms) too: tried again.
+        if (st.handBacks > 0 && attempt < 2) continue;
+        CHECK_EQ(before, 2);
+        CHECK_EQ(st.handBacks, uint64_t{0});
+        CHECK_EQ(st.tracks, 2);
+        CHECK(st.catchUps >= 1);  // the callback covered the stalls
+        break;
+    }
+}
+
+// The callback's catch-up of a held stage runs the producer's own chunks: with the page held and the thread stalled
+// past the hold's margin now and then, what plays is the live render bit for bit.
+TEST(play_ahead_thread_held_stage_catch_up_keeps_the_bits) {
+    const ProjectSpec p = kestrelFour();
+    const int block = 256, calls = 48000 * 5 / block;
+    const std::vector<Edit> none;
+    std::vector<float> liveR;
+    const std::vector<float> live = renderLive(p, block, static_cast<int64_t>(calls) * block, none, &liveR);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        Engine e(48000);
+        e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out, outR, l(block), r(block);
+        for (int i = 0; i < calls; ++i) {
+            if (i == 40) CHECK(e.playAheadDeviceIntent("pad", 1, Engine::AheadIntent::Hold));
+            if (i >= 200 && i % 120 == 60) e.stickPlayAheadForTest(true);  // (once the rings have grown)
+            if (i % 120 == 68) e.stickPlayAheadForTest(false);
+            const auto t0 = std::chrono::steady_clock::now();
+            e.process(l.data(), r.data(), block);
+            out.insert(out.end(), l.begin(), l.end());
+            outR.insert(outR.end(), r.begin(), r.end());
+            std::this_thread::sleep_until(t0 + std::chrono::microseconds(block * 1000000LL / 48000 / kPaceDivisor));
+        }
+        e.stickPlayAheadForTest(false);
+        const Engine::AheadStats st = e.aheadStats();
+        std::printf("     catch-ups %llu, hand-backs %llu, underruns %llu, tracks ahead %d\n", static_cast<unsigned long long>(st.catchUps),
+                    static_cast<unsigned long long>(st.handBacks), static_cast<unsigned long long>(st.underruns), st.tracks);
+        if (st.handBacks > 0)
+            for (const auto& [id, why] : e.aheadReasons()) std::printf("       %s: %s\n", id.c_str(), why.c_str());
+        // (A busy machine may starve a ring into an underrun, whose fade is no live bit: such a run is tried again.)
+        if (st.handBacks > 0 && attempt < 2) continue;
+        if (st.handBacks == 0) {
+            CHECK(firstDiff(live, out) == SIZE_MAX);  // the live bits, through every catch-up
+            CHECK(firstDiff(liveR, outR) == SIZE_MAX);
+        }
+        if (!kSanitized) {
+            CHECK_EQ(st.handBacks, uint64_t{0});
+            CHECK(st.catchUps >= 1);
+        }
+        break;
     }
 }
 

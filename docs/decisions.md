@@ -6,6 +6,11 @@ updated: 2026-12-03
 
 # Decisions
 
+## 2026-12-03: A held stage the thread falls behind is caught up by the callback (owner's report, Claude's choices)
+
+- **[Fact, owner, 2026-12-03]** on 1.1.3-alpha.20/21 (Galaxy S22+), editing an effect while playing costs about 40 % CPU where an earlier build cost about 12 %; render-ahead should still do as much as it can while plugins are edited.
+- **[Decision, Claude, 2026-12-03]** when the thread has not run a held stage far enough, the callback runs the held stages' shortfall itself on the instrument's frames already in the ring (as a group's catch-up does), instead of an underrun that kept the whole track, instrument included, live for as long as the device's page stayed open ([engine](engine.md), "Per-device stages"). The instrument is never run on the callback, the bits stay the live render's, and the catch-up stays under the hold's limit. **[Assumption]** this is what the owner saw: on this machine the app's intents and project updates keep every track ahead, and only a thread held off the CPU for over 40 ms (a phone's time-shared thread behind its UI) reproduces the cost; to be confirmed on the phone with the next alpha.
+
 ## 2026-12-03: Play-ahead's edits past the frontier (owner's plan, Claude's choices)
 
 - **[Decision, owner]** a note, clip, length or arrangement edit invalidates only the tracks it changes, from the edit's time on: wholly past what the producer has rendered it re-renders nothing (the track stays ahead and the producer renders the new material when it gets there); inside the ring it drains as before.
