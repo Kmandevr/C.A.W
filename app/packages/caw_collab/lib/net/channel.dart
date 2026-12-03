@@ -9,7 +9,7 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
-/// The most bytes a channel queues for a peer that does not read; past it the channel is dropped.
+/// The most bytes a channel queues for a peer that does not read, by default; past it the channel is dropped.
 const int maxQueuedBytes = 160 * 1024 * 1024;
 
 /// One connection's bytes in and out.
@@ -41,6 +41,13 @@ class ByteChannel {
 
   bool get isDone => _done;
 
+  /// The most bytes this channel queues for a peer that does not read; past it the channel is dropped. A host
+  /// keeps it small until the peer is a welcomed member.
+  int maxQueued = maxQueuedBytes;
+
+  /// The bytes queued and not yet handed to the socket.
+  int get queued => _queued;
+
   void _event(RawSocketEvent e) {
     switch (e) {
       case RawSocketEvent.read:
@@ -59,7 +66,7 @@ class ByteChannel {
     if (_done || _closingWrite || bytes.isEmpty) return;
     _out.add(bytes is Uint8List ? bytes : Uint8List.fromList(bytes));
     _queued += bytes.length;
-    if (_queued > maxQueuedBytes) return destroy();
+    if (_queued > maxQueued) return destroy();
     _pump();
   }
 

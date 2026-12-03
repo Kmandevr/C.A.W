@@ -27,6 +27,14 @@ abstract final class WsClose {
 const _guid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const _maxHeaderBytes = 8192;
 
+/// A ping is not answered while more than this many bytes wait to go out: a peer that pings and never reads
+/// would otherwise make the queue grow by a pong each time.
+const maxPongBacklog = 64 * 1024;
+
+/// Pings in a row that arrive while the queue is over [maxPongBacklog] before the connection is dropped (a live
+/// member pings every few seconds; a flood sends many at once).
+const maxUnansweredPings = 32;
+
 String _acceptFor(String key) => base64.encode(SHA1Digest().process(Uint8List.fromList(ascii.encode('$key$_guid'))));
 
 /// Why a connection failed during its opening handshake.
@@ -90,8 +98,13 @@ class WsConnection {
   /// The largest message accepted, in bytes (raise it once a peer is trusted further).
   int maxMessageBytes;
 
-  /// Milliseconds since the epoch when the last bytes arrived.
+  /// Milliseconds since the epoch when the last bytes arrived (pings and pongs included).
   int lastHeard = DateTime.now().millisecondsSinceEpoch;
+
+  /// Milliseconds since the epoch when the last data frame (text or binary, not a ping or pong) arrived.
+  int lastData = DateTime.now().millisecondsSinceEpoch;
+
+  int _unansweredPings = 0;
 
   void Function(String text)? _onMessage;
   void Function(int code, String reason)? _onClose;
@@ -294,12 +307,18 @@ class WsConnection {
             _end(code, reason);
             return;
           case 0x9:
-            _sendFrame(0xa, payload);
+            if (_socket.queued > maxPongBacklog) {
+              if (++_unansweredPings > maxUnansweredPings) return destroy('pings while the peer does not read');
+            } else {
+              _unansweredPings = 0;
+              _sendFrame(0xa, payload);
+            }
           default:
             break;
         }
         continue;
       }
+      lastData = DateTime.now().millisecondsSinceEpoch;
       if (op != 0) _messageOpcode = op;
       _message.add(payload);
       if (!fin) continue;

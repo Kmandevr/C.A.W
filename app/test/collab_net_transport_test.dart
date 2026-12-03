@@ -6,6 +6,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:caw_collab/caw_collab.dart';
+import 'package:caw_collab/net/channel.dart';
+import 'package:caw_collab/net/websocket.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'collab_host_fixture.dart';
@@ -147,6 +149,16 @@ class RawPeer {
   }
 
   void destroy() => socket.destroy();
+
+  /// Upgrades, answers the challenge with a join signed by [key] (with [invite] when given) and returns the
+  /// transport's answer.
+  Future<Map<String, Object?>> join(DeviceKey key, {String? invite}) async {
+    await upgrade();
+    final ch = await json();
+    final sig = await key.sign(joinSigningBytes(sessionId: 'sess1', fingerprint: cert.fingerprint, nonce: ch['nonce']! as String));
+    text(jsonEncode(joinMessage(publicKey: key.publicKey, signature: sig, invite: invite)));
+    return json();
+  }
 }
 
 void main() {
@@ -377,5 +389,39 @@ void main() {
     await rig.net.stop();
     expect(rig.net.description, startsWith('tls-websocket 127.0.0.1:'));
     await expectLater(Socket.connect('127.0.0.1', rig.net.port).then((s) => s.destroy()), throwsA(isA<SocketException>()));
+  });
+
+  test('pongs to a flood of pings from a peer that does not read are not queued without bound', () async {
+    final server = await RawServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final accepted = server.first;
+    final peer = await Socket.connect('127.0.0.1', server.port);
+    final raw = await accepted;
+    if (Platform.isLinux) {
+      // Small kernel buffers (SO_SNDBUF 7, SO_RCVBUF 8 on Linux), so the pongs back up in the channel quickly.
+      raw.setRawOption(RawSocketOption.fromInt(RawSocketOption.levelSocket, 7, 4096));
+      peer.setRawOption(RawSocketOption.fromInt(RawSocketOption.levelSocket, 8, 4096));
+    }
+    final channel = ByteChannel(raw);
+    final accepting = WsConnection.accept(channel, maxMessageBytes: 4096);
+    final got = <int>[];
+    final sub = peer.listen(got.addAll);
+    peer.add(ascii.encode('GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+        'Sec-WebSocket-Key: ${base64.encode(List.filled(16, 7))}\r\nSec-WebSocket-Version: 13\r\n\r\n'));
+    final ws = await accepting;
+    await until(() => ascii.decode(got, allowInvalid: true).contains('\r\n\r\n'), what: 'the upgrade');
+    sub.pause();
+    var closed = false;
+    ws.onClose = (_, _) => closed = true;
+    // 3 MiB of masked pings, 125 bytes each, that the peer never reads the answers to.
+    final ping = <int>[0x89, 0x80 | 125, 1, 2, 3, 4, for (var i = 0; i < 125; i++) i ^ [1, 2, 3, 4][i & 3]];
+    final chunk = [for (var i = 0; i < 256; i++) ...ping];
+    for (var i = 0; i < 100 && !closed; i++) {
+      peer.add(chunk);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    await until(() => closed, what: 'the flooding peer dropped');
+    expect(channel.queued, lessThanOrEqualTo(64 * 1024 + 256));
+    peer.destroy();
+    await server.close();
   });
 }
