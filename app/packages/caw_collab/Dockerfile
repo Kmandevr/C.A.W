@@ -12,7 +12,8 @@ WORKDIR /src
 COPY caw_services/ caw_services/
 COPY caw_collab/ caw_collab/
 WORKDIR /src/caw_collab
-RUN dart pub get \
+# --enforce-lockfile: exactly the packages in the committed pubspec.lock, or the build fails.
+RUN dart pub get --enforce-lockfile \
     && mkdir -p /out/data \
     && dart compile exe bin/caw_host.dart -o /out/caw_host \
     && /out/caw_host --version

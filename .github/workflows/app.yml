@@ -549,7 +549,7 @@ jobs:
         working-directory: app/packages/caw_collab
         run: |
           dart --disable-analytics
-          dart pub get
+          dart pub get --enforce-lockfile  # the committed pubspec.lock, exactly
           mkdir -p build
           dart compile exe bin/caw_host.dart -o "build/${{ matrix.exe }}"
       - name: Run it once
