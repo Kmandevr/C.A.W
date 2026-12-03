@@ -377,6 +377,39 @@ void main() {
     await rig.net.stop();
   });
 
+  test('per-address limits count an IPv6 /64 as one address, and an IPv4 address (mapped or not) as itself', () {
+    expect(netAddressGroup('2001:db8:1:2::1'), netAddressGroup('2001:db8:1:2:aaaa:bbbb:cccc:dddd'));
+    expect(netAddressGroup('2001:db8:1:2::1'), '2001:db8:1:2::/64');
+    expect(netAddressGroup('2001:db8:1:3::1'), isNot(netAddressGroup('2001:db8:1:2::1')));
+    expect(netAddressGroup('192.0.2.7'), '192.0.2.7');
+    expect(netAddressGroup('192.0.2.8'), isNot(netAddressGroup('192.0.2.7')));
+    expect(netAddressGroup('::ffff:192.0.2.7'), '192.0.2.7');
+    expect(netAddressGroup('not an address'), 'not an address');
+  });
+
+  test('connections not yet joined have a smaller cap of their own, and a member can still join once one goes', () async {
+    const s = NetSettings(handshakeTimeout: Duration(seconds: 8), maxConnectionsPerAddress: 10, maxUnjoined: 2);
+    final rig = await NetRig.start(settings: s);
+    final peers = [for (var i = 0; i < 3; i++) await RawPeer.tcp(rig.net.port)];
+    await until(() => peers[2].done, within: const Duration(seconds: 2), what: 'the third unjoined connection refused at once');
+    expect(peers[0].done || peers[1].done, isFalse);
+    peers[0].destroy();
+    await until(() => rig.net.connectionCount == 1, what: 'a slot freed');
+    final key = await DeviceKey.generate();
+    final c = client(key);
+    final link = await rig.connect(c, key);
+    await until(() => c.joined, what: 'the member welcomed');
+    // A welcomed member no longer counts against the unjoined cap.
+    final more = await RawPeer.tcp(rig.net.port);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(more.done, isFalse);
+    for (final p in [...peers, more]) {
+      p.destroy();
+    }
+    link.close();
+    await rig.net.stop();
+  });
+
   test('stopping the transport ends every connection, and a replaced host drops the old one\'s', () async {
     final rig = await NetRig.start();
     final kimKey = await DeviceKey.generate();

@@ -38,12 +38,31 @@ class Knock {
   final DateTime at;
 }
 
+/// What a connection's address counts as for the per-address limits: an IPv4 address itself (an IPv4-mapped IPv6
+/// address as that IPv4 address), and an IPv6 address's /64 network, since one device can hold a whole /64 and
+/// pick a fresh address in it for each connection. Anything unparsable stays as it is.
+String netAddressGroup(String address) {
+  final a = InternetAddress.tryParse(address);
+  if (a == null || a.type != InternetAddressType.IPv6) return address;
+  final b = a.rawAddress;
+  if (b.length != 16) return address;
+  var mapped = b[10] == 0xff && b[11] == 0xff;
+  for (var i = 0; i < 10 && mapped; i++) {
+    mapped = b[i] == 0;
+  }
+  if (mapped) return b.sublist(12).join('.');
+  return '${[for (var i = 0; i < 8; i += 2) ((b[i] << 8) | b[i + 1]).toRadixString(16)].join(':')}::/64';
+}
+
 enum _Stage { opening, knocking, admitted }
 
 class _Peer {
-  _Peer(this.id, this.address);
+  _Peer(this.id, this.address) : group = netAddressGroup(address);
   final String id;
   final String address;
+
+  /// What the per-address limits count against ([netAddressGroup]).
+  final String group;
   _Stage stage = _Stage.opening;
   String? session;
   HostCore? host;
@@ -81,8 +100,9 @@ class _Peer {
 /// [NetSettings.admissionTimeout]; until it, the device may send only hello-sized messages and the host queues
 /// little for it. A connection silent for [NetSettings.idleTimeout] is dropped (pings count only after the welcome).
 ///
-/// Admission limits in the host core count against the peer's address, not the device id, since a device id costs
-/// nothing to make.
+/// Connection limits and the host core's admission limits count against the peer's address group
+/// ([netAddressGroup]), not the device id, since a device id costs nothing to make. Connections that are neither
+/// welcomed members nor knocks are held to [NetSettings.maxUnjoined] in all.
 class NetHost implements HostTransport {
   /// A listener on [address] (every IPv4 interface by default) and [port] (0: any free one), presenting
   /// [certificate]; it listens from [start].
@@ -163,10 +183,15 @@ class NetHost implements HostTransport {
   // -------------------------------------------------------------------------------------------------------------
   // Opening
 
+  /// Not yet a welcomed member nor a knock: still opening, or let in by the transport and waiting for the host core.
+  static bool _unjoined(_Peer p) => p.stage == _Stage.opening || (p.stage == _Stage.admitted && !p.welcomed);
+
   void _accept(RawSocket socket) {
     final address = _addressOf(socket);
+    final group = netAddressGroup(address);
     if (_closed || _peers.length >= settings.maxConnections ||
-        _peers.values.where((p) => p.address == address).length >= settings.maxConnectionsPerAddress) {
+        _peers.values.where((p) => p.group == group).length >= settings.maxConnectionsPerAddress ||
+        _peers.values.where(_unjoined).length >= settings.maxUnjoined) {
       socket.close();
       return;
     }
@@ -267,7 +292,7 @@ class NetHost implements HostTransport {
     ws.maxMessageBytes = settings.maxHelloBytes;
     ws.onMessage = (text) => _sessionMessage(p, text);
     ws.send(jsonEncode(admittedMessage(p.member!)));
-    host.connect(p.id, address: p.address, invitesChecked: true, invite: p.invite);
+    host.connect(p.id, address: p.group, invitesChecked: true, invite: p.invite);
   }
 
   /// Lets the knocking device in; false when that knock is no longer waiting.
