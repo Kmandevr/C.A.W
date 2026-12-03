@@ -33,6 +33,14 @@ void Engine::setAheadGroupCapForTest(double cap) noexcept { gTestGroupCap.store(
 void Engine::holdAheadChunkForTest(uint32_t callbacks) noexcept { gTestChunkHold.store(callbacks, std::memory_order_relaxed); }
 void Engine::slowAheadChunkForTest(uint32_t ms) noexcept { gAheadSlowChunkMs.store(ms, std::memory_order_relaxed); }
 uint64_t Engine::aheadThreadLoopsForTest() noexcept { return PlayAhead::loopsForTest.load(std::memory_order_relaxed); }
+uint64_t Engine::aheadProducerBatchesForTest(int k) const noexcept {
+    const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
+    return a && k >= 0 && k < a->producers() ? a->reportOf(k).batches.load(std::memory_order_relaxed) : 0;
+}
+int Engine::aheadProducersForTest() const noexcept {
+    const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
+    return a ? a->producers() : 0;
+}
 double Engine::groupCapForTest() noexcept { return gTestGroupCap.load(std::memory_order_relaxed); }
 
 // Which slots may go ahead and how they group: each live slot on its own (aheadBaseBlock, held, banned, quiet), then
@@ -705,9 +713,10 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
 const ChainModulation* Engine::aheadModulation(Slot& s, ModChainKind kind, const TrackClock& c, int m) noexcept {
     AheadTrack& t = *static_cast<AheadTrack*>(c.group);  // never ahead_ (it is reset while the thread stops)
     AheadMember& p = aheadPlan(*t.member[s.aheadMember]);
-    // Whoever renders the group now (`producing`: 1 the thread, 2 the callback's catch-up; 0 a test's sync fill, on the
-    // callback with no thread) writes its own scratch.
-    const int producer = t.producing.load(std::memory_order_relaxed) == 2 ? 1 : 0;
+    // Whoever renders the group now (`producing`: 1 an ahead thread, its own scratch by its number; 2 the callback's
+    // catch-up; 0 a test's sync fill, on the callback with no thread) writes its own scratch.
+    static_assert(ModulationHost::kAheadScratches >= 1 + PlayAhead::kMaxProducers, "a scratch per producer");
+    const int producer = t.producing.load(std::memory_order_relaxed) == 2 ? 0 : 1 + PlayAhead::currentProducer();
     return p.mod.dests ? modulation_->aheadForChain(p.mod, kind, c.modClock, static_cast<uint32_t>(m), producer) : nullptr;
 }
 

@@ -722,6 +722,50 @@ TEST(play_ahead_modulated_thread_plays_the_live_bits) {
     CHECK(firstDiff(live, ahead) == SIZE_MAX);
 }
 
+// Several ahead threads (docs/engine.md, "Several producers"): three threads share the routed and the modulated songs'
+// tracks and groups, each held by one thread at a time, so the bits are the live render's whichever thread renders a
+// chunk, and more than one thread does the work.
+TEST(play_ahead_several_producers_play_the_live_bits) {
+    GroupScope cap(1e9);  // no cost gate: the groups form on a slow (sanitizer) build too
+    struct ProducersScope {
+        explicit ProducersScope(int n) { Engine::setPlayAheadProducersForTest(n); }
+        ~ProducersScope() { Engine::setPlayAheadProducersForTest(0); }
+    } three(3);
+    for (const ProjectSpec& p : {routedSong(), modulatedSong()}) {
+        int threadsUsed = 0, producers = 0;
+        Engine::AheadStats st;
+        auto run = [&](bool on) {
+            AheadScope off(-1);
+            Engine e(48000);
+            if (on) e.setPlayAhead(true);
+            CHECK(ok(e.setProject(p)));
+            e.play();
+            std::vector<float> out;
+            float l[256], r[256];
+            for (int k = 0; k < 700; ++k) {
+                e.process(l, r, 256);
+                out.insert(out.end(), l, l + 256);
+                if (on) paceAhead(std::chrono::microseconds(2667));  // twice real time
+                if (on && e.aheadStats().tracks > st.tracks) st = e.aheadStats();
+            }
+            if (on) {
+                st.underruns = e.aheadStats().underruns;
+                producers = e.aheadProducersForTest();
+                for (int k = 0; k < producers; ++k) threadsUsed += e.aheadProducerBatchesForTest(k) > 0 ? 1 : 0;
+            }
+            return out;
+        };
+        const std::vector<float> live = run(false), ahead = run(true);
+        std::printf("     %d tracks ahead at most, %llu underruns, %d of %d threads rendered\n", st.tracks,
+                    static_cast<unsigned long long>(st.underruns), threadsUsed, producers);
+        CHECK_EQ(producers, 3);
+        CHECK_EQ(st.tracks, static_cast<int>(p.layers.size()));
+        CHECK(threadsUsed >= 2);
+        CHECK_EQ(st.underruns, uint64_t{0});  // the callback renders what a ring lacks
+        CHECK(firstDiff(live, ahead) == SIZE_MAX);
+    }
+}
+
 // A group starts with no lead: the thread renders its first frames before the next callback. With the thread starved
 // (stalled from the start: a weak device, a short buffer) the callback renders a starting group's shortfall itself,
 // a chunk and 5 ms, so nothing is cut: no underrun, the live render's bits; once the thread runs it takes over.

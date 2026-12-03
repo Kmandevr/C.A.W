@@ -1054,10 +1054,11 @@ private:
 public:
     static void setAheadGroupCapForTest(double cap) noexcept;  // tests: every new Engine's group cap (<0: default)
     static void holdAheadChunkForTest(uint32_t callbacks) noexcept;  // tests: the thread's next group chunk waits out callbacks (once)
-    // Tests: the cores play-ahead reads (thread 0: the callback's, 1: the ahead thread's; -1 unknown) come from this
+    // Tests: the cores play-ahead reads (thread 0: the callback's, 1 + k: ahead thread k's; -1 unknown) come from this
     // instead (null: the real ones).
     using CoreReaderForTest = int (*)(int thread);
     static void setCoreReaderForTest(CoreReaderForTest reader) noexcept;
+    static void setPlayAheadProducersForTest(int n) noexcept;  // tests and tools: every new Engine's ahead threads (0: by the machine)
     // Tests: every live node's measured cost (Slot::aheadCost) reads as this many times its time (1: off): a phone's
     // slow-core callback beside a fast ahead thread, as the group fit sees it.
     static void setLiveCostScaleForTest(double scale) noexcept;
@@ -1072,6 +1073,9 @@ public:
     double aheadFitShareForTest(const std::string& layerId);
     static void slowAheadChunkForTest(uint32_t ms) noexcept;   // tests: groups' chunk time reads this many ms (0: off)
     static uint64_t aheadThreadLoopsForTest() noexcept;  // tests: every ahead thread's loop turns, together
+    // Tests: the batches ahead thread k has rendered (0 when it doesn't exist), and how many threads there are.
+    uint64_t aheadProducerBatchesForTest(int k) const noexcept;
+    int aheadProducersForTest() const noexcept;
 private:
     std::atomic<int> aheadTracks_{0};
     std::atomic<uint64_t> aheadUnderruns_{0}, aheadDrops_{0};

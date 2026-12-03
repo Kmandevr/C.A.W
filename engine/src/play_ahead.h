@@ -6,6 +6,7 @@
 #include <cstring>
 #include <memory>
 #include <thread>
+#include <vector>
 
 #include "thread_tuning.h"
 
@@ -75,6 +76,8 @@ struct AheadTrack {
     std::atomic<int> producing{0};
     // The callback waits for the thread's chunk to take the next one itself: the thread starts no chunk meanwhile.
     std::atomic<bool> callbackWants{false};
+    // A producer thread holds the track for its batch (PlayAhead::service): with several threads, one renders it at a time.
+    std::atomic<bool> serving{false};
     int behind = 0;  // the callback's: chunks it rendered for the group after its ring had grown (the thread behind)
     // The thread's longest recent chunk (ns, decaying by 1/16 each chunk): a chunk it is in lands within this.
     std::atomic<uint64_t> chunkNsMost{0};
@@ -550,27 +553,34 @@ struct AheadTrack {
     }
 };
 
-// The ahead thread and the tracks it renders. Built on the control thread (setPlayAhead); the callback hands tracks
-// to it and takes them back without waiting (AheadTrack::state, drain).
+// The ahead threads (one or more producers, each taking whichever track needs it most and holding it for a batch) and
+// the tracks they render. Built on the control thread (setPlayAhead); the callback hands tracks to them and takes them
+// back without waiting (AheadTrack::state, drain). A track or group is only ever rendered by one producer at a time and
+// in order, so which thread renders it never changes its bits.
 class PlayAhead {
 public:
     // Tracks ahead at once at most (their rings are allocated up front: 32 x 300 ms at 48 kHz, 3.7 MB): a group of
     // routed tracks takes one per member.
     static constexpr int kTracks = 32;
     static_assert(kTracks == AheadTrack::kMembers, "a group may hold every ring");
+    static constexpr int kMaxProducers = 8;
+    // The calling thread's producer number (0 on any thread that is not a producer: the callback, tests' sync fills).
+    static int currentProducer() noexcept;
     // Renders the track's next chunk (at most `most` frames, at most kBlock) into its ring; returns its frames.
     using RenderFn = int (*)(void* ctx, AheadTrack& t, int most) noexcept;
     // depth: each ring's frames; lead: the frames a track's ring holds when the thread takes it over (a batch is at
     // most lead / (2 × tracks ahead), so no ring is left waiting long); thread: false for tests, which fill the rings
     // on the callback (serviceSync).
-    // history: frames each ring keeps behind the playhead (AheadTrack::allocate).
-    PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx, int64_t history = 0);
+    // history: frames each ring keeps behind the playhead (AheadTrack::allocate). producers: threads rendering (with
+    // `thread`; at least 1).
+    PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx, int64_t history = 0, int producers = 1);
     ~PlayAhead();
     PlayAhead(const PlayAhead&) = delete;
     PlayAhead& operator=(const PlayAhead&) = delete;
 
     AheadTrack& track(int i) noexcept { return tracks_[i]; }
     bool threaded() const noexcept { return thread_.joinable(); }
+    int producers() const noexcept { return threaded() ? producers_ : 0; }
     int64_t depth() const noexcept { return depth_; }
     int64_t lead() const noexcept { return lead_; }
     int64_t history() const noexcept { return history_; }
@@ -582,7 +592,7 @@ public:
     // Callback: how it is scheduled (tuning::describeCallbackThread's), for the thread's own priority, which never
     // goes above it (thread_tuning.h, as the mix pool's workers). Atomics only.
     void noteCallback(int32_t tid, int policy, int priority, int nice) noexcept;
-    // The share of its time the thread spent rendering over the last quarter second or so (0..1).
+    // The share of their time the threads spent rendering over the last quarter second or so (0..1, their average).
     float busy() const noexcept { return busy_.load(std::memory_order_relaxed); }
 
     std::atomic<uint64_t> workNs{0}, workFrames{0};  // the producer's time and the frames it rendered
@@ -594,14 +604,17 @@ public:
     std::atomic<bool> stuckForTest{false};           // the thread does nothing at all, not even let go (a stuck producer)
     // Tests: every ahead thread's turns of its loop, together (a test tells a starved thread from a slow command).
     static std::atomic<uint64_t> loopsForTest;
-    // How the thread is scheduled and where its batches ran (thread_tuning.h; caw_audio_threads' "ahead").
+    // How the first thread is scheduled and where its batches ran (thread_tuning.h; caw_audio_threads' "ahead"), and
+    // each producer's (reportOf(0) is `report`).
     tuning::AheadReport report;
+    const tuning::AheadReport& reportOf(int k) const noexcept { return k <= 0 ? report : extraReports_[static_cast<size_t>(k - 1)]; }
 
 private:
     // A Worker track: let go if asked, else render up to `target` frames ahead in one batch of at most `batch`
     // frames; true if it did anything.
     bool service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t batch) noexcept;
-    void run() noexcept;
+    bool serveHeld(AheadTrack& t, int64_t target, int64_t minBatch, int64_t batch) noexcept;
+    void run(int id) noexcept;
 
     const int64_t depth_, lead_, history_;
     RenderFn render_;
@@ -613,7 +626,10 @@ private:
     std::atomic<float> busy_{0};
     std::atomic<int32_t> cbTid_{0}, cbPolicy_{0}, cbPriority_{0}, cbNice_{0};
     std::atomic<uint32_t> cbGen_{0};
-    std::thread thread_;
+    int producers_ = 1;
+    std::unique_ptr<tuning::AheadReport[]> extraReports_;  // producers 1.. (producer 0 reports in `report`)
+    std::thread thread_;                    // producer 0: it writes the rings' first pages (ready) and measures busy
+    std::vector<std::thread> extra_;        // producers 1..
 };
 
 }  // namespace caw

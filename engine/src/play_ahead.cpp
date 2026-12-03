@@ -11,7 +11,13 @@ namespace caw {
 
 std::atomic<uint64_t> PlayAhead::loopsForTest{0};
 
-PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx, int64_t history)
+namespace {
+thread_local int tProducer = 0;  // PlayAhead::run's id on a producer thread
+}
+
+int PlayAhead::currentProducer() noexcept { return tProducer; }
+
+PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx, int64_t history, int producers)
     : depth_(std::max<int64_t>(depth, 4 * AheadTrack::kBlock)), lead_(std::max<int64_t>(lead, 2 * AheadTrack::kBlock)),
       history_(std::max<int64_t>(0, history)), render_(render), ctx_(ctx), tracks_(new AheadTrack[kTracks]) {
     for (int i = 0; i < kTracks; ++i) {
@@ -19,7 +25,11 @@ PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, 
         tracks_[i].index = i;
     }
     if (thread) {
-        thread_ = std::thread([this] { run(); });
+        producers_ = std::clamp(producers, 1, kMaxProducers);
+        extraReports_.reset(new tuning::AheadReport[static_cast<size_t>(producers_)]);
+        thread_ = std::thread([this] { run(0); });
+        extra_.reserve(static_cast<size_t>(producers_ - 1));
+        for (int k = 1; k < producers_; ++k) extra_.emplace_back([this, k] { run(k); });
     } else {  // tests: filled on the calling thread
         prefaultAll();
     }
@@ -36,6 +46,7 @@ void PlayAhead::prefaultAll() noexcept {
 
 PlayAhead::~PlayAhead() {
     quit_.store(true, std::memory_order_release);
+    for (std::thread& x : extra_) x.join();
     if (thread_.joinable()) thread_.join();
 }
 
@@ -47,7 +58,18 @@ void PlayAhead::noteCallback(int32_t tid, int policy, int priority, int nice) no
     cbGen_.fetch_add(1, std::memory_order_release);
 }
 
+// One producer at a time holds a track for its whole batch (letting go, its loop change, its stages and chunks): the
+// others pass it over. The acquire and release order each batch after the previous one, whichever thread ran it.
 bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t batch) noexcept {
+    if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) return false;
+    bool free = false;
+    if (!t.serving.compare_exchange_strong(free, true, std::memory_order_acq_rel)) return false;
+    const bool did = serveHeld(t, target, minBatch, batch);
+    t.serving.store(false, std::memory_order_release);
+    return did;
+}
+
+bool PlayAhead::serveHeld(AheadTrack& t, int64_t target, int64_t minBatch, int64_t batch) noexcept {
     if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) return false;
     if (t.letGo()) {
         t.state.store(AheadTrack::Released, std::memory_order_release);
@@ -113,7 +135,7 @@ void PlayAhead::serviceSync(AheadTrack& t, int64_t target) noexcept {
             if (!service(t, target, 1, t.size / 4)) break;
 }
 
-void PlayAhead::run() noexcept {
+void PlayAhead::run(int id) noexcept {
     using namespace std::chrono;
     const ScopedFlushDenormals flush;  // as the callback renders (fp_mode.h): the same bits
     tuning::WorkerState tuning;
@@ -123,7 +145,13 @@ void PlayAhead::run() noexcept {
     const int64_t minBatch = std::max<int64_t>(AheadTrack::kBlock, depth_ / 16);
     auto windowStart = steady_clock::now();
     uint64_t windowNs = workNs.load(std::memory_order_relaxed);
-    prefaultAll();  // before any track goes ahead (ready), off the control thread and the callback
+    tProducer = id;
+    tuning::AheadReport& mine = id == 0 ? report : extraReports_[static_cast<size_t>(id - 1)];
+    // Before any track goes ahead (ready), off the control thread and the callback: the first producer writes the
+    // rings' first pages; the others wait for it.
+    if (id == 0) prefaultAll();
+    while (id != 0 && !ready_.load(std::memory_order_acquire) && !quit_.load(std::memory_order_acquire))
+        tuning::nap(napper, 1000000LL);
     while (!quit_.load(std::memory_order_acquire)) {
         loopsForTest.fetch_add(1, std::memory_order_relaxed);
         if (stuckForTest.load(std::memory_order_relaxed)) {
@@ -139,7 +167,7 @@ void PlayAhead::run() noexcept {
             cb.policy = cbPolicy_.load(std::memory_order_relaxed);
             cb.priority = cbPriority_.load(std::memory_order_relaxed);
             cb.nice = cbNice_.load(std::memory_order_relaxed);
-            tuning::tuneAhead(tuning::aheadMode(), cb, tuning, report);
+            tuning::tuneAhead(tuning::aheadMode(), cb, tuning, mine);
         }
         // The ring with the least audio first, one batch each, so a new track's short lead is topped up before
         // a full one's: a batch is at most lead / (2 × tracks ahead).
@@ -157,6 +185,7 @@ void PlayAhead::run() noexcept {
                 AheadTrack& t = tracks_[i];
                 if ((skip >> i) & 1u) continue;
                 if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) continue;
+                if (t.serving.load(std::memory_order_relaxed)) continue;  // another producer has it
                 const int64_t f = t.headFill();
                 // Letting go, or rendering up to a staggered hand-back's frame (Engine::aheadStagger): first, so a ring
                 // the callback is told ends later never runs dry before it does.
@@ -182,12 +211,12 @@ void PlayAhead::run() noexcept {
             }
             did = true;
         }
-        if (did) report.sample();
+        if (did) mine.sample();
         const auto now = steady_clock::now();
-        if (now - windowStart >= milliseconds(250)) {
+        if (id == 0 && now - windowStart >= milliseconds(250)) {  // every producer's work, over all of them
             const uint64_t ns = workNs.load(std::memory_order_relaxed);
             busy_.store(static_cast<float>(static_cast<double>(ns - windowNs) /
-                                           static_cast<double>(duration_cast<nanoseconds>(now - windowStart).count())),
+                                           (static_cast<double>(duration_cast<nanoseconds>(now - windowStart).count()) * producers_)),
                         std::memory_order_relaxed);
             windowStart = now;
             windowNs = ns;
