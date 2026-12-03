@@ -447,6 +447,7 @@ target_include_directories(caw_cli PRIVATE src)
   target_sources(caw_tests PRIVATE tests/mix_pool_test.cpp)  # speed phase 5c: the mix pool, parallel levels, the serial lane
   target_sources(caw_tests PRIVATE tests/play_ahead_test.cpp)  # play-ahead: identity, underruns, drains, drops, parked edits
   target_sources(caw_tests PRIVATE tests/play_ahead_track_test.cpp)  # play-ahead per track: counters, invalidation
+  target_sources(caw_tests PRIVATE tests/play_ahead_history_test.cpp)  # play-ahead: history behind the playhead
   target_sources(caw_tests PRIVATE tests/play_ahead_stages_test.cpp)  # play-ahead per device: stages
   target_sources(caw_tests PRIVATE tests/play_ahead_routed_test.cpp)  # play-ahead groups: routed, keyed tracks
   target_sources(caw_tests PRIVATE tests/play_ahead_return_test.cpp)  # play-ahead: the fast way back repeats nothing

@@ -1240,7 +1240,8 @@ typedef struct CawStressRequest {
    "ahead_events" (API 53, ahead_script only): [{"event": "restart"|"edit"|"seek", "at_s" (into the timed span),
    "track", "muted" (edit: the layer edited, the layer muted), "track_ahead" (edit: the layer was ahead), "re_rendered"
    (tracks taken off their rings until the next event), "staged" (edits a track ahead with stages took at the device), "causes" {only those seen}, "leads", "hand_backs", "underruns", "discarded_frames", "tracks_before",
-   "tracks_after", "worst_us", "worst_pct", "worst_after_ms" (the worst callback in the second after it)}],
+   "tracks_after", "worst_us", "worst_pct", "worst_after_ms" (the worst callback in the second after it), "live_after" {why: tracks}
+   (additive, 2026-12-02: the tracks live at the window's end by their aheadReasons word)}],
    "mix_pooled_pct" (the timed callbacks that
    ran a mix level on the pool, %), "warmup_xruns",
    "device_sizes", "budget_basis", "costs": [{"id", "ns", "pct", "ran_pct", "instances", "modulator"}]}. After Play an untimed

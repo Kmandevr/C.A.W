@@ -11,6 +11,7 @@
 #include "project.h"
 #include "test.h"
 #include "test_signal.h"
+#include "engine_test_harness.h"
 
 using namespace caw;
 
@@ -96,6 +97,83 @@ TEST(play_ahead_fast_return_never_repeats_an_echo) {
     std::printf("\n");
     CHECK_EQ(a.size(), size_t{2});  // the hit and its echo
     CHECK(a == b);
+}
+
+// A jump while playing (a drop: the playhead moves) after the producer rendered a note the playhead had not reached:
+// the echo held that note, so after the jump it sounded a repeat of a note nobody heard (the owner's "echo" when
+// starting a project on 1.1.3-alpha.18). Dropped tracks forget what they rendered ahead, as a fast return does: after
+// the jump the note and its echo are heard once each, as live.
+TEST(play_ahead_jump_never_plays_an_echo_of_a_note_not_heard) {
+    const ProjectSpec p = echoSong("---\nkind: pattern\nlength: 32\n---\n8 C5 0.25 1\n");  // one hit, at 1 s
+    auto run = [&](int extra) {
+        AheadScope scope(extra);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out, l(128), r(128);
+        int ahead = 0;
+        for (int k = 0; k < 1000; ++k) {
+            if (k == 360) {  // 40 ms before the hit (a ring of 3000 frames holds it): back to the start
+                ahead = e.aheadStats().tracks;
+                CHECK(e.play(0));
+            }
+            e.process(l.data(), r.data(), 128);
+            out.insert(out.end(), l.begin(), l.end());
+        }
+        if (extra >= 0) CHECK_EQ(ahead, 2);
+        return out;
+    };
+    const std::vector<float> live = run(-1), rendered = run(3000);
+    const std::vector<size_t> a = onsets(live, 0.01f), b = onsets(rendered, 0.01f);
+    std::printf("     live onsets:");
+    for (size_t x : a) std::printf(" %zu", x);
+    std::printf("\n     ahead onsets:");
+    for (size_t x : b) std::printf(" %zu", x);
+    std::printf("\n");
+    CHECK_EQ(a.size(), size_t{2});  // after the jump: the hit and its echo
+    CHECK(a == b);
+}
+
+// With the real thread: Play right after a Stop, while the thread still holds the tracks (it had not let go yet:
+// stalled here, a busy phone there). Nothing they had rendered ahead (the hit, 40 ms on) sounds after the new Play:
+// the hit and its echo come once each, as live. A guard for the path the owner's echo on starting a project
+// (1.1.3-alpha.18) may take; it passed before the drop's forgetting too (the Stop takes the tracks back first), so
+// the unthreaded play_ahead_jump_never_plays_an_echo_of_a_note_not_heard is the one that failed.
+TEST(play_ahead_play_after_a_stop_never_plays_an_echo_of_a_note_not_heard) {
+    const ProjectSpec p = echoSong("---\nkind: pattern\nlength: 32\n---\n8 C5 0.25 1\n");  // one hit, at 1 s
+    auto run = [&](bool threaded) {
+        AheadScope off(-1);
+        Engine e(48000);
+        if (threaded) e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out, l(128), r(128);
+        int ahead = 0;
+        for (int k = 0; k < 1100; ++k) {
+            if (k == 360) {  // 40 ms before the hit, the rings past it
+                ahead = e.aheadStats().tracks;
+                if (threaded) e.stallPlayAheadForTest(true);
+                e.stop();
+            }
+            if (k == 380) CHECK(e.play(0));
+            if (k == 385 && threaded) e.stallPlayAheadForTest(false);
+            e.process(l.data(), r.data(), 128);
+            if (k >= 380) out.insert(out.end(), l.begin(), l.end());
+            if (threaded) engine_test::paceAhead(std::chrono::microseconds(1333));
+        }
+        if (threaded) CHECK_EQ(ahead, 2);
+        return out;
+    };
+    const std::vector<float> live = run(false), threaded = run(true);
+    const std::vector<size_t> a = onsets(live, 0.01f), b = onsets(threaded, 0.01f);
+    std::printf("     live onsets:");
+    for (size_t x : a) std::printf(" %zu", x);
+    std::printf("\n     threaded onsets:");
+    for (size_t x : b) std::printf(" %zu", x);
+    std::printf("\n");
+    CHECK_EQ(a.size(), size_t{2});  // from the new Play: the hit and its echo
+    CHECK_EQ(b.size(), a.size());
+    for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) CHECK(b[i] + 2048 >= a[i] && b[i] <= a[i] + 2048);
 }
 
 // A fast return whose producer was only a little ahead (as after an underrun: the thread was in the chunk the callback

@@ -11,14 +11,27 @@ namespace caw {
 
 std::atomic<uint64_t> PlayAhead::loopsForTest{0};
 
-PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx)
+PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx, int64_t history)
     : depth_(std::max<int64_t>(depth, 4 * AheadTrack::kBlock)), lead_(std::max<int64_t>(lead, 2 * AheadTrack::kBlock)),
-      render_(render), ctx_(ctx), tracks_(new AheadTrack[kTracks]) {
+      history_(std::max<int64_t>(0, history)), render_(render), ctx_(ctx), tracks_(new AheadTrack[kTracks]) {
     for (int i = 0; i < kTracks; ++i) {
-        tracks_[i].allocate(depth_);
+        tracks_[i].allocate(depth_, history_);
         tracks_[i].index = i;
     }
-    if (thread) thread_ = std::thread([this] { run(); });
+    if (thread) {
+        thread_ = std::thread([this] { run(); });
+    } else {  // tests: filled on the calling thread
+        prefaultAll();
+    }
+}
+
+// Every ring's first 2 x depth frames and records written (AheadTrack::prefault), then tracks may go ahead.
+void PlayAhead::prefaultAll() noexcept {
+    for (int i = 0; i < kTracks; ++i) {
+        AheadTrack& t = tracks_[i];
+        t.prefault(2 * t.size, 2 * t.metaSize, 0);
+    }
+    ready_.store(true, std::memory_order_release);
 }
 
 PlayAhead::~PlayAhead() {
@@ -40,7 +53,12 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
         t.state.store(AheadTrack::Released, std::memory_order_release);
         return true;
     }
-    if (stallForTest.load(std::memory_order_relaxed)) return false;
+    if (stallForTest.load(std::memory_order_relaxed)) {
+        // A stalled thread (tests) renders nothing but still writes the pages ahead (unless a test says not), so the
+        // callback's catch-ups that cover for it stay off fresh pages.
+        if (!prefaultOffForTest.load(std::memory_order_relaxed)) t.prefaultAhead();
+        return false;
+    }
     // A loop change first, whatever the ring holds (Engine::aheadPostLoop dropped any whose ring it reached).
     if (!t.loopTaken()) return false;
     // Draining a little later (a staggered hand-back): up to the frame asked, then let go.
@@ -77,6 +95,8 @@ bool PlayAhead::service(AheadTrack& t, int64_t target, int64_t minBatch, int64_t
     workFrames.fetch_add(static_cast<uint64_t>(done), std::memory_order_relaxed);
     t.costNs.fetch_add(ns, std::memory_order_relaxed);
     t.costFrames.fetch_add(static_cast<uint64_t>(done), std::memory_order_relaxed);
+    t.noteCost(ns, done, 4 * depth_);  // about the last second
+    t.prefaultAhead();  // the pages its ring reaches next, here rather than on the callback (outside the timing)
     if (done >= 2 * AheadTrack::kBlock) {
         const uint64_t per = ns * 1024 / static_cast<uint64_t>(done);
         if (per < t.costLeast.load(std::memory_order_relaxed)) t.costLeast.store(per, std::memory_order_relaxed);
@@ -103,6 +123,7 @@ void PlayAhead::run() noexcept {
     const int64_t minBatch = std::max<int64_t>(AheadTrack::kBlock, depth_ / 16);
     auto windowStart = steady_clock::now();
     uint64_t windowNs = workNs.load(std::memory_order_relaxed);
+    prefaultAll();  // before any track goes ahead (ready), off the control thread and the callback
     while (!quit_.load(std::memory_order_acquire)) {
         loopsForTest.fetch_add(1, std::memory_order_relaxed);
         if (stuckForTest.load(std::memory_order_relaxed)) {

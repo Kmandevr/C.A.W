@@ -550,7 +550,16 @@ double AheadScript::nextAt() const noexcept {
 }
 
 void AheadScript::endEdit(Engine& e) {
-    if (events_.empty() || events_.back().name != "edit" || events_.back().track.empty()) return;
+    if (events_.empty()) return;
+    // Every window: why the tracks not ahead at its end stay live (the phone's "13 -> 5 after a seek").
+    std::vector<std::pair<std::string, int>>& live = events_.back().liveAfter;
+    for (const auto& [layer, why] : e.aheadReasons()) {
+        if (why == "ahead") continue;
+        auto it = std::find_if(live.begin(), live.end(), [&](const auto& x) { return x.first == why; });
+        if (it == live.end()) live.emplace_back(why, 1);
+        else ++it->second;
+    }
+    if (events_.back().name != "edit" || events_.back().track.empty()) return;
     for (const auto& [layer, why] : e.aheadReasons())
         if (layer == events_.back().track) events_.back().trackWhyEnd = why;
 }
