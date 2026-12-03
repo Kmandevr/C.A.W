@@ -1868,8 +1868,6 @@ void Engine::runInstrument(Slot& s, int m, const TrackClock& c) noexcept {
     }
 }
 
-// A playing track at the start of a chunk: loop restarts happen here, on their exact sample, and the chunk is
-// cut short at the next one so a whole chunk is one pass.
 // The turn of the layer's loop the frame c.g is in (0 for a free layer): planTrack's, with no side effects.
 int64_t Engine::passAt(const Slot& s, const TrackClock& c) const noexcept {
     if (s.steps <= 0) return 0;
@@ -1886,6 +1884,8 @@ int64_t Engine::passAt(const Slot& s, const TrackClock& c) const noexcept {
     return k;
 }
 
+// A playing track at the start of a chunk: loop restarts happen here, on their exact sample, and the chunk is
+// cut short at the next one so a whole chunk is one pass.
 void Engine::planTrack(Slot& s, int& m, const TrackClock& c) noexcept {
     const bool free = s.steps <= 0;
     double layerLen = free ? static_cast<double>(c.loopLen) : s.steps * c.stepLen;

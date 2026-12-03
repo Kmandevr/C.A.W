@@ -3,6 +3,19 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.3-alpha.20 (2026-12-03)
+
+Play-ahead works on several cores, a RAM budget sets how much memory C.A.W uses, and edits further along keep tracks playing ahead.
+
+### New
+- **RAM budget:** Settings › App › Performance and the Performance page's Memory section set how much memory C.A.W may use, on one bar split into plug-ins, the engine and play-ahead.
+  - Drag the total slider and the two dividers; each part shows its MB. Auto split gives play-ahead half (up to 256 MB, all it can use), plug-ins 20% and the engine the rest, at least the 1 GB it had before, and follows the total until you drag a divider.
+  - Play-ahead's part sizes its rings while playing; the engine's part caps decoded samples and clips; nothing caps plug-ins, so their part is shown beside the app's measured use.
+### Changed
+- **Edits later in the song keep playing smoothly:** changing notes, a clip or a track's length further along than what is playing now no longer makes that track's prepared audio start over; it plays on and picks up your change when it gets there. An edit right at the playhead still lands within a third of a second, as before.
+  - A note still sounding when you edit something else in its pattern now plays on untouched, instead of briefly re-gliding its pitch, resetting its expression or cutting a slide short.
+- **Play-ahead uses more cores:** tracks are now worked out ahead on up to three of the phone's fast cores at once instead of one, so more of a big project plays ahead, and after a jump more tracks get back ahead quickly.
+
 ## 1.1.3-alpha.19 (2026-12-03)
 
 Jumping back while playing replays what you just heard instead of working it out again, and tracks play ahead again sooner after a jump.
