@@ -128,15 +128,18 @@ sealed class HostMessage {
 
 /// The join is accepted: the session, the member's grants and the host's position. [token] is issued once, at
 /// a member's first admission when it proposed none: the member keeps it and sends it on every later hello. [fence] is this host's
-/// proof of its epoch ([fenceProof]) when it is a successor, for members to show an older host.
+/// proof of its epoch ([fenceProof]) when it is a successor, for members to show an older host. [lastClientSeq]
+/// is the highest op id (clientSeq) the host has handled from this member (0 for none; absent from an older
+/// host): a member whose own counter is behind it lost its store and starts above it, so no op id is reused.
 final class Welcome extends HostMessage {
-  const Welcome({required int epoch, required this.sessionId, required this.seq, required this.grants, required this.owner, this.token, this.fence}) : super(epoch);
+  const Welcome({required int epoch, required this.sessionId, required this.seq, required this.grants, required this.owner, this.token, this.fence, this.lastClientSeq}) : super(epoch);
   final String sessionId;
   final int seq;
   final List<Grant> grants;
   final String owner;
   final String? token;
   final String? fence;
+  final int? lastClientSeq;
   @override
   String get type => 'welcome';
   @override
@@ -147,6 +150,7 @@ final class Welcome extends HostMessage {
         'owner': owner,
         if (token != null) 'token': token,
         if (fence != null) 'fence': fence,
+        if (lastClientSeq != null) 'lastClientSeq': lastClientSeq,
       };
 }
 
@@ -368,6 +372,8 @@ HostMessage _host(Object? v, CollabLimits limits) {
   final epoch = _seqField(v, 'epoch');
   switch (_f<String>(v, 't')) {
     case 'welcome':
+      final last = _opt<int>(v, 'lastClientSeq');
+      if ((last ?? 0) < 0) _bad('lastClientSeq is negative');
       return Welcome(
           epoch: epoch,
           sessionId: _f<String>(v, 'sessionId'),
@@ -375,7 +381,8 @@ HostMessage _host(Object? v, CollabLimits limits) {
           grants: [for (final g in _f<List>(v, 'grants')) grantFromJson(g)],
           owner: _f<String>(v, 'owner'),
           token: _opt<String>(v, 'token'),
-          fence: _opt<String>(v, 'fence'));
+          fence: _opt<String>(v, 'fence'),
+          lastClientSeq: last);
     case 'catchup':
       final hasSnap = v.containsKey('snapshot');
       return Catchup(
