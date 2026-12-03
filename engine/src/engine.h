@@ -143,6 +143,7 @@ public:
         uint64_t rewoundFrames = 0;  // ... the frames of history they played again (each group's once)
         uint64_t catchUpMisses = 0;  // ... or could not, the thread in a chunk: the group came back the fast way
         uint64_t stageEdits = 0;     // device edits a track ahead with stages took at that device's frontier (no drain)
+        uint64_t laterEdits = 0;     // pattern or length edits wholly past a ring's frontier, taken by its producer (no drain)
     };
     // Why an ahead track goes back live (AheadStats::causes; the stress JSON's "ahead_causes" keys: aheadCauseName).
     enum AheadCause : int {
@@ -609,6 +610,7 @@ private:
     int processChunk(float* l, float* r, int maxFrames) noexcept;  // returns the frames it ran
     int planChunk(int maxFrames) noexcept;
     void planTrack(Slot& s, int& m, const TrackClock& c) noexcept;
+    int64_t passAt(const Slot& s, const TrackClock& c) const noexcept;  // planTrack's turn, with no side effects
     // Graph nodes (audio thread): a track (its instrument, inserts and mix), a folder bus, and the master stage.
     void runTrackNode(int slot, float* outL, float* outR, int m) noexcept;
     void runDelay(Slot& s, float* outL, float* outR, int m) noexcept;
@@ -628,7 +630,7 @@ private:
     void updateRouting() noexcept;
     // Play-ahead (play_ahead.h), audio thread: tracks go ahead at a callback's start (aheadBegin); each chunk an ahead
     // slot plays from its ring or comes back live at the ring's end (planAhead, aheadPull, aheadHandBack).
-    enum class AheadRoute { Apply, Park, Wait, Taken };
+    enum class AheadRoute { Apply, Park, Wait, Taken, Offer };
     AheadRoute aheadRoute(const Cmd& c) noexcept;
     bool aheadDropAll(int cause) noexcept;
     bool aheadDropGivesUp(AheadTrack& t, int cause) noexcept;
@@ -685,6 +687,13 @@ private:
     void aheadStagesLevel(AheadTrack& t) noexcept;  // the callback, the producer: every stage to the instrument's frontier
     bool aheadStageable(const Slot& s) noexcept;     // a device hold or edit may keep it ahead (it goes ahead alone)
     bool aheadAutomationBack(AheadTrack& t, bool owner) noexcept;  // automation tables the producer handed back
+    // Edits past the frontier (docs/engine.md): whether a pattern or length edit may be offered to t's producer; the
+    // producer's take (after planTrack: the edit goes in if nothing it changes was rendered); the callback's end of it
+    // (`ring`: t's index; `owner`: the producer let go). False: no room to retire yet.
+    bool aheadOfferable(const Cmd& c, const AheadTrack& t) const noexcept;
+    int aheadOfferBefore(Slot& s, AheadTrack& t, const TrackClock& c) noexcept;
+    bool aheadTakeOffer(Slot& s, AheadTrack& t, int& m, const TrackClock& c, bool offered) noexcept;
+    bool aheadOfferBack(AheadTrack& t, int ring, bool owner) noexcept;
     static size_t retirementNeed(const Cmd& c) noexcept;
     void applyCommand(Cmd& c) noexcept;
     double slotTarget(const Slot& s) const noexcept;
@@ -712,6 +721,7 @@ private:
     void updatePreviewing(int frames) noexcept;
     void endPlayback() noexcept;
     bool noteSpan(const Slot& s, const PatternNote& n, uint32_t sub, int64_t& start, int64_t& stop, const TrackClock& c) const noexcept;
+    static void keepHeldNote(NoteEvents::Held& h, const Pattern& next) noexcept;
     void rebindNote(const Slot& s, NoteEvents& notes, NoteEvents::Held& h, const Pattern* pat, int64_t n0, const TrackClock& c) noexcept;
     // The tempo map (audio thread): a new one swapped in, the song step at a sample, and a step of the slot's pass
     // as a sample into the pass (sampletime::roundFrames(step, stepLen_) with one tempo) and samples per step there.
@@ -1051,6 +1061,7 @@ private:
     std::atomic<bool> aheadOn_{false};
     int aheadSyncExtra_ = -1;  // tests: no thread (setPlayAheadForTest)
     std::unique_ptr<Cmd[]> aheadInbox_;
+    std::unique_ptr<Cmd[]> aheadOffer_;  // one per PlayAhead track: an edit offered to its producer (AheadTrack::offerCmd)
     std::unique_ptr<AheadMember[]> aheadMembers_;  // one per PlayAhead track: its plan when a group's member
     uint64_t routingSeq_ = 0;     // audio thread: routing updates (a group checks its routing when it moves)
     int64_t aheadKeyTag_ = 0;     // audio thread: groups formed, for their producers' key tags
@@ -1095,6 +1106,7 @@ private:
     std::atomic<uint64_t> aheadLeads_{0}, aheadDiscarded_{0}, aheadHandBacks_{0};
     std::atomic<uint64_t> aheadCatchUpFrames_{0};
     std::atomic<uint64_t> aheadCatchUps_{0};  // a starting group's chunks the callback rendered (the thread behind)
+    std::atomic<uint64_t> aheadLaterEdits_{0};  // AheadStats::laterEdits
     std::atomic<uint64_t> aheadStageEdits_{0};  // AheadStats::stageEdits (edits seen a callback, each counted once)
     std::atomic<uint64_t> aheadCatchUpMisses_{0};  // ... and those it could not: the thread in a chunk (the fast way back)
     void aheadCount(int cause) noexcept { aheadCauses_[cause].fetch_add(1, std::memory_order_relaxed); }

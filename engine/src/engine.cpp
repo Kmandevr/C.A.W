@@ -597,9 +597,22 @@ void Engine::applyCommands() noexcept {
                 cmds_->pop(c);
                 continue;
             }
+            if (route == AheadRoute::Offer) {  // to its producer (Engine::aheadTakeOffer)
+                const int ring = slotAt(c.slot).ahead;
+                AheadTrack& t = ahead_->track(ring);
+                if (!cmds_->pop(c)) break;
+                Cmd& o = aheadOffer_[static_cast<size_t>(ring)];
+                o = c;
+                t.offerCmd = &o;
+                t.offerAt = t.read.load(std::memory_order_relaxed);  // the playhead: where live applies it
+                aheadForgetHistory(t);  // what it played before may not be what it plays now
+                t.offerState.store(1, std::memory_order_release);
+                continue;
+            }
             if (route == AheadRoute::Park) {
                 AheadTrack& t = ahead_->track(slotAt(c.slot).ahead);
-                if (t.parked == kAheadInbox) {  // full: the track comes back now, with a 5 ms fade
+                // (An offered edit takes a place too: it waits here, first, if its producer refuses it.)
+                if (t.parked + (t.offerState.load(std::memory_order_relaxed) != 0 ? 1 : 0) >= kAheadInbox) {  // full: the track comes back now, with a 5 ms fade
                     aheadRequestDrain(t, true, kAheadInboxFull);
                     break;
                 }
@@ -755,11 +768,19 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 auto carried = [map](uint32_t note) {
                     return map && note < map->size() ? (*map)[note] : -1;
                 };
+                const Pattern* next = c.pattern ? c.pattern->get() : nullptr;
+                if (c.withSteps) s.steps = c.steps;
                 if (NoteEvents* held = notesOf(s)) {
-                    // None keeps pointing into the old pattern.
+                    // None keeps pointing into the old pattern. A note the edit left as it was (one of the first
+                    // keepNotes) sounds on untouched, as if nothing had changed (play-ahead's producer does the same
+                    // when it takes the edit later: aheadTakeOffer).
                     NoteEvents& notes = *held;
                     for (NoteEvents::Held& h : notes.held()) {
                         if (!h.active || h.source != NoteEvents::Source::Pattern) continue;
+                        if (next && h.note < static_cast<uint32_t>(std::max(0, c.keepNotes))) {
+                            keepHeldNote(h, *next);
+                            continue;
+                        }
                         h.ex = nullptr;
                         const int to = carried(h.note);
                         if (to < 0) {
@@ -1483,6 +1504,17 @@ bool Engine::noteSpan(const Slot& slot, const PatternNote& n, uint32_t sub, int6
     return true;
 }
 
+// A held note whose note an edit left as it was (the same index, everything it plays the same): it sounds on, its
+// expression now read from the new pattern (the same values).
+void Engine::keepHeldNote(NoteEvents::Held& h, const Pattern& next) noexcept {
+    if (h.note >= next.notes.size()) {  // (not one of the kept notes: never left pointing into the old pattern)
+        h.ex = nullptr;
+        h.rebind = true;  // rebindNote releases it at its next chunk
+        return;
+    }
+    if (!h.rebind) h.ex = expressionOf(next, next.notes[h.note]);
+}
+
 // A held note carried across a pattern edit, at the start of its next chunk (n0): if its new note still covers the
 // playhead it sounds on and its motion carries on from the next control point of its grid (the grid's phase is
 // kept), now on the new note's curve, gliding there over kRebindGlideSeconds; otherwise it is released.
@@ -1494,8 +1526,7 @@ void Engine::rebindNote(const Slot& s, NoteEvents& notes, NoteEvents::Held& h, c
         notes.off(0, h);
         return;
     }
-    const bool expressive = n->extra >= 0 && static_cast<size_t>(n->extra) < pat->expressions.size();
-    h.ex = expressive ? &pat->expressions[static_cast<size_t>(n->extra)] : nullptr;
+    h.ex = expressionOf(*pat, *n);
     // Its sub-note's length in samples (one tempo: len / ratchet steps at that tempo, as before the map; on a map,
     // the span the tempo map gives it, so a note across a tempo change takes its real length).
     h.exLen = c.timeConstant ? std::max(1.0, n->len / std::max(1, n->ratchet) * c.stepLen)
@@ -1837,6 +1868,22 @@ void Engine::runInstrument(Slot& s, int m, const TrackClock& c) noexcept {
     }
 }
 
+// The turn of the layer's loop the frame c.g is in (0 for a free layer): planTrack's, with no side effects.
+int64_t Engine::passAt(const Slot& s, const TrackClock& c) const noexcept {
+    if (s.steps <= 0) return 0;
+    const int64_t gg = c.g;
+    int64_t k = 0;
+    if (c.timeConstant) {
+        const double S = s.steps * c.stepLen;
+        k = static_cast<int64_t>(std::floor(static_cast<double>(gg) / S));
+    } else {
+        k = static_cast<int64_t>(std::floor(c.song->tempo.stepAt(static_cast<double>(gg)) / s.steps));
+    }
+    while (loopStart(s, k + 1, c) <= gg) ++k;
+    while (k > 0 && loopStart(s, k, c) > gg) --k;
+    return k;
+}
+
 // A playing track at the start of a chunk: loop restarts happen here, on their exact sample, and the chunk is
 // cut short at the next one so a whole chunk is one pass.
 void Engine::planTrack(Slot& s, int& m, const TrackClock& c) noexcept {
@@ -1845,14 +1892,7 @@ void Engine::planTrack(Slot& s, int& m, const TrackClock& c) noexcept {
     const int64_t gg = c.g;
     int64_t k = 0, st = 0, nx = c.loopLen;
     if (!free) {
-        if (c.timeConstant) {
-            const double S = s.steps * c.stepLen;
-            k = static_cast<int64_t>(std::floor(static_cast<double>(gg) / S));
-        } else {
-            k = static_cast<int64_t>(std::floor(c.song->tempo.stepAt(static_cast<double>(gg)) / s.steps));
-        }
-        while (loopStart(s, k + 1, c) <= gg) ++k;
-        while (k > 0 && loopStart(s, k, c) > gg) --k;
+        k = passAt(s, c);
         st = loopStart(s, k, c);
         nx = std::min<int64_t>(loopStart(s, k + 1, c), c.loopLen);
         if (!c.timeConstant) layerLen = static_cast<double>(std::max<int64_t>(1, loopStart(s, k + 1, c) - st));

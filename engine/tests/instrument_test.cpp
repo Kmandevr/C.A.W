@@ -962,6 +962,28 @@ TEST(a_pattern_edit_rebinds_a_sounding_bent_note_to_its_new_curve) {
     }
 }
 
+// A pattern edit that leaves a sounding note as it was (a note added later in the pattern) does nothing to it: its bend
+// and vibrato carry on untouched, the same bits as with no edit at all (2026-12-03: it was rebound to itself, its
+// motion restarted from the next grid point and its pitch re-aimed: play-ahead's edits past the frontier need the two
+// to agree).
+TEST(a_pattern_edit_leaves_an_untouched_sounding_note_as_it_was) {
+    const std::string before = "0 C4 16 1  bend 0:0 0.5:3 1:-2  vib 0.4 5.5 0.2\n";
+    const std::string after = before + "14 E4 1 0.7\n";  // starts at 84,000: after the trace
+    for (int block : {64, 37}) {
+        const EditTrace edited = playEdit(before, after, 2000, 3800, block), plain = playEdit(before, before, 2000, 3800, block);
+        CHECK_EQ(edited.pitch.size(), size_t{3800});
+        CHECK_EQ(plain.pitch.size(), size_t{3800});
+        if (edited.pitch.size() != 3800u || plain.pitch.size() != 3800u) continue;
+        size_t diff = SIZE_MAX;
+        for (size_t f = 0; f < 3800 && diff == SIZE_MAX; ++f)
+            if (edited.pitch[f] != plain.pitch[f] || edited.held[f] != plain.held[f]) diff = f;
+        if (diff != SIZE_MAX) std::printf("     block %d: first differing frame %zu\n", block, diff);
+        CHECK(diff == SIZE_MAX);
+        CHECK_EQ(countOf(edited.rec, kOn), 1u);
+        CHECK_EQ(edited.rec.size(), plain.rec.size());  // the same events, no glide's extra pitch points
+    }
+}
+
 TEST(a_pattern_edit_that_moves_or_stretches_a_sounding_note_keeps_it_sounding) {
     // The note moves a little later, a whole tone up and gets shorter (12 steps), still covering the playhead.
     const std::string before = "0 C4 16 1  bend 0:0 1:24\n", after = "1/16 D4 12 1  bend 0:0 1:-24\n";

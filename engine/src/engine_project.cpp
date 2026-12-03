@@ -1123,9 +1123,11 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
             ls.track = true;
             ls.steps = w.steps;
         } else {
-            if (w.steps != ls.steps) {
+            // A new length with a new pattern goes with it (one command: play-ahead takes both, or neither).
+            if (w.steps != ls.steps && pl.pattern == ls.pattern) {
                 Cmd cmd;
                 cmd.type = Cmd::SetSteps;
+                cmd.changeKnown = true;
                 cmd.slot = ls.slot;
                 cmd.steps = w.steps;
                 if (!send(cmd)) {
@@ -1146,6 +1148,16 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
             // audio thread; send() frees it if the queue rejects the command).
             if (pl.pattern && ls.pattern)
                 cmd.orderList = new std::vector<int>(matchPatternNotes(*ls.pattern, *pl.pattern));
+            // What it changes, from when (play-ahead keeps an ahead track ahead when that is past its ring).
+            const PatternChange change = patternChange(ls.pattern.get(), pl.pattern.get());
+            cmd.keepNotes = change.keep;
+            cmd.changeStep = change.from;
+            cmd.changeKnown = true;
+            const bool withSteps = w.steps != ls.steps;
+            if (withSteps) {
+                cmd.withSteps = true;
+                cmd.steps = w.steps;
+            }
             if (!send(cmd)) {
                 allOk = false;
                 warnings[w.id].push_back("audio command queue rejected pattern update");
@@ -1153,6 +1165,7 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
                 continue;
             }
             ls.pattern = pl.pattern;
+            if (withSteps) ls.steps = w.steps;
         }
         projectOrder.push_back(ls.slot);
         nextLayers[w.id] = ls;
