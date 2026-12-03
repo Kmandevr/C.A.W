@@ -391,6 +391,21 @@ void main() {
     await expectLater(Socket.connect('127.0.0.1', rig.net.port).then((s) => s.destroy()), throwsA(isA<SocketException>()));
   });
 
+  test('an invite counts only from the signed join, once the owner admits its knock, never from a hello alone', () async {
+    final inv = InviteLink.create(addresses: ['127.0.0.1'], port: 1, sessionId: 'sess1', fingerprint: cert.fingerprint);
+    final rig = await NetRig.start(lobby: Lobby.private, invites: {inv.secretHash: Role.collaborator});
+    final key = await DeviceKey.generate();
+    // A join without the invite skips the knock; the invite then arrives in the session hello.
+    final c = client(key, invite: inv.secret);
+    final link = await rig.connect(c, key);
+    await until(() => link.isClosed, what: 'the hello with an unknocked invite refused');
+    expect(c.joined, isFalse);
+    expect(rig.knocks, isEmpty);
+    expect(rig.host.knownMembers, {ownerKey.memberId});
+    expect(rig.host.config.invites[inv.secretHash]!.usesLeft, 5, reason: 'the invite is not spent');
+    await rig.net.stop();
+  });
+
   test('pongs to a flood of pings from a peer that does not read are not queued without bound', () async {
     final server = await RawServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final accepted = server.first;
@@ -404,7 +419,9 @@ void main() {
     final channel = ByteChannel(raw);
     final accepting = WsConnection.accept(channel, maxMessageBytes: 4096);
     final got = <int>[];
-    final sub = peer.listen(got.addAll);
+    // The host resets the connection when it drops it: that error is expected here.
+    final sub = peer.listen(got.addAll, onError: (Object _) {});
+    peer.done.ignore();
     peer.add(ascii.encode('GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
         'Sec-WebSocket-Key: ${base64.encode(List.filled(16, 7))}\r\nSec-WebSocket-Version: 13\r\n\r\n'));
     final ws = await accepting;

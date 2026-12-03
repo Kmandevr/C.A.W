@@ -52,6 +52,9 @@ class _Peer {
   Timer? deadline;
   String? member;
   String? nonce;
+
+  /// The invite secret of a knock the owner admitted, handed to the host core.
+  String? invite;
   Future<void> chain = Future.value();
   int queued = 0;
   bool gone = false;
@@ -67,8 +70,9 @@ class _Peer {
 /// core admitted before) goes straight to the host core. A device that sends an invite secret must hold a live
 /// invite and then knocks: it waits in [knocks] until [admit] or [refuse] (or [NetSettings.knockTimeout]). A
 /// device with neither is handed to the host core, whose lobby decides (a public session admits it; a private one
-/// asks for its password). Every session message's hello must name the member id of the device that signed the
-/// join. All of this must finish within [NetSettings.handshakeTimeout] (a knock stops that clock), and a
+/// asks for its password). An invite counts only from the signed join, through a knock the owner admitted: a hello
+/// carrying any other invite is refused. Every session message's hello must name the member id of the device that
+/// signed the join. All of this must finish within [NetSettings.handshakeTimeout] (a knock stops that clock), and a
 /// connection silent for [NetSettings.idleTimeout] is dropped.
 ///
 /// Admission limits in the host core count against the peer's address, not the device id, since a device id costs
@@ -228,6 +232,7 @@ class NetHost implements HostTransport {
     p.deadline?.cancel();
     p.deadline = Timer(settings.knockTimeout, () => _refuseJoin(p, NetRefusal.knockExpired, 'Nobody answered your knock.'));
     p.stage = _Stage.knocking;
+    p.invite = join.invite;
     final k = Knock._(p.id, p.session!, member, p.address, DateTime.now());
     _knocks[p.id] = k;
     ws.send(jsonEncode(knockMessage()));
@@ -253,7 +258,7 @@ class NetHost implements HostTransport {
     ws.maxMessageBytes = settings.maxHostInboundBytes;
     ws.onMessage = (text) => _sessionMessage(p, text);
     ws.send(jsonEncode(admittedMessage(p.member!)));
-    host.connect(p.id, address: p.address);
+    host.connect(p.id, address: p.address, invitesChecked: true, invite: p.invite);
   }
 
   /// Lets the knocking device in; false when that knock is no longer waiting.
