@@ -384,8 +384,14 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
         if (inGroup(g.slotOrder[o])) slots[count++] = g.slotOrder[o];
     int rings[AheadTrack::kMembers];
     int free = 0;
-    for (int i = 0; i < PlayAhead::kTracks && free < size; ++i)
-        if (a.track(i).state.load(std::memory_order_acquire) == AheadTrack::Free && a.track(i).parked == 0) rings[free++] = i;
+    // Members share the leader's history bounds (keepFrom, room, a rewind), so every ring in a group has the same
+    // history length: after a budget change, one still on its old arrays (handed back after takeRings) waits.
+    for (int i = 0; i < PlayAhead::kTracks && free < size; ++i) {
+        const AheadTrack& r = a.track(i);
+        if (r.state.load(std::memory_order_acquire) != AheadTrack::Free || r.parked != 0) continue;
+        if (free > 0 && r.histCap != a.track(rings[0]).histCap) continue;
+        rings[free++] = i;
+    }
     if (size > AheadTrack::kMembers || count != size || free < size) {
         for (int k = 0; k < count; ++k) g.aheadWhy[slots[k]] = kWhyNoRing;
         return false;
