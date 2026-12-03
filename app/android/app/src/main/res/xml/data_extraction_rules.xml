@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Android 12 and later (android:dataExtractionRules): cloud backup and device-to-device transfer keep everything
-     as before except telemetry's state (delete keys, queued feedback with its email). See backup_rules.xml. -->
+     as before except telemetry's state (delete keys, queued feedback with its email) and the collaboration identity
+     (the device key and host certificate in files/collab/), which must not leave this device. See backup_rules.xml. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="telemetry.json" />
@@ -11,6 +12,7 @@
         <exclude domain="root" path="app_flutter/telemetry.json.tmp" />
         <exclude domain="root" path="app_flutter/telemetry.json.bad" />
         <exclude domain="root" path="app_flutter/telemetry.json.bad.tmp" />
+        <exclude domain="file" path="collab/" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="telemetry.json" />
@@ -21,5 +23,6 @@
         <exclude domain="root" path="app_flutter/telemetry.json.tmp" />
         <exclude domain="root" path="app_flutter/telemetry.json.bad" />
         <exclude domain="root" path="app_flutter/telemetry.json.bad.tmp" />
+        <exclude domain="file" path="collab/" />
     </device-transfer>
 </data-extraction-rules>
