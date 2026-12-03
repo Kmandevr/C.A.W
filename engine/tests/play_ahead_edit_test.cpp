@@ -356,7 +356,9 @@ TEST(play_ahead_jump_back_with_an_offered_edit_matches_live) {
     CHECK_EQ(plain.rewinds, uint64_t{1});  // with no edit it plays on from its history
     const std::vector<float> ahead = renderWith(3000, true, &edited), live = renderWith(-1, true, nullptr);
     CHECK_EQ(edited.rewinds, uint64_t{0});
-    CHECK_EQ(edited.causes[Engine::kAheadSeek], uint64_t{1});
+    // Back live once: the jump waits out its 5 ms fade (#317), and the offered edit, refused meanwhile, brings the track
+    // back (project) before the jump lands; it would be the jump's drop (seek) if it landed first.
+    CHECK_EQ(edited.causes[Engine::kAheadSeek] + edited.causes[Engine::kAheadProject], uint64_t{1});
     const size_t from = static_cast<size_t>(at * 1000 + 480);
     const size_t d = firstDiff(std::vector<float>(live.begin() + static_cast<long>(from), live.end()),
                                std::vector<float>(ahead.begin() + static_cast<long>(from), ahead.end()));

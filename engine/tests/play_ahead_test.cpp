@@ -367,6 +367,48 @@ TEST(play_ahead_thread_drop_fades_instead_of_cutting) {
     Engine::setAheadMemoryBudgetForTest(-1);
 }
 
+// #317 with play-ahead on: a jump while the held tone plays live (just after Play) and again once it is ahead (with the
+// thread, a jump back into its history) fades the old position out before the new one fades in, without the thread (tests) and
+// with it, paced as a device would call back.
+TEST(play_ahead_jump_fades_the_old_position_out_first) {
+    const ProjectSpec p = project({sine(110, 0.5)}, 4);
+    const double pi = 3.14159265358979323846;
+    const float own = static_cast<float>(0.5 * std::cos(pi / 4.0) * 2.0 * pi * 110.0 / 48000.0);  // the wave's largest step
+    for (const bool threaded : {false, true}) {
+        AheadScope scope(threaded ? -1 : 3000);
+        Engine e(48000);
+        if (threaded) e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        const int block = 256;
+        std::vector<float> out, l(block), r(block);
+        auto play = [&](int calls) {
+            for (int i = 0; i < calls; ++i) {
+                e.process(l.data(), r.data(), block);
+                out.insert(out.end(), l.begin(), l.end());
+                if (threaded) paceAhead(pace(block));
+            }
+        };
+        play(1);  // 5 ms: still live (a track goes ahead after 10 ms untouched)
+        int ahead[2] = {0, 0};
+        float most[2] = {0, 0};
+        for (int k = 0; k < 2; ++k) {
+            ahead[k] = e.aheadStats().tracks;
+            const size_t from = out.size();
+            CHECK(e.play(k == 0 ? 5.3 : 6.0));  // the second inside what was heard after the first
+            play(40);
+            most[k] = maxStep(out, from > 1000 ? from - 1000 : 0, out.size());
+            play(48000 * 4 / block);  // 4 s untouched: ahead
+        }
+        std::printf("     %s: largest step %g live (%d ahead), %g ahead (%d ahead, %llu rewinds; the wave's own %g)\n",
+                    threaded ? "thread" : "no thread", static_cast<double>(most[0]), ahead[0], static_cast<double>(most[1]),
+                    ahead[1], static_cast<unsigned long long>(e.aheadStats().rewinds), static_cast<double>(own));
+        CHECK(ahead[1] >= 1);
+        CHECK(most[0] < 2.0f * own);
+        CHECK(most[1] < 2.0f * own);
+    }
+}
+
 // (10) A mute while ahead, then an unmute: the track comes back live as the live path does once its fader reached
 // silence (Silent: its instrument idles, the unmute starts it afresh and chases), so the bits are the live render's.
 TEST(play_ahead_mute_and_unmute_match_a_live_render) {

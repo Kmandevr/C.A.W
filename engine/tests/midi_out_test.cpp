@@ -392,7 +392,7 @@ TEST(midi_clock_out_sequences_start_continue_position_and_stop) {
     CHECK_EQ(stops.size(), 1u);
     CHECK_EQ(starts.size(), 1u);
     if (!stops.empty() && !starts.empty()) {
-        CHECK_EQ(stops[0].timeNs, kT0 + 2'100'000'000);  // Play(0) at 100 ms, then the 2 s bar
+        CHECK_EQ(stops[0].timeNs, kT0 + 2'105'000'000);  // Play(0) at 100 ms lands after its 5 ms fade, then the 2 s bar
         CHECK_EQ(starts[0].timeNs, stops[0].timeNs);
     }
     t.got.clear();

@@ -118,15 +118,16 @@ TEST(play_ahead_jump_back_replays_the_history) {
         const std::vector<float> straight = render(48000 * 6, block, -1, 0, -1, nullptr, int64_t{256} << 20, folder);
         const int64_t land = 45000, fade = 480;  // step 8 at 128 bpm: 8 x 5625 frames
         size_t diff = SIZE_MAX, last = 0, count = 0;
-        for (int64_t i = fade; jumpAt + i < static_cast<int64_t>(jumped.size()); ++i)
-            if (std::memcmp(&jumped[static_cast<size_t>(jumpAt + i)], &straight[static_cast<size_t>(land + i)], sizeof(float)) != 0) {
+        const int64_t lands = jumpAt + kJumpFadeFrames;  // after the old position's fade out, in the same callback
+        for (int64_t i = fade; lands + i < static_cast<int64_t>(jumped.size()); ++i)
+            if (std::memcmp(&jumped[static_cast<size_t>(lands + i)], &straight[static_cast<size_t>(land + i)], sizeof(float)) != 0) {
                 if (diff == SIZE_MAX) diff = static_cast<size_t>(i);
                 last = static_cast<size_t>(i);
                 ++count;
             }
         if (diff != SIZE_MAX)
             std::printf("     differing: %zu samples, the last at %zu; at the first %g vs %g\n", count, last,
-                        jumped[static_cast<size_t>(jumpAt) + diff], straight[static_cast<size_t>(land) + diff]);
+                        jumped[static_cast<size_t>(lands) + diff], straight[static_cast<size_t>(land) + diff]);
         std::printf("     block %d: %llu tracks played on through the jump, %llu frames of history; first difference %zd\n", block,
                     static_cast<unsigned long long>(st.rewinds), static_cast<unsigned long long>(st.rewoundFrames),
                     diff == SIZE_MAX ? -1 : static_cast<ptrdiff_t>(diff));

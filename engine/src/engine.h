@@ -596,6 +596,8 @@ private:
     bool send(const Cmd& c);
     std::string setProjectImpl(const ProjectSpec& p, bool offline);
     void applyCommands() noexcept;
+    bool jumpHolds() noexcept;
+    void landJump() noexcept;
     void retire(Slot* freed, std::shared_ptr<const Pattern>* pattern = nullptr, AutomationData* automation = nullptr,
                 std::vector<int>* order = nullptr, SlotTable* table = nullptr,
                 ComponentChain* components = nullptr) noexcept;
@@ -775,7 +777,11 @@ private:
     int tapAt_ = 0;               // audio thread: the current chunk's first frame in its process() call (output taps)
     int previewRampIn_ = 0;       // samples left of the master's fade back in for previews after a stop
     int stopFade_ = 0;  // samples left in the stop fade, 0 when not stopping
-    int playRampIn_ = 0;  // samples left of the fade in after a Play mid-loop or during a stop fade (no click)
+    int playRampIn_ = 0;  // samples left of the fade in after a Play mid-loop, a jump or a Play during a stop fade (no click)
+    // A jump (Play while playing, #317): the old position fades out over 5 ms first, its Play waiting at the head of the
+    // queue, and lands as the fade ends (landJump) or, if play-ahead's rings make it wait, at a later callback's start.
+    bool jumpWait_ = false;  // a jump's Play waits at the head of the queue: the master fades out, then stays silent
+    int jumpFade_ = 0;       // samples left of the jump's fade out
     int64_t g_ = 0;     // position in the project loop
     int64_t epoch_ = 0; // project loops completed since play
     uint64_t touchEpoch_ = 0;  // the play count of the last Play handled (audio thread); ends touches

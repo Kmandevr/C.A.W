@@ -1298,7 +1298,7 @@ void Engine::aheadBegin(int frames) noexcept {
     modulation_->setAheadSpan(aheadOn_.load(std::memory_order_relaxed) ? a->depth() + 4 * kBlock : 0);
     aheadLeadBudget_ = std::max(kBlock / 4, frames / 4);
     // A slot still previewing (a held preview note, the sample preview) stays live (aheadKeep); the others may go.
-    if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || countInLeft_ > 0 || stopFade_ > 0 || chunkProfile_) return;
+    if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || countInLeft_ > 0 || stopFade_ > 0 || jumpWait_ || chunkProfile_) return;
     if (a->threaded()) {
         // Once per engine: the callback's scheduling, for the thread's priority (cheap calls, as the mix pool's).
         if (!aheadCallbackNoted_) {
@@ -1337,7 +1337,7 @@ void Engine::aheadEnd() noexcept {
     if (!a) return;
     aheadCallbacksForTest_.store(aheadCallbacksForTest_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     a->hot.store(playing_ && aheadOn_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-    if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || countInLeft_ > 0 || stopFade_ > 0 || chunkProfile_ ||
+    if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || countInLeft_ > 0 || stopFade_ > 0 || jumpWait_ || chunkProfile_ ||
         routingDirty_)
         return;
     if ((a->threaded() && a->busy() > kAheadBusyMost) || !a->ready()) return;

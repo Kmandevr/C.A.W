@@ -828,7 +828,7 @@ TEST(play_ahead_modulated_start_forms_its_groups_once) {
     };
     const std::vector<float> live = render(p, -1, calls, [&](Engine& e, int k) { if (k == jump) CHECK(e.play(2)); });
     const std::vector<float> ahead = render(p, 3000, calls, at);
-    // Bits up to the jump (a jump drops the rings with a 5 ms fade, which live playback has no counterpart of yet).
+    // Bits up to the jump (from it on, the rings dropped under the jump's fade and the live restart need not match).
     size_t jumpAt = 0;
     static const int sizes[] = {256, 37, 1, 64, 13, 441, 7, 1024};  // render's
     for (int k = 0; k < jump; ++k) jumpAt += 2 * static_cast<size_t>(sizes[k % 8]);
@@ -840,8 +840,11 @@ TEST(play_ahead_modulated_start_forms_its_groups_once) {
             if (tracksAt[static_cast<size_t>(k)] == all) return k - from;
         return -1;
     };
-    const int first = allAhead(0), again = allAhead(jump + 1);
-    std::printf("     every track ahead %d callbacks after Play, %d after the jump; project drains %llu\n", first, again,
+    // The jump lands once the old position has faded out (5 ms, #317: a few of these callbacks), dropping the rings.
+    int landed = jump + 1;
+    while (landed < calls && tracksAt[static_cast<size_t>(landed)] == all) ++landed;
+    const int first = allAhead(0), again = allAhead(landed);
+    std::printf("     every track ahead %d callbacks after Play, %d after the jump landed (%d after it); project drains %llu\n", first, again, landed - jump,
                 static_cast<unsigned long long>(projectAt.back()));
     for (int k : {0, 10, 20, 40, 59, jump + 1, jump + 10, jump + 20, jump + 40, jump + 59})  // how the tracks went ahead
         std::printf("       callback %d: %d ahead\n", k, tracksAt[static_cast<size_t>(k)]);
