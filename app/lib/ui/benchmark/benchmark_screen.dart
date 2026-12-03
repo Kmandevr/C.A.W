@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../engine/execution.dart';
@@ -147,8 +148,13 @@ class _BenchmarkScreenState extends State<BenchmarkScreen> {
   }
 
   Future<void> _save(StressResult res) async {
-    final ok = await (widget.saveJson ?? _defaultSave)(res.toJsonText());
-    if (mounted && ok) _say('Benchmark saved.');
+    try {
+      final ok = await (widget.saveJson ?? _defaultSave)(res.toJsonText());
+      if (mounted && ok) _say('Benchmark saved.');
+    } catch (e) {
+      // A save the system refused says why, instead of nothing happening.
+      if (mounted) _say("Couldn't save the benchmark: ${e is PlatformException ? (e.message ?? e.code) : e}");
+    }
   }
 
   Future<void> _share(StressResult res) async {
