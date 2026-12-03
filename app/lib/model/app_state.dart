@@ -169,6 +169,7 @@ class AppState extends ChangeNotifier implements StressHost {
   bool? _bufferRecording;
   String? _deviceChoice, _clickChoice;
   (bool, bool)? _safetyChoice;
+  bool? _aheadChoice;  // the play-ahead switch last sent (Settings.playAhead)
 
   /// The engine id the last device choice opened ([engineDeviceId]: a platform choice by its id now).
   String? _openedDeviceId;

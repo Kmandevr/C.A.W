@@ -513,6 +513,9 @@ class Settings extends ChangeNotifier {
 
   /// The live output's safety limiter (API 35, #244): on by default; never in exports.
   bool safetyLimiter = true;
+  /// Play-ahead (docs/engine.md "Play-ahead"): on by default; the Performance page's CPU section switches it
+  /// (owner, 2026-12-03), so a sound that only play-ahead makes can be checked by turning it off.
+  bool playAhead = true;
 
   /// Settings › App › Performance › RAM budget (owner, 2026-12-02): the total and its split between plug-ins, the
   /// engine and play-ahead, saved as "memory". Null until the person sets it: [memoryFor] the device's default then.
@@ -842,6 +845,7 @@ class Settings extends ChangeNotifier {
         'export_naming': exportNaming.name,
         'pause_on_unplug': pauseOnUnplug,
         'safety_limiter': safetyLimiter,
+        'play_ahead': playAhead,
         if (memory != null) 'memory': memory!.toJson(),
         'auto_gain_new_devices': autoGainNewDevices,
         'keep_awake': keepAwake.name,
@@ -1052,6 +1056,7 @@ class Settings extends ChangeNotifier {
     exportNaming = pick(ExportNaming.values, j['export_naming'], exportNaming);
     pauseOnUnplug = flag('pause_on_unplug') ?? pauseOnUnplug;
     safetyLimiter = flag('safety_limiter') ?? safetyLimiter;
+    playAhead = flag('play_ahead') ?? playAhead;
     if (j.containsKey('memory')) memory = MemoryBudget.fromJson(j['memory']);
     autoGainNewDevices = flag('auto_gain_new_devices') ?? autoGainNewDevices;
     if (j['fx_collapsed'] case final Map rows) {

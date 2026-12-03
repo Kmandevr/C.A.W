@@ -119,6 +119,10 @@ extension AppStatePlayback on AppState {
       _safetyChoice = safety;
       e.setOutputSafety(limiter: settings.safetyLimiter, mono: settings.monoCheck);
     }
+    if (_aheadChoice != settings.playAhead) {
+      _aheadChoice = settings.playAhead;
+      e.setPlayAhead(settings.playAhead);
+    }
     final rec = recording ?? _bufferRecording ?? false;
     if (_buffer != settings.audioBuffer || _bufferRecording != rec) {
       _buffer = settings.audioBuffer;
