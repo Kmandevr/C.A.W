@@ -18,7 +18,9 @@ The main session coordinates only: plan, merge, record decisions, keep this file
 - g13-host (0b0bd36): G13 standalone host `caw_host` + HostTransport seam + Dockerfile + app.yml "Session host" job. Done, not yet reviewed.
 - g6-sidecar: G6 per-person view sidecar (agent running).
 - g14-net: G14 TLS WebSocket transport implementing HostTransport, pinned host cert, invites, knock-to-join (agent running).
-Next: review G6/G13/G14 (one code-reviewer), merge them onto a branch from Main, full suite, one PR. Then G15 (LAN discovery + Android host service = phone hosting), G7, G8, G16, G17, the agent bridge.
+## Next
+1. Review G6/G13/G14 (one code-reviewer), merge them onto a branch from Main, full suite, one PR.
+2. Then G15 (LAN discovery + Android host service = phone hosting), G7, G8, G16, G17, the agent bridge.
 
 ## Open
 - Owner answers needed before collaboration is switched on: the look of the session screens (asked 2026-12-03, unanswered), privacy wording, contributions' rights, session telemetry.
