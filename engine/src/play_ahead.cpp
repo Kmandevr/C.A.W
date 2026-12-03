@@ -25,11 +25,20 @@ PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, 
         tracks_[i].index = i;
     }
     if (thread) {
-        producers_ = std::clamp(producers, 1, kMaxProducers);
-        extraReports_.reset(new tuning::AheadReport[static_cast<size_t>(producers_)]);
-        thread_ = std::thread([this] { run(0); });
-        extra_.reserve(static_cast<size_t>(producers_ - 1));
-        for (int k = 1; k < producers_; ++k) extra_.emplace_back([this, k] { run(k); });
+        const int want = std::clamp(producers, 1, kMaxProducers);
+        extraReports_.reset(new tuning::AheadReport[static_cast<size_t>(std::max(1, want - 1))]);
+        thread_ = std::thread([this] { run(0); });  // as before: a failure here throws with nothing started
+        // The others as far as the system lets (a thread or memory limit): those started are the producers (thread 0
+        // reads the count for busy(), an atomic it may see grow).
+        int started = 1;
+        try {
+            extra_.reserve(static_cast<size_t>(want - 1));
+            for (int k = 1; k < want; ++k, ++started) {
+                extra_.emplace_back([this, k] { run(k); });
+                producers_.store(started + 1, std::memory_order_relaxed);
+            }
+        } catch (...) {
+        }
     } else {  // tests: filled on the calling thread
         prefaultAll();
     }
@@ -185,16 +194,25 @@ void PlayAhead::run(int id) noexcept {
                 AheadTrack& t = tracks_[i];
                 if ((skip >> i) & 1u) continue;
                 if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) continue;
-                if (t.serving.load(std::memory_order_relaxed)) continue;  // another producer has it
+                // Its plain fields (stages, frontiers) are read only while held, as service() reads them: no other
+                // producer writes them meanwhile, and one that let it go did so before releasing it (state re-read).
+                bool free = false;
+                if (!t.serving.compare_exchange_strong(free, true, std::memory_order_acq_rel)) continue;  // another has it
+                if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) {
+                    t.serving.store(false, std::memory_order_release);
+                    continue;
+                }
                 const int64_t f = t.headFill();
                 // Letting go, or rendering up to a staggered hand-back's frame (Engine::aheadStagger): first, so a ring
                 // the callback is told ends later never runs dry before it does.
-                if (t.letGo() || (t.drain.load(std::memory_order_acquire) && (t.size - f >= AheadTrack::kBlock || t.stageWork()))) {
+                const bool first = t.letGo() || (t.drain.load(std::memory_order_acquire) && (t.size - f >= AheadTrack::kBlock || t.stageWork()));
+                // A staged track's stages held near the playhead: what the callback plays next, before any ring's depth.
+                const bool urgent = !first && t.staged && t.fill() < f && t.stageWork();
+                t.serving.store(false, std::memory_order_release);
+                if (first) {
                     next = &t;
                     break;
                 }
-                // A staged track's stages held near the playhead: what the callback plays next, before any ring's depth.
-                const bool urgent = t.staged && t.fill() < f && t.stageWork();
                 if ((t.size - f >= minBatch || urgent) && (urgent ? -1 : f) < least) {
                     least = urgent ? -1 : f;
                     next = &t;
@@ -216,7 +234,7 @@ void PlayAhead::run(int id) noexcept {
         if (id == 0 && now - windowStart >= milliseconds(250)) {  // every producer's work, over all of them
             const uint64_t ns = workNs.load(std::memory_order_relaxed);
             busy_.store(static_cast<float>(static_cast<double>(ns - windowNs) /
-                                           (static_cast<double>(duration_cast<nanoseconds>(now - windowStart).count()) * producers_)),
+                                           (static_cast<double>(duration_cast<nanoseconds>(now - windowStart).count()) * producers_.load(std::memory_order_relaxed))),
                         std::memory_order_relaxed);
             windowStart = now;
             windowNs = ns;

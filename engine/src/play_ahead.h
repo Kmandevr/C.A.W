@@ -580,7 +580,7 @@ public:
 
     AheadTrack& track(int i) noexcept { return tracks_[i]; }
     bool threaded() const noexcept { return thread_.joinable(); }
-    int producers() const noexcept { return threaded() ? producers_ : 0; }
+    int producers() const noexcept { return threaded() ? producers_.load(std::memory_order_relaxed) : 0; }
     int64_t depth() const noexcept { return depth_; }
     int64_t lead() const noexcept { return lead_; }
     int64_t history() const noexcept { return history_; }
@@ -626,7 +626,7 @@ private:
     std::atomic<float> busy_{0};
     std::atomic<int32_t> cbTid_{0}, cbPolicy_{0}, cbPriority_{0}, cbNice_{0};
     std::atomic<uint32_t> cbGen_{0};
-    int producers_ = 1;
+    std::atomic<int> producers_{1};  // the threads started (thread 0 reads it for busy())
     std::unique_ptr<tuning::AheadReport[]> extraReports_;  // producers 1.. (producer 0 reports in `report`)
     std::thread thread_;                    // producer 0: it writes the rings' first pages (ready) and measures busy
     std::vector<std::thread> extra_;        // producers 1..

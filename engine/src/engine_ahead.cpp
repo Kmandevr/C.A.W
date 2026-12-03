@@ -11,10 +11,10 @@ namespace {
 std::atomic<int> gTestPlayAhead{-1};  // tests: every new Engine's sync play-ahead (setPlayAheadForTest)
 std::atomic<bool> gTestAheadLead{false};  // ... with a lead first (setPlayAheadLeadForTest)
 std::atomic<double> gTestAheadDepth{0.0};  // tools: every new Engine's ring depth in seconds (0: kAheadDepthSeconds)
-std::atomic<bool> gAheadStages{true};
+std::atomic<bool> gAheadStages{true};  // tests and tools: per-device stages (setPlayAheadStagesForTest)
 std::atomic<int64_t> gTestAheadBudget{-1};  // tests: every new Engine's play-ahead memory budget (bytes; -1: its own)
-std::atomic<Engine::CoreReaderForTest> gCoreReader{nullptr};
-std::atomic<int> gTestProducers{-1};  // tests and tools: every new Engine's ahead threads (-1: by the machine)  // tests: the cores read instead (setCoreReaderForTest)      // tests and tools: per-device stages (setPlayAheadStagesForTest)
+std::atomic<Engine::CoreReaderForTest> gCoreReader{nullptr};  // tests: the cores read instead (setCoreReaderForTest)
+std::atomic<int> gTestProducers{-1};  // tests and tools: every new Engine's ahead threads (-1: by the machine)
 // A track goes ahead this long after the last edit or note aimed at it, Play or a jump: a callback or two (owner,
 // 2026-12-01: every restart goes ahead at once with a small ring that grows; holds still keep a track live).
 constexpr double kAheadQuietSeconds = 0.01;
@@ -1097,21 +1097,25 @@ void Engine::aheadBegin(int frames) noexcept {
     // callback's: sched_getcpu or GetCurrentProcessorNumber; the thread's: its latest batch's, an atomic), apart only
     // after half a second of fresh readings that differ, and together again at once on one that doesn't or an unknown.
     {
-        // (Several threads: apart only while every one of them reads a core of its own, not the callback's.)
+        // (Several threads: only those that made a batch since the last look count, so one idle for minutes, or not
+        // started on a batch yet, says nothing; apart while every one of them read a core other than the callback's.)
         const CoreReaderForTest reader = gCoreReader.load(std::memory_order_relaxed);
         const int cb = reader ? reader(0) : tuning::currentCpu();
-        bool together = !a->threaded() && !reader;
-        uint64_t batches = 0;
-        for (int k = 0; k < std::max(1, a->producers()) && !together; ++k) {
+        bool together = !a->threaded() && !reader, fresh = reader != nullptr;
+        static_assert(PlayAhead::kMaxProducers <= 8, "aheadApartSeen_ holds one per producer");
+        const int n = std::min(std::max(1, a->producers()), PlayAhead::kMaxProducers);
+        for (int k = 0; k < n && !together; ++k) {
+            const uint64_t batches = a->reportOf(k).batches.load(std::memory_order_relaxed);
+            if (!reader && batches == aheadApartSeen_[k]) continue;  // nothing new from this one
+            aheadApartSeen_[k] = batches;
+            fresh = true;
             const int th = reader ? reader(1 + k) : a->reportOf(k).cpu.load(std::memory_order_relaxed);
             together = th < 0 || th == cb;
-            batches += a->reportOf(k).batches.load(std::memory_order_relaxed);
         }
         if (cb < 0 || together) {
             aheadApartFrames_ = 0;
             aheadCoresApart_ = false;
-        } else if (reader || batches != aheadApartBatches_) {  // a reading the thread has made since the last
-            aheadApartBatches_ = batches;
+        } else if (fresh) {  // a reading a thread has made since the last
             aheadApartFrames_ += frames;
             aheadCoresApart_ = aheadApartFrames_ >= static_cast<int64_t>(kAheadApartSeconds * sr_);
         }

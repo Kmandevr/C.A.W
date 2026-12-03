@@ -129,7 +129,7 @@ public:
         int tracks = 0;          // tracks rendered ahead now
         uint64_t underruns = 0;  // since the Engine was made
         uint64_t drops = 0;      // rings dropped by a seek, loop, tempo or project change
-        uint64_t workNs = 0;     // the ahead thread's render time (tests: the callback's fills; not the lead) ...
+        uint64_t workNs = 0;     // the ahead threads' render time, summed (tests: the callback's fills; not the lead) ...
         uint64_t workFrames = 0; // ... for this many frames, summed over the tracks
         // Why tracks left their rings (each drain, fast drain or drop counted once, by its first cause), the tracks
         // that started a lead on the callback, and the frames rendered ahead that were never heard (dropped or cut).
@@ -1101,7 +1101,7 @@ private:
     uint64_t aheadBudget_ = 256ull << 20;  // control thread: setAheadMemoryBudget
     std::atomic<uint64_t> aheadCallbacksForTest_{0};  // callbacks ended (holdAheadChunkForTest's clock)
     int64_t aheadApartFrames_ = 0;
-    uint64_t aheadApartBatches_ = 0;
+    uint64_t aheadApartSeen_[8] = {};  // audio thread: each ahead thread's batches at the last look (PlayAhead::kMaxProducers)
     void aheadSpeedDoubt() noexcept {  // a group's underrun or catch-up miss: halfway back to 1
         const double now = aheadSpeedRatio_.load(std::memory_order_relaxed);
         if (now < 1.0) aheadSpeedRatio_.store(now + (1.0 - now) * 0.5, std::memory_order_relaxed);
