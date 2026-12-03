@@ -98,6 +98,41 @@ TEST(play_ahead_fast_return_never_repeats_an_echo) {
     CHECK(a == b);
 }
 
+// A jump while playing (a drop: the playhead moves) after the producer rendered a note the playhead had not reached:
+// the echo held that note, so after the jump it sounded a repeat of a note nobody heard (the owner's "echo" when
+// starting a project on 1.1.3-alpha.18). Dropped tracks forget what they rendered ahead, as a fast return does: after
+// the jump the note and its echo are heard once each, as live.
+TEST(play_ahead_jump_never_plays_an_echo_of_a_note_not_heard) {
+    const ProjectSpec p = echoSong("---\nkind: pattern\nlength: 32\n---\n8 C5 0.25 1\n");  // one hit, at 1 s
+    auto run = [&](int extra) {
+        AheadScope scope(extra);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out, l(128), r(128);
+        int ahead = 0;
+        for (int k = 0; k < 1000; ++k) {
+            if (k == 360) {  // 40 ms before the hit (a ring of 3000 frames holds it): back to the start
+                ahead = e.aheadStats().tracks;
+                CHECK(e.play(0));
+            }
+            e.process(l.data(), r.data(), 128);
+            out.insert(out.end(), l.begin(), l.end());
+        }
+        if (extra >= 0) CHECK_EQ(ahead, 2);
+        return out;
+    };
+    const std::vector<float> live = run(-1), rendered = run(3000);
+    const std::vector<size_t> a = onsets(live, 0.01f), b = onsets(rendered, 0.01f);
+    std::printf("     live onsets:");
+    for (size_t x : a) std::printf(" %zu", x);
+    std::printf("\n     ahead onsets:");
+    for (size_t x : b) std::printf(" %zu", x);
+    std::printf("\n");
+    CHECK_EQ(a.size(), size_t{2});  // after the jump: the hit and its echo
+    CHECK(a == b);
+}
+
 // A fast return whose producer was only a little ahead (as after an underrun: the thread was in the chunk the callback
 // needed) waits that out in silence and comes back where its producer stopped, so a note it had started there goes on
 // (its first frames lost in the fade) and the echo hears it once, on time.

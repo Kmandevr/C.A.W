@@ -11,6 +11,9 @@ Jumping back while playing replays what you just heard instead of working it out
 - **Jumping back costs nothing:** jumping back a few seconds while playing replays what you just heard on tracks you haven't changed, instead of working everything out again, so jumps around the playhead no longer load the phone.
   - After a jump, tracks also start playing ahead again sooner on phones.
 
+### Fixed
+- **No echo of a note you didn't hear:** jumping while playing (or starting over) no longer plays the echo or tail of a note the phone had worked out ahead but you never heard.
+
 ## 1.1.3-alpha.18 (2026-12-02)
 
 Cut corners, solid sliding motion and a clear folder button on every folder.
