@@ -1,11 +1,12 @@
 ---
 title: Log
 summary: Dated history of changes, newest first.
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # Log
 
+- 2026-12-03: Play-ahead renders on several threads at once (as many as the mix pool's workers, at most 3: three on a phone's big cores), each holding a track or group for its batch, so the bits stay the live ones ([engine](engine.md), [decisions](decisions.md)).
 - 2026-12-02: Motion polish and cut corners (owner): one solid slide (`SurfaceSlide`) for pages, panels and the device chain's expand; pages slide in from the right on every platform; the settings icon's panel animates; soft edge fades on scroll views (`EdgeFade`); larger editing cards; Appearance › Corners: Cut (default), Soft, Rounded from one cut token; REAPER's folder button cycling open, small, collapsed ([app](app.md), [ui](ui.md)).
 - 2026-12-02: Startup screen smoother and slower (owner): the reveal takes 3.4 s on its own clock, started two frames in; the loading steps show one at a time a pace apart, never ahead of loading; a launch slower than the reveal idles the waveform behind the crow; the screen leaves at rest in a 420 ms eased fade. Loading itself stalls the UI isolate under 5 ms, so the stutter was the screen ([app](app.md)).
 - 2026-12-02: Back goes back one step everywhere: Android's button and edge-swipe gesture (predictive back on), the mouse's Back button and Alt+Left close a menu or sheet, leave a mode, pop a page, return to the previous section, and only then move the app behind the others instead of closing it ([app](app.md)).

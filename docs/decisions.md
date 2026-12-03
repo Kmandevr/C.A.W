@@ -6,6 +6,11 @@ updated: 2026-12-02
 
 # Decisions
 
+## 2026-12-03: Several play-ahead producers (owner's goal, Claude's choices)
+
+- **[Decision, owner, 2026-12-02]** multi-core wherever possible, bits identical, the callback never waiting on a worker.
+- **[Decision, Claude, 2026-12-03]** play-ahead's threads number the mix pool's workers (the fast cores less the callback's), at most 3, at least 1: the producers render only while tracks are ahead and nap otherwise, and the pool's workers run only inside the callback, so they share the big cores. A track or group stays one thread's for a batch, so its order and bits are as with one thread ([engine](engine.md), "Several producers"). Revisit the cap of 3 with the phone's Benchmark.
+
 ## 2026-12-02: Play-ahead's history and seeks (owner's decisions, Claude's choices)
 
 - **A jump back inside a track's history plays it on from there, rings kept** (the owner's "keep the last 15-20 s per track", Hub decisions 2026-12-02). Claude's choice for the first version: the producer is never rewound; a track whose history holds the landing frame moves only its playhead back, and its producer goes on where it was, which is exact because the song from the landing frame on is the same as when it played. So what it plays after the jump is what it played the first time and then what it had rendered, with no render at all; any edit forgets the track's whole history, and what the producer may have rendered the old way past its head (time-ranged invalidation and background re-rendering are later). A jump into the history crossfades over 5 ms from what played on, and a ring left deeper than its depth drains fast, so an edit after a jump back is heard at once (the audio review, 2026-12-02). This is not a live jump's sound (a live jump restarts the instruments with the current tails); the owner's rule for jumps (tails ringing on) is not built.
