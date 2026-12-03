@@ -6,6 +6,7 @@ updated: 2026-12-03
 
 # Log
 
+- 2026-12-03: `caw_collab` gains a client sync engine (`lib/client/`, not yet used by the app): optimistic edits over a confirmed shadow, per-change statuses, drafts, a persisted queue, resume and dedupe after a disconnect or restart, checked by seeded storms of two and three clients ([decisions](decisions.md)).
 - 2026-12-03: Play-ahead renders on several threads at once (as many as the mix pool's workers, at most 3: three on a phone's big cores), each holding a track or group for its batch, so the bits stay the live ones ([engine](engine.md), [decisions](decisions.md)).
 - 2026-12-03: RAM budget (owner's look, 2026-12-02): Settings › App › Performance and the Performance page set a total split into plug-ins, the engine and play-ahead; play-ahead's part resizes its rings while playing (C API 54), the engine's part is the asset store's budget, plug-ins' is the setting only ([app](app.md), [engine](engine.md), [decisions](decisions.md)).
 - 2026-12-02: Motion polish and cut corners (owner): one solid slide (`SurfaceSlide`) for pages, panels and the device chain's expand; pages slide in from the right on every platform; the settings icon's panel animates; soft edge fades on scroll views (`EdgeFade`); larger editing cards; Appearance › Corners: Cut (default), Soft, Rounded from one cut token; REAPER's folder button cycling open, small, collapsed ([app](app.md), [ui](ui.md)).

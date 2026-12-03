@@ -1,7 +1,10 @@
 // The caw_collab library: the shared-document model's ids, keys, ops, codec, schema and tree, and the session
-// host core, in one import.
+// host core and the member-side sync engine, in one import.
 library;
 
+export 'client/client_store.dart';
+export 'client/memory_link.dart';
+export 'client/sync_client.dart';
 export 'codec.dart';
 export 'fractional_key.dart';
 export 'host/crc32.dart';

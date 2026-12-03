@@ -6,6 +6,19 @@ updated: 2026-12-03
 
 # Decisions
 
+## 2026-12-03: `caw_collab` gains a client sync engine (not yet used by the app)
+
+- **Chosen:** `app/packages/caw_collab/lib/client/`, a transport-agnostic `SyncClient` that speaks the host's existing messages (`hello` with `lastSeq`, `submit`, `resume`, and the host's answers); the host is unchanged.
+  - **Optimistic view over a confirmed shadow:** the shadow is the tree the host confirmed, applied strictly in seq order (early ops wait in a bounded buffer); the view is the shadow with every unconfirmed local change re-applied in the order made, rebuilt when the shadow moves. A member's own ops are confirmed by the ack (with the host's tie-break key) or by their op id in the confirmed stream, so a lost ack costs nothing.
+  - **One submit in flight** (up to 256 ops), so the host orders a member's ops as they were made even on a transport that reorders; it is resent after 2 s unanswered, and a gap in the seqs (or 15 s of quiet) asks the host to resume.
+  - **Statuses:** draft, pending, confirmed (with its seq) and rejected (with the host's reason and message). A rate-limit or stale-epoch refusal stays pending and is resent; the host's `duplicate` (settled before its dedupe memory) counts as confirmed with no seq.
+  - **Drafts:** a change the host refuses for want of permission, a change made while offline (by default; a setting queues it instead) and any change made while drafts wait are held on the device and in the view until the person publishes them (under new op ids) or discards them.
+  - **Persistence:** a `ClientStore` (in memory, or two CRC-framed files written by temporary file, fsync and rename) holds the queue (member, token, next op id, drafts and unanswered changes), written before a change is sent so an op id is never reused, and the shadow, written every 256 confirmed ops, on a snapshot and on `checkpoint`. After a restart the client resumes from the stored shadow and resends what the host has not answered, deduped by `(member, clientSeq)`.
+  - **Untrusted host:** a message that fails to decode, breaks the protocol (an op without a seq, a malformed key or token) or carries a snapshot that fails its checks is dropped whole and counted; a confirmed op that does not apply to the shadow drops the connection and asks for a whole snapshot at the next join.
+- **[Assumption]** the bounds and timings (10,000 local changes or 64 MiB, 8,192 buffered ops, 2 s resend, 15 s quiet resume, 10 s join timeout) are this package's own choices for a phone on a flaky network.
+- **[Assumption]** a dependent change sent in the same batch as one refused for permission is answered on its own merits (usually refused as no longer fitting), not held back with the draft.
+- **Checked:** `app/test/collab_client_sync_test.dart` (14 tests) and `collab_client_storm_test.dart` (33: two and three clients over a network with drops, duplicates and 25% reordering, with clients dropping, restarting from their stores and losing and regaining permission, and host crashes in 8 runs; every client's shadow, view and store end equal to the host's and no op id is ordered twice; the same seed gives the same run). A storm with every 17th confirmed op dropped by the client fails, so the test catches a lost op.
+
 ## 2026-12-03: Play-ahead's edits past the frontier (owner's plan, Claude's choices)
 
 - **[Decision, owner]** a note, clip, length or arrangement edit invalidates only the tracks it changes, from the edit's time on: wholly past what the producer has rendered it re-renders nothing (the track stays ahead and the producer renders the new material when it gets there); inside the ring it drains as before.

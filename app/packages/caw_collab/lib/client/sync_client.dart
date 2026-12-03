@@ -1,0 +1,800 @@
+// The member-side sync engine: local ops applied at once over the last host-confirmed state (the shadow), a
+// persisted queue of unconfirmed changes and drafts, per-change statuses, one submit in flight, resume and resend
+// after a disconnect, and host messages checked as untrusted input.
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import '../codec.dart';
+import '../fractional_key.dart';
+import '../ids.dart';
+import '../limits.dart';
+import '../ops.dart';
+import '../schema.dart';
+import '../tree.dart';
+import '../host/host_core.dart' show HostReject, minProposedToken;
+import '../host/messages.dart';
+import '../host/versions.dart';
+import 'changes.dart';
+import 'client_store.dart';
+
+export 'changes.dart';
+
+/// The member's end of one connection to the host: one implementation per transport.
+abstract interface class ClientTransport {
+  void send(ClientMessage message);
+
+  /// Ends the connection from this side; the client has already forgotten it.
+  void close();
+}
+
+class _Entry {
+  _Entry(this.id, this.op, this.status, this.clientSeq);
+  final int id;
+  Op op;
+  ChangeStatus status;
+  int? clientSeq;
+  int? seq;
+  String? reason, message;
+
+  /// The op's size as JSON, counted against [ClientSettings.maxLocalBytes].
+  late int bytes = jsonEncode(op.toJson()).length;
+
+  Change get change => Change(id: id, status: status, op: op, clientSeq: clientSeq, seq: seq, reason: reason, message: message);
+}
+
+const _queueFormat = 1;
+const _shadowFormat = 1;
+
+/// One member's sync engine for one session. It does nothing on its own: the app calls [connect] with a
+/// transport, hands it what arrives ([receive], [receiveText], [closed]), calls [tick] now and then, and makes
+/// changes with [edit].
+///
+/// State: [confirmed] is the tree as the host confirmed it up to [confirmedSeq], applied strictly in seq order
+/// (ops that arrive early wait in a bounded buffer); [view] is that tree with every local change not yet in it
+/// applied on top, in the order they were made. A local change that no longer applies over newer confirmed state
+/// is left out of [view] until the host answers it.
+///
+/// Delivery: a change is written to the [ClientStore] before it is sent. One submit is in flight at a time, so
+/// the host orders a member's ops as they were made; an unanswered submit is sent again after
+/// [ClientSettings.resendAfterMs], and after a reconnect every change the host hasn't answered is sent again under
+/// its old op id (member, clientSeq), which the host dedupes. The member's own ops are recognised by that id in
+/// the confirmed stream too, so a lost ack costs nothing.
+///
+/// Untrusted input: a host message that fails to decode, breaks the protocol (an op without a seq, a malformed
+/// key) or carries a snapshot that fails its checks is dropped whole and counted in [malformed]; a confirmed op
+/// that doesn't apply to [confirmed] means the shadow can no longer follow the host, so the engine drops the
+/// connection and asks for a whole snapshot at the next [connect].
+class SyncClient {
+  SyncClient._({
+    required this.schema,
+    required this.member,
+    required this.store,
+    required this.version,
+    required this.settings,
+    required this.clock,
+    required this.token,
+    this.password,
+    this.invite,
+    this.score = 0,
+  }) {
+    final p = settings.problem;
+    if (p != null) throw ArgumentError('client settings: $p');
+  }
+
+  /// A new member over an empty [store]. [token] is the member token (the owner's, given when the session was
+  /// made); when null, one of 128 random bits is made and proposed at the first hello.
+  static SyncClient create({
+    required Schema schema,
+    required String member,
+    required ClientStore store,
+    required VersionInfo version,
+    String? token,
+    String? password,
+    String? invite,
+    double score = 0,
+    ClientSettings settings = const ClientSettings(),
+    int Function()? clock,
+    Random? random,
+  }) {
+    if (!AuthorIds.isValid(member)) throw ArgumentError.value(member, 'member', 'Not an author id');
+    if (store.readQueue() != null) throw StateError('the store already holds a member: restore it or clear it');
+    final r = random ?? Random.secure();
+    final t = token ?? List.generate(32, (_) => r.nextInt(16).toRadixString(16)).join();
+    if (t.length < minProposedToken || t.length > 256) throw ArgumentError('the token must be $minProposedToken to 256 characters');
+    final c = SyncClient._(
+        schema: schema, member: member, store: store, version: version, settings: settings, clock: clock ?? _wallClock,
+        token: t, password: password, invite: invite, score: score);
+    c._persistQueue();
+    return c;
+  }
+
+  /// The member kept in [store], or null when it holds none. Throws [CollabDecodeError] when the stored records
+  /// are unreadable or inconsistent.
+  static SyncClient? restore({
+    required Schema schema,
+    required ClientStore store,
+    required VersionInfo version,
+    String? password,
+    String? invite,
+    double score = 0,
+    ClientSettings settings = const ClientSettings(),
+    int Function()? clock,
+  }) {
+    final q = store.readQueue();
+    if (q == null) return null;
+    final limits = settings.limits;
+    final v = _decodeRecord(q, limits, 0);
+    if (v['v'] != _queueFormat) throw const CollabDecodeError('not a client queue');
+    final member = _field<String>(v, 'member');
+    final token = _field<String>(v, 'token');
+    if (!AuthorIds.isValid(member) || token.length < minProposedToken || token.length > 256) throw const CollabDecodeError('the member is malformed');
+    final c = SyncClient._(
+        schema: schema, member: member, store: store, version: version, settings: settings, clock: clock ?? _wallClock,
+        token: token, password: password, invite: invite, score: score);
+    c.sessionId = _optField<String>(v, 'sessionId');
+    c._epoch = _count(v, 'epoch');
+    c._nextCs = _count(v, 'nextClientSeq');
+    c._nextId = _count(v, 'nextId');
+    if (c._nextCs < 1 || c._nextId < 1) throw const CollabDecodeError('a counter is under 1');
+    final entries = _field<List>(v, 'entries');
+    if (entries.length > settings.maxLocalChanges) throw const CollabDecodeError('too many changes');
+    for (final e in entries) {
+      if (e is! Map) throw const CollabDecodeError('a change is malformed');
+      final id = _count(e, 'id');
+      final status = switch (e['status']) { 'pending' => ChangeStatus.pending, 'draft' => ChangeStatus.draft, _ => null };
+      final op = opFromJson(e['op'], limits);
+      if (status == null || id >= c._nextId || c._local.containsKey(id) || op.author != member || op.seq != null) {
+        throw const CollabDecodeError('a change is malformed');
+      }
+      final pending = status == ChangeStatus.pending;
+      if (pending && (op.clientSeq < 1 || op.clientSeq >= c._nextCs || c._byCs.containsKey(op.clientSeq))) {
+        throw const CollabDecodeError('a change has a bad op id');
+      }
+      final entry = _Entry(id, op, status, pending ? op.clientSeq : null)
+        ..reason = _optField<String>(e, 'reason')
+        ..message = _optField<String>(e, 'message');
+      c._local[id] = entry;
+      c._localBytes += entry.bytes;
+      if (pending) c._byCs[op.clientSeq] = id;
+      if (!pending) c._drafts++;
+    }
+    final s = store.readShadow();
+    if (s != null) {
+      final sv = _decodeRecord(s, limits, 8);
+      if (sv['v'] != _shadowFormat) throw const CollabDecodeError('not a client shadow');
+      final sid = sv['sessionId'];
+      // A shadow from another member or session (or written before the welcome named the session) is not used:
+      // the next join asks for a whole snapshot.
+      if (sv['member'] == member && sid != null && sid == c.sessionId) {
+        c._shadow = CollabTree.fromSnapshot(schema, sv['snapshot'], opLimits: limits);
+        c._applied = _count(sv, 'seq');
+        c._shadowEpoch = _count(sv, 'epoch');
+      }
+    }
+    return c;
+  }
+
+  static int _wallClock() => DateTime.now().millisecondsSinceEpoch;
+
+  static Map _decodeRecord(Uint8List bytes, CollabLimits limits, int extraDepth) {
+    final Object? v;
+    try {
+      v = parseJsonLimited(utf8.decode(bytes), maxChars: bytes.length, maxDepth: limits.maxDepth + 8 + extraDepth);
+    } on FormatException catch (e) {
+      throw CollabDecodeError('not UTF-8: ${e.message}');
+    }
+    if (v is! Map) throw const CollabDecodeError('a record is not an object');
+    return v;
+  }
+
+  static T _field<T>(Map m, String k) {
+    final v = m[k];
+    if (v is! T) throw CollabDecodeError('$k is missing or malformed');
+    return v;
+  }
+
+  static T? _optField<T>(Map m, String k) {
+    final v = m[k];
+    if (v != null && v is! T) throw CollabDecodeError('$k is malformed');
+    return v as T?;
+  }
+
+  static int _count(Map m, String k) {
+    final v = _field<int>(m, k);
+    if (v < 0) throw CollabDecodeError('$k is negative');
+    return v;
+  }
+
+  final Schema schema;
+  final String member;
+  final ClientStore store;
+  final VersionInfo version;
+  final ClientSettings settings;
+  final int Function() clock;
+  String? password, invite;
+  double score;
+
+  /// The member token, sent in every hello.
+  String token;
+
+  /// The session this member joined (from the first welcome), kept with the queue.
+  String? sessionId;
+
+  /// The member's grants: from the latest welcome, then from confirmed `access` ops naming it.
+  List<Grant> grants = const [];
+
+  /// The newest host's proof of its epoch, from its welcome.
+  String? fence;
+
+  /// Who would host next, from the latest session update.
+  List<Successor> successors = const [];
+
+  /// The latest refusal the host sent (why the connection ended), or null.
+  Refused? lastRefusal;
+
+  /// Host messages dropped as malformed, and why the latest was.
+  int malformed = 0;
+  String? lastProblem;
+
+  /// Called whenever a change moves on (made, sent again as a draft, confirmed, rejected, discarded).
+  void Function(Change change)? onChange;
+
+  CollabTree? _shadow;
+  int _applied = 0, _shadowEpoch = 0, _epoch = 0;
+  bool _acceptSnapshot = false, _fullResync = false, _gap = false;
+  final _buffer = SplayTreeMap<int, Op>();
+  final _local = <int, _Entry>{};
+  final _byCs = <int, int>{};
+  int _drafts = 0, _localBytes = 0;
+  final _history = ListQueue<Change>();
+  int _nextCs = 1, _nextId = 1;
+  ClientTransport? _transport;
+  bool _joined = false;
+  int _connectedAt = 0, _sentAt = 0, _lastResume = 0, _opsSinceShadow = 0;
+  final _inFlight = <int>{};
+  bool _backoff = false;
+  CollabTree? _view;
+
+  // -------------------------------------------------------------------------------------------------------------
+  // State
+
+  /// Whether a confirmed state is here (from the host or the store).
+  bool get hasState => _shadow != null;
+
+  /// The tree as the host confirmed it, up to [confirmedSeq]. Read it; never apply ops to it.
+  CollabTree get confirmed => _shadow ?? (throw StateError('no confirmed state yet'));
+  int get confirmedSeq => _applied;
+
+  /// The host epoch this member last knew.
+  int get epoch => _epoch;
+
+  /// [confirmed] with every local change not yet in it applied on top. Read it; never apply ops to it.
+  CollabTree get view => _ensureView();
+
+  /// Whether a connection is open, and whether the host welcomed this member on it.
+  bool get connected => _transport != null;
+  bool get joined => _joined;
+
+  /// Whether [transport] is this client's current connection.
+  bool usesTransport(ClientTransport transport) => identical(_transport, transport);
+
+  /// The drafts and unconfirmed changes, in the order they were made.
+  List<Change> get changes => [for (final e in _local.values) e.change];
+  List<Change> get drafts => [for (final e in _local.values) if (e.status == ChangeStatus.draft) e.change];
+
+  /// Changes the host has not answered yet.
+  int get pendingCount => _byCs.length;
+
+  /// The latest settled changes, oldest first (at most [ClientSettings.historySize]).
+  List<Change> get history => List.unmodifiable(_history);
+
+  /// Change [id] as it stands, or null when it is neither local nor in [history].
+  Change? change(int id) {
+    final e = _local[id];
+    if (e != null) return e.change;
+    for (final c in _history) {
+      if (c.id == id) return c;
+    }
+    return null;
+  }
+
+  /// Whether nothing is left to do: every change answered and in [confirmed], no draft, nothing waiting.
+  bool get settled => _local.isEmpty && _buffer.isEmpty && _inFlight.isEmpty && !_gap;
+
+  // -------------------------------------------------------------------------------------------------------------
+  // Local changes
+
+  /// Makes a change: [op] (its header is replaced by this member's) is checked, applied to [view] and queued, and
+  /// sent when the member is joined. It becomes a draft while other drafts wait, or while not joined with
+  /// [ClientSettings.holdOfflineEdits]. Throws [OpRejected] when it doesn't apply to [view] or is malformed or over
+  /// a limit (nothing changes), [ClientFull] when the queue is full, and [StateError] before any state is here.
+  Change edit(Op op) {
+    if (!hasState) throw StateError('no state yet: join the session first');
+    if (_local.length >= settings.maxLocalChanges) throw ClientFull('${settings.maxLocalChanges} changes are waiting');
+    final draft = _drafts > 0 || (!_joined && settings.holdOfflineEdits);
+    final stamped = op.withHeader(author: member, clientSeq: draft ? 0 : _nextCs, baseSeq: _applied);
+    if (stamped.seq != null || stamped.time != null) throw const OpRejected(OpRejected.invalid, 'a local op carries no seq or time');
+    final problem = opProblem(stamped, settings.limits);
+    if (problem != null) throw OpRejected(OpRejected.invalid, problem);
+    final bytes = jsonEncode(stamped.toJson()).length;
+    if (bytes > settings.limits.maxOpBytes || encodeOpBinary(stamped).length > settings.limits.maxOpBytes) {
+      throw OpRejected(OpRejected.limit, 'over ${settings.limits.maxOpBytes} bytes');
+    }
+    if (_localBytes + bytes > settings.maxLocalBytes) throw ClientFull('${settings.maxLocalBytes} bytes of changes are waiting');
+    _ensureView().apply(stamped);
+    final e = _Entry(_nextId++, stamped, draft ? ChangeStatus.draft : ChangeStatus.pending, draft ? null : _nextCs++)..bytes = bytes;
+    _local[e.id] = e;
+    _localBytes += bytes;
+    if (draft) {
+      _drafts++;
+    } else {
+      _byCs[e.clientSeq!] = e.id;
+    }
+    _persistQueue();
+    _notify(e);
+    _pump();
+    return e.change;
+  }
+
+  /// Sends every draft, in the order they were made, under new op ids.
+  List<Change> publishDrafts() {
+    final out = <Change>[];
+    for (final e in _local.values) {
+      if (e.status != ChangeStatus.draft) continue;
+      final cs = _nextCs++;
+      e
+        ..op = e.op.withHeader(clientSeq: cs, baseSeq: _applied)
+        ..status = ChangeStatus.pending
+        ..clientSeq = cs
+        ..reason = null
+        ..message = null;
+      _byCs[cs] = e.id;
+      out.add(e.change);
+    }
+    if (out.isEmpty) return out;
+    _drafts = 0;
+    _persistQueue();
+    for (final c in out) {
+      onChange?.call(c);
+    }
+    _pump();
+    return out;
+  }
+
+  /// Drops every draft (or only draft [id]) from the queue and the view; each becomes rejected as
+  /// [Change.discarded].
+  void discardDrafts([int? id]) {
+    final gone = [for (final e in _local.values) if (e.status == ChangeStatus.draft && (id == null || e.id == id)) e];
+    if (gone.isEmpty) return;
+    for (final e in gone) {
+      _local.remove(e.id);
+      _localBytes -= e.bytes;
+      _drafts--;
+      e
+        ..status = ChangeStatus.rejected
+        ..reason = Change.discarded
+        ..message = 'Discarded on this device.';
+    }
+    _view = null;
+    _persistQueue();
+    for (final e in gone) {
+      _record(e);
+      _notify(e);
+    }
+  }
+
+  /// Writes the confirmed state to the store now (it is also written every [ClientSettings.shadowEveryOps] ops).
+  void checkpoint() {
+    if (hasState) _persistShadow();
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
+  // Connection
+
+  /// Starts a connection over [transport] (dropping any other) with a hello that asks to resume after
+  /// [confirmedSeq], or for a whole snapshot when no usable state is here.
+  void connect(ClientTransport transport) {
+    final old = _transport;
+    if (old != null && !identical(old, transport)) {
+      _transport = null;
+      old.close();
+    }
+    _transport = transport;
+    _joined = false;
+    _inFlight.clear();
+    _connectedAt = _lastResume = clock();
+    final resume = hasState && !_fullResync;
+    _acceptSnapshot = !resume;
+    transport.send(Hello(
+        epoch: _epoch, member: member, version: version, password: password, invite: invite, token: token,
+        lastSeq: resume ? _applied : null, score: score));
+  }
+
+  /// Ends the connection from this side.
+  void disconnect() {
+    final t = _transport;
+    if (t == null) return;
+    _closed();
+    t.close();
+  }
+
+  /// The transport lost [transport] (or the host ended it).
+  void closed(ClientTransport transport, String reason) {
+    if (identical(transport, _transport)) _closed();
+  }
+
+  void _closed() {
+    _transport = null;
+    _joined = false;
+    _inFlight.clear();
+  }
+
+  /// Housekeeping, called now and then (every second suits): sends an unanswered submit again, asks for what a
+  /// gap (or a quiet spell) may hide, drops a connection that never got its welcome or its state, and sends
+  /// what waits.
+  void tick() {
+    final now = clock();
+    _backoff = false;
+    final t = _transport;
+    if (t == null) return;
+    if ((!_joined || !hasState || _fullResync) && now - _connectedAt >= settings.joinTimeoutMs) {
+      // No welcome (lost, or refused without word), or no state to resume from: a fresh connection asks again.
+      if (!hasState) _fullResync = true;
+      disconnect();
+      return;
+    }
+    if (!_joined) return;
+    if (_inFlight.isNotEmpty && now - _sentAt >= settings.resendAfterMs) {
+      final ops = [for (final cs in _inFlight) if (_local[_byCs[cs]] case final e?) e.op];
+      _inFlight.removeWhere((cs) => !_byCs.containsKey(cs));
+      if (ops.isNotEmpty) {
+        t.send(Submit(epoch: _epoch, ops: ops));
+        _sentAt = now;
+      }
+    }
+    final waited = now - _lastResume;
+    if (((_gap || _buffer.isNotEmpty) && waited >= settings.resendAfterMs) || waited >= settings.syncEveryMs) resync();
+    _pump();
+  }
+
+  /// Asks the host now for everything after [confirmedSeq].
+  void resync() {
+    final t = _transport;
+    if (t == null || !_joined || !hasState) return;
+    _lastResume = clock();
+    _gap = false;
+    t.send(Resume(epoch: _epoch, fromSeq: _applied));
+  }
+
+  void _send(ClientMessage m) => _transport?.send(m);
+
+  /// Sends the next batch when joined, nothing is in flight and the host hasn't asked to slow down.
+  void _pump() {
+    if (!_joined || _transport == null || _inFlight.isNotEmpty || _backoff) return;
+    final ops = <Op>[];
+    var chars = 0;
+    for (final e in _local.values) {
+      if (e.status != ChangeStatus.pending || e.seq != null) continue;
+      if (ops.length >= settings.maxBatchOps || (ops.isNotEmpty && chars + e.bytes > settings.limits.maxOpBytes)) break;
+      ops.add(e.op);
+      chars += e.bytes + 1;
+    }
+    if (ops.isEmpty) return;
+    _inFlight.addAll([for (final o in ops) o.clientSeq]);
+    _sentAt = clock();
+    _send(Submit(epoch: _epoch, ops: ops));
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
+  // Host messages
+
+  /// A host message arrived as untrusted text.
+  void receiveText(String text, [ClientTransport? via]) {
+    if (via != null && !identical(via, _transport)) return;
+    final HostMessage m;
+    try {
+      m = decodeHostMessage(text, limits: settings.limits, maxChars: settings.maxHostMessageChars);
+    } on CollabDecodeError catch (e) {
+      _malformed(e.message);
+      return;
+    }
+    receive(m, via);
+  }
+
+  /// A host message arrived (on [via], when given: messages from an old connection are ignored).
+  void receive(HostMessage m, [ClientTransport? via]) {
+    if (_transport == null || (via != null && !identical(via, _transport))) return;
+    try {
+      _handle(m);
+    } on CollabDecodeError catch (e) {
+      _malformed(e.message);
+    } on OpRejected catch (e) {
+      _malformed(e.message);
+    }
+  }
+
+  void _malformed(String why) {
+    malformed++;
+    lastProblem = why;
+  }
+
+  void _handle(HostMessage m) {
+    if (m is Refused) {
+      lastRefusal = m;
+      _joined = false;
+      return;
+    }
+    if (m.epoch < _epoch) return;
+    switch (m) {
+      case Welcome():
+        _welcome(m);
+      case Catchup():
+        _catchup(m);
+      case Ops():
+        _checkConfirmed(m.ops);
+        _takeConfirmed(m.ops);
+        _drain();
+      case Ack():
+        _ack(m);
+      case Reject():
+        _reject(m);
+      case SessionUpdate():
+        successors = m.successors;
+      case Refused():
+        break;
+    }
+    if (m.epoch > _epoch) _epoch = m.epoch;
+    if (_inFlight.isEmpty) _pump();
+  }
+
+  void _welcome(Welcome m) {
+    if (_joined) return;
+    final t = m.token;
+    if (t != null && (t.length < minProposedToken || t.length > 256)) throw const CollabDecodeError('the issued token is malformed');
+    if (sessionId != null && m.sessionId != sessionId) {
+      lastProblem = 'the host serves another session (${m.sessionId})';
+      disconnect();
+      return;
+    }
+    sessionId = m.sessionId;
+    if (t != null) token = t;
+    fence = m.fence ?? fence;
+    grants = m.grants;
+    _joined = true;
+    _backoff = false;
+    _epoch = max(_epoch, m.epoch);
+    // A host behind this state, or a newer host, sends a snapshot that replaces it even when it is older.
+    if (hasState && (_applied > m.seq || m.epoch > _shadowEpoch)) _acceptSnapshot = true;
+    _persistQueue();
+  }
+
+  void _catchup(Catchup m) {
+    _checkConfirmed(m.ops);
+    final snap = m.snapshot;
+    if (snap != null) {
+      final s = m.snapshotSeq;
+      if (s == null) throw const CollabDecodeError('a snapshot without its seq');
+      if (!hasState || s > _applied || _acceptSnapshot) {
+        final tree = CollabTree.fromSnapshot(schema, snap, opLimits: settings.limits);
+        _shadow = tree;
+        _applied = s;
+        _shadowEpoch = m.epoch;
+        _fullResync = false;
+        _buffer.removeWhere((k, _) => k <= s);
+        _view = null;
+        _acceptSnapshot = false;
+        _takeConfirmed(m.ops);
+        _drain();
+        _persistShadow();
+        return;
+      }
+    } else if (!hasState) {
+      return;
+    }
+    _acceptSnapshot = false;
+    _takeConfirmed(m.ops);
+    _drain();
+  }
+
+  void _checkConfirmed(List<Op> ops) {
+    for (final o in ops) {
+      final s = o.seq;
+      if (s == null || s < 1) throw const CollabDecodeError('a confirmed op without a seq');
+    }
+  }
+
+  void _takeConfirmed(List<Op> ops) {
+    for (final o in ops) {
+      final s = o.seq!;
+      if (s <= _applied) continue;
+      if (_buffer.length >= settings.maxBuffered && !_buffer.containsKey(s)) {
+        _gap = true;
+        continue;
+      }
+      _buffer[s] = o;
+    }
+  }
+
+  /// Applies buffered confirmed ops while the next seq is here.
+  void _drain() {
+    final shadow = _shadow;
+    if (shadow == null) return;
+    var any = false;
+    for (var op = _buffer.remove(_applied + 1); op != null; op = _buffer.remove(_applied + 1)) {
+      try {
+        shadow.apply(op);
+      } on OpRejected catch (e) {
+        // The host and this replica disagree: start over from a whole snapshot.
+        _malformed('confirmed op ${op.seq} does not apply: ${e.message}');
+        _fullResync = true;
+        _buffer.clear();
+        _view = null;
+        disconnect();
+        return;
+      }
+      _applied++;
+      _opsSinceShadow++;
+      any = true;
+      if (op is AccessOp && op.member == member) grants = op.grants;
+      if (op.author == member) {
+        final id = _byCs.remove(op.clientSeq);
+        final e = id == null ? null : _local[id];
+        if (e != null) {
+          _inFlight.remove(op.clientSeq);
+          e
+            ..status = ChangeStatus.confirmed
+            ..seq = op.seq
+            ..op = op;
+          _notify(e);
+        }
+      }
+    }
+    _buffer.removeWhere((k, _) => k <= _applied);
+    if (!any) return;
+    _view = null;
+    final done = [for (final e in _local.values) if (e.seq != null && e.seq! <= _applied) e];
+    for (final e in done) {
+      _local.remove(e.id);
+      _localBytes -= e.bytes;
+      _record(e);
+    }
+    if (_opsSinceShadow >= settings.shadowEveryOps) _persistShadow();
+  }
+
+  void _ack(Ack m) {
+    final key = m.key;
+    if (m.seq < 1) throw const CollabDecodeError('an ack without a seq');
+    if (key != null && !FractionalKeys.isValid(key, maxLength: settings.limits.maxKeyLength)) {
+      throw const CollabDecodeError('an ack with a malformed key');
+    }
+    final id = _byCs[m.clientSeq];
+    final e = id == null ? null : _local[id];
+    if (e == null) return;
+    var op = e.op.withHeader(seq: m.seq);
+    if (key != null && op is InsertOp) op = op.withKey(key);
+    if (key != null && op is MoveOp) {
+      op = MoveOp(node: op.node, parent: op.parent, list: op.list, key: key, author: op.author, clientSeq: op.clientSeq, baseSeq: op.baseSeq, seq: op.seq);
+    }
+    _byCs.remove(m.clientSeq);
+    _inFlight.remove(m.clientSeq);
+    e
+      ..status = ChangeStatus.confirmed
+      ..seq = m.seq
+      ..op = op;
+    _takeConfirmed([op]);
+    _persistQueue();
+    _notify(e);
+    _drain();
+    if (e.seq! <= _applied && _local.remove(e.id) != null) {
+      // Already in the confirmed state (a snapshot covered it).
+      _localBytes -= e.bytes;
+      _view = null;
+      _record(e);
+    }
+  }
+
+  void _reject(Reject m) {
+    final id = _byCs[m.clientSeq];
+    final e = id == null ? null : _local[id];
+    if (e == null) return;
+    _inFlight.remove(m.clientSeq);
+    switch (m.reason) {
+      case HostReject.rateLimited:
+        // Not recorded by the host: sent again once the host has had time to refill.
+        _backoff = true;
+        return;
+      case HostReject.staleEpoch:
+        return;
+    }
+    _byCs.remove(m.clientSeq);
+    e
+      ..reason = m.reason
+      ..message = m.message;
+    if (m.reason == HostReject.duplicate) {
+      // The host settled this op id long ago; the confirmed state already holds whatever it did.
+      e.status = ChangeStatus.confirmed;
+      _local.remove(e.id);
+      _localBytes -= e.bytes;
+      _record(e);
+    } else if (m.reason == HostReject.permission && settings.draftOnPermission) {
+      e
+        ..status = ChangeStatus.draft
+        ..clientSeq = null;
+      _drafts++;
+    } else {
+      e.status = ChangeStatus.rejected;
+      _local.remove(e.id);
+      _localBytes -= e.bytes;
+      _record(e);
+    }
+    _view = null;
+    _persistQueue();
+    _notify(e);
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
+  // Views, history, persistence
+
+  CollabTree _ensureView() {
+    final v = _view;
+    if (v != null) return v;
+    final shadow = confirmed;
+    final out = CollabTree.fromSnapshot(schema, jsonDecode(jsonEncode(shadow.snapshot())), opLimits: settings.limits);
+    for (final e in _local.values) {
+      if (e.seq != null && e.seq! <= _applied) continue;
+      try {
+        out.apply(e.op);
+      } on OpRejected {
+        // It no longer fits the newer confirmed state; the host's answer settles it.
+      }
+    }
+    return _view = out;
+  }
+
+  void _notify(_Entry e) => onChange?.call(e.change);
+
+  void _record(_Entry e) {
+    if (settings.historySize == 0) return;
+    _history.add(e.change);
+    while (_history.length > settings.historySize) {
+      _history.removeFirst();
+    }
+  }
+
+  void _persistQueue() {
+    store.writeQueue(utf8.encode(jsonEncode({
+      'v': _queueFormat,
+      'member': member,
+      'token': token,
+      'sessionId': sessionId,
+      'epoch': _epoch,
+      'nextClientSeq': _nextCs,
+      'nextId': _nextId,
+      'entries': [
+        for (final e in _local.values)
+          if (e.status == ChangeStatus.draft || (e.status == ChangeStatus.pending && e.seq == null))
+            {
+              'id': e.id,
+              'status': e.status.name,
+              'reason': ?e.reason,
+              'message': ?e.message,
+              'op': e.op.toJson(),
+            },
+      ],
+    })));
+  }
+
+  void _persistShadow() {
+    store.writeShadow(utf8.encode(jsonEncode({
+      'v': _shadowFormat,
+      'member': member,
+      'sessionId': sessionId,
+      'seq': _applied,
+      'epoch': _shadowEpoch,
+      'snapshot': confirmed.snapshot(),
+    })));
+    _opsSinceShadow = 0;
+  }
+}
