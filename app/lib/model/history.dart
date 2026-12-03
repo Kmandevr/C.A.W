@@ -1,80 +1,347 @@
-// The project's undo and redo history (UI plan: undo and redo in the transport): whole-project snapshots, one per
-// burst of edits, so a drag or a run of typing undoes in one step.
+// The project's undo and redo history (UI plan: undo and redo in the transport): op groups, one per burst of edits,
+// so a drag or a run of typing undoes in one step; an edit no op covers is a whole-project restore.
+import 'dart:convert';
 
-/// Snapshots of the project as text (its JSON), oldest first. Plain values with no timers: the owner calls [begin] on
-/// every edit and [settle] once the edits have paused, so a burst of edits is one step.
+import 'collab/project_ops.dart';
+import 'project.dart' show ComponentUseDoc, LayerDoc;
+
+/// A pair of capped undo and redo stacks of steps [T], each kept with its epoch: how many other authors' ops had
+/// been applied when it was made ([ProjectHistory.foreignSince]). The project's history, the library's and the
+/// automation screen's own undo all keep their steps here.
+class UndoStack<T> {
+  UndoStack({required this.limit, this.maxSize = 0, this.sizeOf});
+
+  /// The most undo steps kept; the oldest go first.
+  final int limit;
+
+  /// The most the undo steps may weigh in all ([sizeOf]; 0: no cap). Past it the oldest go, the newest always kept.
+  final int maxSize;
+
+  /// What one step weighs (null: nothing; only [limit] counts).
+  final int Function(T step)? sizeOf;
+  int _size = 0;
+
+  final List<(T, int)> _undo = [], _redo = [];
+
+  bool get canUndo => _undo.isNotEmpty;
+  bool get canRedo => _redo.isNotEmpty;
+
+  /// The undo steps, oldest first.
+  List<T> get undoSteps => List.unmodifiable([for (final e in _undo) e.$1]);
+
+  /// The oldest epoch any step holds (null: no steps).
+  int? get oldestEpoch {
+    int? low;
+    for (final e in [..._undo, ..._redo]) {
+      if (low == null || e.$2 < low) low = e.$2;
+    }
+    return low;
+  }
+
+  void clear() {
+    _undo.clear();
+    _redo.clear();
+    _size = 0;
+  }
+
+  /// A new undo step; [clearRedo] (a new edit) drops what could be redone.
+  void push(T step, int epoch, {bool clearRedo = true}) {
+    _undo.add((step, epoch));
+    _size += sizeOf?.call(step) ?? 0;
+    if (clearRedo) _redo.clear();
+    while (_undo.length > limit || (maxSize > 0 && _size > maxSize && _undo.length > 1)) {
+      _size -= sizeOf?.call(_undo.removeAt(0).$1) ?? 0;
+    }
+  }
+
+  void pushRedo(T step, int epoch) => _redo.add((step, epoch));
+
+  (T, int)? popUndo() {
+    if (_undo.isEmpty) return null;
+    final e = _undo.removeLast();
+    _size -= sizeOf?.call(e.$1) ?? 0;
+    return e;
+  }
+
+  (T, int)? popRedo() => _redo.isEmpty ? null : _redo.removeLast();
+}
+
+/// One step of the project's history: what takes the project back (or forward) over one burst of edits.
+sealed class HistoryStep {
+  /// About how much memory it holds, in characters of JSON (the history's cap counts it).
+  int get size;
+}
+
+/// The whole project as it stood before the step (its JSON): an edit no op covers, as every step was before ops.
+final class SnapshotStep extends HistoryStep {
+  SnapshotStep(this.text);
+  final String text;
+
+  @override
+  int get size => text.length;
+}
+
+/// The ops that undo the step's edits ([ProjectOps]'s inverses), in the order they are applied.
+final class OpStep extends HistoryStep {
+  OpStep(this.ops) : size = ops.fold(0, (n, op) => n + _opSize(op));
+  final List<ProjectOp> ops;
+
+  @override
+  final int size;
+
+  /// A set or a move is small; an insert holds what a delete took (a track, a device and its state).
+  static int _opSize(ProjectOp op) {
+    if (op is! ProjectInsert) return 64;
+    try {
+      return jsonEncode(op.toJson()).length + (op.restore == null ? 0 : 256);
+    } on JsonUnsupportedObjectError {
+      return 4096;
+    }
+  }
+}
+
+/// What an undo or redo did: a whole-project [HistoryRestore] for the owner to load, or ops already applied.
+sealed class HistoryMove {
+  const HistoryMove();
+}
+
+final class HistoryRestore extends HistoryMove {
+  const HistoryRestore(this.text);
+  final String text;
+}
+
+final class HistoryApplied extends HistoryMove {
+  const HistoryApplied();
+}
+
+/// Applies [ops] in order (an undo or redo step), returning the inverses of those that applied, in the order to
+/// apply them back, and the project's JSON after.
+typedef OpApplier = ({List<ProjectOp> inverses, String current}) Function(List<ProjectOp> ops);
+
+/// The project's undo and redo steps. Plain values with no timers: the owner calls [begin] on every edit (and
+/// [record] with the inverses of the ops it applied) and [settle] once the edits have paused, so a burst of edits is
+/// one step. A burst made only of ops keeps their inverses ([OpStep]); one with any other edit keeps the project as
+/// it stood before ([SnapshotStep]), so every edit stays undoable.
+///
+/// Live collaboration: ops another author made land through [foreign]. Undo and redo then revert only this user's
+/// own ops, skipping any whose target another author changed (or deleted) since, and any whole-project step with
+/// another author's ops after it, rather than undoing their work too.
 class ProjectHistory {
-  ProjectHistory({this.limit = 100, this.maxChars = 48 << 20});
+  ProjectHistory({this.limit = 100, this.maxChars = 48 << 20})
+      : _steps = UndoStack(limit: limit, maxSize: maxChars, sizeOf: (s) => s.size);
 
   /// The most steps kept; the oldest go first.
   final int limit;
 
-  /// The most text the undo steps keep in all (#174): a project carrying large component states would otherwise hold
-  /// a hundred copies of them in memory. Past it the oldest steps go, though the newest is always kept.
+  /// The most memory the undo steps keep in all, in characters of JSON (#174): a project carrying large component
+  /// states would otherwise hold a hundred copies of them. Past it the oldest steps go, though the newest is kept.
   final int maxChars;
-  int _undoChars = 0;
 
-  final List<String> _undo = [], _redo = [];
+  final UndoStack<HistoryStep> _steps;
+
+  /// The project's JSON at the last settle, undo or redo: a [SnapshotStep]'s "before".
   String? _stable;
   bool _open = false;
 
+  /// The open burst has an edit no op covers: it settles as a [SnapshotStep].
+  bool _coarse = false;
+
+  /// The inverses of the ops applied since the last settle, oldest first (a knob's live drag steps land here
+  /// before the gesture saves).
+  final List<ProjectOp> _pending = [];
+
+  /// The (node, field) of the sets in [_pending] since its last other op: a later set of one adds nothing (the
+  /// older inverse, applied after it, puts the value from before the burst back).
+  final Set<String> _pendingSets = {};
+
+  /// A check that an op step's inverses take the project from its JSON after the burst back to its JSON before
+  /// (AppState's: a change made outside ops, such as a field set directly before a knob's commit, would not be
+  /// undone). False: the burst keeps the whole project instead, as every step did before ops.
+  bool Function(List<ProjectOp> inverses, String before, String after)? verifyOps;
+
+  /// How many ops other authors made; each step keeps the count from when it was made (its epoch).
+  int _foreign = 0;
+
+  /// When (in [_foreign]) another author last set a node's field, touched a node at all, or added or deleted it.
+  final Map<String, int> _fieldTouch = {}, _nodeTouch = {}, _gone = {};
+
   /// True while a burst is open too (once there is a project to go back to): its edit is undoable before it settles.
-  bool get canUndo => _undo.isNotEmpty || (_open && _stable != null);
-  bool get canRedo => _redo.isNotEmpty;
+  bool get canUndo => _steps.canUndo || (_open && _stable != null);
+  bool get canRedo => _steps.canRedo;
 
   /// A burst of edits is open: edited since the last [settle].
   bool get open => _open;
 
-  /// The undo steps' snapshots, oldest first (read only: a device's own steps, device_history.dart).
-  List<String> get undoSnapshots => List.unmodifiable(_undo);
+  /// The undo steps, oldest first (read only: a device's own steps, device_history.dart).
+  List<HistoryStep> get undoSteps => _steps.undoSteps;
+
+  /// The count of other authors' ops so far: a step made now keeps it as its epoch.
+  int get epoch => _foreign;
+
+  /// Whether another author's op landed after [epoch].
+  bool foreignSince(int epoch) => _foreign > epoch;
 
   /// A new project (or one just opened): no history, and [current] is where it stands.
   void reset(String current) {
-    _undo.clear();
-    _undoChars = 0;
-    _redo.clear();
+    _steps.clear();
     _stable = current;
     _open = false;
+    _coarse = false;
+    _takePending();
+    _foreign = 0;
+    _fieldTouch.clear();
+    _nodeTouch.clear();
+    _gone.clear();
   }
 
-  /// An edit is happening; the burst stays open until [settle].
-  void begin() => _open = true;
+  /// An edit is happening; the burst stays open until [settle]. [coarse]: an edit no op covers (any edit but one
+  /// [record]ed), so the burst keeps the whole project.
+  void begin({bool coarse = true}) {
+    _open = true;
+    if (coarse) _coarse = true;
+  }
+
+  /// The inverses of ops just applied ([ProjectOps.applyAll]'s, in the order to apply them back).
+  void record(List<ProjectOp> inverses) {
+    if (_coarse) return;  // the burst keeps the whole project anyway
+    for (final op in inverses.reversed) {
+      if (op is ProjectSet) {
+        if (!_pendingSets.add('${op.node}\u0000${op.field}')) continue;
+      } else {
+        _pendingSets.clear();
+      }
+      _pending.add(op);
+    }
+  }
 
   /// The burst is over and the project now stands at [current]. A burst that changed nothing (a save with no edit,
-  /// such as Run on unedited code) adds no step and keeps redo; one that changed something records the project as it
-  /// stood before, and clears redo.
+  /// such as Run on unedited code) adds no step and keeps redo; one that changed something records how to go back,
+  /// and clears redo.
   void settle(String current) {
     _open = false;
+    final coarse = _coarse;
+    _coarse = false;
+    final ops = _takePending();
     final before = _stable;
     _stable = current;
     if (before == null || before == current) return;
-    _push(before);
-    _redo.clear();
+    final whole = coarse || ops.isEmpty || !(verifyOps?.call(ops, before, current) ?? true);
+    _steps.push(whole ? SnapshotStep(before) : OpStep(ops), _foreign);
   }
 
-  /// The snapshot to go back to, given the project now stands at [current]; null when there is none.
-  String? undo(String current) {
-    if (_open) settle(current);
-    if (_undo.isEmpty) return null;
-    _redo.add(current);
-    final back = _undo.removeLast();
-    _undoChars -= back.length;
-    return _stable = back;
-  }
+  /// The snapshot to go back to, given the project now stands at [current]; null when there is none. For a history
+  /// of whole-project steps only (an op step needs [undoStep]).
+  String? undo(String current) => switch (undoStep(current, _noApplier)) {
+        HistoryRestore(:final text) => text,
+        _ => null,
+      };
 
   /// The snapshot to go forward to; null when there is none.
-  String? redo(String current) {
-    if (_open) settle(current);
-    if (_redo.isEmpty) return null;
-    _push(current);
-    return _stable = _redo.removeLast();
+  String? redo(String current) => switch (redoStep(current, _noApplier)) {
+        HistoryRestore(:final text) => text,
+        _ => null,
+      };
+
+  /// Goes back one step, given the project now stands at [current]: an op step is applied through [apply], a
+  /// whole-project one is returned to load. Steps that no longer apply are skipped; null when none is left.
+  HistoryMove? undoStep(String current, OpApplier apply) => _go(true, current, apply);
+
+  /// Goes forward one step, as [undoStep].
+  HistoryMove? redoStep(String current, OpApplier apply) => _go(false, current, apply);
+
+  /// Ops another author made were applied, and the project now stands at [current]. Settle this user's open burst
+  /// first (before they are applied), so it holds only this user's edits.
+  void foreign(Iterable<ProjectOp> applied, String current) {
+    for (final op in applied) {
+      _foreign++;
+      final node = _nodeOf(op);
+      if (node == null) continue;
+      _nodeTouch[node] = _foreign;
+      switch (op) {
+        case ProjectSet(:final field):
+          _fieldTouch['$node\u0000$field'] = _foreign;
+        case ProjectInsert() || ProjectDelete():
+          _gone[node] = _foreign;
+        case ProjectMove():
+      }
+    }
+    _stable = current;
+    _prune();
   }
 
-  void _push(String snapshot) {
-    _undo.add(snapshot);
-    _undoChars += snapshot.length;
-    while (_undo.length > limit || (_undoChars > maxChars && _undo.length > 1)) {
-      _undoChars -= _undo.removeAt(0).length;
+  HistoryMove? _go(bool back, String current, OpApplier apply) {
+    if (_open) settle(current);
+    while (true) {
+      final entry = back ? _steps.popUndo() : _steps.popRedo();
+      if (entry == null) return null;
+      final (step, epoch) = entry;
+      switch (step) {
+        case SnapshotStep(:final text):
+          // Another author edited since: loading the project from before would undo their work too.
+          if (_foreign > epoch) continue;
+          _takePending();  // live edits not yet in a step are in [current], which the other side keeps
+          _other(back, SnapshotStep(current));
+          _stable = text;
+          return HistoryRestore(text);
+        case OpStep(:final ops):
+          // Live edits not yet in a step go back first (a whole-project step would take them back too).
+          final valid = [..._takePending(), for (final op in ops) if (_applies(op, epoch)) op];
+          if (valid.isEmpty) continue;
+          final done = apply(valid);
+          _stable = done.current;
+          if (done.inverses.isEmpty) continue;
+          _other(back, OpStep(done.inverses));
+          return const HistoryApplied();
+      }
     }
   }
+
+  void _other(bool back, HistoryStep step) {
+    if (back) {
+      _steps.pushRedo(step, _foreign);
+    } else {
+      _steps.push(step, _foreign, clearRedo: false);
+    }
+  }
+
+  /// Whether this user's [op] (made at [epoch]) still applies: no other author changed what it puts back since.
+  bool _applies(ProjectOp op, int epoch) {
+    if (_foreign == epoch) return true;
+    final node = _nodeOf(op);
+    if (node == null) return true;
+    bool after(int? at) => at != null && at > epoch;
+    if (op is ProjectSet) return !after(_fieldTouch['$node\u0000${op.field}']) && !after(_gone[node]);
+    // An insert or move that puts lanes and links back as they were (whole lists) would drop another author's.
+    final restore = switch (op) { ProjectInsert(:final restore) || ProjectMove(:final restore) => restore, _ => null };
+    if (restore != null && restore.wholeLists) return false;
+    return !after(_nodeTouch[node]);
+  }
+
+  static String? _nodeOf(ProjectOp op) => switch (op) {
+        ProjectSet(:final node) || ProjectMove(:final node) || ProjectDelete(:final node) => node,
+        ProjectInsert(:final node) => switch (node) {
+            final LayerDoc l => l.id,
+            final ComponentUseDoc d => d.uid,
+            _ => null,
+          },
+      };
+
+  List<ProjectOp> _takePending() {
+    final ops = List.of(_pending.reversed);
+    _pending.clear();
+    _pendingSets.clear();
+    return ops;
+  }
+
+  /// Forgets other authors' touches older than every step (none of them can be skipped for those any more).
+  void _prune() {
+    if (_fieldTouch.length + _nodeTouch.length + _gone.length < 4096) return;
+    final low = _steps.oldestEpoch ?? _foreign;
+    for (final m in [_fieldTouch, _nodeTouch, _gone]) {
+      m.removeWhere((_, at) => at <= low);
+    }
+  }
+
+  static ({List<ProjectOp> inverses, String current}) _noApplier(List<ProjectOp> ops) =>
+      throw StateError('an op step needs undoStep or redoStep');
 }

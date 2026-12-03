@@ -215,6 +215,10 @@ class OpRestore {
   final List<(LayerDoc, String?)> _children;
   final List<(VcaGroupDoc, List<String>)> _vca;
 
+  /// Whether it puts the project's lanes or links back as whole lists (an undo after another author's edits would
+  /// drop theirs; history.dart skips it then).
+  bool get wholeLists => _lanes != null || _links != null;
+
   /// The lanes and links around devices, and the clip lanes of [tracks].
   static OpRestore devices(ProjectDoc p, Iterable<LayerDoc?> tracks) => OpRestore._(
         List.of(p.automation),
@@ -250,7 +254,10 @@ class OpRestore {
         ..component = component
         ..device = device;
     }
-    for (final (clip, lanes, state) in _clipLanes) {
+    // Clips, tracks and groups are found again by id: an undo that loads a whole project (history.dart) makes new
+    // objects of them. Lanes and links are put back as the objects kept here, which nothing else holds then.
+    for (final (kept, lanes, state) in _clipLanes) {
+      final clip = p.findClip(kept.id)?.clip ?? kept;
       clip.automation
         ..clear()
         ..addAll(lanes);
@@ -269,9 +276,10 @@ class OpRestore {
       link.target = target;
     }
     for (final (child, parent) in _children) {
-      child.parentId = parent;
+      (p._layer(child.id) ?? child).parentId = parent;
     }
-    for (final (group, members) in _vca) {
+    for (final (kept, members) in _vca) {
+      final group = p.vcaGroup(kept.id) ?? kept;
       group.members
         ..clear()
         ..addAll(members);
@@ -719,7 +727,9 @@ extension ProjectOps on AppState {
       }
       _deviceLive(spot, field, param);
       layerValueTick(spot.layer?.id ?? masterLayerId).value++;
-      return (applied: true, inverse: ProjectSet(op.node, field, old));
+      final inverse = ProjectSet(op.node, field, old);
+      recordUndo([inverse]);  // saved when the gesture commits (commitNativeParams)
+      return (applied: true, inverse: inverse);
     }
     if (number == null) return notDrag;
     if (field == OpField.level) {
@@ -729,16 +739,20 @@ extension ProjectOps on AppState {
       s.level = number;
       _pushSend(at.layer, at.index);
       layerValueTick(at.layer.id).value++;
-      return (applied: true, inverse: ProjectSet(op.node, field, old));
+      final inverse = ProjectSet(op.node, field, old);
+      recordUndo([inverse]);  // saved when the gesture commits (commitSend)
+      return (applied: true, inverse: inverse);
     }
     if (op.node == kMasterNode && field == OpField.volume) {
       final old = project.master;
       project.master = number;
       engine?.setMaster(number);
-      finishEdit(sync: false, notify: false);
+      final inverse = ProjectSet(op.node, field, old);
+      recordUndo([inverse]);
+      finishEdit(sync: false, notify: false, byOps: true);
       masterValueTick.value++;
       values.value++;
-      return (applied: true, inverse: ProjectSet(op.node, field, old));
+      return (applied: true, inverse: inverse);
     }
     if (field != OpField.volume && field != OpField.pan) return notDrag;
     LayerDoc? l;
@@ -756,10 +770,12 @@ extension ProjectOps on AppState {
       l.pan = number;
     }
     engine?.setLayerMix(l.id, l.volume, l.pan, l.mute, l.solo);
-    finishEdit(sync: false, notify: false);
+    final inverse = ProjectSet(op.node, field, old);
+    recordUndo([inverse]);
+    finishEdit(sync: false, notify: false, byOps: true);
     layerValueTick(l.id).value++;
     values.value++;
-    return (applied: true, inverse: ProjectSet(op.node, field, old));
+    return (applied: true, inverse: inverse);
   }
 
   /// Applies [ops] in order as one edit (one sync, one save) and returns their inverses, last first. [andThen] runs
@@ -840,12 +856,16 @@ extension ProjectOps on AppState {
         engine?.setLayerMix(l.id, l.volume, l.pan, l.mute, l.solo);
       }
     }
+    // The undo history keeps the inverses; an [andThen] may change the project beyond them, so its edit is kept
+    // whole (history.dart).
+    recordUndo(inverses);
     andThen?.call();
+    final byOps = andThen == null;
     switch (end) {
       case _End.changed:
-        finishEdit();
+        finishEdit(byOps: byOps);
       case _End.save:
-        finishEdit(sync: false, notify: false);
+        finishEdit(sync: false, notify: false, byOps: byOps);
         if (master) masterValueTick.value++;
         for (final l in mixed) {
           layerValueTick(l.id).value++;

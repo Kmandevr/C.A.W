@@ -122,12 +122,15 @@ class DevicePresets {
     final use = target.use;
     if (info == null || use == null) return;
     target.state.endUndoStep();  // edits before it are a step of their own
-    if (preset.state != null) {
-      use.state = preset.state;
-      use.stateVersion = preset.stateVersion;
-    }
+    // An edit of the device itself (no op covers it), in the same undo step as the values set after it.
+    target.state.editProject((_) {
+      if (preset.state != null) {
+        use.state = preset.state;
+        use.stateVersion = preset.stateVersion;
+      }
+      use.preset = null;  // every value is set now: the entry no longer starts from a preset
+    });
     remember(target, preset);
-    use.preset = null;  // every value is set now: the entry no longer starts from a preset
     target.setAll(preset.resolve(info));
     target.state.endUndoStep();
   }
