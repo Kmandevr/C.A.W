@@ -32,15 +32,11 @@ class _AutomationSnapshot {
 }
 
 extension AppStateProjects on AppState {
-  bool get canUndoLibrary => _libraryUndo.isNotEmpty;
+  bool get canUndoLibrary => _libraryUndo.canUndo;
 
-  bool get canRedoLibrary => _libraryRedo.isNotEmpty;
+  bool get canRedoLibrary => _libraryUndo.canRedo;
 
-  void _recordLibraryUndo() {
-    _libraryUndo.add(_LibrarySnapshot(project));
-    if (_libraryUndo.length > 50) _libraryUndo.removeAt(0);
-    _libraryRedo.clear();
-  }
+  void _recordLibraryUndo() => _libraryUndo.push(_LibrarySnapshot(project), history.epoch);
 
   void _restoreLibrarySnapshot(_LibrarySnapshot snapshot) {
     project.libraryFolders = List.of(snapshot.folders);
@@ -53,18 +49,21 @@ extension AppStateProjects on AppState {
     }
   }
 
+  // No op touches the library's folders, searches or tags, so another author's ops never make a library step stale.
   bool undoLibraryOperation() {
-    if (_libraryUndo.isEmpty) return false;
-    _libraryRedo.add(_LibrarySnapshot(project));
-    _restoreLibrarySnapshot(_libraryUndo.removeLast());
+    final back = _libraryUndo.popUndo();
+    if (back == null) return false;
+    _libraryUndo.pushRedo(_LibrarySnapshot(project), history.epoch);
+    _restoreLibrarySnapshot(back.$1);
     _changed(engine: false);
     return true;
   }
 
   bool redoLibraryOperation() {
-    if (_libraryRedo.isEmpty) return false;
-    _libraryUndo.add(_LibrarySnapshot(project));
-    _restoreLibrarySnapshot(_libraryRedo.removeLast());
+    final next = _libraryUndo.popRedo();
+    if (next == null) return false;
+    _libraryUndo.push(_LibrarySnapshot(project), history.epoch, clearRedo: false);
+    _restoreLibrarySnapshot(next.$1);
     _changed(engine: false);
     return true;
   }
@@ -76,11 +75,46 @@ extension AppStateProjects on AppState {
     return text;
   }
 
-  void _recordHistory() {
+  /// The inverses of ops just applied ([ProjectOps]): the undo history keeps them for the burst they are in.
+  void recordUndo(List<ProjectOp> inverses) {
+    if (starting || _restoring || inverses.isEmpty) return;
+    history.record(inverses);
+  }
+
+  /// [ProjectHistory.verifyOps]: the inverses applied to a copy of the project after the burst give the project
+  /// before it, text for text (with the project's own stats as they stood then, [stamp]: they change without an
+  /// edit). One decode and one encode, on the UI isolate after the burst's pause, so a project over
+  /// [verifyMaxChars] of JSON isn't checked: its burst keeps the whole project. Only bursts of sets and of moves
+  /// that carry nothing are checked (the rest put real objects back, which a copy must not take); a change outside
+  /// ops in theirs makes the burst whole anyway ([changedOutsideOps]).
+  bool _verifyOpStep(List<ProjectOp> inverses, String before, String after, Object? stamp) {
+    if (inverses.any((op) => op is! ProjectSet && !(op is ProjectMove && op.restore == null))) return true;
+    if (after.length > AppState.verifyMaxChars) return false;
+    final copy = ProjectDoc.fromJson(jsonDecode(after) as Map<String, dynamic>);
+    if (stamp case (final int spent, final DateTime? exported)) {
+      copy
+        ..timeSpentSeconds = spent
+        ..lastExport = exported;
+    }
+    for (final op in inverses) {
+      copy.applyOp(op);
+    }
+    return jsonEncode(copy.toJson()) == before;
+  }
+
+  /// The project changed outside ops and saves later, or never as an edit (a modulator's knob mid-drag, a C++
+  /// knob, a native effect's running state stored at a flush): the undo burst it falls in keeps the whole project,
+  /// so the change is undone with it.
+  void changedOutsideOps() {
+    if (starting || _restoring) return;
+    history.changedOutsideOps();
+  }
+
+  void _recordHistory({bool byOps = false}) {
     if (starting || _restoring) return;
     EasterEggs.instance.streakBroken();
     final could = (history.canUndo, history.canRedo);
-    history.begin();
+    history.begin(coarse: !byOps);
     // Drags save without notifying (so they stay light); the transport's buttons still need to see a flip.
     if ((history.canUndo, history.canRedo) != could) notifyListeners();
     _historyTimer?.cancel();
@@ -99,19 +133,65 @@ extension AppStateProjects on AppState {
 
   /// Goes back one step of project edits (the transport's undo, Ctrl+Z outside an editor with its own).
   bool undo() {
-    final done = _restore(history.undo(_snapshot()));
+    _historyTimer?.cancel();
+    final done = _historyMoved(history.undoStep(_snapshot(), _applyHistoryOps));
     if (done) EasterEggs.instance.undone();
     return done;
   }
 
   bool redo() {
     EasterEggs.instance.streakBroken();
-    return _restore(history.redo(_snapshot()));
+    _historyTimer?.cancel();
+    return _historyMoved(history.redoStep(_snapshot(), _applyHistoryOps));
   }
 
-  bool _restore(String? snapshot) {
+  /// Ops another author made (live collaboration; nothing sends them yet): applied as an edit of the project, but
+  /// no step of this user's history. This user's open burst settles first; their own steps from before then skip
+  /// what these changed (history.dart). Returns the inverses of the ops that applied.
+  ///
+  /// While the history is held (an automation take, a preset preview) they wait, and apply when the last hold ends,
+  /// so the take stays one step of this user's; they return nothing then.
+  List<ProjectOp> applyForeignOps(Iterable<ProjectOp> ops) {
+    if (_historyHeld) {
+      _foreignWaiting.addAll(ops);
+      return const [];
+    }
     _historyTimer?.cancel();
-    if (snapshot == null) return false;
+    if (!starting) history.settle(_snapshot(reuse: true));
+    final applied = <ProjectOp>[];
+    _restoring = true;  // no undo burst, no recorded inverses
+    try {
+      applied.addAll(applyAll(ops));
+    } finally {
+      _restoring = false;
+    }
+    if (!starting) history.foreign(applied.reversed, _snapshot());
+    notifyListeners();
+    return applied;
+  }
+
+  bool _historyMoved(HistoryMove? move) => switch (move) {
+        null => false,
+        HistoryRestore(:final text) => _restore(text),
+        HistoryApplied() => true,
+      };
+
+  /// An op step of the history, applied as one edit, then loaded as a whole-project undo loads its snapshot: the
+  /// project's objects are new, as screens holding them have always seen after an undo.
+  ({List<ProjectOp> inverses, String current}) _applyHistoryOps(List<ProjectOp> ops) {
+    _restoring = true;
+    final List<ProjectOp> inverses;
+    try {
+      inverses = applyAll(ops, finish: false);  // [_restore] syncs, saves and redraws once
+    } finally {
+      _restoring = false;
+    }
+    final current = _snapshot();
+    if (inverses.isNotEmpty) _restore(current);
+    return (inverses: inverses, current: current);
+  }
+
+  bool _restore(String snapshot) {
     _restoring = true;
     try {
       // The project's own stats (time spent, the last export) are not edits: an undo keeps them.
@@ -119,31 +199,34 @@ extension AppStateProjects on AppState {
       project = ProjectDoc.fromJson(jsonDecode(snapshot) as Map<String, dynamic>)
         ..timeSpentSeconds = spent
         ..lastExport = exported;
-      // The other undo stacks and the last good Run sources describe the project before the restore.
-      _lastGoodRunSources.clear();
-      _libraryUndo.clear();
-      _libraryRedo.clear();
-      _automationUndo.clear();
-      _automationRedo.clear();
-      masterValueTick.value++;
-      // Ticks of modules and layers the restore removed are dropped (left to their widgets, which go with them).
-      _moduleValueTicks.removeWhere((id, _) => project.module(id) == null);
-      _layerValueTicks.removeWhere((id, _) => id != masterLayerId && project.layers.every((l) => l.id != id));
-      for (final n in _moduleValueTicks.values) { n.value++; }
-      for (final n in _layerValueTicks.values) { n.value++; }
-      timeSelectionStart = timeSelectionEnd = timeSelectionAnchor = null;
-      previewOnly = false;
-      if (project.layers.every((l) => l.id != selectedLayerId)) selectedLayerId = null;
-      if (project.module(selectedModuleId) == null) {
-        selectedModuleId = project.modules.isEmpty ? null : project.modules.first.id;
-      }
-      selectedClipId = null;
-      selectedClipIds.clear();
-      _changed();
+      _afterHistoryMove();
     } finally {
       _restoring = false;
     }
     return true;
+  }
+
+  /// After an undo or redo: the screens' state follows the project, which is sent, saved and redrawn.
+  void _afterHistoryMove() {
+    // The other undo stacks and the last good Run sources describe the project before the undo.
+    _lastGoodRunSources.clear();
+    _libraryUndo.clear();
+    _automationUndo.clear();
+    masterValueTick.value++;
+    // Ticks of modules and layers the undo removed are dropped (left to their widgets, which go with them).
+    _moduleValueTicks.removeWhere((id, _) => project.module(id) == null);
+    _layerValueTicks.removeWhere((id, _) => id != masterLayerId && project.layers.every((l) => l.id != id));
+    for (final n in _moduleValueTicks.values) { n.value++; }
+    for (final n in _layerValueTicks.values) { n.value++; }
+    timeSelectionStart = timeSelectionEnd = timeSelectionAnchor = null;
+    previewOnly = false;
+    if (project.layers.every((l) => l.id != selectedLayerId)) selectedLayerId = null;
+    if (project.module(selectedModuleId) == null) {
+      selectedModuleId = project.modules.isEmpty ? null : project.modules.first.id;
+    }
+    selectedClipId = null;
+    selectedClipIds.clear();
+    _changed();
   }
 
   Future<void> flush() async {
@@ -152,7 +235,7 @@ extension AppStateProjects on AppState {
     // Native effects' running state (save_state) goes into the project, so a reload or an export starts from it.
     final e = engine;
     if (e != null) {
-      project.storeComponentStates(e.componentStates);
+      if (project.storeComponentStates(e.componentStates)) changedOutsideOps();
       _docGen++;
     }
     _foldTimeSpent();
@@ -235,9 +318,7 @@ extension AppStateProjects on AppState {
 
   void _pushAutomationUndo() {
     if (_automationGestureOpen) return;
-    _automationUndo.add(_AutomationSnapshot(project));
-    if (_automationUndo.length > 64) _automationUndo.removeAt(0);
-    _automationRedo.clear();
+    _automationUndo.push(_AutomationSnapshot(project), history.epoch);
   }
 
   void _restoreAutomationSnapshot(_AutomationSnapshot snapshot) {
@@ -250,23 +331,30 @@ extension AppStateProjects on AppState {
     }
   }
 
-  bool get canUndoAutomation => _automationUndo.isNotEmpty;
-  bool get canRedoAutomation => _automationRedo.isNotEmpty;
+  bool get canUndoAutomation => _automationUndo.canUndo;
+  bool get canRedoAutomation => _automationUndo.canRedo;
 
-  bool undoAutomation() {
-    if (_automationUndo.isEmpty) return false;
-    _automationRedo.add(_AutomationSnapshot(project));
-    _restoreAutomationSnapshot(_automationUndo.removeLast());
-    _changed();
-    return true;
-  }
+  bool undoAutomation() => _moveAutomation(back: true);
 
-  bool redoAutomation() {
-    if (_automationRedo.isEmpty) return false;
-    _automationUndo.add(_AutomationSnapshot(project));
-    _restoreAutomationSnapshot(_automationRedo.removeLast());
-    _changed();
-    return true;
+  bool redoAutomation() => _moveAutomation(back: false);
+
+  /// One step of the automation screen's own undo. A step restores every lane whole, so one with another author's
+  /// ops after it is skipped (it would drop their lane edits too).
+  bool _moveAutomation({required bool back}) {
+    while (true) {
+      final step = back ? _automationUndo.popUndo() : _automationUndo.popRedo();
+      if (step == null) return false;
+      if (history.foreignSince(step.$2)) continue;
+      final now = _AutomationSnapshot(project);
+      if (back) {
+        _automationUndo.pushRedo(now, history.epoch);
+      } else {
+        _automationUndo.push(now, history.epoch, clearRedo: false);
+      }
+      _restoreAutomationSnapshot(step.$1);
+      _changed();
+      return true;
+    }
   }
 
   /// Saves the music video's setup and shots ([ProjectDoc.musicVideo]) with the project; nothing the engine plays.

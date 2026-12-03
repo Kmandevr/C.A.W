@@ -22,7 +22,7 @@ void main() {
       ('a newer protocol major', goodVersion(protocol: const ProtocolVersion(2, 0)), VersionRefusal.protocolMismatch),
       ('an older file version', goodVersion(fileVersion: 6), VersionRefusal.formatMismatch),
       ('a newer file version', goodVersion(fileVersion: 8), VersionRefusal.formatMismatch),
-      ('another schema', goodVersion(schemaHash: coarseProjectSchema.hash), VersionRefusal.formatMismatch),
+      ('another schema', goodVersion(schemaHash: projectSchema.hash), VersionRefusal.formatMismatch),
     ];
     for (final (name, joiner, want) in cases) {
       test(name, () => expect(versionRefusal(host, joiner)?.reason, want));

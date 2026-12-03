@@ -26,6 +26,7 @@ class OpRejected implements Exception {
   static const limit = 'limit';
   static const root = 'root';
   static const blobConflict = 'blob_conflict';
+  static const occupied = 'occupied';
 
   @override
   String toString() => 'OpRejected($reason): $message';
@@ -159,6 +160,7 @@ class CollabTree {
         if (_nodes.length >= limits.maxNodes) throw OpRejected(OpRejected.limit, 'over ${limits.maxNodes} nodes');
         final sp = schema.childProblem(p.kind, op.list, op.kind);
         if (sp != null) throw OpRejected(OpRejected.schema, sp);
+        _singleCheck(p, op.list, op.node);
         if (_depth(p) + 1 > limits.maxDepth) throw OpRejected(OpRejected.limit, 'deeper than ${limits.maxDepth}');
         for (final e in op.fields.entries) {
           _fieldCheck(op.kind, e.key, e.value);
@@ -176,6 +178,7 @@ class CollabTree {
         final p = _visible(op.parent);
         final sp = schema.childProblem(p.kind, op.list, n.kind);
         if (sp != null) throw OpRejected(OpRejected.schema, sp);
+        _singleCheck(p, op.list, n.id);
         for (TreeNode? a = p; a != null; a = a.id == rootId ? null : _nodes[a.parent]) {
           if (a.id == n.id) throw const OpRejected(OpRejected.cycle, 'a node cannot move into its own subtree');
         }
@@ -200,6 +203,7 @@ class CollabTree {
         // Assumption: a node under a deleted ancestor can't be revived on its own (the design's undo revives
         // the parent first when the same person deleted it).
         if (!isVisible(n.parent)) throw OpRejected(OpRejected.targetDeleted, 'the parent of ${op.node} is deleted');
+        _singleCheck(_nodes[n.parent]!, n.list, n.id);
         n._deleted = false;
         return inv(DeleteOp(node: n.id, author: op.author, clientSeq: 0, baseSeq: 0));
       case BlobOp():
@@ -288,6 +292,12 @@ class CollabTree {
       t._link(n);
     }
     for (final n in t._nodes.values) {
+      if (n.id != rootId && !n.deleted && schema.isSingle(t._nodes[n.parent]!.kind, n.list) &&
+          t.children(n.parent, n.list).length > 1) {
+        bad('${n.list} in ${n.parent} holds more than one node');
+      }
+    }
+    for (final n in t._nodes.values) {
       var depth = 0;
       for (var a = n; a.id != rootId; a = t._nodes[a.parent]!) {
         if (++depth > limits.maxDepth) bad('a cycle or a node deeper than ${limits.maxDepth} at ${n.id}');
@@ -329,6 +339,14 @@ class CollabTree {
     if (n == null) throw OpRejected(OpRejected.unknownNode, '$id does not exist');
     if (!isVisible(id)) throw OpRejected(OpRejected.targetDeleted, '$id is deleted');
     return n;
+  }
+
+  // A single list ([KindSpec.single]) takes [node] only while no other visible node sits there.
+  void _singleCheck(TreeNode parent, String list, String node) {
+    if (!schema.isSingle(parent.kind, list)) return;
+    if (children(parent.id, list).any((id) => id != node)) {
+      throw OpRejected(OpRejected.occupied, '$list in ${parent.id} already holds a node');
+    }
   }
 
   void _fieldCheck(String kind, String field, Object? value) {

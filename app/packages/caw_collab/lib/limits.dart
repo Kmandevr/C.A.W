@@ -2,7 +2,7 @@
 //
 // Assumption: the numbers below are this package's own choices (the design asks for size, depth and count caps on
 // untrusted ops but names no values); a later step can tune them. maxOpBytes matches the engine's 8 MiB cap on a
-// whole project's JSON, since a coarse node's value can be at most a whole project.
+// whole project's JSON, since one value can be at most a whole project.
 
 /// The caps a decoder applies to untrusted bytes or text before and while it reads them.
 class CollabLimits {

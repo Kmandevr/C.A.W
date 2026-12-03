@@ -431,9 +431,9 @@ extension AppStateEngineSync on AppState {
     _syncTimer = Timer(const Duration(milliseconds: 40), _syncNow);
   }
 
-  void _save() {
+  void _save({bool byOps = false}) {
     _docGen++;
-    _recordHistory();
+    _recordHistory(byOps: byOps);
     _saveTimer?.cancel();
     _saveTimer = Timer(Duration(milliseconds: settings.autosaveMs), flush);
   }
