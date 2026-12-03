@@ -279,6 +279,7 @@ Engine::Engine(double sampleRate, EngineResourceBudget resourceBudget)
     pendingMax_ = 2 * (maxLayers_ + 1) + kPendingSlack;
     if (pendingMax_ < 2 * (maxLayers_ + 1)) throw std::logic_error("pending list cannot hold two retirements per slot");
     pending_.reset(new Retired[static_cast<size_t>(pendingMax_)]);
+    jumpPlay_.reset(new Cmd());
     table_ = std::move(first);
     bindTable();
     ctlTable_ = table_.get();

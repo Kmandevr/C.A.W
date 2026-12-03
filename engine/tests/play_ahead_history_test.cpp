@@ -107,26 +107,41 @@ std::vector<float> render(int64_t frames, int block, int64_t jumpAt, double toSt
 
 // A jump back 2 s inside the history: every track plays on from it, and what is heard from the landing frame on is
 // what was heard there the first time, then what the producers had rendered ahead and go on rendering: bit for bit the
-// render with no jump from that frame on (after Play's 10 ms fade in, which the master applies to any jump).
+// render with no jump from that frame on, its first 10 ms under the master's fade in, with nothing of the old position.
 TEST(play_ahead_jump_back_replays_the_history) {
-    for (int run = 0; run < 3; ++run) {
+    // Run 3: the tracks alone with no latency (the pad without its compressor), so no delay line carries anything of the
+    // old position: exact from the landing frame, where an old ring's 5 ms crossfade would show.
+    ProjectSpec noLatency = song();
+    noLatency.layers[0].components = {comp("org.caw.drive"), comp("org.caw.delay.pingpong")};
+    for (int run = 0; run < 4; ++run) {
         const int block = run == 1 ? 441 : 512;
         const bool folder = run == 2;  // a group: the folder and its three tracks
+        const ProjectSpec* spec = run == 3 ? &noLatency : nullptr;
         const int64_t jumpAt = 48000 * 3 / block * block;
         Engine::AheadStats st;
-        const std::vector<float> jumped = render(48000 * 6, block, jumpAt, 8.0, -1, &st, int64_t{256} << 20, folder);  // step 8: 0.94 s
-        const std::vector<float> straight = render(48000 * 6, block, -1, 0, -1, nullptr, int64_t{256} << 20, folder);
+        const std::vector<float> jumped = render(48000 * 6, block, jumpAt, 8.0, -1, &st, int64_t{256} << 20, folder, -1, spec);  // step 8: 0.94 s
+        const std::vector<float> straight = render(48000 * 6, block, -1, 0, -1, nullptr, int64_t{256} << 20, folder, -1, spec);
         const int64_t land = 45000, fade = 480;  // step 8 at 128 bpm: 8 x 5625 frames
         size_t diff = SIZE_MAX, last = 0, count = 0;
-        for (int64_t i = fade; jumpAt + i < static_cast<int64_t>(jumped.size()); ++i)
-            if (std::memcmp(&jumped[static_cast<size_t>(jumpAt + i)], &straight[static_cast<size_t>(land + i)], sizeof(float)) != 0) {
+        const int64_t lands = jumpAt + kJumpFadeFrames;  // after the old position's 5 ms fade out (#317)
+        // From the landing frame: under the master's 10 ms fade in (the bypassed master's only stage), nothing of the
+        // old position (the master faded it out already: no ring crossfade from it), then the straight render's bits.
+        // Alone with the compressor, the two test signals' latency-compensation delays (its 5 ms) play the old
+        // position's last 240 frames on into the new pass, as a live jump's do (tails ring on); in the folder the group
+        // renders them with the pad, and run 3 has no latency, so those are exact from the landing frame.
+        const int64_t exactFrom = run < 2 ? 240 : 0;
+        for (int64_t i = exactFrom; lands + i < static_cast<int64_t>(jumped.size()); ++i) {
+            float want = straight[static_cast<size_t>(land + i)];
+            if (i < fade) want = static_cast<float>(static_cast<double>(want) * (1.0 - static_cast<double>(fade - i) / static_cast<double>(fade)));
+            if (std::memcmp(&jumped[static_cast<size_t>(lands + i)], &want, sizeof(float)) != 0) {
                 if (diff == SIZE_MAX) diff = static_cast<size_t>(i);
                 last = static_cast<size_t>(i);
                 ++count;
             }
+        }
         if (diff != SIZE_MAX)
             std::printf("     differing: %zu samples, the last at %zu; at the first %g vs %g\n", count, last,
-                        jumped[static_cast<size_t>(jumpAt) + diff], straight[static_cast<size_t>(land) + diff]);
+                        jumped[static_cast<size_t>(lands) + diff], straight[static_cast<size_t>(land) + diff]);
         std::printf("     block %d: %llu tracks played on through the jump, %llu frames of history; first difference %zd\n", block,
                     static_cast<unsigned long long>(st.rewinds), static_cast<unsigned long long>(st.rewoundFrames),
                     diff == SIZE_MAX ? -1 : static_cast<ptrdiff_t>(diff));

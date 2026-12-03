@@ -33,6 +33,9 @@ inline void paceAhead(std::chrono::microseconds d) {
 
 using cawtest::Shape;
 
+// A jump (Play while playing) lands once the old position has faded out: 5 ms, 240 frames at 48 kHz (#317).
+inline constexpr int64_t kJumpFadeFrames = 240;
+
 // A track's test signal (test_signal.h): its shape and values.
 struct Signal {
     Shape shape;

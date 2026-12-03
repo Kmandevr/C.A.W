@@ -367,6 +367,180 @@ TEST(play_ahead_thread_drop_fades_instead_of_cutting) {
     Engine::setAheadMemoryBudgetForTest(-1);
 }
 
+// #317 with play-ahead on: a jump while the held tone plays live (just after Play) and again once it is ahead (with the
+// thread, a jump back into its history) fades the old position out before the new one fades in, without the thread (tests) and
+// with it, paced as a device would call back.
+TEST(play_ahead_jump_fades_the_old_position_out_first) {
+    const ProjectSpec p = project({sine(110, 0.5)}, 4);
+    const double pi = 3.14159265358979323846;
+    const float own = static_cast<float>(0.5 * std::cos(pi / 4.0) * 2.0 * pi * 110.0 / 48000.0);  // the wave's largest step
+    for (const bool threaded : {false, true}) {
+        AheadScope scope(threaded ? -1 : 3000);
+        Engine e(48000);
+        if (threaded) e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        const int block = 256;
+        std::vector<float> out, l(block), r(block);
+        auto play = [&](int calls) {
+            for (int i = 0; i < calls; ++i) {
+                e.process(l.data(), r.data(), block);
+                out.insert(out.end(), l.begin(), l.end());
+                if (threaded) paceAhead(pace(block));
+            }
+        };
+        play(1);  // 5 ms: still live (a track goes ahead after 10 ms untouched)
+        int ahead[2] = {0, 0};
+        float most[2] = {0, 0};
+        for (int k = 0; k < 2; ++k) {
+            ahead[k] = e.aheadStats().tracks;
+            const size_t from = out.size();
+            CHECK(e.play(k == 0 ? 5.3 : 6.0));  // the second inside what was heard after the first
+            play(40);
+            most[k] = maxStep(out, from > 1000 ? from - 1000 : 0, out.size());
+            play(48000 * 4 / block);  // 4 s untouched: ahead
+        }
+        std::printf("     %s: largest step %g live (%d ahead), %g ahead (%d ahead, %llu rewinds; the wave's own %g)\n",
+                    threaded ? "thread" : "no thread", static_cast<double>(most[0]), ahead[0], static_cast<double>(most[1]),
+                    ahead[1], static_cast<unsigned long long>(e.aheadStats().rewinds), static_cast<double>(own));
+        CHECK(ahead[1] >= 1);
+        if (threaded) CHECK(e.aheadStats().rewinds >= 1);  // the second jump played on from the history
+        CHECK(most[0] < 2.0f * own);
+        CHECK(most[1] < 2.0f * own);
+    }
+}
+
+// #317 with the thread holding the track and no history (the jump drops the ring): the thread lets go as the old
+// position fades out, so the jump lands with no silence beyond the callback it lands in, then fades in (before, the
+// ring's own 5 ms fade only began once the master was silent, and the jump waited a callback or more in silence).
+TEST(play_ahead_thread_drop_jump_lands_without_a_gap) {
+    AheadScope off(-1);
+    Engine::setAheadMemoryBudgetForTest(0);  // no history: the jump drops the ring
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(dcProject())));
+    e.play();
+    const int block = 256;
+    std::vector<float> out, l(block), r(block);
+    auto play = [&](int calls) {
+        for (int i = 0; i < calls; ++i) {
+            e.process(l.data(), r.data(), block);
+            out.insert(out.end(), l.begin(), l.end());
+            paceAhead(pace(block));
+        }
+    };
+    int silentMost = 0;
+    for (int k = 0; k < 3; ++k) {
+        play(48000 / block);  // 1 s untouched: ahead
+        CHECK_EQ(e.aheadStats().tracks, 1);
+        const size_t from = out.size();
+        CHECK(e.play(k == 1 ? 0.0 : 4.0 + k));
+        play(20);
+        int silent = 0;
+        for (size_t i = from; i < out.size(); ++i) silent += out[i] == 0.0f ? 1 : 0;
+        std::printf("     jump %d: %d silent frames, largest step %g\n", k, silent,
+                    static_cast<double>(maxStep(out, from - 1, out.size())));
+        silentMost = std::max(silentMost, silent);
+        CHECK(maxStep(out, from - 1, out.size()) <= std::fabs(out[from - 1]) / 240.0f * 1.05f);  // one 5 ms fade
+    }
+    CHECK(e.aheadStats().drops >= 3);
+    CHECK(silentMost <= block);  // at most the rest of the callback where the fade ended (its first sample, too)
+    Engine::setAheadMemoryBudgetForTest(-1);
+}
+
+// #317: a count-in asked while playing is ignored, so that Play is a jump as play() makes it: tracks whose history
+// holds where it lands play on from it, the rest are dropped, and a later tempo change takes every track back. (The
+// first fix's fade marked the tracks to keep at the jump's start and the count-in's landing neither rewound nor
+// dropped them: their rings played the old position on, and every later drop passed over them.)
+TEST(play_ahead_thread_count_in_while_playing_is_the_same_jump) {
+    ProjectSpec p = cawtest::testSignalProject({}, 120, 4);
+    std::string riff = "---\nkind: pattern\nlength: 16\n---\n";
+    const char* names[] = {"C3", "D3", "E3", "G3", "A3", "C4", "B3", "F3"};
+    for (int k = 0; k < 16; ++k) riff += std::to_string(k) + " " + names[k % 8] + " 0.9 0.8\n";
+    p.modules.push_back({"riff", riff});
+    p.layers.push_back(cawtest::testSignalNotesLayer("a", cawtest::Shape::Saw, "riff", {{"level", 0.2}}));
+    p.layers.push_back(cawtest::testSignalNotesLayer("b", cawtest::Shape::Square, "riff", {{"level", 0.1}}));
+    const int block = 256, jumpAt = 48000 * 3 / block, tempoAt = 48000 * 4 / block, calls = 48000 * 5 / block;
+    auto render = [&](bool countIn, Engine::AheadStats& st, int& aheadAfter) {
+        AheadScope off(-1);
+        Engine e(48000);
+        e.setMasterBypass(true);
+        e.setPlayAhead(true);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        std::vector<float> out, l(block), r(block);
+        for (int i = 0; i < calls; ++i) {
+            if (i == jumpAt) CHECK(countIn ? e.playCountIn(4.0, 2) : e.play(4.0));  // step 4: 0.5 s, in the history
+            if (i == tempoAt) {
+                ProjectSpec q = p;
+                q.bpm = 100;
+                CHECK(ok(e.setProject(q)));
+            }
+            e.process(l.data(), r.data(), block);
+            out.insert(out.end(), l.begin(), l.end());
+            if (i == tempoAt + 1) aheadAfter = e.aheadStats().tracks;
+            paceAhead(pace(block));
+        }
+        st = e.aheadStats();
+        return out;
+    };
+    Engine::AheadStats a, b;
+    int aheadA = -1, aheadB = -1;
+    const std::vector<float> played = render(false, a, aheadA), counted = render(true, b, aheadB);
+    const size_t d = firstDiff(played, counted);
+    std::printf("     play(): %llu rewinds, %llu drops, %d ahead after the tempo change; count-in: %llu, %llu, %d; first "
+                "difference %zd (underruns %llu, %llu)\n",
+                static_cast<unsigned long long>(a.rewinds), static_cast<unsigned long long>(a.drops), aheadA,
+                static_cast<unsigned long long>(b.rewinds), static_cast<unsigned long long>(b.drops), aheadB,
+                d == SIZE_MAX ? -1 : static_cast<ptrdiff_t>(d), static_cast<unsigned long long>(a.underruns),
+                static_cast<unsigned long long>(b.underruns));
+    CHECK(a.rewinds >= 1);
+    CHECK_EQ(b.rewinds, a.rewinds);
+    CHECK_EQ(aheadB, 0);  // the tempo change took every track back
+    if (a.underruns == 0 && b.underruns == 0) CHECK(d == SIZE_MAX);
+}
+
+// #317: a cursor dragged while the thread holds the tracks: the first Play lands inside their history (kept), the
+// one that replaces it before it lands does not (dropped), so the thread lets go for the second too, and the jump
+// lands with no silence beyond the callback the fade ends in.
+TEST(play_ahead_thread_dragged_jumps_land_without_a_gap) {
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(project({dc(0.5), dc(0.25)}, 8))));  // free-running: 16 s of song
+    e.play();
+    std::vector<float> out, l(256), r(256);
+    auto play = [&](int calls, int block) {
+        for (int i = 0; i < calls; ++i) {
+            e.process(l.data(), r.data(), block);
+            out.insert(out.end(), l.begin(), l.begin() + block);
+            paceAhead(pace(block));
+        }
+    };
+    int silentMost = 0;
+    for (int k = 0; k < 3; ++k) {
+        play(48000 * 3 / 256, 256);  // 3 s untouched: ahead, with history
+        CHECK_EQ(e.aheadStats().tracks, 2);
+        const size_t from = out.size();
+        const uint64_t drops = e.aheadStats().drops;
+        const double now = static_cast<double>(e.meters().position) / 6000.0;  // in steps (120 bpm)
+        CHECK(e.play(now - 8.0));   // 1 s back: inside the history ...
+        CHECK(e.play(now + 20.0));  // ... then 2.5 s on, never played: dropped
+        // 64-frame callbacks: the fade out spans four, and the thread (paced, as a device's callbacks leave it time)
+        // has let go of every track the second Play drops by the end of it, so it lands as the fade ends.
+        play(40, 64);
+        int silent = 0;
+        for (size_t i = from; i < out.size(); ++i) silent += out[i] == 0.0f ? 1 : 0;
+        std::printf("     drag %d: %d silent frames, %llu dropped\n", k, silent,
+                    static_cast<unsigned long long>(e.aheadStats().drops - drops));
+        CHECK(e.aheadStats().drops - drops >= 1);
+        silentMost = std::max(silentMost, silent);
+    }
+    CHECK(silentMost <= 1);  // only the fade in's first frame (0): no callback waited in silence
+}
+
 // (10) A mute while ahead, then an unmute: the track comes back live as the live path does once its fader reached
 // silence (Silent: its instrument idles, the unmute starts it afresh and chases), so the bits are the live render's.
 TEST(play_ahead_mute_and_unmute_match_a_live_render) {

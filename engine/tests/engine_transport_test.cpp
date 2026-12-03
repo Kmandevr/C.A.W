@@ -85,13 +85,13 @@ TEST(a_loop_range_loops_playback_inside_the_song) {
     CHECK_EQ(e.meters().position, int64_t{24001});  // and round again, never past its end
     // Played from after the range, the song plays to its end, then goes back to the range.
     e.play(12);
-    run(e, 24000 + 10);
+    run(e, kJumpFadeFrames + 24000 + 10);  // a jump: it lands after the old position's 5 ms fade out
     CHECK_EQ(e.meters().position, int64_t{24010});
     // Off: the whole song loops, as projects without a range always have.
     p.loopRange = false;
     e.setProject(p);
     e.play(4);
-    run(e, 96000);
+    run(e, kJumpFadeFrames + 96000);
     CHECK_EQ(e.meters().position, int64_t{24000});
 }
 
@@ -358,9 +358,9 @@ TEST(play_from_a_position_resumes_mid_loop) {
     Meters m = e.meters();
     CHECK_EQ(m.position, int64_t{4000});
     for (double bad : {-5.0, 16.0, 1e30, std::nan(""), static_cast<double>(INFINITY)}) {
-        e.play(bad);  // outside the loop: from the start
-        run(e, 64);
-        CHECK_EQ(e.meters().position, int64_t{64});
+        e.play(bad);  // outside the loop: from the start (a jump: after its 5 ms fade out)
+        run(e, kJumpFadeFrames + 544);  // ... and past its 10 ms fade in, so the next fades out from full level
+        CHECK_EQ(e.meters().position, int64_t{544});
     }
     // A tempo change before the play: the step lands on the same beat at the new tempo (12000 samples a step).
     p.bpm = 60;
@@ -386,6 +386,111 @@ TEST(play_during_a_stop_fade_fades_back_in) {
     CHECK(std::fabs(out[0]) <= std::fabs(half) + 1e-6f);  // no jump back to full level
     CHECK(maxStep(out, 0, 1000) < 0.01f);
     CHECK_NEAR(out[999], 0.5 * std::cos(kPi / 4.0), 1e-5);
+}
+
+// #317: a jump (Play at another position while playing) fades the old position out over 5 ms before the new one fades
+// in over 10 ms, so a held tone never steps (before, the old position was cut: the output fell to 0 in one sample). A
+// jump back to the start fades out and in too. Through the C API (caw_engine_play_at, the app's) the same.
+TEST(a_jump_while_playing_fades_the_old_position_out_first) {
+    const ProjectSpec p = project({sine(110, 0.5)}, 4);
+    const float own = static_cast<float>(0.5 * std::cos(kPi / 4.0) * 2.0 * kPi * 110.0 / 48000.0);  // the wave's largest step
+    for (int block : {64, 441, 512})
+        for (double to : {5.3, 0.0}) {
+            Engine e(48000);
+            e.setProject(p);
+            e.play();
+            // About 1 s, at a callback's end where the tone is far from zero (not a whole number of its cycles).
+            std::vector<float> out = run(e, (48000 + 109) / block * block, block);
+            const size_t from = out.size();
+            CHECK(std::fabs(out.back()) > 0.2f);
+            CHECK(e.play(to));
+            const std::vector<float> after = run(e, 4800, block);
+            out.insert(out.end(), after.begin(), after.end());
+            const float most = maxStep(out, from - 1000, out.size());
+            std::printf("     block %d, to step %g: largest step %g (the wave's own %g)\n", block, to, static_cast<double>(most),
+                        static_cast<double>(own));
+            CHECK(most < 2.0f * own);
+            // It lands once the old position has faded out (5 ms, 240 frames), in the same callback.
+            CHECK_EQ(e.meters().position, static_cast<int64_t>(std::llround(to * 6000.0)) + 4800 - kJumpFadeFrames);
+        }
+    {
+        // A jump during the last one's fade in fades out from the level that reached, not from full level.
+        Engine e(48000);
+        e.setProject(p);
+        e.play();
+        std::vector<float> out = run(e, (48000 + 109) / 64 * 64);
+        const size_t from = out.size();
+        CHECK(e.play(5.3));
+        std::vector<float> more = run(e, kJumpFadeFrames + 256);  // 256 frames into its 480-frame fade in
+        out.insert(out.end(), more.begin(), more.end());
+        CHECK(e.play(9.0));
+        more = run(e, 2000);
+        out.insert(out.end(), more.begin(), more.end());
+        const float most = maxStep(out, from - 1000, out.size());
+        std::printf("     a jump during a fade in: largest step %g\n", static_cast<double>(most));
+        CHECK(most < 2.0f * own);
+    }
+    CawEngine* c = caw_engine_create(48000);
+    CHECK(c != nullptr);
+    if (!c) return;
+    char* result = caw_engine_set_project(c,
+        R"({"caw_project":1,"bpm":120,"master":1,
+            "layers":[{"id":"s","instrument":{"id":"org.caw.test.osc","params":{"shape":0,"freq":110,"level":0.5}},"volume":1}]})");
+    CHECK(result && std::string(result).find("\"ok\":true") != std::string::npos);
+    caw_free(result);
+    caw_engine_play(c);
+    std::vector<float> out(48000 + 4096), r(512);
+    for (int k = 0; k < 48000 / 512; ++k) caw_engine_process(c, out.data() + k * 512, r.data(), 512);
+    const size_t from = 48000 / 512 * 512;
+    CHECK_EQ(caw_engine_play_at(c, 5.3), 1);
+    for (int k = 0; k < 8; ++k) caw_engine_process(c, out.data() + from + k * 512, r.data(), 512);
+    const float most = maxStep(out, from - 1000, from + 8 * 512);
+    std::printf("     C API: largest step %g\n", static_cast<double>(most));
+    CHECK(most < 2.0f * own);
+    caw_engine_destroy(c);
+}
+
+// #317: a burst of jumps (a cursor dragged, one Play per move) lands as its last within the callback, and a Stop behind
+// it applies at the next; a Stop just after a jump fades out from the level the jump's fade in had reached.
+TEST(a_burst_of_jumps_lands_its_last_and_a_stop_after_a_jump_fades_from_where_it_is) {
+    const ProjectSpec p = project({sine(110, 0.5)}, 4);
+    const float own = static_cast<float>(0.5 * std::cos(kPi / 4.0) * 2.0 * kPi * 110.0 / 48000.0);
+    {
+        Engine e(48000);
+        e.setProject(p);
+        e.play();
+        std::vector<float> out = run(e, (48000 + 109) / 512 * 512, 512);
+        const size_t from = out.size();
+        for (int k = 0; k < 50; ++k) CHECK(e.play(1.0 + 0.25 * k));
+        CHECK(e.stop());
+        std::vector<float> more = run(e, 512, 512);
+        out.insert(out.end(), more.begin(), more.end());
+        CHECK_EQ(e.meters().position, int64_t{6000 * 1325 / 100} + 512 - kJumpFadeFrames);  // step 13.25, the last
+        CHECK(e.meters().playing);
+        more = run(e, 1024, 512);  // the Stop: at the next callback's start, a fade from the fade in's level
+        out.insert(out.end(), more.begin(), more.end());
+        CHECK(!e.meters().playing);  // (the free-running tone rings on after it, as any instrument still sounding)
+        const float most = maxStep(out, from - 1000, out.size());
+        std::printf("     50 jumps then a Stop: largest step %g (the wave's own %g)\n", static_cast<double>(most), static_cast<double>(own));
+        CHECK(most < 2.0f * own);
+    }
+    for (int in : {64, 256}) {  // a Stop that far into the jump's 480-frame fade in
+        Engine e(48000);
+        e.setProject(p);
+        e.play();
+        std::vector<float> out = run(e, (48000 + 109) / 64 * 64);
+        const size_t from = out.size();
+        CHECK(e.play(5.3));
+        std::vector<float> more = run(e, kJumpFadeFrames + in);
+        out.insert(out.end(), more.begin(), more.end());
+        CHECK(e.stop());
+        more = run(e, 1000);
+        out.insert(out.end(), more.begin(), more.end());
+        const float most = maxStep(out, from - 1000, out.size());
+        std::printf("     a Stop %d frames into the fade in: largest step %g\n", in, static_cast<double>(most));
+        CHECK(most < 2.0f * own);
+        CHECK(!e.meters().playing);
+    }
 }
 
 TEST(play_from_a_position_reaches_a_later_clip_on_time) {

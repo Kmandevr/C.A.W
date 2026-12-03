@@ -1,6 +1,6 @@
 # Handoff
 
-Commit: 4a3f977
+Commit: 19065c2
 Branch: ccr-bd7ac4df-86w0bh (the only branch this session may push, in both repositories)
 
 ## Goal
@@ -8,16 +8,16 @@ C.A.W to 1.2.0, performance first (owner, 2026-11-27). Claude merges and release
 The current plan ends 11 Dec 2026 (owner, relayed 2026-12-02). Ship finished, released work in the order in AutoStacc-Hub docs/caw/decisions.md ("the current plan ends on 11 December"), and leave the project resumable.
 
 ## Done and verified
-- alpha.19 (#319) merged 2026-12-03 as 7fe6671 with every check green (a re-run for two runner CPU ceilings and a cancelled slow shard); its release build was dispatched (check the assets). It includes the drop echo fix: a drop forgets what the producer rendered past the last frame heard (`AheadTrack::unheard`).
-- #320 merged 2026-12-03 as 4a3f977 (every check green after one re-run of sanitizer shard 11): several play-ahead producers and the RAM budget (C API 54), with both reviews' fixes, and a group forms only over rings of one history length. Shard 11's `play_ahead_seek_goes_ahead_again_at_once_on_a_slow_callback` miss was not reproduced under a local ASan build: one producer and three recover alike (2-13 callbacks starved on one core), so likely a starved runner.
-- Time-ranged invalidation (edits past the frontier) is on this branch (cherry-picked from `tri`: 2cd5f9d, 14fa1a6, 399fc2f) with three rounds of code and audio review, the last "ready to merge". "Background re-render after an edit" is met from the playhead forward (10 ms quiet); history re-render behind the playhead stays [Not built] for 1.1.4. This branch is also the 1.1.3-alpha.20 version PR (changelog joined, version 36, the four version goldens re-recorded).
+- alpha.19 (#319, 7fe6671) and its release; #320 (4a3f977): several producers and the RAM budget (C API 54); alpha.20 (#321, 19065c2, all checks green, release dispatched 07:46 UTC 2026-12-03): edits past the frontier keep a track ahead (three rounds of code and audio review), the version, the four version goldens, and #322's diagnostics. Every 1.1.3 item in the plan is in: background re-render after an edit (from the playhead forward), time-ranged invalidation, several producers, the RAM budget bar. History re-render behind the playhead stays [Not built] for 1.1.4.
+
 ## Open
 - The owner's lasting "echo" on 1.1.3-alpha.18 is not reproduced (scratchpad echo probe, Medusa older copy, forced stalls). Asked the owner for the project, its effects, the underrun count and a recording. Side lead: with play-ahead off, a jump to step 0 on that project renders ~15 dB quieter for 250 ms than its real start.
 - Issues: #316 (first-callback timing test at its ceiling), #317 (a jump while playing clicks: no fade-out). CI's Linux x64 runner tripped three different CPU ceilings on 2026-12-03 (Duck, Preen Denoise, the first-callback ratio).
 ## Next
-1. alpha.20's PR: CI green, merge, dispatch the release (app.yml installables+release), check the assets.
-2. 1.1.3 final (version PR steps) before 11 Dec; unfinished items move to 1.1.4 with notes. The `tri` worktree can go once alpha.20 merges; delete the hourly safety-push task then.
-3. Disk is tight (~2.5 GB): keep one build at a time, delete it after.
+1. #317 (a jump while playing clicks: no fade-out): an agent is fixing it in worktree .claude/worktrees/jump-fade (branch jump-fade, not pushed); then audio review, PR, merge.
+2. Check the alpha.20 release assets. #322 (sanitizer: a group sometimes never re-fits after a seek; the test now prints why) waits for the next CI failure's reasons.
+3. 1.1.3 final (version PR steps, `node scripts/changelog-join.js 1.1.3 <date>`) before 11 Dec, after the owner has had alpha.20; unfinished items go to 1.1.4 with notes.
+4. Disk is tight (~3 GB): one build at a time, deleted after. A 3.5 GB folder of downloaded sample libraries sits in /tmp/claude-0/-home-user-C-A-W/.../scratchpad/dl (from 2026-11-24, re-downloadable).
 
 ## Read first
 - `docs/engine.md` (Play-ahead), `docs/app.md` (Back, Motion and shape), AutoStacc-Hub docs/caw/decisions.md (2026-12-02 entries)
