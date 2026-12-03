@@ -295,7 +295,9 @@ void Engine::aheadStagedTables(Slot& s, AheadTrack& t) noexcept {
 int Engine::aheadRenderStaged(AheadTrack& t, int most) noexcept {
     Slot& s = *static_cast<Slot*>(t.slotRef);
     // Tests: the thread preempted inside a chunk (it holds `producing`) while a stage is held close, this many callbacks.
-    if (gTestStageChunkHold.load(std::memory_order_relaxed) > 0 && t.producing.load(std::memory_order_relaxed) == 1 &&
+    // Only a thread's chunk (never the callback's, in sync mode, which it would stall).
+    if (gTestStageChunkHold.load(std::memory_order_relaxed) > 0 && ahead_->threaded() &&
+        t.producing.load(std::memory_order_relaxed) == 1 &&
         t.limitStage.load(std::memory_order_relaxed) <= t.stages)
         if (const uint32_t n = gTestStageChunkHold.exchange(0, std::memory_order_relaxed); n > 0) {
             const uint64_t from = aheadCallbacksForTest_.load(std::memory_order_relaxed);
@@ -1268,7 +1270,7 @@ void Engine::aheadBegin(int frames) noexcept {
         }
         if (s.ahead >= 0)
             if (AheadTrack& t = a->track(s.ahead); t.staged) {
-                // (twice or four times as far after a held stage's underrun the callback could not cover: aheadStageWiden)
+                // (twice as far after a held stage's underrun the callback could not cover: aheadStageWiden)
                 t.limitFrames.store(std::min<int64_t>(a->depth() - 2 * kBlock, aheadStageFrames_ << s.aheadStageWiden),
                                     std::memory_order_relaxed);
                 if (!t.group)  // a group's below, from all its members
@@ -1373,8 +1375,8 @@ void Engine::aheadBegin(int frames) noexcept {
     // Play-ahead's copy of the transport-driven modulators keeps a ring's depth (and a few chunks) ahead while on.
     modulation_->setAheadSpan(aheadOn_.load(std::memory_order_relaxed) ? a->depth() + 4 * kBlock : 0);
     aheadLeadBudget_ = std::max(kBlock / 4, frames / 4);
-    // Held stages' catch-ups (planAhead) this callback, over every track: twice one track's share.
-    aheadStageCatchUpBudget_ = 2 * (2 * static_cast<int64_t>(frames) + std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_)) + kBlock);
+    // Held stages' catch-ups (planAhead) this callback, over every track: one callback's frames (a chunk at least).
+    aheadStageCatchUpBudget_ = std::max<int64_t>(frames, kBlock);
     // A slot still previewing (a held preview note, the sample preview) stays live (aheadKeep); the others may go.
     if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || countInLeft_ > 0 || stopFade_ > 0 || jumpWait_ || chunkProfile_) return;
     if (a->threaded()) {
@@ -1515,13 +1517,18 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
         // callback runs them itself on the instrument's frames the ring holds (the instrument stays at the ring's
         // depth), rather than underrun. Never at once with the thread (`producing`: taken here only when the thread
         // is between chunks, and nothing asks the thread to wait), never waiting for it, no further than the hold's
-        // limit, and at most two callbacks, a fade and a chunk of frames per track and callback (twice that over all
-        // tracks: aheadStageCatchUpBudget_); what is left carries on at the next callback.
+        // limit, and about one callback's frames per callback (per track, and over all tracks: aheadStageCatchUpBudget_):
+        // the playhead's pace, so a thread kept off the CPU costs the callback the held stages' share of the track and
+        // no more, however far behind it left them; what is left carries on at the next callback.
         const bool heldClose = t.staged && t.limitStage.load(std::memory_order_relaxed) <= t.stages;
         bool missed = false;  // the thread inside one of the track's chunks when the callback needed to run its stages
         if (a.threaded() && heldClose && !t.drain.load(std::memory_order_relaxed)) {
             const int64_t lim = t.limitFrames.load(std::memory_order_relaxed);
-            const double chunkFrames = static_cast<double>(t.chunkNsMost.load(std::memory_order_relaxed)) * 1e-9 * sr_;
+            // The thread's longest recent chunk, at most a chunk's own audio time: a chunk that took longer was the
+            // thread preempted inside it (no track that keeps a ring renders slower than real time), and taken whole
+            // it would put `low` near the limit, the callback running the held stages every callback.
+            const double chunkFrames = std::min<double>(
+                kBlock, static_cast<double>(t.chunkNsMost.load(std::memory_order_relaxed)) * 1e-9 * sr_);
             const int64_t margin = std::max<int64_t>(fadeFrames, static_cast<int64_t>(2.0 * chunkFrames) + 1);
             // What is left of this callback (at its first chunk all of it), and at its last chunk the next callback
             // too, unless the thread runs on another core (planAheadGroup's cover): the thread may be in a chunk at
@@ -1531,9 +1538,13 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
             const int64_t low = std::max<int64_t>(m + fadeFrames, std::min<int64_t>(cover + margin, lim - std::max<int64_t>(m, aheadCallback_) - kBlock));
             const int64_t high = std::min<int64_t>(lim, low + std::max<int64_t>(m, kBlock));
             if (fill < low && t.headFill() > fill) {
-                // This callback's share: two callbacks, a fade and a chunk, so a catch-up leaves the next callback a
-                // callback's worth (a thread inside a chunk at its first look then costs nothing).
-                if (t.stageCatchAt != aheadNow_) t.stageCatchLeft = 2 * static_cast<int64_t>(aheadCallback_) + fadeFrames + kBlock;
+                // This callback's share: a callback's frames (a chunk at least), less what the one before ran over it
+                // (a catch-up runs whole chunks), so a held stage left behind is kept at the playhead's pace.
+                if (t.stageCatchSeen != aheadNow_) {
+                    const int64_t over = t.stageCatchSeen == aheadNow_ - aheadCallback_ ? std::min<int64_t>(t.stageCatchLeft, 0) : 0;
+                    t.stageCatchLeft = over + std::max<int64_t>(aheadCallback_, kBlock);
+                    t.stageCatchSeen = aheadNow_;
+                }
                 const int64_t room = std::min(t.stageCatchLeft, aheadStageCatchUpBudget_);
                 int idle = 0;
                 if (room <= 0) {
@@ -1551,7 +1562,8 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
                         aheadStageCatchUpFrames_.fetch_add(static_cast<uint64_t>(did), std::memory_order_relaxed);
                         // Callbacks in a row that caught up: a second of them is a thread that no longer keeps up (not a
                         // moment off the CPU): the speed ratio is doubted, and its cost when it goes back is the
-                        // starved reading (aheadKeepThreadShare), so the next fit sees it.
+                        // starved reading (aheadKeepThreadShare), so the next fit sees it. (Only callbacks that ran
+                        // stages count: one the thread was in a chunk at, or that needed none, breaks the row.)
                         if (t.stageCatchAt != aheadNow_) {
                             t.stageCatchRun = t.stageCatchAt == aheadNow_ - aheadCallback_ ? t.stageCatchRun + aheadCallback_ : aheadCallback_;
                             if (t.stageCatchRun >= static_cast<int64_t>(sr_)) {
@@ -1559,12 +1571,12 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
                                 aheadSpeedDoubt();
                                 t.stageCatchRun = 0;
                             }
+                            t.stageCatchAt = aheadNow_;
                         }
                     }
                 } else {
                     missed = true;
                 }
-                t.stageCatchAt = aheadNow_;
             }
         }
         if (fill < m + fadeFrames) {
@@ -1573,17 +1585,19 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
             if (missed) aheadStageCatchUpMisses_.fetch_add(1, std::memory_order_relaxed);
             // Before its ring first grew to a quarter of its depth (a 20 ms start on a slow core) the first underrun is
             // no strike; a second such one within 10 s is (a core that misses every start would drop out every second).
-            // A stage held near the playhead (the app works on a device) is no strike either: the track is live for a
-            // second (the start's ban), then goes ahead again, the hold or not, its held stages given twice the slack
-            // (at most four times: aheadStageWiden, until the hold and its 3 s end) so a thread kept off the CPU as
-            // long again is covered.
+            // A stage held near the playhead (the app works on a device) is no strike either: the first in a hold
+            // keeps the track live for a second (the start's ban), then it goes ahead again, the hold or not, its held
+            // stages given twice the slack (aheadStageWiden, until the hold and its 3 s end) so a thread kept off the
+            // CPU as long again is covered. A second in the same hold is a thread that stays starved: the track stays
+            // live until the hold and its 3 s end (aheadStageMiss), rather than go ahead and fade out every second or two.
             const bool startMiss = !t.grown;
             const bool again = startMiss && s.aheadStartMissAt >= 0 &&
                                aheadNow_ - s.aheadStartMissAt < static_cast<int64_t>(kAheadStartAgainSeconds * sr_);
             if (startMiss && !heldClose) s.aheadStartMissAt = aheadNow_;
             if (heldClose) {
-                s.aheadStageWiden = std::min(s.aheadStageWiden + 1, 2);
-                s.aheadBanLeft = std::max<int64_t>(s.aheadBanLeft, static_cast<int64_t>(kAheadStartBanSeconds * sr_));
+                if (s.aheadStageWiden > 0) s.aheadStageMiss = true;
+                else s.aheadBanLeft = std::max<int64_t>(s.aheadBanLeft, static_cast<int64_t>(kAheadStartBanSeconds * sr_));
+                s.aheadStageWiden = 1;
                 t.starvedBack = true;
             } else if (!startMiss || again) {
                 // Live for a while (30 s, then 60 s), for good after the third (until the slot is installed again).

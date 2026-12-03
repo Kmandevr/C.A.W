@@ -81,9 +81,9 @@ struct AheadTrack {
     std::atomic<bool> serving{false};
     int behind = 0;  // the callback's: chunks it rendered for the group after its ring had grown (the thread behind)
     // The callback's, a track ahead alone with a stage held close (Engine::planAhead): the callback (aheadNow_) it last
-    // needed to catch the held stages up in, the frames it may still run in that one, and the frames of callbacks in a
-    // row it caught up in.
-    int64_t stageCatchAt = -1, stageCatchLeft = 0, stageCatchRun = 0;
+    // needed to catch the held stages up in, the frames it may still run in that one (below 0: it ran over, by less
+    // than a chunk), the last callback it ran any in, and the frames of such callbacks in a row.
+    int64_t stageCatchSeen = -1, stageCatchLeft = 0, stageCatchAt = -1, stageCatchRun = 0;
     // The thread's longest recent chunk (ns, decaying by 1/16 each chunk): a chunk it is in lands within this.
     std::atomic<uint64_t> chunkNsMost{0};
     std::atomic<bool> drain{false};  // the callback asks the producer to stop and let go ...
@@ -567,7 +567,7 @@ struct AheadTrack {
         members = 1;
         group = false;
         behind = 0;
-        stageCatchAt = -1;
+        stageCatchSeen = stageCatchAt = -1;
         stageCatchLeft = stageCatchRun = 0;
         callbackWants.store(false, std::memory_order_relaxed);
         chunkNsMost.store(0, std::memory_order_relaxed);

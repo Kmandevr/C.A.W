@@ -425,6 +425,7 @@ TEST(play_ahead_app_knob_gesture_keeps_tracks_ahead) {
 // shortfall itself from the instrument's frames in the ring (as a group's catch-up): the producer stalled for ~43 ms
 // of audio every second, the track stays ahead and the callback runs only the held device and those after it.
 TEST(play_ahead_thread_held_stage_survives_a_stalled_thread) {
+    AheadScope threaded(-1);  // the thread, also in a run whose Engines are all synchronous (--play-ahead N)
     const ProjectSpec p = kestrelFour();
     for (int attempt = 0; attempt < 3; ++attempt) {
         Engine e(48000);
@@ -482,6 +483,7 @@ TEST(play_ahead_thread_held_stage_survives_a_stalled_thread) {
 // moment (a second, no strike): it goes ahead again while the page is still open and the knob still turns, with more
 // slack for its held stage, instead of staying live until the page closes. The miss is counted.
 TEST(play_ahead_thread_held_stage_preempted_in_a_chunk_goes_ahead_again) {
+    AheadScope threaded(-1);  // the thread, also in a run whose Engines are all synchronous (--play-ahead N)
     const ProjectSpec p = kestrelFour();
     for (int attempt = 0; attempt < 3; ++attempt) {
         Engine e(48000);
@@ -526,10 +528,61 @@ TEST(play_ahead_thread_held_stage_preempted_in_a_chunk_goes_ahead_again) {
     }
 }
 
+// The audio review (2026-12-03): the callback's catch-up of a held stage is the playhead's pace, about one callback's
+// frames per callback (whole chunks, so a chunk over at most), at 96 and at 1024 frames, also right after the thread
+// was preempted inside a chunk (a long chunk that must not move the catch-up's mark near the hold's limit, the callback
+// then refilling most of 40 ms at once) and then kept off the CPU (the callback catching up alone).
+TEST(play_ahead_thread_held_stage_catch_up_stays_within_a_callback) {
+    AheadScope threaded(-1);  // the thread, also in a run whose Engines are all synchronous (--play-ahead N)
+    const ProjectSpec p = kestrelFour();
+    for (const int block : {96, 1024}) {
+        const int calls = 48000 * 4 / block, holdAt = calls / 4, preemptAt = calls / 2;
+        const int preempt = std::max(1, 480 / block), stick = std::max(3, 2880 / block);  // 10 ms, then 60 ms
+        const uint64_t bound = static_cast<uint64_t>(std::max(block, 64) + 64);
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            Engine e(48000);
+            e.setPlayAhead(true);
+            CHECK(ok(e.setProject(p)));
+            e.play();
+            std::vector<float> l(block), r(block);
+            uint64_t prev = 0, most = 0, mostAfter = 0;
+            for (int i = 0; i < calls; ++i) {
+                if (i == holdAt) CHECK(e.playAheadDeviceIntent("pad", 2, Engine::AheadIntent::Hold));
+                if (i == preemptAt) Engine::holdAheadStageChunkForTest(static_cast<uint32_t>(preempt));
+                if (i == preemptAt + preempt + 2) e.stickPlayAheadForTest(true);
+                if (i == preemptAt + preempt + 2 + stick) e.stickPlayAheadForTest(false);
+                const auto t0 = std::chrono::steady_clock::now();
+                e.process(l.data(), r.data(), block);
+                const uint64_t now = e.aheadStats().stageCatchUpFrames, did = now - prev;
+                prev = now;
+                most = std::max(most, did);
+                if (i >= preemptAt) mostAfter = std::max(mostAfter, did);
+                std::this_thread::sleep_until(t0 + std::chrono::microseconds(block * 1000000LL / 48000 / kPaceDivisor));
+            }
+            Engine::holdAheadStageChunkForTest(0);
+            e.stickPlayAheadForTest(false);
+            const Engine::AheadStats st = e.aheadStats();
+            std::printf("     %d-frame callbacks, preempted then stalled: stage catch-ups %llu (%llu frames), most in one callback "
+                        "%llu (%llu after the preemption; bound %llu), hand-backs %llu, underruns %llu\n",
+                        block, static_cast<unsigned long long>(st.stageCatchUps),
+                        static_cast<unsigned long long>(st.stageCatchUpFrames), static_cast<unsigned long long>(most),
+                        static_cast<unsigned long long>(mostAfter), static_cast<unsigned long long>(bound),
+                        static_cast<unsigned long long>(st.handBacks), static_cast<unsigned long long>(st.underruns));
+            CHECK(most <= bound);  // whatever the machine: the cap is the callback's
+            if (kSanitized) break;
+            if ((st.handBacks > 0 || st.stageCatchUps == 0) && attempt < 2) continue;  // (a busy machine: tried again)
+            CHECK_EQ(st.handBacks, uint64_t{0});
+            CHECK(st.stageCatchUps >= 1);  // the stall was covered, a callback's frames at a time
+            break;
+        }
+    }
+}
+
 // A parameter edit and an automation change made while the thread is stalled and the callback runs the held stages
 // (1024-frame callbacks): each lands at its device's frontier, read while the thread is still, and what plays is the
 // live render with the edits made at those frames, bit for bit.
 TEST(play_ahead_thread_edits_during_a_stage_catch_up_keep_the_bits) {
+    AheadScope threaded(-1);  // the thread, also in a run whose Engines are all synchronous (--play-ahead N)
     const ProjectSpec p = kestrelFour();
     ProjectSpec q = p;  // the automation change: a lane on the last effect
     ProjectAutomationLaneSpec lane;
@@ -602,6 +655,7 @@ TEST(play_ahead_thread_edits_during_a_stage_catch_up_keep_the_bits) {
 // The callback's catch-up of a held stage runs the producer's own chunks: with the page held and the thread stalled
 // past the hold's margin now and then, what plays is the live render bit for bit.
 TEST(play_ahead_thread_held_stage_catch_up_keeps_the_bits) {
+    AheadScope threaded(-1);  // the thread, also in a run whose Engines are all synchronous (--play-ahead N)
     const ProjectSpec p = kestrelFour();
     const int block = 256, calls = 48000 * 5 / block;
     const std::vector<Edit> none;
@@ -677,4 +731,43 @@ TEST(play_ahead_held_stage_underrun_is_no_strike) {
     }
     calls(60);
     CHECK(e.aheadLandsInForTest("pad", 1) >= 0);  // ahead again: never banned for good
+}
+
+// The audio review (2026-12-03): a thread that stays starved through a long hold (off the CPU 200 ms of every 1.8 s,
+// past even the widened slack) must not cycle the track through going ahead, an underrun's fade and live every second
+// or two. The first underrun in the hold is a second live; the second keeps it live until the hold and its 3 s end;
+// then it goes ahead again.
+TEST(play_ahead_held_stage_starved_thread_underruns_twice_at_most) {
+    ProjectSpec p = kestrelFour();
+    p.layers.pop_back();  // the held track alone (a stall that long would underrun the other track too)
+    AheadScope scope(3000);
+    Engine e(48000);
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    std::vector<float> l(512), r(512);
+    auto calls = [&](int n) {
+        for (int i = 0; i < n; ++i) e.process(l.data(), r.data(), 512);
+    };
+    calls(60);
+    CHECK(e.aheadStats().tracks >= 1);
+    CHECK(e.playAheadDeviceIntent("pad", 1, Engine::AheadIntent::Hold));
+    calls(30);
+    CHECK(e.aheadLandsInForTest("pad", 1) >= 0);
+    const uint64_t before = e.aheadStats().underruns;
+    for (int k = 0; k < 6; ++k) {  // 10.6 s of the page open
+        e.stallPlayAheadForTest(true);
+        calls(19);
+        e.stallPlayAheadForTest(false);
+        calls(150);
+    }
+    const uint64_t under = e.aheadStats().underruns - before;
+    std::printf("     starved through a long hold: underruns %llu\n", static_cast<unsigned long long>(under));
+    CHECK(under >= 1);
+    CHECK(under <= 2);
+    CHECK_EQ(e.aheadLandsInForTest("pad", 1), int64_t{-1});  // live while the hold lasts
+    CHECK(e.playAheadDeviceIntent("pad", 1, Engine::AheadIntent::Release));
+    calls(320);  // the 3 s after the hold
+    calls(60);
+    CHECK(e.aheadLandsInForTest("pad", 1) >= 0);  // ahead again
+    CHECK_EQ(e.aheadStats().underruns - before, under);
 }
