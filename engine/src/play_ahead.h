@@ -266,6 +266,16 @@ struct AheadTrack {
     // reads the new lanes from its own frontier on, and leaves the one it replaced there (2) for the callback to retire.
     std::atomic<int> autoState[2] = {};
     void* autoPtr[2] = {};
+    // An edit offered to the producer (Engine::aheadTakeOffer: a pattern or length edit that may lie wholly past what the
+    // ring holds). offerState 0: none; 1: the callback put it in offerCmd (an Engine::Cmd of its own), with offerAt, the
+    // ring frame the playhead was on, and released this; the producer, before its next chunk, takes it (2: the Cmd now
+    // holds what it replaced, for the callback to retire) or refuses it (3: the callback parks it and drains, as before).
+    std::atomic<int> offerState{0};
+    void* offerCmd = nullptr;
+    int64_t offerAt = 0;
+    // The producer's own: where its current run started (the ring frame from which every chunk continued the last one
+    // in the song and in the layer's pass: no wrap, no new pass), and where the next chunk would continue it.
+    int64_t runFrom = 0, runG = INT64_MIN, runN0 = INT64_MIN;
     // The producer's own: each stage's frontier (front[0] the instrument's, front[stages] = written) and the meta index
     // of its next chunk.
     int64_t front[kStages + 1] = {};
@@ -499,6 +509,8 @@ struct AheadTrack {
         limitStage.store(kStages + 1, std::memory_order_relaxed);
         limitFrames.store(0, std::memory_order_relaxed);
         for (int k = 0; k <= kStages; ++k) front[k] = frontMeta[k] = 0;
+        runFrom = 0;
+        runG = runN0 = INT64_MIN;
         for (int i = 0; i < 2; ++i) {
             autoState[i].store(0, std::memory_order_relaxed);
             autoPtr[i] = nullptr;

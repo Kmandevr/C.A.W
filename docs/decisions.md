@@ -6,6 +6,12 @@ updated: 2026-12-03
 
 # Decisions
 
+## 2026-12-03: Play-ahead's edits past the frontier (owner's plan, Claude's choices)
+
+- **[Decision, owner]** a note, clip, length or arrangement edit invalidates only the tracks it changes, from the edit's time on: wholly past what the producer has rendered it re-renders nothing (the track stays ahead and the producer renders the new material when it gets there); inside the ring it drains as before.
+- **[Decision, Claude, 2026-12-03]** the mechanism ([engine](engine.md), "Edits past the frontier"): the pattern or length command goes to the track's producer in a one-place mailbox instead of its inbox, and the producer decides at its next chunk, on its own clock, whether nothing the edit changes was rendered: one run of the song and of the layer's turn from the playhead at the edit to its head (no wrap, no new turn: across a loop wrap it says no, the conservative side), no changed note at or before its head, no changed note held, a length change only in the layer's first turn before both ends. It swaps the pattern itself (it owns the slot while it holds the track) and hands the old one back to be retired off the audio thread; a refused edit waits first in the inbox and drains as before. What the control thread works out (`patternChange`: the notes kept, the first step that differs) makes the producer's test constant-time. Live too, a held note an edit leaves as it was now sounds on untouched (it was rebound to itself, a glide of nothing), so the ahead and live renders agree. A layer's new length with a new pattern now travels as one command.
+- **[Not built, later]** re-rendering from the edit's time inside the ring (needs state snapshots of the instrument and effects at chunk boundaries), across a loop wrap, and for groups of routed tracks (a member's pattern edit drains its group as before); clip moves count from the earlier of their two places, as one range.
+
 ## 2026-12-03: Several play-ahead producers (owner's goal, Claude's choices)
 
 - **[Decision, owner, 2026-12-02]** multi-core wherever possible, bits identical, the callback never waiting on a worker.

@@ -401,4 +401,56 @@ std::vector<int> matchPatternNotes(const Pattern& from, const Pattern& to) {
     return map;
 }
 
+namespace {
+
+bool sameCurve(const NoteCurve& a, const NoteCurve& b) {
+    if (a.points.size() != b.points.size()) return false;
+    for (size_t k = 0; k < a.points.size(); ++k) {
+        const CurvePoint &x = a.points[k], &y = b.points[k];
+        if (x.t != y.t || x.v != y.v || x.k != y.k || x.exponent != y.exponent) return false;
+    }
+    return true;
+}
+
+const NoteExpression* expressionOf(const Pattern& p, const PatternNote& n) {
+    return n.extra >= 0 && static_cast<size_t>(n.extra) < p.expressions.size() ? &p.expressions[static_cast<size_t>(n.extra)] : nullptr;
+}
+
+// Whether two notes play the same (everything the engine reads: the line it was written on aside).
+bool sameNote(const Pattern& pa, const PatternNote& a, const Pattern& pb, const PatternNote& b) {
+    if (a.at != b.at || a.len != b.len || a.pitch != b.pitch || a.vel != b.vel || a.prob != b.prob || a.ratchet != b.ratchet ||
+        a.slide != b.slide || a.slideTo != b.slideTo || a.slideFrom != b.slideFrom || a.row != b.row || a.extra != b.extra)
+        return false;
+    const NoteExpression *x = expressionOf(pa, a), *y = expressionOf(pb, b);
+    if (!x || !y) return x == y;
+    return sameCurve(x->bend, y->bend) && sameCurve(x->press, y->press) && sameCurve(x->timbre, y->timbre) &&
+           x->vibDepth == y->vibDepth && x->vibRate == y->vibRate && x->vibDelay == y->vibDelay && x->from == y->from &&
+           x->span == y->span;
+}
+
+}  // namespace
+
+PatternChange patternChange(const Pattern* from, const Pattern* to) {
+    static const Pattern kEmpty;
+    const Pattern& a = from ? *from : kEmpty;
+    const Pattern& b = to ? *to : kEmpty;
+    PatternChange c;
+    const size_t na = a.notes.size(), nb = b.notes.size();
+    size_t keep = 0;
+    while (keep < na && keep < nb && sameNote(a, a.notes[keep], b, b.notes[keep])) ++keep;
+    c.keep = static_cast<int>(std::min<size_t>(keep, static_cast<size_t>(std::numeric_limits<int>::max())));
+    double at = std::numeric_limits<double>::infinity();
+    for (size_t k = keep; k < na; ++k) at = std::min(at, a.notes[k].at);
+    for (size_t k = keep; k < nb; ++k) at = std::min(at, b.notes[k].at);
+    const size_t ea = a.events.size(), eb = b.events.size();
+    size_t e = 0;
+    while (e < ea && e < eb && a.events[e].step == b.events[e].step && a.events[e].note == b.events[e].note &&
+           a.events[e].sub == b.events[e].sub && a.events[e].on == b.events[e].on)
+        ++e;
+    if (e < ea) at = std::min(at, a.events[e].step);
+    if (e < eb) at = std::min(at, b.events[e].step);
+    c.from = at;
+    return c;
+}
+
 }  // namespace caw

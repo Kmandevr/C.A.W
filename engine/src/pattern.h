@@ -95,6 +95,16 @@ std::string describePattern(const Pattern& p);
 // on at most one. Past 2^24 pairs of changed notes the second pass is skipped (their sounding notes end).
 std::vector<int> matchPatternNotes(const Pattern& from, const Pattern& to);
 
+// What an edit (`from` to `to`, either may be null: no notes) changes, for play-ahead (docs/engine.md, "Edits past the
+// frontier"): its first `keep` notes play the same in both (every field the engine reads, their expressions by value),
+// and nothing differs before step `from` (the earliest start of a note from `keep` on, or the first differing event's
+// step; infinity when nothing the engine plays differs). Control thread; linear in the notes.
+struct PatternChange {
+    int keep = 0;
+    double from = 0;
+};
+PatternChange patternChange(const Pattern* from, const Pattern* to);
+
 // Whether a note plays on a given repeat of its layer, from its probability and the seed. Same answer every time.
 bool notePlays(const PatternNote& n, uint32_t index, int64_t repeat, uint32_t seed);
 

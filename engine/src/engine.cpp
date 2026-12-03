@@ -597,9 +597,22 @@ void Engine::applyCommands() noexcept {
                 cmds_->pop(c);
                 continue;
             }
+            if (route == AheadRoute::Offer) {  // to its producer (Engine::aheadTakeOffer)
+                const int ring = slotAt(c.slot).ahead;
+                AheadTrack& t = ahead_->track(ring);
+                if (!cmds_->pop(c)) break;
+                Cmd& o = aheadOffer_[static_cast<size_t>(ring)];
+                o = c;
+                t.offerCmd = &o;
+                t.offerAt = t.read.load(std::memory_order_relaxed);  // the playhead: where live applies it
+                aheadForgetHistory(t);  // what it played before may not be what it plays now
+                t.offerState.store(1, std::memory_order_release);
+                continue;
+            }
             if (route == AheadRoute::Park) {
                 AheadTrack& t = ahead_->track(slotAt(c.slot).ahead);
-                if (t.parked == kAheadInbox) {  // full: the track comes back now, with a 5 ms fade
+                // (An offered edit takes a place too: it waits here, first, if its producer refuses it.)
+                if (t.parked + (t.offerState.load(std::memory_order_relaxed) != 0 ? 1 : 0) >= kAheadInbox) {  // full: the track comes back now, with a 5 ms fade
                     aheadRequestDrain(t, true, kAheadInboxFull);
                     break;
                 }
@@ -755,11 +768,19 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 auto carried = [map](uint32_t note) {
                     return map && note < map->size() ? (*map)[note] : -1;
                 };
+                const Pattern* next = c.pattern ? c.pattern->get() : nullptr;
+                if (c.withSteps) s.steps = c.steps;
                 if (NoteEvents* held = notesOf(s)) {
-                    // None keeps pointing into the old pattern.
+                    // None keeps pointing into the old pattern. A note the edit left as it was (one of the first
+                    // keepNotes) sounds on untouched, as if nothing had changed (play-ahead's producer does the same
+                    // when it takes the edit later: aheadTakeOffer).
                     NoteEvents& notes = *held;
                     for (NoteEvents::Held& h : notes.held()) {
                         if (!h.active || h.source != NoteEvents::Source::Pattern) continue;
+                        if (next && h.note < static_cast<uint32_t>(std::max(0, c.keepNotes))) {
+                            keepHeldNote(h, *next);
+                            continue;
+                        }
                         h.ex = nullptr;
                         const int to = carried(h.note);
                         if (to < 0) {
@@ -1481,6 +1502,15 @@ bool Engine::noteSpan(const Slot& slot, const PatternNote& n, uint32_t sub, int6
     start = passFrame(slot, sampletime::ratchetStep(n.at, n.len, ratchet, s), c);
     stop = passFrame(slot, sampletime::ratchetStep(n.at, n.len, ratchet, s + 1), c);
     return true;
+}
+
+// A held note whose note an edit left as it was (the same index, everything it plays the same): it sounds on, its
+// expression now read from the new pattern (the same values).
+void Engine::keepHeldNote(NoteEvents::Held& h, const Pattern& next) noexcept {
+    if (h.note >= next.notes.size()) return;
+    const PatternNote& n = next.notes[h.note];
+    const bool expressive = n.extra >= 0 && static_cast<size_t>(n.extra) < next.expressions.size();
+    if (!h.rebind) h.ex = expressive ? &next.expressions[static_cast<size_t>(n.extra)] : nullptr;
 }
 
 // A held note carried across a pattern edit, at the start of its next chunk (n0): if its new note still covers the

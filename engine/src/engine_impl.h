@@ -378,6 +378,13 @@ struct Engine::Cmd {
     // SetOrder: slots in dependency order; SetPattern: for each note of the old pattern, the new note that carries it
     // on, or -1 (matchPatternNotes). Owned; retired by the audio thread.
     std::vector<int>* orderList = nullptr;
+    // SetPattern: its first `keepNotes` notes play as the old pattern's (they sound on untouched), and nothing differs
+    // before pattern step `changeStep` (patternChange); `withSteps`: the layer's length becomes `steps` with it. With
+    // `changeKnown` (set by the control thread), SetPattern and SetSteps may go to an ahead track's producer with no
+    // drain when nothing they change was rendered (Engine::aheadTakeOffer).
+    int keepNotes = 0;
+    double changeStep = 0;
+    bool withSteps = false, changeKnown = false;
     SlotTable* table = nullptr;  // Grow: the larger slot table (owned; the one it replaces is retired)
     int slot = 0;
     ComponentChain* masterChain = nullptr;  // SetMasterChain: the master's; SetInserts/SetInstrument: the slot's (owned)

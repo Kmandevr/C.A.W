@@ -315,6 +315,12 @@ Engine::~Engine() {
             delete c.song;
             delete c.vca;
         }
+    if (aheadOffer_)  // edits offered to ahead tracks' producers (SetPattern: its pattern, or the one it replaced)
+        for (int i = 0; i < PlayAhead::kTracks; ++i) {
+            Cmd& c = aheadOffer_[static_cast<size_t>(i)];
+            delete c.pattern;
+            delete c.orderList;
+        }
     // No audio thread runs any more: free everything directly.
     Cmd c;
     while (cmds_->pop(c)) {
