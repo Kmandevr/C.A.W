@@ -413,3 +413,24 @@ TEST(play_ahead_thread_longer_track_stays_ahead) {
         break;
     }
 }
+
+// A longer layer offered just as the producer's next chunk starts at the old end (the pad from 32 to 64 steps, its
+// note from step 28 held across step 32; at callback 177 the ring ends exactly at 180,000, step 32): that chunk would
+// start a new turn with the old length, so the producer refuses before planning it (no notes released, no chase),
+// the track drains, and the edit lands at the ring's end, where only the new length plays: the note sounds on, the
+// bits of the live render with the edit at the same callback.
+TEST(play_ahead_longer_track_offered_at_the_old_end_matches_live) {
+    const std::string notes = "---\n0 C3 6 0.8\n8 E3 6 0.8\n16 G3 6 0.8\n28 C4 8 0.9\n";
+    const ProjectSpec p = song("---\nkind: pattern\nlength: 32\n" + notes, riffPattern(-1));
+    const ProjectSpec q = song("---\nkind: pattern\nlength: 64\n" + notes, riffPattern(-1));
+    const int at = 177, calls = 230;
+    const Run live = render(p, q, -1, at, calls), ahead = render(p, q, 3000, at, calls);
+    const Run unedited = render(p, p, -1, -1, calls);
+    CHECK_EQ(ahead.before.tracks, 2);
+    const size_t d = firstDiff(live.out, ahead.out);
+    if (d != SIZE_MAX) std::printf("     first differing frame %zu\n", d);
+    CHECK(d == SIZE_MAX);
+    CHECK(firstDiff(unedited.out, live.out) != SIZE_MAX);  // the note held on past step 32 is heard
+    CHECK_EQ(ahead.after.causes[Engine::kAheadProject], uint64_t{1});
+    CHECK_EQ(ahead.after.laterEdits, uint64_t{0});
+}

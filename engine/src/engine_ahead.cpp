@@ -191,11 +191,12 @@ int Engine::aheadRender(void* ctx, AheadTrack& t, int most) noexcept {
     Slot& s = *static_cast<Slot*>(t.slotRef);
     TrackClock& c = t.clock;
     if (!t.loopTaken()) return 0;  // a loop change moved a wrap it rendered: nothing more (the callback drops it)
-    if (t.offerState.load(std::memory_order_acquire) == 3) return 0;  // an edit it refused: the ring ends here
+    const int offer = e.aheadOfferBefore(s, t, c);  // an edit offered: decided now if this chunk starts a new turn
+    if (offer == 3) return 0;  // an edit it refused: nothing more until the callback has parked it
     int m = static_cast<int>(std::min<int64_t>({static_cast<int64_t>(most), kBlock, c.wrapAt() - c.g}));
     if (m <= 0) return 0;
     e.planTrack(s, m, c);
-    if (!e.aheadTakeOffer(s, t, m, c)) return 0;  // an edit past the frontier, or refused: the ring ends here
+    if (!e.aheadTakeOffer(s, t, m, c, offer == 1)) return 0;  // an edit past the frontier, or refused
     if (!c.timeConstant) c.song->tempo.stepsAt(c.g, m, t.steps);
     e.runInstrument(s, m, c);
     std::copy_n(s.instL, m, t.bufL);
@@ -269,7 +270,7 @@ int Engine::aheadRenderStaged(AheadTrack& t, int most) noexcept {
         if (t.stageMay(k, rd)) did = std::max(did, aheadStage(s, t, k));
     // The instrument: room in the ring, its loop change taken, not past a drain's end, within its limit if held.
     const int64_t h = t.head.load(std::memory_order_relaxed);
-    bool inst = t.room() && t.loopTaken() && t.offerState.load(std::memory_order_acquire) != 3;  // (3: an edit refused)
+    bool inst = t.room() && t.loopTaken();
     if (inst && t.drain.load(std::memory_order_acquire)) {
         const int64_t at = t.drainAt.load(std::memory_order_relaxed);
         inst = at >= 0 && h < at;
@@ -277,10 +278,12 @@ int Engine::aheadRenderStaged(AheadTrack& t, int most) noexcept {
         inst = h < rd + t.limitFrames.load(std::memory_order_relaxed);
     }
     TrackClock& c = t.clock;
+    const int offer = inst ? aheadOfferBefore(s, t, c) : 0;  // an edit offered: decided now if a new turn starts
+    if (offer == 3) inst = false;  // an edit it refused: nothing more until the callback has parked it
     int m = inst ? static_cast<int>(std::min<int64_t>({static_cast<int64_t>(most), kBlock, c.wrapAt() - c.g})) : 0;
     if (m <= 0) return did;
     planTrack(s, m, c);
-    if (!aheadTakeOffer(s, t, m, c)) return did;  // an edit past the frontier, or refused: the ring ends here
+    if (!aheadTakeOffer(s, t, m, c, offer == 1)) return did;  // an edit past the frontier, or refused
     if (!c.timeConstant) c.song->tempo.stepsAt(c.g, m, t.steps);
     runInstrument(s, m, c);
     std::copy_n(s.instL, m, t.bufL);
@@ -375,22 +378,36 @@ bool Engine::aheadAutomationBack(AheadTrack& t, bool owner) noexcept {
 
 bool Engine::aheadOfferable(const Cmd& c, const AheadTrack& t) const noexcept {
     if (!c.changeKnown || t.group || t.parked > 0 || t.offerState.load(std::memory_order_relaxed) != 0) return false;
-    const int st = t.state.load(std::memory_order_acquire);
-    if (st != AheadTrack::Worker && st != AheadTrack::Lead) return false;
+    // Not while the callback builds the lead: it plays what its own render loop gave it this chunk, which a refusal
+    // would leave short (an edit there drains, as before).
+    if (t.state.load(std::memory_order_acquire) != AheadTrack::Worker) return false;
     if (t.drain.load(std::memory_order_relaxed) || t.underrun || t.dropped || aheadDeep(t)) return false;
     // A staged track with no instrument: its producer may never reach the take (the edit would wait for the hand-back).
     if (t.staged && (!t.slotRef || !static_cast<const Slot*>(t.slotRef)->instrument)) return false;
     return t.loopSeq.load(std::memory_order_relaxed) == t.loopAck.load(std::memory_order_acquire);
 }
 
-// The producer, after planTrack for the chunk at its head (m may shrink: a shorter turn). Producer-owned state only:
-// one producer holds the track at a time (AheadTrack::serving), so the slot's pattern, length and held notes are its.
-// False: it refused an edit, and renders nothing more until the callback has parked it and asked it to let go, so the
-// ring ends where the edit came, as a parked edit's always did (planTrack's work for this chunk is done again, the
-// same, by whoever renders it: it depends only on the clock).
-bool Engine::aheadTakeOffer(Slot& s, AheadTrack& t, int& m, const TrackClock& c) noexcept {
+// The producer, before planTrack for the chunk at its head: the offer's state, read once for the chunk (0 none, 1
+// offered, 3 refused). One that would start a new turn of the layer's loop (or a new pass of the song: a wrap) is
+// refused here, before planTrack releases the held notes and chases for it: whoever renders that chunk after the edit
+// has landed plans it with the edit's length, as the live render does (a longer layer: no new turn at all).
+int Engine::aheadOfferBefore(Slot& s, AheadTrack& t, const TrackClock& c) noexcept {
+    const int st = t.offerState.load(std::memory_order_acquire);
+    if (st != 1 || (passAt(s, c) == s.k && c.epoch == s.epoch)) return st;
+    t.offerState.store(3, std::memory_order_release);
+    return 3;
+}
+
+// The producer, after planTrack for the chunk at its head (m may shrink: a shorter turn); `offered`: the state read
+// before planTrack was 1, so planTrack started no new turn (aheadOfferBefore) and did nothing but work out where the
+// chunk lies. Producer-owned state only: one producer holds the track at a time (AheadTrack::serving), so the slot's
+// pattern, length and held notes are its. False: it refused the edit, and renders nothing more until the callback
+// has parked it and asked it to let go: the ring then ends at that head, or a little further under a staggered drain
+// (AheadTrack::drainAt), and the edit lands there, the bits consistent either way (whoever renders this chunk next
+// plans it again, the same: no new turn started).
+bool Engine::aheadTakeOffer(Slot& s, AheadTrack& t, int& m, const TrackClock& c, bool offered) noexcept {
     if (c.g != t.runG || s.n0 != t.runN0) t.runFrom = t.head.load(std::memory_order_relaxed);  // a wrap or a new pass
-    if (t.offerState.load(std::memory_order_acquire) == 1) {
+    if (offered) {
         Cmd& o = *static_cast<Cmd*>(t.offerCmd);
         bool take = t.runFrom <= t.offerAt;  // one run from the playhead at the edit to here
         const bool steps = (o.type == Cmd::SetSteps || o.withSteps) && o.steps != s.steps;
@@ -1347,6 +1364,13 @@ bool Engine::planAhead(Slot& s, int& m) noexcept {
     // Tests (no thread): a drain lets go now; the ring is filled in the track's node (aheadPull), so this chunk
     // will find m + aheadSyncExtra_ frames there unless the producer is stalled.
     const bool sync = !a.threaded();
+    // Tests: an offered edit is answered here, before this chunk is planned, so a refusal (the ring ends where the
+    // producer stopped) drains now, as a parked edit does, rather than leave the node's fill short of the chunk.
+    if (sync && t.offerState.load(std::memory_order_relaxed) == 1 && t.state.load(std::memory_order_relaxed) == AheadTrack::Worker &&
+        !a.stallForTest.load(std::memory_order_relaxed)) {
+        a.serviceSync(t, m + std::max(0, aheadSyncExtra_));
+        aheadOfferBack(t, s.ahead, false);
+    }
     if (sync && t.drain.load(std::memory_order_relaxed)) a.serviceSync(t, 0);
     int st = t.state.load(std::memory_order_acquire);
     // A loop change: the producer let go before it took it (the callback owns the clock now), or it found a wrap the

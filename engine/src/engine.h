@@ -610,6 +610,7 @@ private:
     int processChunk(float* l, float* r, int maxFrames) noexcept;  // returns the frames it ran
     int planChunk(int maxFrames) noexcept;
     void planTrack(Slot& s, int& m, const TrackClock& c) noexcept;
+    int64_t passAt(const Slot& s, const TrackClock& c) const noexcept;  // planTrack's turn, with no side effects
     // Graph nodes (audio thread): a track (its instrument, inserts and mix), a folder bus, and the master stage.
     void runTrackNode(int slot, float* outL, float* outR, int m) noexcept;
     void runDelay(Slot& s, float* outL, float* outR, int m) noexcept;
@@ -690,7 +691,8 @@ private:
     // producer's take (after planTrack: the edit goes in if nothing it changes was rendered); the callback's end of it
     // (`ring`: t's index; `owner`: the producer let go). False: no room to retire yet.
     bool aheadOfferable(const Cmd& c, const AheadTrack& t) const noexcept;
-    bool aheadTakeOffer(Slot& s, AheadTrack& t, int& m, const TrackClock& c) noexcept;
+    int aheadOfferBefore(Slot& s, AheadTrack& t, const TrackClock& c) noexcept;
+    bool aheadTakeOffer(Slot& s, AheadTrack& t, int& m, const TrackClock& c, bool offered) noexcept;
     bool aheadOfferBack(AheadTrack& t, int ring, bool owner) noexcept;
     static size_t retirementNeed(const Cmd& c) noexcept;
     void applyCommand(Cmd& c) noexcept;
