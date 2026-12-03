@@ -98,7 +98,7 @@ A pattern can be imported from, and exported to, MIDI files for use in Reaper an
 
 ## Playback
 
-Tests: `engine_test.cpp` (meters, audition, folder buses, routing, automation), `engine_transport_test.cpp`, `engine_overload_test.cpp`, `engine_arrangement_test.cpp` and `engine_capacity_test.cpp`, sharing `engine_test_harness.h`; the graph's channels, routing, typed ports and parameters in `graph_channels_test.cpp`, `graph_routing_test.cpp`, `graph_typed_ports_test.cpp` and `graph_parameters_test.cpp` (`caw_rt_tests`).
+Tests: `engine_test.cpp` (meters, audition, folder buses, routing, automation), `engine_transport_test.cpp`, `engine_overload_test.cpp`, `engine_arrangement_test.cpp` and `engine_capacity_test.cpp`, sharing `engine_test_harness.h`; the graph's channels, routing, typed ports and parameters in `graph_channels_test.cpp`, `graph_routing_test.cpp`, `graph_typed_ports_test.cpp` and `graph_parameters_test.cpp` (`caw_rt_tests`); in `engine_rt_test.cpp`, also `caw_rt_tests`, nothing the audio thread does allocates, and the first callback after Play costs at most twice the callbacks that start the loop again, which play the same beat-1 notes (#316).
 
 - **Project:** BPM, beats per bar, loop length in bars, seed and master volume, and a tempo map and time signatures (below). The project loop is the song step it ends on as a sample on the tempo map (`round(steps × 60 × sr / (bpm × 4))` with one tempo), and every layer restarts when it wraps.
 - **Tempo map and time signatures (batch 1.0.3, #207, C API 31; `src/tempo_map.h`):**
