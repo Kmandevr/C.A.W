@@ -38,6 +38,7 @@
   "test/collab_codec_test.dart": 4.5,
   "test/collab_fractional_key_test.dart": 2.7,
   "test/collab_host_admission_test.dart": 1.7,
+  "test/collab_host_bin_test.dart": 4.4,
   "test/collab_host_pipeline_test.dart": 2.9,
   "test/collab_host_property_test.dart": 3.8,
   "test/collab_host_security_test.dart": 1.7,

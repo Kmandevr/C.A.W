@@ -1,4 +1,4 @@
-# App checks: analysis and tests on every pull request; the Android APK and Windows app on Main or on demand;
+# App checks: analysis and tests on every pull request; the Android APK, Windows app and session host on Main or on demand;
 # a GitHub Release (pre-release while in beta) from a version tag or from Run workflow with "release"; and each
 # push to Main that builds replaces the rolling "Every change" pre-release (tag latest-main). Both publish the
 # small-update manifest and patches (scripts/update-delta.js).
@@ -516,6 +516,56 @@ jobs:
           name: caw-windows-zip
           path: caw-windows.zip
           retention-days: 30
+
+  # The standalone session host (app/packages/caw_collab/bin/caw_host.dart, docs/app.md "caw_collab"): built with
+  # `dart compile exe` on each target's own runner, run once (--version, --help) and uploaded; the Linux x64 job also
+  # builds its container image (not pushed). Like the installables: on Main or on demand, never on a pull request.
+  # The Dart SDK is the one the pinned Flutter (FLUTTER_VERSION) bundles, from Dart's archive, checked by SHA-256.
+  host:
+    name: Session host (${{ matrix.name }})
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.installables)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x64, os: ubuntu-24.04, sdk: linux-x64, sha: ea864bc64df30a6b8bdf30b2e32550f7717d9a890de8f40293aeabb924fe232b, exe: caw_host, artifact: caw-host-linux-x64, docker: true }
+          - { name: Linux Arm64, os: ubuntu-24.04-arm, sdk: linux-arm64, sha: 19a731647c3ed55058ee46dde00330150e6a8729bb6121b4a31e86084c8a3e6d, exe: caw_host, artifact: caw-host-linux-arm64, docker: false }
+          - { name: Windows x64, os: windows-2025, sdk: windows-x64, sha: aed8e4a8932ce8fa18ea32f990e43b4a1c9390a4c73777ab6fdf77fc9f4524d1, exe: caw_host.exe, artifact: caw-host-windows-x64, docker: false }
+    env:
+      DART_VERSION: 3.13.5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Dart
+        shell: bash
+        run: |
+          zip="$RUNNER_TEMP/dart.zip"
+          curl -sSfL -o "$zip" "https://storage.googleapis.com/dart-archive/channels/stable/release/${DART_VERSION}/sdk/dartsdk-${{ matrix.sdk }}-release.zip"
+          echo "${{ matrix.sha }}  $zip" | sha256sum -c -
+          (cd "$RUNNER_TEMP" && cmake -E tar xf "$zip") && rm "$zip"  # cmake: one unzip on Linux and Windows
+          echo "$RUNNER_TEMP/dart-sdk/bin" >> "$GITHUB_PATH"
+      - name: Build
+        shell: bash
+        working-directory: app/packages/caw_collab
+        run: |
+          dart --disable-analytics
+          dart pub get
+          mkdir -p build
+          dart compile exe bin/caw_host.dart -o "build/${{ matrix.exe }}"
+      - name: Run it once
+        shell: bash
+        working-directory: app/packages/caw_collab
+        run: |
+          "build/${{ matrix.exe }}" --version
+          "build/${{ matrix.exe }}" --help > /dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: app/packages/caw_collab/build/${{ matrix.exe }}
+          retention-days: 30
+      - name: Build the container image
+        if: matrix.docker
+        run: docker build -f app/packages/caw_collab/Dockerfile -t caw-host:check app/packages
 
   release:
     name: GitHub Release

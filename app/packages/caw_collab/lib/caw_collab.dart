@@ -10,6 +10,7 @@ export 'fractional_key.dart';
 export 'host/crc32.dart';
 export 'host/file_storage.dart';
 export 'host/host_core.dart';
+export 'host/host_transport.dart';
 export 'host/memory_transport.dart';
 export 'host/messages.dart';
 export 'host/password.dart';
