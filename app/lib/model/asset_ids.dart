@@ -1,0 +1,237 @@
+// Content-hashed assets (G8, hidden groundwork for live collaboration): a file's identity is the sha256 of its bytes.
+// This file holds the platform-free parts: the id's shape, the per-device path cache (path -> size, mtime, sha256, so
+// an unchanged file is never hashed twice and a moved file is found by its content) and the project-wide passes that
+// give every reference its id and apply hashes a package verified. The app-state side is app_state/assets.dart.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:caw_services/sha256.dart';
+
+import 'atomic_file.dart';
+import 'audio_clips.dart';
+import 'flock.dart';
+import 'project.dart';
+import 'project_dependencies.dart';
+import 'sampler.dart';
+
+/// Most bytes one asset may have (the package limit: 1 GiB); a larger file is never hashed.
+const maxAssetBytes = 1 << 30;
+
+/// The digest of the file at [path], read a chunk at a time off the UI isolate.
+Future<String> sha256OfFile(String path) => Isolate.run(() => sha256OfFileSync(path));
+
+/// What this device knows about files it hashed: by path, with the size and modification time the hash was made at,
+/// so a file that changed is hashed again and one that did not is not. Also answers "where is the file with this
+/// content on this device" ([knownPath]). Bounded; written beside the app's data when a [file] is given.
+class AssetPathCache {
+  AssetPathCache({this.file, this.maxEntries = 20000, Future<String> Function(String path)? hasher})
+      : _hasher = hasher ?? sha256OfFile;
+
+  final File? file;
+  final int maxEntries;
+  final Future<String> Function(String path) _hasher;
+  final Map<String, _Seen> _byPath = {};
+  final Map<String, Future<String?>> _inFlight = {};
+  bool _loaded = false;
+
+  /// Hash lookups answered from the cache, and those that read the file (for tests and the log).
+  int hits = 0, misses = 0;
+
+  int get length => _byPath.length;
+
+  /// The sha256 of the file at [path]: cached when its size and modification time still match, else read (a chunk
+  /// at a time, off the UI isolate) and cached. Null when [path] is not a plain readable file or is over
+  /// [maxAssetBytes]; never throws.
+  Future<String?> hashOf(String path) {
+    if (!isSafeLocalPath(path)) return Future.value();
+    return _inFlight[path] ??= _hash(path).whenComplete(() => _inFlight.remove(path));
+  }
+
+  Future<String?> _hash(String path) async {
+    try {
+      final before = await FileStat.stat(path);
+      if (before.type != FileSystemEntityType.file || before.size > maxAssetBytes) return null;
+      final seen = _byPath[path];
+      if (seen != null && seen.size == before.size && seen.mtime == before.modified.millisecondsSinceEpoch) {
+        hits++;
+        return seen.sha;
+      }
+      misses++;
+      final sha = await _hasher(path);
+      // Written to while it was read: not trusted for the cache (the caller still gets what was read).
+      final after = await FileStat.stat(path);
+      if (after.size == before.size && after.modified == before.modified) _remember(path, before, sha);
+      return sha;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _remember(String path, FileStat stat, String sha) {
+    _byPath.remove(path);
+    _byPath[path] = _Seen(stat.size, stat.modified.millisecondsSinceEpoch, sha);
+    while (_byPath.length > maxEntries) {
+      _byPath.remove(_byPath.keys.first);
+    }
+  }
+
+  /// Notes that [path] holds [sha] now (a file the app just wrote and hashed itself).
+  Future<void> remember(String path, String sha) async {
+    try {
+      final stat = await FileStat.stat(path);
+      if (stat.type == FileSystemEntityType.file) _remember(path, stat, sha);
+    } catch (_) {}
+  }
+
+  /// A path on this device that holds [sha] right now (it is there and unchanged since it was hashed), else null.
+  /// A file that is gone or changed is dropped from the cache.
+  String? knownPath(String sha, {Iterable<String> except = const []}) {
+    final skip = except.toSet();
+    for (final e in _byPath.entries.toList().reversed) {
+      if (e.value.sha != sha || skip.contains(e.key)) continue;
+      try {
+        final stat = FileStat.statSync(e.key);
+        if (stat.type == FileSystemEntityType.file && stat.size == e.value.size &&
+            stat.modified.millisecondsSinceEpoch == e.value.mtime) {
+          return e.key;
+        }
+      } catch (_) {}
+      _byPath.remove(e.key);
+    }
+    return null;
+  }
+
+  /// Reads the cache file (once); a missing, oversized or damaged file is an empty cache.
+  Future<void> load() async {
+    if (_loaded) return;
+    _loaded = true;
+    final f = file;
+    if (f == null) return;
+    try {
+      if (!await f.exists() || await f.length() > (8 << 20)) return;
+      final j = jsonDecode(await f.readAsString());
+      if (j is! Map || j['v'] != 1 || j['files'] is! List) return;
+      for (final e in (j['files'] as List).take(maxEntries)) {
+        if (e is! Map) continue;
+        final p = e['p'], s = e['s'], m = e['m'], h = cleanAssetId(e['h']);
+        if (p is String && p.length <= 4096 && isSafeLocalPath(p) && s is int && s >= 0 && m is int && h != null) {
+          _byPath.putIfAbsent(p, () => _Seen(s, m, h));
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> save() async {
+    final f = file;
+    if (f == null) return;
+    try {
+      await f.parent.create(recursive: true);
+      await writeFileAtomically(f, jsonEncode({
+        'v': 1,
+        'files': [for (final e in _byPath.entries) {'p': e.key, 's': e.value.size, 'm': e.value.mtime, 'h': e.value.sha}],
+      }));
+    } catch (_) {}
+  }
+}
+
+class _Seen {
+  const _Seen(this.size, this.mtime, this.sha);
+  final int size, mtime;
+  final String sha;
+}
+
+/// One file reference of a project that has a content id: where it is and what it holds.
+typedef AssetRef = ({String path, String? assetId});
+
+/// Every file reference in [p] (audio assets, sampler zones, Flock's sample, sample slots) as (path, id or null).
+Iterable<AssetRef> projectAssetRefs(ProjectDoc p) sync* {
+  for (final a in p.assets) {
+    yield (path: a.path, assetId: a.sha256);
+  }
+  for (final (_, use) in projectComponentUses(p)) {
+    if (use.id == samplerComponentId) {
+      for (final z in SamplerState.fromBase64(use.state).zones) {
+        yield (path: z.path, assetId: z.assetId);
+      }
+    }
+    if (flockSampleOf(use) case final path?) yield (path: path, assetId: flockAssetOf(use));
+    for (final s in use.samples) {
+      if (s.path case final path?) yield (path: path, assetId: s.assetId);
+    }
+  }
+}
+
+/// Sets [sha] as the content id of every reference in [p] to the file at [path] (those with another id included: the
+/// caller has verified the file). Returns how many references changed.
+int applyAssetId(ProjectDoc p, String path, String sha) {
+  var n = 0;
+  for (final a in p.assets) {
+    if (a.path == path && a.sha256 != sha) {
+      a.sha256 = sha;
+      n++;
+    }
+  }
+  for (final (_, use) in projectComponentUses(p)) {
+    if (use.samples.any((s) => s.path == path && s.assetId != sha)) {
+      for (final s in use.samples) {
+        if (s.path == path && s.assetId != sha) {
+          s.assetId = sha;
+          n++;
+        }
+      }
+    }
+    if (use.id == samplerComponentId) {
+      final state = SamplerState.fromBase64(use.state);
+      var changed = false;
+      for (final z in state.zones) {
+        if (z.path == path && z.assetId != sha) {
+          z.assetId = sha;
+          changed = true;
+          n++;
+        }
+      }
+      if (changed) use.state = state.toBase64();
+    }
+    if (flockSampleOf(use) == path && flockAssetOf(use) != sha) {
+      use.state = flockStateFor(path, assetId: sha);
+      n++;
+    }
+  }
+  return n;
+}
+
+/// The id [p] already records for the file at [path] (the first reference that has one), or null.
+String? assetIdAt(ProjectDoc p, String path) {
+  for (final r in projectAssetRefs(p)) {
+    if (r.path == path && r.assetId != null) return r.assetId;
+  }
+  return null;
+}
+
+/// The paths in [p] that name a file with no content id yet and that [mayRead] allows hashing.
+List<String> pathsWithoutId(ProjectDoc p, bool Function(String path) mayRead) {
+  final out = <String>{};
+  for (final r in projectAssetRefs(p)) {
+    if (r.assetId == null && mayRead(r.path)) out.add(r.path);
+  }
+  return out.toList();
+}
+
+/// Points references that name a file missing on this device but carry a content id at where this device already
+/// holds that content ([where]: a path for an id, null for none). Returns how many paths moved.
+int relinkByContent(ProjectDoc p, bool Function(String path) exists, String? Function(String sha, Set<String> except) where) {
+  final gone = <String, String>{};
+  for (final r in projectAssetRefs(p)) {
+    if (r.assetId != null && isSafeLocalPath(r.path) && !gone.containsKey(r.path) && !exists(r.path)) {
+      gone[r.path] = r.assetId!;
+    }
+  }
+  var moved = 0;
+  for (final e in gone.entries) {
+    final to = where(e.value, gone.keys.toSet());
+    if (to != null) moved += relinkProjectPath(p, e.key, to, keepId: true);
+  }
+  return moved;
+}

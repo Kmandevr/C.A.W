@@ -2,6 +2,7 @@
 import 'dart:convert';
 
 import 'app_state.dart';
+import 'audio_clips.dart' show cleanAssetId;
 import 'project.dart';
 
 const flockComponentId = 'org.caw.flock';
@@ -26,9 +27,21 @@ String? flockSampleOf(ComponentUseDoc use) {
   }
 }
 
-/// The state naming [path] (null: none), base64 of the engine's JSON.
-String flockStateFor(String? path) =>
-    base64Encode(utf8.encode(jsonEncode(path == null || path.isEmpty ? const <String, Object>{} : {'path': path})));
+/// The sha256 a Flock entry's state records for its sample (G8), or null (none, or not hashed yet).
+String? flockAssetOf(ComponentUseDoc use) {
+  if (flockSampleOf(use) == null) return null;
+  try {
+    final j = jsonDecode(utf8.decode(base64Decode(use.state!)));
+    return j is Map ? cleanAssetId(j['asset']) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// The state naming [path] (null: none), base64 of the engine's JSON, with [assetId] (the file's sha256) beside the
+/// path when known (the engine reads `path` only).
+String flockStateFor(String? path, {String? assetId}) => base64Encode(utf8.encode(jsonEncode(
+    path == null || path.isEmpty ? const <String, Object>{} : {'path': path, 'asset': ?assetId})));
 
 extension FlockEdit on AppState {
   /// The sample [layer]'s Flock reads (null: a built-in tone, or the instrument isn't Flock).

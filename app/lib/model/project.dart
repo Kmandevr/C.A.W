@@ -495,9 +495,13 @@ class ComponentUseDoc {
 /// One sample slot of a component (the drums' pads): a file the app keeps ([path]) or a built-in pack sound
 /// ([builtin]), never both. The engine's limits (engine/src/project.cpp): 256 entries, slot 0..65535.
 class ComponentSampleDoc {
-  ComponentSampleDoc(this.slot, {this.path, this.builtin, this._uid});
+  ComponentSampleDoc(this.slot, {this.path, this.builtin, this.assetId, this._uid});
   final int slot;
   final String? path, builtin;
+
+  /// The sha256 of the file at [path] (G8): its identity beyond this device, where [path] is a cache entry. Null for a
+  /// built-in sound, and until the file has been hashed.
+  String? assetId;
 
   /// Its instance id (`cs…`, lib/model/instance_ids.dart).
   String get uid => _uid ??= newId(InstanceIds.sample);
@@ -507,7 +511,8 @@ class ComponentSampleDoc {
   String get label => builtin ?? (path ?? '').split(RegExp(r'[/\\]')).last;
 
   Map<String, dynamic> toJson({bool withIds = false}) =>
-      {'slot': slot, if (path != null) 'path': path, if (builtin != null) 'builtin': builtin, if (withIds) 'uid': uid};
+      {'slot': slot, if (path != null) 'path': path, if (builtin != null) 'builtin': builtin,
+        if (path != null && assetId != null) 'asset': assetId, if (withIds) 'uid': uid};
 
   static ComponentSampleDoc? fromJson(Object? j) {
     if (j is! Map) return null;
@@ -515,7 +520,7 @@ class ComponentSampleDoc {
     final path = _boundedProjectText(j['path'], 4096), builtin = _boundedProjectText(j['builtin'], 256);
     if (slot is! int || slot < 0 || slot > 65535 || path.isEmpty == builtin.isEmpty) return null;
     return ComponentSampleDoc(slot, path: path.isEmpty ? null : path, builtin: builtin.isEmpty ? null : builtin,
-        uid: InstanceIds.read(j['uid'], InstanceIds.sample));
+        assetId: path.isEmpty ? null : cleanAssetId(j['asset']), uid: InstanceIds.read(j['uid'], InstanceIds.sample));
   }
 
   /// One entry per slot (the last wins), at most 256.
