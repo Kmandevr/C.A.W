@@ -611,7 +611,7 @@ void main() {
       final json = p.toJson()..['caw_app_project'] = ProjectDoc.fileVersion + 1;
       final file = File('${tmp.path}/p1.json');
       await storage.save(p);
-      final path = (await tmp.list().firstWhere((e) => e.path.endsWith('.json'))).path;
+      final path = file.path;  // the project file, not its view sidecar
       await File(path).writeAsString(jsonEncode(json));
       final before = await File(path).readAsString();
       await expectLater(storage.load('p1'), throwsA(isA<NewerProjectFormat>()));

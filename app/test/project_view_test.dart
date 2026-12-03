@@ -82,12 +82,21 @@ void main() {
     test('an old project keeps its view fields and the next save moves them to the sidecar', () async {
       final p = viewed();
       await file('viewed.json').writeAsString(whole(p));  // as a C.A.W before the sidecar saved it
+      final edited = DateTime(2021, 3, 4);
+      await file('viewed.json').setLastModified(edited);
       final loaded = (await storage.load('viewed'))!;
       expect(whole(loaded), whole(p));
       await storage.save(loaded);
       expect((await file('viewed.json').readAsString()).contains('"take_height"'), isFalse);
       expect(await file('viewed.view.json').exists(), isTrue);
-      expect(whole((await ProjectStorage(root).load('viewed'))!), whole(p));
+      // Only the layout changed, not the content: Files › Projects still dates it from its last edit.
+      expect(await file('viewed.json').lastModified(), edited);
+      await storage.save(loaded);
+      expect(await file('viewed.json').lastModified(), edited);
+      loaded.name = 'Renamed';
+      await storage.save(loaded);
+      expect((await file('viewed.json').lastModified()).isAfter(edited), isTrue);
+      expect(whole((await ProjectStorage(root).load('viewed'))!), whole(loaded));
     });
 
     test('a missing, corrupt, oversized or other project\'s sidecar gives the defaults, never a failed load', () async {

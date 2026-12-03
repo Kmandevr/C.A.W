@@ -643,8 +643,11 @@ List<(String, int, int, String, bool)> _scan(String root, Map<String, List<Objec
       final j = jsonDecode(f.readAsStringSync());
       // Only a project whose id is its file's name can be opened by it.
       if (j is! Map<String, dynamic> || j['id'] != id) continue;
+      // Its size counts its view sidecar too (a save writes both, so the project file's time and size follow it).
+      final view = File('$root${Platform.pathSeparator}${ProjectView.fileName(id)}');
+      final bytes = size + (view.existsSync() ? view.lengthSync() : 0);
       out.add((id, mtime, size,
-          jsonEncode(ProjectMeta.fromProject(id, j, modified: stat.modified, bytes: size).toJson()), true));
+          jsonEncode(ProjectMeta.fromProject(id, j, modified: stat.modified, bytes: bytes).toJson()), true));
     } catch (_) {
       // A damaged file is skipped, not fatal (it stays on disk).
     }
