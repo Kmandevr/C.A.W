@@ -406,6 +406,51 @@ void main() {
     await rig.net.stop();
   });
 
+  test('a device let in at the door but never welcomed by the host core is dropped at the deadline, pings or not', () async {
+    // Pings a device the transport let in, never saying hello, until it is dropped; returns how long that took.
+    Future<Duration> pingUntilDropped(NetRig rig) async {
+      final p = await RawPeer.tls(rig.net.port);
+      expect((await p.join(await DeviceKey.generate()))['t'], 'admitted');
+      final watch = Stopwatch()..start();
+      while (!p.done && watch.elapsed < const Duration(seconds: 6)) {
+        p.frame(9, const []);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(p.done, isTrue, reason: 'pings alone do not hold a slot');
+      await until(() => rig.net.connectionCount == 0, what: 'the slot freed');
+      return watch.elapsed;
+    }
+
+    // The admission deadline, well inside the idle limit.
+    var rig = await NetRig.start(settings: const NetSettings(
+        handshakeTimeout: Duration(milliseconds: 800), admissionTimeout: Duration(milliseconds: 1000),
+        idleTimeout: Duration(seconds: 20), pingInterval: Duration(milliseconds: 100), maxHostInboundBytes: 256 * 1024));
+    expect(await pingUntilDropped(rig), lessThan(const Duration(seconds: 3)));
+    await rig.net.stop();
+    // The idle limit, well inside the admission deadline: before the welcome, pings are not activity.
+    rig = await NetRig.start(settings: const NetSettings(
+        handshakeTimeout: Duration(milliseconds: 800), admissionTimeout: Duration(seconds: 20),
+        idleTimeout: Duration(milliseconds: 600), pingInterval: Duration(milliseconds: 100), maxHostInboundBytes: 256 * 1024));
+    expect(await pingUntilDropped(rig), lessThan(const Duration(seconds: 3)));
+    // Until the welcome, the small cap holds: no member-sized message from a device the host core has not admitted.
+    final q = await RawPeer.tls(rig.net.port);
+    expect((await q.join(await DeviceKey.generate()))['t'], 'admitted');
+    q.text('x' * 20000);
+    expect(await q.closeCode(), WsClose.tooBig);
+    q.destroy();
+    // A welcomed member still sends member-sized messages and stays while it only pings.
+    final key = await DeviceKey.generate();
+    final c = client(key);
+    final link = await rig.connect(c, key);
+    await until(() => c.joined, what: 'the welcome');
+    c.edit(track(nid(1), name: 'x' * 30000));
+    await until(() => rig.host.seq == 1, what: 'a large op after the welcome');
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    expect(link.isClosed, isFalse);
+    link.close();
+    await rig.net.stop();
+  });
+
   test('pongs to a flood of pings from a peer that does not read are not queued without bound', () async {
     final server = await RawServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final accepted = server.first;

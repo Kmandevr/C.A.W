@@ -48,6 +48,7 @@ class _Peer {
   String? session;
   HostCore? host;
   WsConnection? ws;
+  ByteChannel? channel;
   RawSocket? raw;
   Timer? deadline;
   String? member;
@@ -58,6 +59,9 @@ class _Peer {
   Future<void> chain = Future.value();
   int queued = 0;
   bool gone = false;
+
+  /// The host core sent its welcome: the device is a member, not just let in by the transport.
+  bool welcomed = false;
 }
 
 /// The network listener for one or more sessions' hosts. As a [HostTransport]: give each session's [HostCore]
@@ -72,8 +76,10 @@ class _Peer {
 /// device with neither is handed to the host core, whose lobby decides (a public session admits it; a private one
 /// asks for its password). An invite counts only from the signed join, through a knock the owner admitted: a hello
 /// carrying any other invite is refused. Every session message's hello must name the member id of the device that
-/// signed the join. All of this must finish within [NetSettings.handshakeTimeout] (a knock stops that clock), and a
-/// connection silent for [NetSettings.idleTimeout] is dropped.
+/// signed the join. All of this must finish within [NetSettings.handshakeTimeout] (a knock stops that clock, with
+/// [NetSettings.knockTimeout] of its own), and the host core's welcome must follow within
+/// [NetSettings.admissionTimeout]; until it, the device may send only hello-sized messages and the host queues
+/// little for it. A connection silent for [NetSettings.idleTimeout] is dropped (pings count only after the welcome).
 ///
 /// Admission limits in the host core count against the peer's address, not the device id, since a device id costs
 /// nothing to make.
@@ -187,7 +193,8 @@ class NetHost implements HostTransport {
         return;
       }
       p.raw = secure;
-      final ws = await WsConnection.accept(ByteChannel(secure), maxMessageBytes: settings.maxJoinBytes, pathPrefix: NetSettings.pathPrefix);
+      final channel = p.channel = ByteChannel(secure)..maxQueued = settings.maxQueuedBytesBeforeWelcome;
+      final ws = await WsConnection.accept(channel, maxMessageBytes: settings.maxJoinBytes, pathPrefix: NetSettings.pathPrefix);
       if (p.gone) return ws.destroy('dropped');
       p.ws = ws;
       ws.onClose = (code, reason) => _gone(p);
@@ -251,11 +258,13 @@ class NetHost implements HostTransport {
     if (!identical(_hosts[p.session], host) || host.state != HostState.running) {
       return _refuseJoin(p, NetRefusal.noSession, 'The session\'s host is not running: join again later.');
     }
+    // Until the host core's welcome the device is still a stranger: a deadline, a hello-sized message cap and a
+    // small send queue ([_send] lifts them).
     p.deadline?.cancel();
-    p.deadline = null;
+    p.deadline = Timer(settings.admissionTimeout, () => _drop(p, 'no welcome from the host in time'));
     _knocks.remove(p.id);
     p.stage = _Stage.admitted;
-    ws.maxMessageBytes = settings.maxHostInboundBytes;
+    ws.maxMessageBytes = settings.maxHelloBytes;
     ws.onMessage = (text) => _sessionMessage(p, text);
     ws.send(jsonEncode(admittedMessage(p.member!)));
     host.connect(p.id, address: p.address, invitesChecked: true, invite: p.invite);
@@ -325,7 +334,15 @@ class NetHost implements HostTransport {
   // What each session's outbox does; connection ids are unique across sessions.
   void _send(String connection, HostMessage message) {
     final p = _peers[connection];
-    if (p != null && p.stage == _Stage.admitted) p.ws?.send(encodeMessage(message));
+    if (p == null || p.stage != _Stage.admitted) return;
+    if (message is Welcome && !p.welcomed) {
+      p.welcomed = true;
+      p.deadline?.cancel();
+      p.deadline = null;
+      p.ws?.maxMessageBytes = settings.maxHostInboundBytes;
+      p.channel?.maxQueued = maxQueuedBytes;
+    }
+    p.ws?.send(encodeMessage(message));
   }
 
   void _close(String connection, String reason) {
@@ -343,7 +360,9 @@ class NetHost implements HostTransport {
     for (final p in _peers.values.toList()) {
       final ws = p.ws;
       if (ws == null || p.stage == _Stage.opening) continue;
-      if (now - ws.lastHeard > settings.idleTimeout.inMilliseconds) _drop(p, 'idle');
+      // Before the welcome only whole messages count: pings alone don't hold a slot ([NetSettings.idleTimeout]).
+      final heard = p.stage == _Stage.admitted && !p.welcomed ? ws.lastData : ws.lastHeard;
+      if (now - heard > settings.idleTimeout.inMilliseconds) _drop(p, 'idle');
     }
   }
 

@@ -20,11 +20,17 @@ class NetSettings {
     this.idleTimeout = const Duration(seconds: 60),
     this.pingInterval = const Duration(seconds: 15),
     this.knockTimeout = const Duration(minutes: 5),
+    this.admissionTimeout = const Duration(seconds: 30),
     this.maxConnections = 32,
     this.maxConnectionsPerAddress = 4,
+    this.maxUnjoined = 8,
     this.maxKnocks = 8,
+    this.maxKnocksPerInvite = 2,
+    this.maxKnocksPerAddress = 2,
     this.maxQueuedMessages = 256,
     this.maxJoinBytes = 4096,
+    this.maxHelloBytes = 16 * 1024,
+    this.maxQueuedBytesBeforeWelcome = 64 * 1024,
     this.maxHostInboundBytes = 3 * (8 * 1024 * 1024 + 65536),
     this.maxClientInboundBytes = 64 * 1024 * 1024,
   });
@@ -33,7 +39,9 @@ class NetSettings {
   /// peer is dropped when it passes).
   final Duration handshakeTimeout;
 
-  /// A connection that has sent nothing (not even a ping or pong) for this long is dropped.
+  /// A connection that has sent nothing for this long is dropped. Pings and pongs count once the host core has
+  /// welcomed the member (a quiet member only pings) and while it knocks, but not before: there only whole
+  /// messages do.
   final Duration idleTimeout;
 
   /// How often a member pings the host, so a quiet but live connection stays under [idleTimeout].
@@ -42,12 +50,23 @@ class NetSettings {
   /// How long a knock waits for the owner before it is refused.
   final Duration knockTimeout;
 
-  /// The most connections the host holds at once, and from one address.
+  /// From the transport letting a device in (at once, or when its knock is admitted) to the host core's welcome:
+  /// the hello and any password check. A device that never gets a welcome is dropped when it passes.
+  final Duration admissionTimeout;
+
+  /// The most connections the host holds at once, and from one address group (an IPv4 address, or an IPv6 /64,
+  /// since one device can hold a whole /64: `netAddressGroup`).
   final int maxConnections;
   final int maxConnectionsPerAddress;
 
-  /// The most knocks waiting at once.
+  /// The most connections at once that are neither welcomed members nor knocks (still opening, or let in by the
+  /// transport and waiting for the host core), so they can't fill every slot.
+  final int maxUnjoined;
+
+  /// The most knocks waiting at once, in all, for one invite and from one address group.
   final int maxKnocks;
+  final int maxKnocksPerInvite;
+  final int maxKnocksPerAddress;
 
   /// The most messages one connection may have waiting for the host core (behind a password check).
   final int maxQueuedMessages;
@@ -57,6 +76,14 @@ class NetSettings {
   /// host's catch-up holds a snapshot.
   final int maxJoinBytes;
   final int maxHostInboundBytes;
+
+  /// The largest message from a device the transport let in but the host core has not welcomed yet (its hello:
+  /// a password of up to 1024 characters, JSON-escaped, and the other fields).
+  final int maxHelloBytes;
+
+  /// The most bytes the host queues for a connection the host core has not welcomed yet; past it the connection
+  /// is dropped (a welcomed member gets the channel's own, larger bound for its catch-up).
+  final int maxQueuedBytesBeforeWelcome;
   final int maxClientInboundBytes;
 
   /// The WebSocket path's prefix; a member asks for `<pathPrefix><session id>`, which names its session.
