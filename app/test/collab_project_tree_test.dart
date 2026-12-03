@@ -205,10 +205,51 @@ void main() {
     expect(read.libraryFolders, contains('Mine'));
   });
 
+  test('keys a peer sets that the lists or the view decide change nothing', () {
+    final doc = everything();
+    final t = ProjectTree.toTree(doc);
+    final tracks = t.children(rootId, 'tracks');
+    final drums = tracks[1], gtr = tracks[2];
+    final lane = doc.layers[1].automation.single.uid;
+    final clip = t.children(drums, 'clips').first;
+    var cs = 0;
+    void put(String node, String field, Object? value) =>
+        t.apply(SetOp(node: node, field: field, value: value, author: 'eve', clientSeq: ++cs, baseSeq: 0));
+    put(rootId, 'library_folders', ['Theirs']);
+    put(rootId, 'midi_mappings', [{'channel': 2, 'cc': 1, 'layer': 'drums', 'slot': 0, 'param': 'level'}]);
+    put(rootId, 'recent_automation', ['theirs']);
+    put(rootId, 'layers', []);
+    put(rootId, 'master_components', ['org.caw.eq']);
+    put(gtr, 'instrument', 'org.caw.drums');
+    put(gtr, 'instrument_uid', 'd0000dead');
+    put(gtr, 'components', ['org.caw.eq']);
+    put(gtr, 'height', 150);
+    put(gtr, 'show_lanes', true);
+    put(drums, 'collapse', 'thin');
+    put(lane, 'height', 200);
+    put(lane, 'uid', 'al0000dead');
+    put(clip, 'automation', []);
+    for (final local in [null, doc]) {
+      final read = ProjectTree.fromTree(t, local: local);
+      expect(read.libraryFolders, local == null ? isEmpty : doc.libraryFolders);
+      expect(read.midiMappings.length, local == null ? 0 : 1);
+      expect(read.recentAutomation, local == null ? isEmpty : doc.recentAutomation);
+      expect(read.layers.length, 4);
+      expect(read.masterComponents.length, 2);
+      expect(read.layers[2].instrument, isNull);
+      expect(read.layers[2].components, isEmpty);
+      expect((read.layers[2].height, read.layers[2].showLanes), (null, false));
+      expect(read.layers[1].collapse, local == null ? TrackCollapse.normal : TrackCollapse.compact);
+      expect(read.layers[1].automation.single.uid, lane);
+      expect(read.layers[1].automation.single.height, local == null ? isNull : 80);
+      expect(read.layers[1].clips.first.automation.length, 1);
+    }
+  });
+
   test('the schema hash is pinned, and a tree of another schema is refused', () {
     // Changing the project schema changes this hash: peers with different schemas then refuse each other.
     expect(ProjectTree.schemaHash, projectSchema.hash);
-    expect(ProjectTree.schemaHash, '9c0b2870fe303490011cb03bb6954dc5597f1aa90fc7701e970ad6688e9265e8');
+    expect(ProjectTree.schemaHash, '656b0b54db1c0c43b3f991789204964478c728f49965d3a401d45696bb0513a7');
     final other = CollabTree(Schema(version: 1, rootKind: 'project', kinds: const [KindSpec('project')]));
     expect(() => ProjectTree.fromTree(other), throwsArgumentError);
   });

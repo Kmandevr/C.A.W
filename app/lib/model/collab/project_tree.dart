@@ -148,7 +148,10 @@ abstract final class ProjectTree {
   /// another schema.
   static ProjectDoc fromTree(CollabTree tree, {ProjectDoc? local}) {
     if (tree.schema.hash != projectSchema.hash) throw ArgumentError('the tree has another schema');
-    Map<String, Object?> fields(String id) => {...tree.node(id)!.fields};
+    // A node's fields, without the keys the tree's lists and the reader's own view decide: a peer that set them
+    // (a view field, a track's `instrument` key) changes nothing.
+    Map<String, Object?> fields(String id, [Set<String> skip = const {}]) =>
+        {for (final e in tree.node(id)!.fields.entries) if (!skip.contains(e.key)) e.key: e.value};
     final localTracks = {for (final l in local?.layers ?? const <LayerDoc>[]) l.id: l};
     final localLaneHeights = <String, double>{
       for (final l in local?.layers ?? const <LayerDoc>[])
@@ -159,7 +162,7 @@ abstract final class ProjectTree {
 
     List<Map<String, Object?>> lanes(String parent) => [
           for (final id in tree.children(parent, 'lanes'))
-            {...fields(id), 'uid': id, 'height': ?localLaneHeights[id]},
+            {...fields(id, {'uid', ...viewLaneFields}), 'uid': id, 'height': ?localLaneHeights[id]},
         ];
 
     Object device(String id) {
@@ -167,7 +170,7 @@ abstract final class ProjectTree {
       return f.length == 1 && f['id'] is String ? f['id']! : f;
     }
 
-    final j = <String, Object?>{...fields(rootId)};
+    final j = <String, Object?>{...fields(rootId, {..._projectLists, ...viewProjectFields})};
     if (local != null) {
       j['library_folders'] = local.libraryFolders;
       j['saved_library_searches'] = local.savedLibrarySearches;
@@ -182,7 +185,7 @@ abstract final class ProjectTree {
     j['layers'] = [
       for (final t in tree.children(rootId, 'tracks'))
         () {
-          final track = fields(t);
+          final track = fields(t, {..._trackLists, ...viewTrackFields});
           final instrument = tree.children(t, 'instrument');
           final fx = tree.children(t, 'devices'), noteFx = tree.children(t, 'note_devices');
           final sends = tree.children(t, 'sends');
@@ -195,7 +198,7 @@ abstract final class ProjectTree {
             for (final k in viewTrackFields)
               if (view.containsKey(k)) k: view[k],
             'clips': [
-              for (final c in tree.children(t, 'clips')) {...fields(c), 'automation': lanes(c)},
+              for (final c in tree.children(t, 'clips')) {...fields(c, const {'automation'}), 'automation': lanes(c)},
             ],
             'audio_clips': [for (final c in tree.children(t, 'audio_clips')) fields(c)],
             if (instrument.isNotEmpty) ...{'instrument': device(instrument.first), 'instrument_uid': instrument.first},

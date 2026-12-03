@@ -1,5 +1,6 @@
 // caw_collab's tree: the schema check, tombstones, moves that can't make cycles, the depth and size limits,
 // inverses, and convergence of concurrent ops wherever the design says they converge.
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:caw_collab/caw_collab.dart';
@@ -66,6 +67,29 @@ bool tryApply(CollabTree t, Op op) {
 }
 
 void main() {
+  test("a single list (a track's instrument) holds one visible node: a second insert, move or revive is refused", () {
+    final t = CollabTree(projectSchema);
+    InsertOp add(String parent, String list, String node, String kind, String author, int cs) =>
+        InsertOp(parent: parent, list: list, node: node, key: 'V', kind: kind, author: author, clientSeq: cs, baseSeq: 0);
+    t.apply(add(rootId, 'tracks', 'l00000001', 'track', 'kim', 1));
+    t.apply(add('l00000001', 'instrument', 'd00000001', 'device', 'kim', 2));
+    // A second person adding one at the same time: the host orders it second, and it is refused, not hidden.
+    expect(() => t.apply(add('l00000001', 'instrument', 'd00000002', 'device', 'ana', 1)), rejected(OpRejected.occupied));
+    t.apply(add('l00000001', 'devices', 'd00000003', 'device', 'ana', 2));
+    expect(() => t.apply(MoveOp(node: 'd00000003', parent: 'l00000001', list: 'instrument', key: 'W', author: 'ana', clientSeq: 3, baseSeq: 0)), rejected(OpRejected.occupied));
+    // Moving within it is fine; after a delete it takes another, and the deleted one can't come back over it.
+    t.apply(MoveOp(node: 'd00000001', parent: 'l00000001', list: 'instrument', key: 'W', author: 'kim', clientSeq: 3, baseSeq: 0));
+    t.apply(DeleteOp(node: 'd00000001', author: 'kim', clientSeq: 4, baseSeq: 0));
+    t.apply(MoveOp(node: 'd00000003', parent: 'l00000001', list: 'instrument', key: 'V', author: 'ana', clientSeq: 4, baseSeq: 0));
+    expect(() => t.apply(ReviveOp(node: 'd00000001', author: 'kim', clientSeq: 5, baseSeq: 0)), rejected(OpRejected.occupied));
+    expect(t.children('l00000001', 'instrument'), ['d00000003']);
+    // A snapshot with two visible nodes in it is refused as input.
+    final snap = jsonDecode(jsonEncode(t.snapshot())) as Map<String, dynamic>;
+    (snap['nodes'] as Map)['d00000001']['deleted'] = false;
+    expect(() => CollabTree.fromSnapshot(projectSchema, snap), throwsA(isA<CollabDecodeError>()));
+    expect(CollabTree.fromSnapshot(projectSchema, jsonDecode(jsonEncode(t.snapshot()))).children('l00000001', 'instrument'), ['d00000003']);
+  });
+
   test('the project schema takes tracks with their clips and devices, and has a stable hash', () {
     final t = CollabTree(projectSchema);
     t.apply(SetOp(node: rootId, field: 'bpm', value: 120, author: 'kim', clientSeq: 1, baseSeq: 0));

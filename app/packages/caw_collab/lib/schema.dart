@@ -52,14 +52,19 @@ class FieldSpec {
 /// A field the kind doesn't name is kept as it is, never dropped (the design's rule that the tree preserves
 /// unknown fields), and only the generic value limits apply to it.
 class KindSpec {
-  const KindSpec(this.name, {this.fields = const {}, this.lists = const {}});
+  const KindSpec(this.name, {this.fields = const {}, this.lists = const {}, this.single = const {}});
   final String name;
   final Map<String, FieldSpec> fields;
   final Map<String, Set<String>> lists;
 
+  /// The lists of [lists] that hold at most one visible node (a track's instrument): the tree refuses an insert,
+  /// move or revive that would put a second one there.
+  final Set<String> single;
+
   Map<String, Object?> describe() => {
         'fields': {for (final e in fields.entries) e.key: e.value.describe()},
         'lists': {for (final e in lists.entries) e.key: (e.value.toList()..sort())},
+        if (single.isNotEmpty) 'single': (single.toList()..sort()),
       };
 }
 
@@ -81,6 +86,9 @@ class Schema {
     if (!accepts.contains(childKind)) return '$list in $parentKind does not take $childKind';
     return null;
   }
+
+  /// Whether [parentKind]'s [list] holds at most one visible node ([KindSpec.single]).
+  bool isSingle(String parentKind, String list) => kinds[parentKind]?.single.contains(list) ?? false;
 
   /// Why [value] can't be [field] of a [kind] node, or null when it can.
   String? fieldProblem(String kind, String field, Object? value) {
@@ -111,7 +119,7 @@ class Schema {
 ///
 /// The root `project` holds the project's own fields and the lists `tracks`, `patterns`, `master_devices` (the
 /// master's effects) and `lanes` (project automation lanes). A `track` holds `clips`, `audio_clips`, `instrument`
-/// (none or one device), `devices` (its effects), `note_devices` (its per-note effects), `sends` and `lanes` (its
+/// (none or one device: a single list, so two people adding one at once can't both land), `devices` (its effects), `note_devices` (its per-note effects), `sends` and `lanes` (its
 /// own automation lanes); a `clip` holds `lanes` (its clip automation).
 ///
 /// Assumption: fields are left undeclared (any JSON value, kept as it is): the project file's own reader bounds and
@@ -132,7 +140,7 @@ final Schema projectSchema = Schema(version: 2, rootKind: 'project', kinds: cons
     'note_devices': {'device'},
     'sends': {'send'},
     'lanes': {'lane'},
-  }),
+  }, single: {'instrument'}),
   KindSpec('clip', lists: {'lanes': {'lane'}}),
   KindSpec('audio_clip'),
   KindSpec('pattern'),
