@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:caw_collab/caw_collab.dart';
 
 import 'src/config.dart';
+import 'src/identity.dart';
 import 'src/server.dart';
 
 /// This program's version (the caw_collab package's).
@@ -18,8 +19,8 @@ Future<void> main(List<String> args) async => exit(await run(args));
 
 /// Runs the host with [args] and returns its exit code.
 ///
-/// [transport] makes the transport that carries members' connections from the options. This build has no network
-/// listener of its own, so without one the host refuses to serve (`--check`, `--help` and `--version` still work).
+/// [transport] makes the transport that carries members' connections from the options; by default a [NetHost]
+/// (TLS WebSocket) presenting the host identity stored at `identity` (made on first run).
 /// [stop] ends the run as SIGINT or SIGTERM do; [onStarted] sees the host once every session is open.
 Future<int> run(
   List<String> args, {
@@ -47,14 +48,10 @@ Future<int> run(
     return exitOk;
   }
   final options = inv.options!;
-  if (transport == null && !options.check) {
-    e.writeln('caw_host: this build has no network listener; run with --check to check a config and its sessions');
-    return exitBadConfig;
-  }
   final log = HostLog(o);
   final CawHost host;
   try {
-    host = await CawHost.open(options, transport?.call(options) ?? MemoryHostTransport(), log, passwordCheck: passwordCheck);
+    host = await CawHost.open(options, (transport ?? netTransport)(options), log, passwordCheck: passwordCheck);
   } on ConfigError catch (x) {
     e.writeln('caw_host: $x');
     return exitBadConfig;
@@ -84,6 +81,7 @@ Future<int> run(
   });
   try {
     await host.start();
+    if (options.invite) _printInvites(host, options, e);
     onStarted?.call(host);
     final why = await done.future;
     log.event('host_stopping', {'by': why});
@@ -96,5 +94,24 @@ Future<int> run(
       await s.cancel();
     }
     await host.shutdown();
+  }
+}
+
+/// Prints a fresh invite link per session to [err] (not the JSON log, which never holds a secret). The link carries
+/// the host's certificate fingerprint, so the invited device pins it.
+void _printInvites(CawHost host, HostOptions options, StringSink err) {
+  final net = host.transport;
+  if (net is! NetHost) {
+    err.writeln('caw_host: invites need the network transport');
+    return;
+  }
+  for (final id in host.sessions.keys) {
+    final link = InviteLink.create(
+        addresses: [options.advertise ?? options.bind], port: net.port, sessionId: id, fingerprint: net.certificate.fingerprint);
+    if (host.sessions[id]!.addInvite(link.secretHash)) {
+      err.writeln('caw_host: invite for session $id (a bearer credential: share it only with the person invited): ${link.encode()}');
+    } else {
+      err.writeln('caw_host: no invite could be made for session $id (too many live invites)');
+    }
   }
 }

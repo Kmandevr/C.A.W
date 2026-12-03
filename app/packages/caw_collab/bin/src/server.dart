@@ -150,7 +150,7 @@ class CawHost {
     _ticker = Timer.periodic(tickEvery, (_) => tick());
     log.event('host_started', {
       'transport': transport.description, 'bind': options.bind, 'port': options.port,
-      'tls': options.tlsCert != null, 'sessions': _hosts.length,
+      'identity': options.identityFile, 'sessions': _hosts.length,
     });
   }
 

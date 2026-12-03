@@ -690,6 +690,21 @@ class HostCore {
     _sync();
   }
 
+  /// Registers an invite made by the host's operator rather than a member (the standalone host's `--invite`): the
+  /// hash of its secret, the [role] it gives and its lifetime and uses, capped by the settings as a member's are.
+  /// Returns false when the invite table is full or the hash is already there.
+  bool addInvite(String secretHash, {Role? role, int uses = 1, int? ttlMs}) {
+    if (_state != HostState.running) return false;
+    _pruneInvites();
+    if (config.invites.length >= settings.maxInvites || config.invites.containsKey(secretHash)) return false;
+    final ttl = min(ttlMs ?? settings.inviteTtlMs, settings.inviteTtlMs);
+    final inv = Invite(role: role ?? settings.defaultRole, usesLeft: min(uses, settings.maxInviteUses), expiresAt: _now + ttl);
+    config.invites[secretHash] = inv;
+    _appendMeta({'k': 'invite', 'hash': secretHash, 'invite': inv.toJson()});
+    _sync();
+    return true;
+  }
+
   // -------------------------------------------------------------------------------------------------------------
   // Catch-up
 

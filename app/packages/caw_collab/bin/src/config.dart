@@ -52,8 +52,9 @@ class HostOptions {
     required this.appVersion,
     required this.sessions,
     this.settings = const HostSettings(),
-    this.tlsCert,
-    this.tlsKey,
+    required this.identityFile,
+    this.advertise,
+    this.invite = false,
     this.check = false,
   });
   final String dataDir;
@@ -65,9 +66,15 @@ class HostOptions {
   final List<SessionSpec> sessions;
   final HostSettings settings;
 
-  /// The TLS certificate chain and private key (PEM files) for the network listener; both or neither.
-  final String? tlsCert;
-  final String? tlsKey;
+  /// The host's identity file (a [HostCertificate] as JSON, holding its private key): made on first run, reused
+  /// after, and it is what members pin. Default `<dataDir>/host_identity.json`.
+  final String identityFile;
+
+  /// The address or name put in invite links; null uses [bind] (which must then not be a wildcard).
+  final String? advertise;
+
+  /// Print one fresh invite link per session after starting.
+  final bool invite;
 
   /// Only check the config and the data dir, then exit.
   final bool check;
@@ -90,8 +97,10 @@ Runs C.A.W collaboration sessions from a JSON config file. Flags override the co
   --data-dir <dir>    Where sessions are stored (config "dataDir").
   --port <n>          The port to listen on, 1-65535 (config "port"; default $defaultPort).
   --bind <address>    The address to listen on (config "bind"; default 127.0.0.1).
-  --tls-cert <file>   The TLS certificate chain, PEM (config "tls.cert"); needs --tls-key.
-  --tls-key <file>    The TLS private key, PEM (config "tls.key"); needs --tls-cert.
+  --identity <file>   The host's TLS identity, JSON with its private key (config "identity"; default
+                      <dataDir>/host_identity.json). Made on first run, reused after; members pin it.
+  --advertise <addr>  The address or name invite links carry (config "advertise"; default --bind).
+  --invite            Print a fresh invite link for each session to stderr once serving.
   --check             Check the config and open every session, then exit.
   --version           Print the version and exit.
   --help              Print this help and exit.
@@ -110,8 +119,8 @@ Config file:
 Secrets are never put in the config: the owner token (32-256 characters) and the password are read from the
 files it names, once, when a session is first created. The host never logs them.''';
 
-const _flagsWithValue = {'--config', '--data-dir', '--port', '--bind', '--tls-cert', '--tls-key'};
-const _switches = {'--check', '--help', '--version', '-h'};
+const _flagsWithValue = {'--config', '--data-dir', '--port', '--bind', '--identity', '--advertise'};
+const _switches = {'--check', '--invite', '--help', '--version', '-h'};
 
 /// Reads the command line, and the config file it names; throws [ConfigError] on the first problem.
 Invocation parseInvocation(List<String> args) {
@@ -140,14 +149,14 @@ Invocation parseInvocation(List<String> args) {
   if (switches.contains('--version')) return const Invocation(version: true);
   final path = values['--config'];
   if (path == null) throw const ConfigError('--config <file> is required (see --help)');
-  return Invocation(options: readOptions(path, values, check: switches.contains('--check')));
+  return Invocation(options: readOptions(path, values, check: switches.contains('--check'), invite: switches.contains('--invite')));
 }
 
 /// Reads the config file at [path], with [flags] (by flag name) overriding it.
-HostOptions readOptions(String path, Map<String, String> flags, {bool check = false}) {
+HostOptions readOptions(String path, Map<String, String> flags, {bool check = false, bool invite = false}) {
   final json = _readJsonFile(path);
   final o = _Obj(json, 'config');
-  o.only({'dataDir', 'port', 'bind', 'appVersion', 'tls', 'sessions', 'settings'});
+  o.only({'dataDir', 'port', 'bind', 'appVersion', 'identity', 'advertise', 'sessions', 'settings'});
   final dataDir = flags['--data-dir'] ?? o.str('dataDir', max: 4096);
   if (dataDir == null) throw const ConfigError('no data dir: set "dataDir" or --data-dir');
   final portText = flags['--port'];
@@ -168,13 +177,16 @@ HostOptions readOptions(String path, Map<String, String> flags, {bool check = fa
   if (appVersion == null || !RegExp(r'^[0-9A-Za-z.+-]{1,64}$').hasMatch(appVersion)) {
     throw const ConfigError('"appVersion" must be the C.A.W version this host speaks for, such as "1.1.6"');
   }
-  final tls = o.obj('tls');
-  tls?.only({'cert', 'key'});
-  final cert = flags['--tls-cert'] ?? tls?.str('cert', max: 4096);
-  final key = flags['--tls-key'] ?? tls?.str('key', max: 4096);
-  if ((cert == null) != (key == null)) throw const ConfigError('TLS needs both a certificate and a key');
-  for (final f in [?cert, ?key]) {
-    if (!File(f).existsSync()) throw ConfigError('the TLS file $f does not exist');
+  final identity = flags['--identity'] ?? o.str('identity', max: 4096) ?? '$dataDir${Platform.pathSeparator}host_identity.json';
+  final advertise = flags['--advertise'] ?? o.str('advertise', max: 253);
+  if (advertise != null && !isValidInviteAddress(advertise)) {
+    throw ConfigError('the advertised address "${_clip(advertise)}" is neither an IP address nor a host name');
+  }
+  if (advertise == null && invite && (bind == '0.0.0.0' || bind == '::')) {
+    throw const ConfigError('--invite needs --advertise <address> when --bind is a wildcard');
+  }
+  if (advertise == null && invite && !isValidInviteAddress(bind)) {
+    throw const ConfigError('--invite needs --advertise <address> when --bind is not an address links can carry');
   }
   final settings = _settings(o.obj('settings'));
   final list = o.list('sessions');
@@ -202,7 +214,7 @@ HostOptions readOptions(String path, Map<String, String> flags, {bool check = fa
   }
   return HostOptions(
       dataDir: dataDir, port: port, bind: bind, appVersion: appVersion, sessions: sessions, settings: settings,
-      tlsCert: cert, tlsKey: key, check: check);
+      identityFile: identity, advertise: advertise, invite: invite, check: check);
 }
 
 /// Reads a secret from [path]: at most [maxSecretFileBytes], one line, its line ending dropped. The message of
