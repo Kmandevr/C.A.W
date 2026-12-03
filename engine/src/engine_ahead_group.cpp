@@ -524,11 +524,22 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
 
 // Every chunk the group plays from its rings: -1 while it may stay ahead, else why it comes back (an AheadCause).
 // What live would hear at once comes back the fast way (`fast`: 5 ms fade, chased): a member muted, soloed out or
-// shed, a mix change of a member feeding another (its fader, pan, a VCA, modulation of them or of a send into the
-// group), a routing change into or inside the group (a track newly routed into a folder, a new send). The rest drains
-// (its rings play out): a member that may not be ahead any more for another reason, a change of the members' order.
+// shed, an audio track that may hear its input (armed or monitoring; checked over every member first, so no slower
+// reason of an earlier member hides it), a mix change of a member feeding another (its fader, pan, a VCA, modulation
+// of them or of a send into the group), a routing change into or inside the group (a track newly routed into a
+// folder, a new send). The rest drains (its rings play out): a member that may not be ahead any more for another
+// reason, a change of the members' order.
 int Engine::aheadGroupCheck(AheadTrack& t, bool& fast) noexcept {
     fast = false;
+    // An audio track armed or monitoring (a project update): its input heard at once, whatever else blocks another
+    // member first (a slow reason found earlier in the members' order would otherwise keep the group draining).
+    for (int k = 0; k < t.members; ++k) {
+        const Slot& s = *aheadPlan(*t.member[k]).s;
+        if ((!s.bus && s.instrument && s.instrument->liveInput()) || (s.inserts && s.inserts->liveInput())) {
+            fast = true;
+            return kAheadProject;
+        }
+    }
     if (t.routingSeq != routingSeq_) {
         const int routing = aheadGroupRouting(t);
         if (routing == 2) {
@@ -551,7 +562,7 @@ int Engine::aheadGroupCheck(AheadTrack& t, bool& fast) noexcept {
             return kAheadPreview;
         }
         if (why == kWhyInactive) return kAheadProject;
-        if (why == kWhyLiveInput) {  // an audio track armed or monitoring (a project update): its input heard at once
+        if (why == kWhyLiveInput) {  // its input turned on since the scan above (the control thread's flag)
             fast = true;
             return kAheadProject;
         }

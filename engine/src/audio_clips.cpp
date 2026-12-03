@@ -535,10 +535,12 @@ public:
                 if (playingVoices() >= kAudioClipVoices) continue;  // more clips at once than that: this one is skipped
                 v = freeVoice();
                 if (!v) continue;
-                // A clip following a map starts by the map at its own first frame, not the block's (a Signalsmith
-                // voice is seeked at the tempo there), so where the blocks fall changes nothing: a live render at
-                // any buffer, and play-ahead's chunks, have the same bits.
-                startVoice(*v, ctx, static_cast<int>(ci), pl.follows && a != pos ? plan(ctx, c, a) : pl, a, shift, std::max(a, cs));
+                // A Signalsmith clip following a map is seeked by the map at its own first frame, not the block's
+                // (its stretcher is seeked at the tempo there), so where the blocks fall changes nothing: a live
+                // render at any buffer, and play-ahead's chunks, have the same bits. WSOLA and varispeed read through
+                // the mapping follow() sets each block, so they need no second plan (tested at several buffers).
+                const bool replan = pl.follows && pl.mode == ReadMode::Hq && a != pos;
+                startVoice(*v, ctx, static_cast<int>(ci), replan ? plan(ctx, c, a) : pl, a, shift, std::max(a, cs));
                 v->inLen = a > cs ? declick_ : 0;  // started mid-clip: faded in
             }
             follow(*v, ctx, c, pl, shift, a + shift);

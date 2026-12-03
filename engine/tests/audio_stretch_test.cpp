@@ -786,19 +786,24 @@ TEST(the_stretcher_pool_follows_the_overlap_and_the_sample_rate) {
 
 TEST(a_clip_following_a_ramp_renders_the_same_at_every_block_size) {
     // Each 64-frame chunk's feed is worked out from the tempo map at its own frame, so the host's blocks don't matter.
+    // A clip from the song's start (the ramp begins at step 4, where its tempo is still the first's), and one starting
+    // inside the ramp at step 13: its voice starts by the map at its own first frame, not the block's, whatever the
+    // block's first frame is (each algorithm, Signalsmith, WSOLA and varispeed).
     const std::string dir = tempDir("rampblocks");
     const std::string p = writeWav(dir + "/t.wav", 48000, 48000 * 8, tonalAt);
     const std::string top = "\"tempo_map\":[{\"beat\":0,\"bpm\":120},{\"beat\":1,\"bpm\":120},{\"beat\":12,\"bpm\":70,\"ramp\":true}],";
-    for (const char* algo : {"signalsmith", "wsola", "varispeed"}) {
-        const std::string f = std::string(",\"length_steps\":48,\"stretch\":\"") + algo +
-                              "\",\"follows_tempo\":true,\"source_bpm\":120";
-        const Render a = render(clipProject(p, f, 4, 120, top), 150000, 512);
-        for (int b : {37, 441}) {
-            const bool equal = same(render(clipProject(p, f, 4, 120, top), 150000, b), a);
-            if (!equal) std::printf("  %s: block %d differs from 512\n", algo, b);
-            CHECK(equal);
+    for (const char* start : {"0", "13"})
+        for (const char* algo : {"signalsmith", "wsola", "varispeed"}) {
+            const std::string f = std::string(",\"start_steps\":") + start + ",\"length_steps\":48,\"stretch\":\"" + algo +
+                                  "\",\"follows_tempo\":true,\"source_bpm\":120";
+            const Render a = render(clipProject(p, f, 4, 120, top), 200000, 512);
+            CHECK(rms(a.l, 0, a.l.size()) > 0.01);
+            for (int b : {37, 441}) {
+                const bool equal = same(render(clipProject(p, f, 4, 120, top), 200000, b), a);
+                if (!equal) std::printf("  %s from step %s: block %d differs from 512\n", algo, start, b);
+                CHECK(equal);
+            }
         }
-    }
     std::filesystem::remove_all(utf8Path(dir));
 }
 

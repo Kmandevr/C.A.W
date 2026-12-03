@@ -326,11 +326,15 @@ TEST(play_ahead_audio_clip_edit_lands_at_the_rings_end) {
 
 // A Signalsmith clip following a ramped tempo map starts by the map at its own first frame, not at the first frame of
 // the block it starts in (its stretcher was seeked at the tempo there): live renders at 1024, 441 and 64 frames have
-// the same bits, so play-ahead's chunks, which fall elsewhere, can have them too.
+// the same bits, so play-ahead's chunks, which fall elsewhere, can have them too. A WSOLA and a varispeed clip
+// following the ramp, starting inside blocks too, have the same bits at every buffer.
 TEST(audio_track_following_a_tempo_map_renders_the_same_at_any_buffer) {
     Song s;
     s.head = "\"tempo_map\":[{\"beat\":0,\"bpm\":120},{\"beat\":6,\"bpm\":90,\"ramp\":true}],";
-    s.clips = "{\"id\":\"5\",\"asset\":\"a\",\"start_steps\":12,\"length_steps\":16,\"stretch\":\"signalsmith\",\"follows_tempo\":true}";
+    s.clips = "{\"id\":\"5\",\"asset\":\"a\",\"start_steps\":12,\"length_steps\":16,\"stretch\":\"signalsmith\",\"follows_tempo\":true},"
+              "{\"id\":\"7\",\"asset\":\"a\",\"start_steps\":13.3,\"length_steps\":12,\"stretch\":\"wsola\",\"follows_tempo\":true,\"gain\":0.5},"
+              "{\"id\":\"8\",\"asset\":\"a\",\"start_steps\":14.6,\"length_steps\":12,\"stretch\":\"varispeed\",\"follows_tempo\":true,"
+              "\"gain\":0.5}";
     const std::string json = projectJson(s);
     const Run a = render(json, -1, 48000 * 3, 1024), b = render(json, -1, 48000 * 3, 441), c = render(json, -1, 48000 * 3, 64);
     CHECK(peakOf(a.l) > 0.01f);
@@ -342,4 +346,117 @@ TEST(audio_track_following_a_tempo_map_renders_the_same_at_any_buffer) {
         std::printf("     1024 against 441: frame %zu; against 64: frame %zu\n", firstDiff(x, y), firstDiff(x, z));
     CHECK(firstDiff(x, y) == SIZE_MAX);
     CHECK(firstDiff(x, z) == SIZE_MAX);
+}
+
+// More overlapping Signalsmith clips than a track's eight voices: the ninth and tenth start on WSOLA and take a
+// stretcher at the start of the first block after one frees (ClipReader::upgrade), so where blocks fall moves that
+// crossfade: a known limit (docs/engine.md), as a live render at another buffer has too. Ahead and live are compared
+// at 1024 and 441 frames: the bits agree until the first clip ends (where an upgrade may start), and after it every
+// 4,800 frames above -60 dBFS keep their loudness within 0.5 dB (the last clip's tail, below that, may differ more).
+TEST(play_ahead_audio_track_with_more_signalsmith_clips_than_voices) {
+    Song s;
+    s.clips.clear();
+    for (int k = 0; k < 10; ++k) {
+        char c[256];
+        std::snprintf(c, sizeof c,
+                      "%s{\"id\":\"h%d\",\"asset\":\"a\",\"start_steps\":%.17g,\"length_steps\":%.17g,"
+                      "\"stretch\":\"signalsmith\",\"stretch_ratio\":%.17g,\"gain\":0.3}",
+                      k ? "," : "", k, 0.5 * k, 7.0 + 1.3 * k, 1.1 + 0.03 * k);
+        s.clips += c;
+    }
+    const std::string json = projectJson(s);
+    const int64_t frames = 48000 * 3;
+    const size_t firstEnd = 7 * 6000;  // clip h0 ends at step 7 (6,000 frames a step at 120 BPM)
+    auto loudness = [](const std::vector<float>& x, const std::vector<float>& y) {
+        double worst = 0;
+        for (size_t i = 0; i + 4800 <= std::min(x.size(), y.size()); i += 4800) {
+            double a = 0, b = 0;
+            for (size_t j = i; j < i + 4800; ++j) {
+                a += static_cast<double>(x[j]) * x[j];
+                b += static_cast<double>(y[j]) * y[j];
+            }
+            if (a > 4800 * 1e-6 && b > 1e-12) worst = std::max(worst, std::fabs(10.0 * std::log10(b / a)));
+        }
+        return worst;
+    };
+    int differing = 0;
+    std::vector<float> live1024;
+    for (int block : {1024, 441}) {
+        const Run live = render(json, -1, frames, block);
+        CHECK(peakOf(live.l) > 0.01f);
+        if (block == 1024) {
+            live1024 = live.l;
+        } else {
+            const size_t d = firstDiff(live1024, live.l);
+            if (d != SIZE_MAX) std::printf("     live at 441 against 1024: first differing frame %zu\n", d);
+        }
+        for (int extra : {0, 3000}) {
+            const Run ahead = render(json, extra, frames, block);
+            CHECK_EQ(ahead.reason, std::string("ahead"));
+            CHECK_EQ(ahead.stats.tracks, 1);
+            CHECK_EQ(ahead.stats.underruns, uint64_t{0});
+            const size_t d = std::min(firstDiff(live.l, ahead.l), firstDiff(live.r, ahead.r));
+            if (d != SIZE_MAX) {
+                ++differing;
+                std::printf("     block %d extra %d: first differing frame %zu\n", block, extra, d);
+            }
+            CHECK(d >= firstEnd);
+            const double worst = std::max(loudness(live.l, ahead.l), loudness(live.r, ahead.r));
+            if (worst > 0.0) std::printf("     block %d extra %d: loudness within %.3f dB\n", block, extra, worst);
+            CHECK(worst < 0.5);
+        }
+    }
+    std::printf("     %d of 4 ahead renders differ from live after an upgrade\n", differing);
+}
+
+// A group (two audio tracks sending to a bus) draining for a slow reason (`x` newly heard by a follower: "listened";
+// its rings play out), and then an update monitors the audio track `d`. The member that may hear its input is found
+// whichever member is checked first, so the group comes back the fast way and the input is heard within a callback
+// or two, not when the rings run out; with `x` before `d` in the members' order and after it. (The input flag is set
+// as the update compiles, before its commands reach the callback, so one update's own slow reason is not seen first.)
+TEST(play_ahead_monitoring_a_group_member_brings_the_group_back_at_once) {
+    AheadScope scope(12000);
+    const std::string silent = "[{\"id\":\"1\",\"asset\":\"a\",\"start_steps\":28,\"length_steps\":4}]";  // until 3.5 s
+    auto layer = [&](const std::string& id, const std::string& input) {
+        return "{\"id\":\"" + id + "\",\"name\":\"" + id + "\"," + (input.empty() ? "" : "\"input\":" + input + ",") +
+               "\"sends\":[{\"to\":\"bus\",\"level\":0.8}],\"audio_clips\":" + silent + "}";
+    };
+    auto project = [&](bool xFirst, bool monitor, bool follower) {
+        const std::string d = layer("d", std::string("{\"channel\":0,\"channels\":2,\"monitor\":\"") + (monitor ? "on" : "auto") + "\"}");
+        const std::string x = layer("x", "");
+        return "{\"caw_project\":1,\"bpm\":120,\"loop_bars\":2,\"master\":0.5,\"assets\":[{\"id\":\"a\",\"path\":\"" +
+               jsonEscape(noiseWav()) + "\",\"bpm\":100}]," +
+               (follower ? "\"modulators\":[{\"id\":\"f\",\"input\":\"x\",\"hears\":\"audio\",\"component\":\"org.caw.mod.follower\"}]," : "") +
+               "\"layers\":[{\"id\":\"bus\",\"name\":\"Bus\",\"folder\":true,\"bus\":true}," + (xFirst ? x + "," + d : d + "," + x) + "]}";
+    };
+    for (bool xFirst : {true, false}) {
+        Engine e(48000);
+        CHECK(ok(e.setProjectJson(project(xFirst, false, false))));
+        e.play();
+        std::vector<float> in(1000 * 2, 0.25f), l(1000), r(1000);
+        auto callback = [&] {
+            e.liveAudio().beginCallback(in.data(), 2, 1000);
+            e.process(l.data(), r.data(), 1000);
+            e.liveAudio().afterCallback(l.data(), r.data(), 1000);
+        };
+        for (int i = 0; i < 20; ++i) callback();
+        CHECK(e.aheadStats().tracks >= 2);
+        CHECK_EQ(reasonOf(e, "d"), std::string("ahead"));
+        CHECK(peakOf(l) == 0.0f);
+        CHECK(ok(e.setProjectJson(project(xFirst, false, true))));
+        for (int i = 0; i < 3; ++i) callback();
+        CHECK(e.aheadStats().tracks >= 2);  // the follower: it drains (the rings play out)
+        CHECK(peakOf(l) == 0.0f);
+        CHECK(ok(e.setProjectJson(project(xFirst, true, true))));
+        int at = -1;
+        for (int i = 0; i < 40 && at < 0; ++i) {
+            callback();
+            if (std::fabs(l.back()) > 0.01f) at = i + 1;
+        }
+        std::printf("     %s: the input heard %d callbacks after the update\n", xFirst ? "x first" : "d first", at);
+        CHECK(at > 0 && at <= 2);
+        CHECK_EQ(e.aheadStats().tracks, 0);
+        CHECK_EQ(e.aheadStats().underruns, uint64_t{0});
+        CHECK_EQ(reasonOf(e, "x"), std::string("listened"));
+    }
 }
