@@ -602,7 +602,9 @@ public:
     // otherwise), so a group formed at a callback's end has its first frames before the next (Engine::aheadEnd).
     std::atomic<bool> hot{false};
     std::atomic<bool> stuckForTest{false};           // the thread does nothing at all, not even let go (a stuck producer)
-    // Tests: every ahead thread's turns of its loop, together (a test tells a starved thread from a slow command).
+    // Tests: the ahead threads' turns of their loops, a turn counted once every producer has started one since the
+    // last (a test tells a starved thread from a slow command; paceAhead's two turns: each thread, one that was in a
+    // chunk too, has finished what it was doing).
     static std::atomic<uint64_t> loopsForTest;
     // How the first thread is scheduled and where its batches ran (thread_tuning.h; caw_audio_threads' "ahead"), and
     // each producer's (reportOf(0) is `report`).
@@ -627,6 +629,7 @@ private:
     std::atomic<int32_t> cbTid_{0}, cbPolicy_{0}, cbPriority_{0}, cbNice_{0};
     std::atomic<uint32_t> cbGen_{0};
     std::atomic<int> producers_{1};  // the threads started (thread 0 reads it for busy())
+    std::atomic<uint32_t> turnMask_{0};  // the producers that started a turn since loopsForTest last counted one
     std::unique_ptr<tuning::AheadReport[]> extraReports_;  // producers 1.. (producer 0 reports in `report`)
     std::thread thread_;                    // producer 0: it writes the rings' first pages (ready) and measures busy
     std::vector<std::thread> extra_;        // producers 1..

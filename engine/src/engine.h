@@ -1072,7 +1072,7 @@ public:
     // Tests: what a group's fit counts for the layer now (aheadSlotShare; -1: no such layer or play-ahead off).
     double aheadFitShareForTest(const std::string& layerId);
     static void slowAheadChunkForTest(uint32_t ms) noexcept;   // tests: groups' chunk time reads this many ms (0: off)
-    static uint64_t aheadThreadLoopsForTest() noexcept;  // tests: every ahead thread's loop turns, together
+    static uint64_t aheadThreadLoopsForTest() noexcept;  // tests: turns of every ahead thread (PlayAhead::loopsForTest)
     // Tests: the batches ahead thread k has rendered (0 when it doesn't exist), and how many threads there are.
     uint64_t aheadProducerBatchesForTest(int k) const noexcept;
     int aheadProducersForTest() const noexcept;

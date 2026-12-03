@@ -162,7 +162,14 @@ void PlayAhead::run(int id) noexcept {
     while (id != 0 && !ready_.load(std::memory_order_acquire) && !quit_.load(std::memory_order_acquire))
         tuning::nap(napper, 1000000LL);
     while (!quit_.load(std::memory_order_acquire)) {
-        loopsForTest.fetch_add(1, std::memory_order_relaxed);
+        {  // a turn of every producer (loopsForTest); one starting a turn meanwhile is left for the next
+            const uint32_t all = (1u << producers_.load(std::memory_order_acquire)) - 1, bit = 1u << id;
+            const uint32_t was = turnMask_.fetch_or(bit, std::memory_order_acq_rel);
+            if (was != all && (was | bit) == all) {
+                loopsForTest.fetch_add(1, std::memory_order_acq_rel);
+                turnMask_.store(0, std::memory_order_release);
+            }
+        }
         if (stuckForTest.load(std::memory_order_relaxed)) {
             std::this_thread::sleep_for(milliseconds(1));
             continue;

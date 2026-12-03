@@ -18,7 +18,8 @@ using namespace caw;
 
 // Threaded play-ahead tests: a callback's pace (`d`, as a device calls back), and never ahead of the ahead thread: it
 // also waits (at most 100 ms) until the thread has finished a whole turn of its loop since the last callback (its
-// count moved on twice: one turn began and the next), so a platform whose naps are coarse (Windows' 15.6 ms timer
+// count moved on twice: one turn began and the next; with several threads, every one of them, PlayAhead::loopsForTest),
+// so a platform whose naps are coarse (Windows' 15.6 ms timer
 // period without a high-resolution timer) is not called back faster than its thread wakes and renders. The engine
 // never waits; only the test's stand-in for the device does.
 inline void paceAhead(std::chrono::microseconds d) {
