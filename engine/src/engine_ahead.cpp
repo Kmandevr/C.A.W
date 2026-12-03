@@ -1015,9 +1015,11 @@ void Engine::aheadJumpLetGo(const Cmd& c) noexcept {
         const int st = t.state.load(std::memory_order_acquire);
         // (One already draining to a later frame, a staggered hand-back, lets go now too.)
         if (st != AheadTrack::Worker || t.keepThroughSeek) continue;
+        // drainAt last, with release (AheadTrack::letGo reads it with acquire): a producer that sees -1 sees exact
+        // false too, even on a track already draining (drain already set, so its store orders nothing new).
         t.exact.store(false, std::memory_order_relaxed);
-        t.drainAt.store(-1, std::memory_order_relaxed);
         t.drain.store(true, std::memory_order_release);
+        t.drainAt.store(-1, std::memory_order_release);
     }
 }
 

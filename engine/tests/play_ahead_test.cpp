@@ -527,7 +527,7 @@ TEST(play_ahead_thread_dragged_jumps_land_without_a_gap) {
         const uint64_t drops = e.aheadStats().drops;
         const double now = static_cast<double>(e.meters().position) / 6000.0;  // in steps (120 bpm)
         CHECK(e.play(now - 8.0));   // 1 s back: inside the history ...
-        CHECK(e.play(now + 20.0));  // ... then 2.5 s on, never played: dropped
+        CHECK(e.play(now + 20.0));  // ... then 2.5 s on, past the song's end, so its start: out of the history, dropped
         // 64-frame callbacks: the fade out spans four, and the thread (paced, as a device's callbacks leave it time)
         // has let go of every track the second Play drops by the end of it, so it lands as the fade ends.
         play(40, 64);
@@ -539,6 +539,45 @@ TEST(play_ahead_thread_dragged_jumps_land_without_a_gap) {
         silentMost = std::max(silentMost, silent);
     }
     CHECK(silentMost <= 1);  // only the fade in's first frame (0): no callback waited in silence
+}
+
+// #324: a jump while the tracks are already draining, staggered (held at once: each later one renders a callback more
+// first, drainAt set, and keeps its bits, exact set): the jump's let-go takes them all at once, so it lands with no
+// callback waited in silence, as for tracks not draining. (Here, paced, the thread also reaches each drain's frame
+// within the 5 ms fade on its own, so this guards the jump through a staggered drain, not the let-go alone: measured
+// 2026-12-03, it passes with draining tracks left out of aheadJumpLetGo too.)
+TEST(play_ahead_thread_jump_lets_go_of_a_staggered_drain) {
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProject(project({dc(0.5), dc(0.25), dc(0.125), dc(0.0625)}, 8))));  // free-running: 16 s of song
+    e.play();
+    std::vector<float> out, l(256), r(256);
+    auto play = [&](int calls, int block) {
+        for (int i = 0; i < calls; ++i) {
+            e.process(l.data(), r.data(), block);
+            out.insert(out.end(), l.begin(), l.begin() + block);
+            paceAhead(pace(block));
+        }
+    };
+    play(48000 * 2 / 256, 256);  // 2 s untouched: ahead
+    CHECK_EQ(e.aheadStats().tracks, 4);
+    const uint64_t backs = e.aheadStats().handBacks, drops = e.aheadStats().drops;
+    for (const char* id : {"l0", "l1", "l2", "l3"}) e.playAheadIntent(id, Engine::AheadIntent::Hold);
+    play(1, 256);  // the drains begin, a 256-frame callback apart: each later ring renders that much more first
+    const size_t from = out.size();
+    const double now = static_cast<double>(e.meters().position) / 6000.0;  // in steps (120 bpm)
+    CHECK(e.play(now + 8.0));  // 1 s on, past every ring: dropped
+    play(40, 64);
+    int silent = 0;
+    for (size_t i = from; i < out.size(); ++i) silent += out[i] == 0.0f ? 1 : 0;
+    std::printf("     %d silent frames, %llu handed back, %llu dropped\n", silent,
+                static_cast<unsigned long long>(e.aheadStats().handBacks - backs),
+                static_cast<unsigned long long>(e.aheadStats().drops - drops));
+    CHECK(e.aheadStats().drops - drops >= 1);
+    CHECK(silent <= 1);  // only the fade in's first frame (0)
+    for (const char* id : {"l0", "l1", "l2", "l3"}) e.playAheadIntent(id, Engine::AheadIntent::Release);
 }
 
 // (10) A mute while ahead, then an unmute: the track comes back live as the live path does once its fader reached

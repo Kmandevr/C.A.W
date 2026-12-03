@@ -107,7 +107,7 @@ struct AheadTrack {
     // Producer: whether to let go now (drain asked, and drainAt reached; staged, every stage at the instrument's).
     bool letGo() const noexcept {
         if (!drain.load(std::memory_order_acquire)) return false;
-        const int64_t at = drainAt.load(std::memory_order_relaxed);
+        const int64_t at = drainAt.load(std::memory_order_acquire);  // a jump's let-go stores it last (aheadJumpLetGo)
         const int64_t w = written.load(std::memory_order_relaxed);
         if (at >= 0 && w < at) return false;
         return !staged || (at < 0 && !exact.load(std::memory_order_relaxed)) || w == head.load(std::memory_order_relaxed);
