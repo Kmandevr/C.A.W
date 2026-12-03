@@ -7,6 +7,7 @@ import 'dart:isolate';
 
 import 'atomic_file.dart';
 import 'project.dart';
+import 'project_view.dart';
 
 /// The index beside the projects (`projects/library.json`) and the trash folder (`projects/trash/`).
 const libraryIndexName = 'library.json';
@@ -486,7 +487,7 @@ class ProjectLibrary {
   /// The files and folders that belong to project [id], relative to [root] (what [ProjectStorage.delete] removes).
   static List<String> ownedPaths(String id) {
     final s = Platform.pathSeparator;
-    return ['$id.json', 'restore-points$s$id', 'samples$s$id', 'audio$s$id', 'native-imports$s$id'];
+    return ['$id.json', ProjectView.fileName(id), 'restore-points$s$id', 'samples$s$id', 'audio$s$id', 'native-imports$s$id'];
   }
 
   /// Moves projects [ids] with their audio, samples, restore points and imported builds into one trash batch. The

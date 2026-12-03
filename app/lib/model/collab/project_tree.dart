@@ -10,6 +10,7 @@ import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_services/sha256.dart';
 
 import '../project.dart';
+import '../project_view.dart';
 
 /// Maps a [ProjectDoc] to a [CollabTree] of [projectSchema] and back.
 ///
@@ -24,11 +25,11 @@ abstract final class ProjectTree {
   /// The schema's hash, which the session handshake compares so peers with different schemas refuse each other.
   static String get schemaHash => projectSchema.hash;
 
-  /// Fields that belong to one person's view (a per-person sidecar later), never in the shared tree:
-  /// [fromTree] takes them from its `local` project.
-  static const viewProjectFields = {'library_folders', 'saved_library_searches', 'recent_automation', 'midi_mappings'};
-  static const viewTrackFields = {'collapsed', 'space_below', 'show_lanes', 'show_takes', 'take_height', 'collapse', 'height'};
-  static const viewLaneFields = {'height'};
+  /// Fields that belong to one person's view (its sidecar, [ProjectView]), never in the shared tree: [fromTree]
+  /// takes them from its `local` project.
+  static const viewProjectFields = ProjectView.projectFields;
+  static const viewTrackFields = ProjectView.trackFields;
+  static const viewLaneFields = ProjectView.laneFields;
 
   // Project file keys the tree holds as child lists, not fields.
   static const _projectLists = {'layers', 'modules', 'master_components', 'master_component_uids', 'automation'};
