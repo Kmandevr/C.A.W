@@ -162,7 +162,7 @@ extension RoutingEdit on AppState {
     apply(ProjectSet(layer.sends[index].uid, OpField.level, level.isFinite ? level.clamp(0.0, kMaxMixGain).toDouble() : 0.0));
   }
 
-  void commitSend(LayerDoc layer) => editLayer(layer, (_) {});
+  void commitSend(LayerDoc layer) => finishEdit(byOps: true);  // the send's moves were ops
 
   /// Pre or post fader, and mute: live and saved.
   void setSendFlags(LayerDoc layer, int index, {bool? pre, bool? mute}) {

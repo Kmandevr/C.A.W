@@ -91,7 +91,7 @@ class PresetPreview {
     target.use?.params
       ?..clear()
       ..addAll(_params);
-    target.commit();
+    target.state.editProject((_) {});  // saved with the fields set above, which no op covers
     DevicePresets.restoreRemembered(target, _remembered);
     _finish();
   }

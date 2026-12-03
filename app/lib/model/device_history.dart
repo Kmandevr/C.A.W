@@ -3,9 +3,12 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
+import 'collab/project_ops.dart';
 import 'device_target.dart';
+import 'history.dart';
 import 'merged_devices.dart' show rackLayoutParam;
 import 'mixer_fx.dart' show masterLayerId;
+import 'project.dart' show ComponentUseDoc, LayerDoc;
 
 /// One undo step as a device sees it: its values as they stood before the step, and which of them that step changed.
 class DeviceHistoryStep {
@@ -23,49 +26,66 @@ class DeviceHistoryStep {
 
 /// The undo steps that changed [t]'s values, newest first, at most [limit]. Each holds the device's values as they
 /// stood before that step. Only the descriptor's parameters count (a rack's saved layout is not one of its knobs).
-/// The device is found in each snapshot by its instance id (`ComponentUseDoc.uid`), so its steps from before a
-/// reorder, or a move to another chain, still count. The step that added it (no device with its id before) or
-/// replaced it ends the list. A snapshot without device ids falls back to its slot, ending the list at a step that
-/// changed the chain's order (an effect added, removed or moved). Call [AppState.endUndoStep] first, so an edit
-/// still settling is a step.
+/// The device is followed by its instance id (`ComponentUseDoc.uid`), so its steps from before a reorder, or a move
+/// to another chain, still count. In an op step (history.dart) its values before are those its parameter sets put
+/// back; the step that added it ends the list. In a whole-project step it is found in the snapshot; the step that
+/// added it (no device with its id before) or replaced it ends the list. A snapshot without device ids falls back to
+/// its slot, ending the list at a step that changed the chain's order (an effect added, removed or moved), or at an
+/// op step before it. Call [AppState.endUndoStep] first, so an edit still settling is a step.
 List<DeviceHistoryStep> deviceHistory(DeviceTarget t, {int limit = 30}) {
   final use = t.use, info = t.info;
   if (use == null) return const [];
   final ids = info == null ? null : {for (final p in info.parameters) p.id};
   Map<String, double> known(Map<String, double> v) =>
       ids == null ? v : {for (final e in v.entries) if (ids.contains(e.key)) e.key: e.value};
-  final snapshots = t.state.history.undoSnapshots;
-  _forget(snapshots);
+  final steps = t.state.history.undoSteps;
+  _forget(steps);
   final out = <DeviceHistoryStep>[];
   final chain = _chainNow(t);
   ({List<_Entry>? chain, Map<String, double> values}) after = (chain: chain, values: known(use.params));
-  for (var i = snapshots.length - 1; i >= 0 && out.length < limit; i--) {
-    final slices = _slicesOf(snapshots[i]);
-    if (slices == null) break;
-    final _Entry entry;
+  steps:
+  for (var i = steps.length - 1; i >= 0 && out.length < limit; i--) {
+    final Map<String, double> before;
     List<_Entry>? beforeChain;
-    if (slices.byUid.isNotEmpty) {
-      final found = slices.byUid[use.uid];
-      if (found == null) break;
-      entry = found;
-    } else {
-      beforeChain = _chainIn(slices, t);
-      if (beforeChain == null || after.chain == null || !_sameOrder(beforeChain, after.chain!)) break;
-      entry = t.isInstrument ? beforeChain.single : beforeChain[t.slot];
+    switch (_read(steps[i])) {
+      case _OpRead(:final params, :final ends):
+        if (ends.contains(use.uid) || ends.contains(t.layerId)) break steps;
+        before = Map.of(after.values);
+        for (final MapEntry(:key, :value) in (params[use.uid] ?? const <String, double?>{}).entries) {
+          if (ids != null && !ids.contains(key)) continue;
+          if (value == null) {
+            before.remove(key);
+          } else {
+            before[key] = value;
+          }
+        }
+      case _SnapshotRead(:final slices):
+        if (slices == null) break steps;
+        final _Entry entry;
+        if (slices.byUid.isNotEmpty) {
+          final found = slices.byUid[use.uid];
+          if (found == null) break steps;
+          entry = found;
+        } else {
+          beforeChain = _chainIn(slices, t);
+          if (beforeChain == null || after.chain == null || !_sameOrder(beforeChain, after.chain!)) break steps;
+          entry = t.isInstrument ? beforeChain.single : beforeChain[t.slot];
+        }
+        if (entry.id != use.id) break steps;
+        before = known(entry.params);
     }
-    if (entry.id != use.id) break;
-    final before = known(entry.params);
     final keys = {...before.keys, ...after.values.keys};
     final changed = [for (final k in keys) if (before[k] != after.values[k]) k]..sort();
     if (changed.isNotEmpty) {
-      out.add(DeviceHistoryStep(stepsBack: snapshots.length - i, values: before, changed: changed));
+      out.add(DeviceHistoryStep(stepsBack: steps.length - i, values: before, changed: changed));
     }
     after = (chain: beforeChain, values: before);
   }
   return out;
 }
 
-/// How many snapshots [deviceHistory] has decoded so far (each is decoded once while it stays in the history).
+/// How many undo steps [deviceHistory] has read so far (each is read once while it stays in the history: a
+/// snapshot decoded, an op step's parameter sets gathered).
 @visibleForTesting
 int deviceHistoryDecodes = 0;
 
@@ -76,20 +96,61 @@ typedef _Entry = ({String id, Map<String, double> params});
 /// device by its instance id (empty for a snapshot saved without ids).
 typedef _Slices = ({Map<String, (_Entry?, List<_Entry>)> layers, List<_Entry> master, Map<String, _Entry> byUid});
 
-/// The decoded devices of the snapshots seen, by the snapshot (the history keeps each one's text unchanged, so a
-/// later look decodes only the steps added since). Null: a snapshot that doesn't read.
-final Map<String, _Slices?> _cache = Map.identity();
+/// One undo step as read for the devices.
+sealed class _Read {}
 
-void _forget(List<String> live) {
+/// A whole-project step's devices (null: a snapshot that doesn't read).
+final class _SnapshotRead extends _Read {
+  _SnapshotRead(this.slices);
+  final _Slices? slices;
+}
+
+/// An op step: the parameter values it puts back, by device id (null: the parameter unset), and the devices and
+/// tracks it removes or puts back whole (the step added or deleted them: the device's list ends there).
+final class _OpRead extends _Read {
+  _OpRead(this.params, this.ends);
+  final Map<String, Map<String, double?>> params;
+  final Set<String> ends;
+}
+
+/// The steps read so far, by the step (the history keeps each step unchanged, so a later look reads only the steps
+/// added since).
+final Map<HistoryStep, _Read> _cache = Map.identity();
+
+void _forget(List<HistoryStep> live) {
   if (_cache.isEmpty) return;
-  final keep = Set<String>.identity()..addAll(live);
+  final keep = Set<HistoryStep>.identity()..addAll(live);
   _cache.removeWhere((k, _) => !keep.contains(k));
 }
 
-_Slices? _slicesOf(String snapshot) {
-  if (_cache.containsKey(snapshot)) return _cache[snapshot];
-  deviceHistoryDecodes++;
-  return _cache[snapshot] = _decode(snapshot);
+_Read _read(HistoryStep step) => _cache[step] ??= () {
+      deviceHistoryDecodes++;
+      return switch (step) {
+        SnapshotStep(:final text) => _SnapshotRead(_decode(text)),
+        OpStep(:final ops) => _opRead(ops),
+      };
+    }();
+
+_OpRead _opRead(List<ProjectOp> ops) {
+  final params = <String, Map<String, double?>>{};
+  final ends = <String>{};
+  for (final op in ops) {
+    switch (op) {
+      case ProjectSet(:final node, :final field, :final value):
+        final id = OpField.paramOf(field);
+        if (id == null || id == rackLayoutParam) continue;
+        if (value is num && !value.isFinite) continue;
+        (params[node] ??= {})[id] = value is num ? value.toDouble() : null;
+      case ProjectDelete(:final node):
+        ends.add(node);
+      case ProjectInsert(node: final ComponentUseDoc d):
+        ends.add(d.uid);
+      case ProjectInsert(node: final LayerDoc l):
+        ends.add(l.id);
+      case ProjectInsert() || ProjectMove():
+    }
+  }
+  return _OpRead(params, ends);
 }
 
 _Slices? _decode(String snapshot) {
