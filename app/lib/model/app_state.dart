@@ -412,6 +412,15 @@ class AppState extends ChangeNotifier implements StressHost {
     if (e == null) return false;
     final before = meters;
     meters = e.meters();
+    if (_settleStop && !_transportOn && !meters.playing) {
+      // The stop or the freeze has landed: the cursor is where the engine itself stopped (a pause resumes there).
+      _settleStop = false;
+      if (meters.loopLength > 0) {
+        final at = meterStep(meters);
+        if (_paused && _pausedAt == pausedStep) _pausedAt = at;
+        pausedStep = at;
+      }
+    }
     _readPlayhead();
     if (before.playing != meters.playing) {
       EngineExecutionPolicy.updateRuntimeSignals(audioActive: meters.playing);
@@ -443,8 +452,12 @@ class AppState extends ChangeNotifier implements StressHost {
     final loud = meters.playing || meters.peakL > 0 || meters.peakR > 0 || layerMeters.any((m) => m.peak > 0);
     if (loud) _lastLoudUs = now;
     sounding.value = loud || !heardYet;
-    return loud || !heardYet;
+    return loud || !heardYet || _settleStop;
   }
+
+  /// One meter read now, as the poller makes (tests drive the engine themselves).
+  @visibleForTesting
+  bool pollForTest() => _poll();
 
   int _lastLoudUs = 0;
 
@@ -626,6 +639,9 @@ class AppState extends ChangeNotifier implements StressHost {
   bool get paused => _paused;
   bool _paused = false;
   double? _pausedAt;  // [pausedStep] when the pause began: a play from anywhere else lets the frozen sound go
+  // A stop or pause sent: its command lands at the engine's next audio block (a pause freezes a short fade later), so
+  // [pausedStep] is taken again from the engine's own position once it has (_poll), not the meters read before it.
+  bool _settleStop = false;
 
   /// Whether the transport was last told to play. Play and stop reach the engine at its next audio block, so the
   /// meters lag; Space and Stop go by this, so a quick second press still pauses or stops.
@@ -644,12 +660,13 @@ class AppState extends ChangeNotifier implements StressHost {
     final e = engine;
     if (e == null) return;
     if (_transportOn) {
-      // Where the engine renders now: the freeze lands at its next block, so play resumes from there.
+      // Where the engine renders now, until the freeze has landed (its next block and the fade): then where it froze.
       final m = e.meters();
       pausedStep = m.loopLength > 0 ? meterStep(m) : pausedStep;
       e.pause();
       _paused = true;
       _pausedAt = pausedStep;
+      _settleStop = true;
       _transportOn = false;
     } else {
       if (useAudioDevice && !e.audioOn) {
@@ -670,6 +687,7 @@ class AppState extends ChangeNotifier implements StressHost {
       }
       pausedStep = null;
       _paused = false;
+      _settleStop = false;
       _transportOn = true;
     }
     meters = e.meters();
@@ -684,9 +702,10 @@ class AppState extends ChangeNotifier implements StressHost {
   void stopPlayback() {
     final e = engine;
     if (_transportOn && e != null) {
-      // Where the engine renders now: its stop lands at its next block, exactly there.
+      // Where the engine renders now, until its stop has landed (its next block): then exactly where it stopped.
       final m = e.meters();
       if (m.loopLength > 0) pausedStep = meterStep(m);
+      _settleStop = true;
     }
     _transportOn = false;
     _paused = false;
@@ -715,6 +734,7 @@ class AppState extends ChangeNotifier implements StressHost {
       // it, since nothing is frozen any more. The transport still reads paused.
       if (_paused && e != null) e.stop();
       pausedStep = at;
+      _settleStop = false;  // the cursor is where it was put, not where the engine stopped
     }
     notifyListeners();
   }
@@ -782,6 +802,7 @@ class AppState extends ChangeNotifier implements StressHost {
     if (!_stressSuspended) return;
     _stressSuspended = false;
     pausedStep = _stressPosition;
+    _settleStop = false;
     _stressPosition = null;
     _transportOn = false;
     _poller.wake();
@@ -853,6 +874,7 @@ class AppState extends ChangeNotifier implements StressHost {
     if (saveCurrent) await flush();
     engine?.stop();
     pausedStep = null;
+    _settleStop = false;
     _transportOn = false;
     _paused = false;
     _lastGoodRunSources.clear();

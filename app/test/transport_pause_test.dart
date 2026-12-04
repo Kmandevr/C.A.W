@@ -50,9 +50,12 @@ void main() {
     expect(e.meters().playing, isFalse);
     expect(e.paused, isTrue);
     final frozen = e.meters().position;
+    expect(frozen, greaterThan(paused * stepLen(s)), reason: 'it froze a short fade after the press');
+    s.pollForTest(); // the app takes the cursor from where the engine froze
+    expect(s.pausedStep! * stepLen(s), closeTo(frozen, 1));
     e.pullForTest(4800);
     expect(e.meters().position, frozen, reason: 'frozen: the position holds');
-    expect(s.playheadStep, paused, reason: 'the cursor stays');
+    expect(s.playheadStep * stepLen(s), closeTo(frozen, 1), reason: 'the cursor stays');
 
     s.togglePlay(); // resume: the frozen sample
     expect(s.paused, isFalse);
@@ -68,6 +71,8 @@ void main() {
     e.pullForTest(48000);
     expect(e.meters().playing, isFalse);
     expect(e.meters().position, before, reason: 'the engine stopped there too, at once');
+    s.pollForTest();
+    expect(s.pausedStep! * stepLen(s), closeTo(before, 1), reason: 'the engine\'s own stop position');
     expect(s.playheadStep * stepLen(s), closeTo(before, 1));
     s.togglePlay();
     e.pullForTest(512);
