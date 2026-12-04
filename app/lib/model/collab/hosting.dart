@@ -11,6 +11,8 @@ import 'package:caw_collab/caw_collab.dart';
 import '../../platform/nsd.dart';
 import '../../platform/session_host_service.dart';
 
+final _hex64 = RegExp(r'^[0-9a-f]{64}$');
+
 /// What a hosted session starts with. [ownerToken] and the invite hashes stay on this device: they reach the
 /// collab isolate and the session's storage only, never an advertisement.
 class HostingRequest {
@@ -217,6 +219,22 @@ class SessionHosting {
     _changed();
   }
 
+  /// Adds a live invite by its secret's hash ([inviteSecretHash]) to the running session; false when it is not
+  /// running, the invite table is full or the hash is already there.
+  Future<bool> addInvite(String secretHash, {Role role = Role.collaborator, int uses = 1}) async {
+    final c = _commands;
+    if (_state != HostingState.running || c == null || !_hex64.hasMatch(secretHash) || uses < 1) return false;
+    final reply = ReceivePort();
+    c.send({'op': 'invite', 'hash': secretHash, 'role': role.wire, 'uses': uses, 'reply': reply.sendPort});
+    try {
+      return await reply.first.timeout(const Duration(seconds: 5)) == true;
+    } on TimeoutException {
+      return false;
+    } finally {
+      reply.close();
+    }
+  }
+
   /// Stops hosting: the advertisement goes, then the host (every connection closed, the log synced), then the
   /// service and its notification. Safe to call at any time.
   Future<void> stop() async {
@@ -314,6 +332,7 @@ Future<void> _hostMain(Map<String, Object?> spec) async {
           net.attach(sessionId, null);
           host = HostCore.recover(
               schema: projectSchema, storage: storage, outbox: net.outboxFor(sessionId), hostApp: spec['hostApp'] as String);
+          _applyAccess(host, spec);
           net.attach(sessionId, host);
         } else {
           host.tick();
@@ -336,6 +355,9 @@ Future<void> _hostMain(Map<String, Object?> spec) async {
         net.admit(m['id'] as String);
       case 'refuse':
         net.refuse(m['id'] as String);
+      case 'invite':
+        final role = Role.values.firstWhere((r) => r.wire == m['role'], orElse: () => Role.viewer);
+        (m['reply'] as SendPort).send(host.addInvite(m['hash'] as String, role: role, uses: m['uses'] as int));
       case 'stop':
         timer.cancel();
         await net.shutdown();
@@ -351,18 +373,33 @@ Future<void> _hostMain(Map<String, Object?> spec) async {
   }
 }
 
+/// The request's lobby, password and invites over a recovered session: what the host asks for now wins. Stored
+/// invites the request no longer names are revoked; one it names that is not stored (new, or already used up) is
+/// not added, since a used-up invite must not come back (a new one is added with [SessionHosting.addInvite]).
+void _applyAccess(HostCore h, Map<String, Object?> spec) {
+  final pw = spec['password'];
+  final lobby = Lobby.values.byName(spec['lobby'] as String);
+  if (h.config.lobby != lobby || h.config.password?.encoded != pw) {
+    h.setLobby(lobby, password: pw == null ? null : PasswordHash.parse(pw as String));
+  }
+  h.revokeInvitesExcept((spec['invites'] as Map).keys.cast<String>().toSet());
+}
+
 HostCore _openSession(Map<String, Object?> spec, FileHostStorage storage, HostOutbox outbox) {
   final hostApp = spec['hostApp'] as String;
+  final pw = spec['password'];
+  final password = pw == null ? null : PasswordHash.parse(pw as String);
+  if (pw != null && password == null) throw StateError('the password hash is malformed or too weak');
+  final invites = (spec['invites'] as Map).map((k, v) => MapEntry(k as String, Invite(role: Role.values.firstWhere((r) => r.wire == v))));
   if (!storage.isEmpty) {
     final h = HostCore.recover(schema: projectSchema, storage: storage, outbox: outbox, hostApp: hostApp);
     if (h.config.owner != spec['owner']) {
       storage.wal.close();
       throw StateError('the stored session has another owner');
     }
+    _applyAccess(h, spec);
     return h;
   }
-  final pw = spec['password'];
-  final invites = (spec['invites'] as Map).map((k, v) => MapEntry(k as String, Invite(role: Role.values.firstWhere((r) => r.wire == v))));
   return HostCore.create(
       config: SessionConfig(
           sessionId: spec['sessionId'] as String,
@@ -370,7 +407,7 @@ HostCore _openSession(Map<String, Object?> spec, FileHostStorage storage, HostOu
           hostApp: hostApp,
           fileVersion: spec['fileVersion'] as int,
           lobby: Lobby.values.byName(spec['lobby'] as String),
-          password: pw == null ? null : PasswordHash.parse(pw as String),
+          password: password,
           invites: invites),
       schema: projectSchema,
       storage: storage,

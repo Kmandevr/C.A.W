@@ -724,6 +724,27 @@ class HostCore {
     return true;
   }
 
+  /// Sets the lobby and its password from the host's operator (the in-app host applies its request over a
+  /// recovered session, so what it asks for now wins over what was stored). Logged, so a later recovery has it.
+  void setLobby(Lobby lobby, {PasswordHash? password}) {
+    if (password != null && password.iterations < PasswordHash.floor) throw ArgumentError('the password hash is too weak');
+    config.lobby = lobby;
+    config.password = password;
+    _appendMeta({'k': 'lobby', 'lobby': lobby.name, 'password': ?password?.encoded});
+    _sync();
+  }
+
+  /// Revokes every live invite whose secret hash is not in [keep], from the host's operator; returns how many
+  /// went. Logged, so a later recovery has it.
+  int revokeInvitesExcept(Set<String> keep) {
+    final gone = [for (final h in config.invites.keys) if (!keep.contains(h)) h];
+    if (gone.isEmpty) return 0;
+    config.invites.removeWhere((h, _) => !keep.contains(h));
+    _appendMeta({'k': 'revoked', 'hashes': gone});
+    _sync();
+    return gone.length;
+  }
+
   // -------------------------------------------------------------------------------------------------------------
   // Catch-up
 
@@ -1317,6 +1338,15 @@ class HostCore {
             if (m['invite'] != null) _useInvite(m['invite'] as String);
           case 'invite':
             config.invites[m['hash'] as String] = Invite.fromJson(m['invite']);
+          case 'lobby':
+            config.lobby = Lobby.values.byName(m['lobby'] as String);
+            final pw = m['password'];
+            config.password = pw == null ? null : PasswordHash.parse(pw as String);
+            if (pw != null && config.password == null) throw StateError('a logged lobby password is malformed or too weak');
+          case 'revoked':
+            for (final h in m['hashes'] as List) {
+              config.invites.remove(h);
+            }
           case 'secret':
             config.migrationSecret = m['value'] as String;
             _eligibility = m['whoMayHost'] as String;

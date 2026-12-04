@@ -98,11 +98,13 @@ class SessionConfig {
 
   /// The project's `fileVersion`; the schema hash comes from the host's schema.
   final int fileVersion;
-  final Lobby lobby;
+
+  /// The lobby; the host's operator may change it ([HostCore.setLobby]).
+  Lobby lobby;
 
   /// The password, kept only as a salted slow hash. A private session without one admits only members it knows
   /// and invites.
-  final PasswordHash? password;
+  PasswordHash? password;
 
   /// Invites by the hash of their secret ([inviteSecretHash]).
   final Map<String, Invite> invites;

@@ -173,6 +173,52 @@ void main() {
     await until(() => owner.joined, what: 'the owner\'s welcome after a restart');
   });
 
+  test('a restart applies the request\'s lobby, password and invites over the stored ones', () async {
+    final second = randomSecret();
+    await hosting.start(
+        HostingRequest(
+            sessionId: 'sess-host-1', owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp,
+            fileVersion: _fileVersion, displayName: 'Song', lobby: Lobby.public,
+            invites: {inviteSecretHash(inviteSecret): Role.collaborator, inviteSecretHash(second): Role.viewer}),
+        cert);
+    final port = hosting.port!;
+    await hosting.stop();
+    // The restart asks for a private lobby with a password and only the first invite.
+    final pw = PasswordHash.create('door', iterations: PasswordHash.minIterations);
+    await hosting.start(
+        HostingRequest(
+            sessionId: 'sess-host-1', owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp,
+            fileVersion: _fileVersion, displayName: 'Song', lobby: Lobby.private, password: pw, port: port,
+            invites: {inviteSecretHash(inviteSecret): Role.collaborator, inviteSecretHash(randomSecret()): Role.viewer}),
+        cert);
+    // The revoked invite is refused at the door.
+    final key = await DeviceKey.generate();
+    final client = SyncClient.create(
+        schema: projectSchema, member: key.memberId, store: MemoryClientStore(),
+        version: VersionInfo(
+            appVersion: _hostApp, format: ProjectFormat(fileVersion: _fileVersion, schemaHash: projectSchema.hash), protocol: collabProtocol),
+        invite: second);
+    await expectLater(
+        NetClientLink.connect(
+            addresses: ['127.0.0.1'], port: port, sessionId: 'sess-host-1', fingerprint: cert.fingerprint, key: key,
+            client: client, inviteSecret: second),
+        throwsA(isA<NetJoinError>()));
+    // A new invite is added to the running session instead.
+    expect(await hosting.addInvite('not-a-hash'), isFalse);
+    expect(await hosting.addInvite(inviteSecretHash(second)), isTrue);
+    expect(await hosting.addInvite(inviteSecretHash(second)), isFalse, reason: 'already there');
+    await hosting.stop();
+    // What was applied is stored, so a later recovery has it too.
+    final stored = HostCore.recover(
+        schema: projectSchema, storage: FileHostStorage(Directory('${dir.path}${Platform.pathSeparator}sess-host-1')),
+        outbox: MemoryHostTransport().outboxFor('sess-host-1'));
+    expect(stored.config.lobby, Lobby.private);
+    expect(stored.config.password?.encoded, pw.encoded);
+    expect(stored.config.invites.keys.toSet(), {inviteSecretHash(inviteSecret), inviteSecretHash(second)},
+        reason: 'only stored invites the request still names stay, and the one added with addInvite');
+    stored.storage.wal.close();
+  });
+
   test('a host that cannot listen starts neither the service nor the advertisement', () async {
     final taken = await ServerSocket.bind(InternetAddress.anyIPv4, 0);
     try {
