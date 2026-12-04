@@ -10,6 +10,7 @@
 #include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "nsd_channel.h"
 #include "utils.h"
 #include "video_channel.h"
 
@@ -113,6 +114,9 @@ bool FlutterWindow::OnCreate() {
   // The music video's MP4 encoder (video_channel.cpp).
   RegisterVideoChannel(flutter_controller_->engine()->messenger());
 
+  // LAN session discovery over DNS-SD (nsd_channel.cpp).
+  RegisterNsdChannel(flutter_controller_->engine()->messenger(), GetHandle());
+
   // Files dropped from Explorer arrive as WM_DROPFILES.
   ::DragAcceptFiles(GetHandle(), TRUE);
 
@@ -136,6 +140,7 @@ bool FlutterWindow::OnCreate() {
 void FlutterWindow::OnDestroy() {
   window_channel_ = nullptr;
   UnregisterVideoChannel();
+  UnregisterNsdChannel();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -200,6 +205,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (HandleNsdMessage(message, wparam)) {
+    return 0;
+  }
+
   switch (message) {
     case WM_GETMINMAXINFO: {
       const UINT dpi = FlutterDesktopGetDpiForMonitor(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
@@ -232,6 +241,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       return 0;
     }
     case WM_CLOSE:
+      // Stop browsing and withdraw the session advertisement as the window closes.
+      UnregisterNsdChannel();
+      SavePlacement();
+      break;
     case WM_DESTROY:
       // Before Flutter's lifecycle handling may take WM_CLOSE; WM_DESTROY saves
       // too in case it did.

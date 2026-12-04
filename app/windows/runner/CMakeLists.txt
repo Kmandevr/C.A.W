@@ -10,6 +10,7 @@ add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
+  "nsd_channel.cpp"
   "video_channel.cpp"
   "video_encoder.cpp"
   "win32_window.cpp"
@@ -38,6 +39,10 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 # Media Foundation for the music video's MP4 encoder (video_encoder.cpp).
 target_link_libraries(${BINARY_NAME} PRIVATE "mfplat.lib" "mfreadwrite.lib" "mfuuid.lib")
+# DNS-SD (windns.h) for LAN session discovery (nsd_channel.cpp). dnsapi.dll is delay-loaded and probed at run
+# time, so the app still starts where the DNS-SD functions are missing.
+target_link_libraries(${BINARY_NAME} PRIVATE "dnsapi.lib" "delayimp.lib")
+target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:dnsapi.dll")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

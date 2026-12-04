@@ -2,7 +2,8 @@
 // with a TXT record of non-secret facts only (the protocol version and a display name, generic unless the host chose
 // one), and a joiner lists what the network offers. Joining still takes an invite or a knock: a record names no
 // session id, no secret and nothing that stays the same from network to network, such as the certificate. Android goes through
-// NsdManager (LanDiscovery.kt, over "caw/nsd"); other platforms have none yet. Records come from anyone on the
+// NsdManager (LanDiscovery.kt, over "caw/nsd") and Windows through the Win32 DNS-SD API (nsd_channel.cpp, over the
+// same channel); other platforms have none yet. Records come from anyone on the
 // network, so they are parsed as untrusted input with strict bounds.
 import 'dart:async';
 import 'dart:convert';
@@ -213,7 +214,7 @@ abstract class LanDiscovery {
   Future<String?> lanAddress();
 }
 
-/// Where there is no DNS-SD yet (Windows: a later step) and in the desktop test builds.
+/// Where there is no DNS-SD yet (every platform but Android and Windows) and in the test builds.
 class NoLanDiscovery implements LanDiscovery {
   const NoLanDiscovery();
   @override
@@ -232,7 +233,7 @@ class NoLanDiscovery implements LanDiscovery {
   Future<String?> lanAddress() async => null;
 }
 
-/// Android's NsdManager over "caw/nsd": `register`, `unregister`, `startDiscovery` and `stopDiscovery` go to the
+/// The platform's DNS-SD over "caw/nsd" (Android's NsdManager, Windows' DnsService* calls): `register`, `unregister`, `startDiscovery` and `stopDiscovery` go to the
 /// platform, and it calls back `found` (a resolved record) and `lost` (`{name}`).
 class ChannelLanDiscovery implements LanDiscovery {
   ChannelLanDiscovery({MethodChannel? channel, DateTime Function()? clock})
@@ -350,4 +351,7 @@ class ChannelLanDiscovery implements LanDiscovery {
   }
 }
 
-LanDiscovery platformLanDiscovery() => Platform.isAndroid ? ChannelLanDiscovery() : const NoLanDiscovery();
+/// Whether this platform has a native `caw/nsd` implementation.
+bool get platformHasDnsSd => Platform.isAndroid || Platform.isWindows;
+
+LanDiscovery platformLanDiscovery() => platformHasDnsSd ? ChannelLanDiscovery() : const NoLanDiscovery();
