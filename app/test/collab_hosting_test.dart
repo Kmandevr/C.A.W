@@ -265,6 +265,23 @@ void main() {
     expect(hosting.state, HostingState.running);
   });
 
+  test('a request with a session id that is not one (a path, empty, too long) is refused before any path use', () {
+    for (final id in ['../evil', 'a/b', r'a\b', '', '.', 'x' * 65, 'sess 1', 'sess\u0000']) {
+      expect(
+          () => HostingRequest(
+              sessionId: id, owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp, fileVersion: _fileVersion, displayName: 'x'),
+          throwsArgumentError,
+          reason: id);
+    }
+    expect(
+        () => HostingRequest(sessionId: 'ok', owner: '../x', ownerToken: _ownerToken, hostApp: _hostApp, fileVersion: _fileVersion, displayName: 'x'),
+        throwsArgumentError);
+    expect(
+        () => HostingRequest(sessionId: 'ok', owner: ownerKey.memberId, ownerToken: 'short', hostApp: _hostApp, fileVersion: _fileVersion, displayName: 'x'),
+        throwsArgumentError);
+    expect(dir.listSync(), isEmpty);
+  });
+
   test('a second start while hosting is refused', () async {
     await hosting.start(request(), cert);
     await expectLater(hosting.start(request(), cert), throwsStateError);

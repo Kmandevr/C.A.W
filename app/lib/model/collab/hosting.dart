@@ -29,7 +29,14 @@ class HostingRequest {
     this.port = 0,
     this.bindAddress,
     this.advertise = true,
-  });
+  }) {
+    // The session id names the session's storage folder: checked before any path is made from it.
+    if (!isValidSessionId(sessionId)) throw ArgumentError.value(sessionId, 'sessionId');
+    if (!AuthorIds.isValid(owner)) throw ArgumentError.value(owner, 'owner');
+    if (ownerToken.length < minProposedToken || ownerToken.length > 256) {
+      throw ArgumentError('the owner token must be $minProposedToken to 256 characters');
+    }
+  }
 
   final String sessionId;
 
