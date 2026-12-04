@@ -142,15 +142,17 @@ final class PresenceSend extends ClientMessage {
       };
 }
 
-/// Take (or renew) the soft lock on [node], or give it back.
+/// Take (or renew) the soft lock on [node], or give it back. With [force] a take breaks another member's lock,
+/// which only the owner or a member who manages access may do.
 final class LockRequest extends ClientMessage {
-  const LockRequest({required int epoch, required this.node, required this.take}) : super(epoch);
+  const LockRequest({required int epoch, required this.node, required this.take, this.force = false}) : super(epoch);
   final String node;
   final bool take;
+  final bool force;
   @override
   String get type => 'lock';
   @override
-  Map<String, Object?> body() => {'node': node, 'take': take};
+  Map<String, Object?> body() => {'node': node, 'take': take, if (force) 'force': true};
 }
 
 /// How far the host has blob [hash] (before an upload, or to resume one).
@@ -374,6 +376,15 @@ final class LockAnswer extends HostMessage {
   static const permission = 'permission';
   static const tooMany = 'too_many';
 
+  /// The owner or a manager took it from this member.
+  static const broken = 'broken';
+
+  /// This member held it for the longest time one may ([PresenceSettings.maxLockHoldMs]).
+  static const tooLong = 'too_long';
+
+  /// This member held it for the longest time and must wait before taking it again.
+  static const cooldown = 'cooldown';
+
   @override
   String get type => 'lock';
   @override
@@ -577,7 +588,7 @@ ClientMessage _client(Object? v, CollabLimits limits) {
           epoch: epoch, counter: _seqField(v, 'n'), avatar: avatar == null ? null : Avatar.fromJson(avatar), selection: sel,
           setsRecording: v.containsKey('rec'), recording: _recField(v), knobs: _knobs(v));
     case 'lock':
-      return LockRequest(epoch: epoch, node: _nodeField(v, 'node'), take: _f<bool>(v, 'take'));
+      return LockRequest(epoch: epoch, node: _nodeField(v, 'node'), take: _f<bool>(v, 'take'), force: _opt<bool>(v, 'force') ?? false);
     case 'blob_query':
       return BlobQuery(epoch: epoch, hash: _hashField(v));
     case 'blob_put':

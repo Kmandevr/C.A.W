@@ -79,31 +79,51 @@ class KnobValue {
   }
 }
 
+/// The colour the host gives [member]: the same on every host and device, so a peer can't choose another's.
+int presenceColorOf(String member) {
+  var h = 0x811c9dc5;
+  for (final c in member.codeUnits) {
+    h = ((h ^ c) * 0x01000193) & 0xffffffff;
+  }
+  return h % presenceColors;
+}
+
 /// The host's presence bounds.
 ///
-/// Assumption: the design gives 30 Hz for knob streams and a 30 s lease for soft locks; the burst, the lock caps
-/// and the lock-epoch memory are this package's own choices.
+/// Assumption: the design gives 30 Hz for knob streams and a 30 s lease for soft locks; the burst, the lock caps,
+/// the longest hold and its cooldown, and the lock-epoch memory are this package's own choices.
 class PresenceSettings {
   const PresenceSettings({
     this.perSecond = 30,
     this.burst = 10,
     this.maxPendingKnobs = 64,
+    this.maxPendingLocks = 16,
     this.lockLeaseMs = 30 * 1000,
+    this.maxLockHoldMs = 10 * 60 * 1000,
+    this.lockCooldownMs = 30 * 1000,
     this.maxLocksPerMember = 8,
     this.maxLocks = 256,
     this.lockMemory = 1024,
+    this.rateMemoryMs = 2 * 60 * 1000,
   });
 
-  /// Each member's presence notices per second, and how many may go at once: anything faster is coalesced (the
-  /// newest value of each knob kept) until the member's next turn.
+  /// Each member's presence notices and lock requests per second, and how many may go at once: anything faster
+  /// is coalesced (the newest value of each knob, and the newest request for each node, kept) until the member's
+  /// next turn.
   final int perSecond;
   final int burst;
 
-  /// The most distinct knobs a member's coalesced update may hold; the oldest go first.
+  /// The most distinct knobs, and lock requests, a member's coalesced update may hold; the oldest go first.
   final int maxPendingKnobs;
+  final int maxPendingLocks;
 
   /// How long a soft lock lasts unless it is taken again (renewed).
   final int lockLeaseMs;
+
+  /// The longest one member may hold one lock from its first take, however often renewed, and how long that member
+  /// then waits before taking it again (others may take it at once).
+  final int maxLockHoldMs;
+  final int lockCooldownMs;
 
   /// The most soft locks one member, and the whole session, may hold.
   final int maxLocksPerMember;
@@ -111,6 +131,31 @@ class PresenceSettings {
 
   /// How many nodes' last lock epoch and holder the host remembers to refuse a stale `text` op.
   final int lockMemory;
+
+  /// How long a member's rate is remembered after it leaves, so reconnecting doesn't refill it.
+  final int rateMemoryMs;
+}
+
+/// What the host's presence asks the host core about the session.
+class PresenceRules {
+  const PresenceRules({required this.exists, required this.mayEdit, required this.mayBreak});
+
+  /// Whether the tree holds [node], visible.
+  final bool Function(String node) exists;
+
+  /// Whether [member] may edit at [node] (knob values, recording and locks need it).
+  final bool Function(String member, String node) mayEdit;
+
+  /// Whether [member] may break another member's lock (the owner, or whoever manages access).
+  final bool Function(String member) mayBreak;
+}
+
+/// What a presence call gives the host core to send: messages for one member's connections, and notices for every
+/// member but the one they are about.
+class PresenceOut {
+  final direct = <(String, HostMessage)>[];
+  final fanOut = <PresenceNotice>[];
+  bool get isEmpty => direct.isEmpty && fanOut.isEmpty;
 }
 
 class _Member {
@@ -122,6 +167,7 @@ class _Member {
   int counter = 0;
   bool dirty = false;
   final knobs = <String, KnobValue>{};
+  final pendingLocks = <String, LockRequest>{};
   double tokens;
   int at;
 
@@ -129,15 +175,21 @@ class _Member {
 }
 
 class _Lock {
-  _Lock(this.holder, this.epoch, this.expiresAt);
+  _Lock(this.holder, this.epoch, this.expiresAt, this.since);
   final String holder;
   final int epoch;
   int expiresAt;
+
+  /// When this holder first took it.
+  final int since;
 }
 
-/// The host's presence: each connected member's state, fanned out as [PresenceNotice]s at most
-/// [PresenceSettings.perSecond] a member, and the session's soft locks. It sends nothing itself: the host core
-/// passes on what its calls return. Nothing here is stored; a restarted host starts with no presence and no locks.
+/// The host's presence: each connected member's state, fanned out as [PresenceNotice]s, and the session's soft
+/// locks. Each member's updates and lock requests share one rate ([PresenceSettings.perSecond]); past it they are
+/// coalesced and go at the member's next turn ([flush], [flushAll]). It sends nothing itself: the host core passes
+/// on what its calls return ([PresenceOut]). Nothing here is stored; a restarted host starts with no presence and
+/// no locks. The host sets each member's avatar colour ([presenceColorOf]), and every notice names the member the
+/// host admitted, so a peer can't pass for another.
 class PresenceHub {
   PresenceHub([this.settings = const PresenceSettings()]);
   final PresenceSettings settings;
@@ -145,11 +197,15 @@ class PresenceHub {
   final _locks = <String, _Lock>{};
   // Each node's last lock epoch and holder, oldest first.
   final _epochs = <String, (int, String)>{};
+  // A member who held a node for the longest time waits until then: node -> (member, until).
+  final _cooldowns = <String, (String, int)>{};
+  // Rates of members who left: member -> (tokens, at).
+  final _rates = <String, (double, int)>{};
 
   /// The members with presence.
   Iterable<String> get members => _members.keys;
 
-  /// The node [member] holds a live lock on, by node.
+  /// The nodes [member] holds a live lock on.
   Set<String> locksOf(String member, int now) {
     _expire(now);
     return {for (final e in _locks.entries) if (e.value.holder == member) e.key};
@@ -161,7 +217,12 @@ class PresenceHub {
     return _locks[node]?.holder;
   }
 
-  _Member _of(String member, int now) => _members[member] ??= _Member(settings.burst.toDouble(), now);
+  _Member _of(String member, int now) {
+    final had = _members[member];
+    if (had != null) return had;
+    final r = _rates.remove(member);
+    return _members[member] = r == null ? _Member(settings.burst.toDouble(), now) : _Member(r.$1, r.$2);
+  }
 
   bool _take(_Member m, int now) {
     m.tokens = min(settings.burst.toDouble(), m.tokens + (now - m.at) * settings.perSecond / 1000);
@@ -171,24 +232,23 @@ class PresenceHub {
     return true;
   }
 
-  /// [member]'s update: stale ones (a counter not above the last) are dropped; node ids the tree doesn't hold
-  /// ([exists]) are left out, and knob values and recording also need [mayEdit] at the node. Returns the notice to
-  /// fan out now, or null when the member is over its rate (the update waits, coalesced, for [flush]).
-  PresenceNotice? update(int epoch, String member, PresenceSend m, int now,
-      {required bool Function(String node) exists, required bool Function(String node) mayEdit}) {
+  /// [member]'s update: stale ones (a counter not above the last) are dropped; node ids the tree doesn't hold are
+  /// left out, and knob values and recording also need edit permission at the node. It goes out now when the
+  /// member's rate allows, else it waits, coalesced, for [flush].
+  PresenceOut update(int epoch, String member, PresenceSend m, int now, PresenceRules rules) {
     final s = _of(member, now);
-    if (m.counter <= s.clientCounter) return null;
+    if (m.counter <= s.clientCounter) return PresenceOut();
     s.clientCounter = m.counter;
-    if (m.avatar != null) s.avatar = m.avatar;
+    if (m.avatar != null) s.avatar = Avatar(cleanAvatarName(m.avatar!.name), presenceColorOf(member));
     if (m.selection != null) {
-      s.selection = List.unmodifiable({for (final id in m.selection!.take(maxSelection)) if (exists(id)) id});
+      s.selection = List.unmodifiable({for (final id in m.selection!.take(maxSelection)) if (rules.exists(id)) id});
     }
     if (m.setsRecording) {
       final r = m.recording;
-      s.recording = r != null && exists(r) && mayEdit(r) ? r : null;
+      s.recording = r != null && rules.exists(r) && rules.mayEdit(member, r) ? r : null;
     }
     for (final k in m.knobs.take(maxKnobsPerMessage)) {
-      if (!exists(k.node) || !mayEdit(k.node)) continue;
+      if (!rules.exists(k.node) || !rules.mayEdit(member, k.node)) continue;
       s.knobs.remove(k.key);
       s.knobs[k.key] = k;
       while (s.knobs.length > settings.maxPendingKnobs) {
@@ -196,20 +256,45 @@ class PresenceHub {
       }
     }
     s.dirty = true;
-    return flush(epoch, member, now);
+    return flush(epoch, member, now, rules);
   }
 
-  /// [member]'s coalesced update, when one waits and its rate allows it now.
-  PresenceNotice? flush(int epoch, String member, int now) {
+  /// A soft lock taken (renewed, or broken by one who may) or given back, under the member's rate: past it the
+  /// newest request for each node waits for [flush].
+  PresenceOut lock(int epoch, String member, LockRequest r, int now, PresenceRules rules) {
+    final s = _of(member, now);
+    s.pendingLocks.remove(r.node);
+    s.pendingLocks[r.node] = r;
+    while (s.pendingLocks.length > settings.maxPendingLocks) {
+      s.pendingLocks.remove(s.pendingLocks.keys.first);
+    }
+    return flush(epoch, member, now, rules);
+  }
+
+  /// [member]'s coalesced update and lock requests, when any wait and its rate allows them now (one turn).
+  PresenceOut flush(int epoch, String member, int now, PresenceRules rules) {
+    final out = PresenceOut();
     final s = _members[member];
-    if (s == null || !s.dirty || !_take(s, now)) return null;
-    return _notice(epoch, member, s, now);
+    if (s == null || (!s.dirty && s.pendingLocks.isEmpty) || !_take(s, now)) return out;
+    final requests = s.pendingLocks.values.toList();
+    s.pendingLocks.clear();
+    for (final r in requests) {
+      if (_lockOne(epoch, member, r, now, rules, out)) s.dirty = true;
+    }
+    if (s.dirty) out.fanOut.add(_notice(epoch, member, s, now));
+    return out;
   }
 
-  /// Every coalesced update whose member's rate allows it now.
-  List<PresenceNotice> flushAll(int epoch, int now) => [
-        for (final m in _members.keys.toList()) ?flush(epoch, m, now),
-      ];
+  /// Every member's waiting update whose rate allows it now.
+  PresenceOut flushAll(int epoch, int now, PresenceRules rules) {
+    final out = PresenceOut();
+    for (final m in _members.keys.toList()) {
+      final o = flush(epoch, m, now, rules);
+      out.direct.addAll(o.direct);
+      out.fanOut.addAll(o.fanOut);
+    }
+    return out;
+  }
 
   PresenceNotice _notice(int epoch, String member, _Member s, int now, {bool gone = false}) {
     s.dirty = false;
@@ -222,65 +307,107 @@ class PresenceHub {
         recording: gone ? null : s.recording, locks: locks, knobs: gone ? const [] : knobs, gone: gone);
   }
 
-  /// A soft lock taken (or renewed) or released. Taking needs the node to exist and [mayEdit] there; a node
-  /// another member holds a live lease on is refused with that holder. Returns the answer for [member] and the
-  /// notice to fan out when its locks changed (null when they did not).
-  (LockAnswer, PresenceNotice?) lock(int epoch, String member, LockRequest r, int now,
-      {required bool Function(String node) exists, required bool Function(String node) mayEdit}) {
+  // One lock request; answers go in [out]. Returns whether [member]'s own locks changed.
+  bool _lockOne(int epoch, String member, LockRequest r, int now, PresenceRules rules, PresenceOut out) {
     _expire(now);
     final held = _locks[r.node];
-    LockAnswer answer(bool granted, {String? reason}) => LockAnswer(
-        epoch: epoch, node: r.node, granted: granted, holder: _locks[r.node]?.holder, lockEpoch: _epochs[r.node]?.$1 ?? 0,
-        leaseMs: granted ? settings.lockLeaseMs : 0, reason: reason);
+    void answer(bool granted, {String? reason}) => out.direct.add((
+          member,
+          LockAnswer(
+              epoch: epoch, node: r.node, granted: granted, holder: _locks[r.node]?.holder, lockEpoch: _epochs[r.node]?.$1 ?? 0,
+              leaseMs: granted ? _locks[r.node]!.expiresAt - now : 0, reason: reason)
+        ));
     if (!r.take) {
-      if (held == null || held.holder != member) return (answer(false, reason: LockAnswer.notHeld), null);
+      if (held == null || held.holder != member) {
+        answer(false, reason: LockAnswer.notHeld);
+        return false;
+      }
       _locks.remove(r.node);
-      return (answer(false, reason: LockAnswer.released), _changed(epoch, member, now));
+      answer(false, reason: LockAnswer.released);
+      return true;
     }
-    if (!exists(r.node)) return (answer(false, reason: LockAnswer.unknownNode), null);
-    if (!mayEdit(r.node)) return (answer(false, reason: LockAnswer.permission), null);
-    if (held != null && held.holder != member) return (answer(false, reason: LockAnswer.held), null);
-    if (held != null) {
-      held.expiresAt = now + settings.lockLeaseMs;
-      return (answer(true), null);
+    if (!rules.exists(r.node)) {
+      answer(false, reason: LockAnswer.unknownNode);
+      return false;
+    }
+    if (!rules.mayEdit(member, r.node)) {
+      answer(false, reason: LockAnswer.permission);
+      return false;
+    }
+    if (held != null && held.holder != member) {
+      if (!r.force || !rules.mayBreak(member)) {
+        answer(false, reason: LockAnswer.held);
+        return false;
+      }
+      // Broken by the owner or a manager: the holder is told, and everyone sees its locks change.
+      _locks.remove(r.node);
+      out.direct.add((
+        held.holder,
+        LockAnswer(epoch: epoch, node: r.node, granted: false, holder: member, lockEpoch: held.epoch, leaseMs: 0, reason: LockAnswer.broken)
+      ));
+      final h = _members[held.holder];
+      if (h != null) out.fanOut.add(_notice(epoch, held.holder, h, now));
+    } else if (held != null) {
+      final limit = held.since + settings.maxLockHoldMs;
+      if (now >= limit) {
+        _locks.remove(r.node);
+        _cooldowns[r.node] = (member, now + settings.lockCooldownMs);
+        answer(false, reason: LockAnswer.tooLong);
+        return true;
+      }
+      held.expiresAt = min(now + settings.lockLeaseMs, limit);
+      answer(true);
+      return false;
+    }
+    final cool = _cooldowns[r.node];
+    if (cool != null && cool.$1 == member && cool.$2 > now) {
+      answer(false, reason: LockAnswer.cooldown);
+      return false;
     }
     if (_locks.values.where((l) => l.holder == member).length >= settings.maxLocksPerMember || _locks.length >= settings.maxLocks) {
-      return (answer(false, reason: LockAnswer.tooMany), null);
+      answer(false, reason: LockAnswer.tooMany);
+      return false;
     }
     final e = (_epochs.remove(r.node)?.$1 ?? 0) + 1;
     _epochs[r.node] = (e, member);
     while (_epochs.length > settings.lockMemory) {
       _epochs.remove(_epochs.keys.first);
     }
-    _locks[r.node] = _Lock(member, e, now + settings.lockLeaseMs);
-    return (answer(true), _changed(epoch, member, now));
+    _locks[r.node] = _Lock(member, e, now + min(settings.lockLeaseMs, settings.maxLockHoldMs), now);
+    answer(true);
+    return true;
   }
 
-  PresenceNotice _changed(int epoch, String member, int now) => _notice(epoch, member, _of(member, now), now);
-
-  // Drops expired leases; returns their holders.
+  // Drops expired leases (a lock that reached its longest hold starts its holder's cooldown); returns their holders.
   Set<String> _expire(int now) {
-    final out = <String>{};
-    _locks.removeWhere((_, l) {
+    final gone = <String>{};
+    _locks.removeWhere((node, l) {
       if (l.expiresAt > now) return false;
-      out.add(l.holder);
+      if (l.expiresAt >= l.since + settings.maxLockHoldMs) _cooldowns[node] = (l.holder, l.expiresAt + settings.lockCooldownMs);
+      gone.add(l.holder);
       return true;
     });
-    return out;
+    _cooldowns.removeWhere((_, c) => c.$2 <= now);
+    return gone;
   }
 
-  /// Leases that ran out since the last call: a notice for each holder whose locks changed.
-  List<PresenceNotice> expire(int epoch, int now) => [
-        for (final m in _expire(now))
-          if (_members[m] != null) _changed(epoch, m, now),
-      ];
+  /// Leases that ran out since the last call, and rates past their memory: a notice for each holder whose locks
+  /// changed.
+  List<PresenceNotice> expire(int epoch, int now) {
+    _rates.removeWhere((_, r) => now - r.$2 >= settings.rateMemoryMs);
+    return [
+      for (final m in _expire(now))
+        if (_members[m] case final s?) _notice(epoch, m, s, now),
+    ];
+  }
 
-  /// [member] left (its last connection closed, or it was removed): its presence goes and its locks are released.
-  /// Returns the notice that says so, or null when it had none.
+  /// [member] left (its last connection closed, or it was removed): its presence goes and its locks are released;
+  /// its rate is remembered for [PresenceSettings.rateMemoryMs]. Returns the notice that says so, or null.
   PresenceNotice? leave(int epoch, String member, int now) {
     final s = _members.remove(member);
     _locks.removeWhere((_, l) => l.holder == member);
     if (s == null) return null;
+    _rates[member] = (s.tokens, s.at);
     return _notice(epoch, member, s, now, gone: true);
   }
 
@@ -309,6 +436,8 @@ class PresenceHub {
     _members.clear();
     _locks.clear();
     _epochs.clear();
+    _cooldowns.clear();
+    _rates.clear();
   }
 }
 
@@ -427,7 +556,8 @@ class PresenceSender {
 
   bool get dirty => _avatar != null || _selection != null || _setsRecording || _knobs.isNotEmpty;
 
-  void setAvatar(String name, int color) => _avatar = Avatar(cleanAvatarName(name), color.clamp(0, presenceColors - 1));
+  /// The name to show; the host sets the colour ([presenceColorOf]), whatever is sent.
+  void setAvatar(String name) => _avatar = Avatar(cleanAvatarName(name), 0);
 
   void select(Iterable<String> nodes) => _selection = [for (final n in nodes.take(maxSelection)) if (NodeIds.isValid(n)) n];
 
@@ -464,8 +594,8 @@ class PresenceSender {
     return m;
   }
 
-  /// Asks for (or renews) the soft lock on [node].
-  LockRequest take(int epoch, String node) => LockRequest(epoch: epoch, node: node, take: true);
+  /// Asks for (or renews) the soft lock on [node]; with [force], breaks another member's (the owner or a manager).
+  LockRequest take(int epoch, String node, {bool force = false}) => LockRequest(epoch: epoch, node: node, take: true, force: force);
 
   /// Gives the soft lock on [node] back.
   LockRequest release(int epoch, String node) {

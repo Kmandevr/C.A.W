@@ -3,8 +3,6 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:caw_services/sha256.dart';
-
 import 'storage.dart';
 
 /// A log file: frames appended in order, fsynced by [sync], with a torn tail cut at [recover].
@@ -130,8 +128,7 @@ class FileBlobStore extends BlobStore {
   }
 
   @override
-  void appendPartial(String hash, int offset, Uint8List bytes) {
-    if (offset != partialLength(hash)) throw StateError('the offset is not where the upload ends');
+  void writePartial(String hash, Uint8List bytes) {
     dir.createSync(recursive: true);
     final raf = _file(hash, '.part').openSync(mode: FileMode.append);
     try {
@@ -143,18 +140,10 @@ class FileBlobStore extends BlobStore {
   }
 
   @override
-  void commitPartial(String hash) {
-    final part = _file(hash, '.part');
-    if (!part.existsSync()) throw StateError('no upload of $hash');
-    if (sha256OfFileSync(part.path) != hash) {
-      part.deleteSync();
-      throw const BlobRefused(BlobRefused.hashMismatch, 'the bytes do not have the declared hash');
-    }
-    part.renameSync(_file(hash).path);
-  }
+  void movePartial(String hash) => _file(hash, '.part').renameSync(_file(hash).path);
 
   @override
-  void deletePartial(String hash) {
+  void removePartial(String hash) {
     final f = _file(hash, '.part');
     if (f.existsSync()) f.deleteSync();
   }

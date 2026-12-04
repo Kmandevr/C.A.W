@@ -229,6 +229,8 @@ class HostCore {
   /// Chunked blob uploads and fetches.
   late final blobTransfer = BlobHost(settings.blobTransfer);
 
+  late final _rules = PresenceRules(exists: _exists, mayEdit: _mayEdit, mayBreak: _manages);
+
   HostState _state = HostState.running;
   int _epoch = 1, _epochStartSeq = 0, _seq = 0, _lsn = 0;
   int _snapshotSeq = 0, _snapshotLsn = 0, _lastSnapshotAt = 0, _lastActive = 0;
@@ -321,6 +323,7 @@ class HostCore {
     h._lastSeen[config.owner] = now;
     h._eligibility = settings.whoMayHost.name;
     h._lastActive = now;
+    h.blobTransfer.start(h.storage.blobs);
     h._writeSnapshot();
     return h;
   }
@@ -382,6 +385,7 @@ class HostCore {
       }
     }
     h._lastActive = h._now;
+    h.blobTransfer.start(h.storage.blobs);
     h._writeSnapshot();
     return h;
   }
@@ -424,6 +428,7 @@ class HostCore {
       h._replay(r);
     }
     h._lastActive = h._now;
+    h.blobTransfer.start(h.storage.blobs);
     if (h._eligibility != settings.whoMayHost.name && h._state == HostState.running) {
       // Who may host changed: members who were eligible may no longer be, so they lose the secret.
       h._rotateSecret();
@@ -475,9 +480,20 @@ class HostCore {
   /// [member]'s connection closed: when it was its last, its presence goes and its soft locks are released.
   void _left(String member) {
     if (connectedMembers.contains(member)) return;
-    blobTransfer.leave(member);
     final n = presence.leave(_epoch, member, _now);
     if (n != null) _fanOut(n);
+  }
+
+  /// Sends what presence gave: messages to one member's connections, notices to everyone but their member.
+  void _deliver(PresenceOut out) {
+    for (final (member, message) in out.direct) {
+      for (final e in _conns.entries) {
+        if (e.value.member == member) outbox.send(e.key, message);
+      }
+    }
+    for (final n in out.fanOut) {
+      _fanOut(n, except: n.member);
+    }
   }
 
   /// Sends [message] to every joined connection but [except]'s member's.
@@ -556,14 +572,11 @@ class HostCore {
       case PresenceSend():
         final m = c.member;
         if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
-        final n = presence.update(_epoch, m, message, now, exists: _exists, mayEdit: (node) => _mayEdit(m, node));
-        if (n != null) _fanOut(n, except: m);
+        _deliver(presence.update(_epoch, m, message, now, _rules));
       case LockRequest():
         final m = c.member;
         if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
-        final (answer, n) = presence.lock(_epoch, m, message, now, exists: _exists, mayEdit: (node) => _mayEdit(m, node));
-        outbox.send(connection, answer);
-        if (n != null) _fanOut(n, except: m);
+        _deliver(presence.lock(_epoch, m, message, now, _rules));
       case BlobQuery():
         final m = c.member;
         if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
@@ -1039,6 +1052,7 @@ class HostCore {
     }
     for (final k in kicked) {
       _left(k);
+      blobTransfer.removed(k, storage.blobs);
     }
     if (sessionChanged || kicked.isNotEmpty) _sendSessionUpdates();
     if (_seq - _snapshotSeq >= settings.snapshotEveryOps) _writeSnapshot();
@@ -1224,9 +1238,11 @@ class HostCore {
     _pruneInvites();
     if (_state == HostState.running) {
       _pruneIdle();
-      for (final n in [...presence.expire(_epoch, now), ...presence.flushAll(_epoch, now)]) {
+      for (final n in presence.expire(_epoch, now)) {
         _fanOut(n, except: n.member);
       }
+      _deliver(presence.flushAll(_epoch, now, _rules));
+      blobTransfer.sweep(now);
     }
     for (final m in [_tries, _joins, _resumes, _invitesMade]) {
       m.removeWhere((_, w) => w.count(now) == 0);

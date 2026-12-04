@@ -41,7 +41,9 @@ void main() {
       await rig.net.settle();
       final n = notices(o).single;
       expect(n.member, 'kim');
-      expect(n.avatar, const Avatar('Kim', 3));
+      // The host sets the colour from the member id, whatever was sent, and names the member it admitted.
+      expect(n.avatar, Avatar('Kim', presenceColorOf('kim')));
+      expect(presenceColorOf('kim'), presenceColorOf('kim'));
       expect(n.selection, [nid(1)]);
       expect(n.knobs.map((x) => x.key), ['${nid(1)}.gain']);
       expect(notices(k), isEmpty);
@@ -196,6 +198,91 @@ void main() {
       rig.net.post(o.conn!, LockRequest(epoch: o.epoch, node: nid(1), take: true));
       await rig.net.settle();
       expect(answers(o).single.granted, isTrue);
+    });
+
+    test('the owner may break another\'s lock; the holder is told; others may not', () async {
+      final (rig, o, k) = await session();
+      final s = TestMember(rig.net, 'sam')..join();
+      await rig.net.settle();
+      rig.net.post(k.conn!, LockRequest(epoch: k.epoch, node: nid(1), take: true));
+      await rig.net.settle();
+      rig.net.post(s.conn!, LockRequest(epoch: s.epoch, node: nid(1), take: true, force: true));
+      await rig.net.settle();
+      expect(answers(s).single.reason, LockAnswer.held);
+      rig.net.post(o.conn!, LockRequest(epoch: o.epoch, node: nid(1), take: true, force: true));
+      await rig.net.settle();
+      expect(answers(o).single.granted, isTrue);
+      expect(answers(o).single.lockEpoch, 2);
+      expect(answers(k).last.reason, LockAnswer.broken);
+      expect(answers(k).last.holder, owner);
+      expect(notices(s).where((n) => n.member == 'kim').last.locks, isEmpty);
+      expect(rig.host.presence.lockHolder(nid(1), rig.clock.now), owner);
+    });
+
+    test('a lock is held at most 10 minutes from its first take, then its holder waits 30 s', () async {
+      final (rig, o, k) = await session();
+      void take(TestMember m) => rig.net.post(m.conn!, LockRequest(epoch: m.epoch, node: nid(1), take: true));
+
+      rig.net.post(k.conn!, LockRequest(epoch: k.epoch, node: nid(1), take: true));
+      await rig.net.settle();
+      for (var t = 0; t < 29; t++) {
+        rig.clock.now += 20000;
+        rig.net.post(k.conn!, LockRequest(epoch: k.epoch, node: nid(1), take: true));
+        await rig.net.settle();
+      }
+      // 580 s in: the lease is cut to the 600 s limit.
+      expect(answers(k).last.granted, isTrue);
+      expect(answers(k).last.leaseMs, 20000);
+      rig.clock.now += 20000;
+      rig.host.tick();
+      await rig.net.settle();
+      expect(rig.host.presence.lockHolder(nid(1), rig.clock.now), isNull);
+      take(k);
+      await rig.net.settle();
+      expect(answers(k).last.reason, LockAnswer.cooldown);
+      take(o);
+      await rig.net.settle();
+      expect(answers(o).last.granted, isTrue);
+      rig.net.post(o.conn!, LockRequest(epoch: o.epoch, node: nid(1), take: false));
+      rig.clock.now += 30000;
+      await rig.net.settle();
+      take(k);
+      await rig.net.settle();
+      expect(answers(k).last.granted, isTrue);
+    });
+
+    test('lock requests share the member\'s rate: a flood is coalesced to the newest request per node', () async {
+      final (rig, o, k) = await session();
+      for (var i = 0; i < 50; i++) {
+        rig.net.post(k.conn!, LockRequest(epoch: k.epoch, node: nid(1 + i % 2), take: i < 48));
+      }
+      await rig.net.settle();
+      final burst = const PresenceSettings().burst;
+      expect(answers(k).length, burst);
+      rig.clock.now += 1000;
+      rig.host.tick();
+      await rig.net.settle();
+      // The waiting requests were the last for each node: both releases.
+      expect(answers(k).skip(burst).map((a) => a.reason), [LockAnswer.released, LockAnswer.released]);
+      expect(rig.host.presence.locksOf('kim', rig.clock.now), isEmpty);
+    });
+
+    test('leaving and coming back does not refill the presence rate', () async {
+      final (rig, o, k) = await session();
+      for (var i = 0; i < 20; i++) {
+        rig.net.post(k.conn!, presence(k, selection: [nid(1)]));
+      }
+      await rig.net.settle();
+      final before = notices(o).length;
+      rig.net.hangUp(k.conn!);
+      k.joined = false;
+      await rig.net.settle();
+      k.join();
+      await rig.net.settle();
+      final after = notices(o).length;
+      rig.net.post(k.conn!, presence(k, selection: [nid(2)]));
+      await rig.net.settle();
+      expect(notices(o).length, after, reason: 'still out of turns: $before sent before');
     });
 
     test('a removed member\'s locks are released too', () async {

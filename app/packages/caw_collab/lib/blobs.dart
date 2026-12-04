@@ -53,34 +53,42 @@ abstract final class BlobReason {
   static const tooLarge = BlobRefused.tooLarge;
   static const hashMismatch = BlobRefused.hashMismatch;
   static const storage = 'storage';
+  static const restart = BlobRefused.restart;
 }
 
 /// The host's blob-transfer bounds.
 ///
 /// Assumption: the design gives 1 MiB chunks and a per-session quota; the rates, the number of unfinished
-/// uploads, their idle takeover and the send backlog are this package's own choices.
+/// uploads and each member's share of their bytes, when an idle one may be dropped, and the send backlog are this
+/// package's own choices.
 class BlobTransferSettings {
   const BlobTransferSettings({
     this.bytesPerSecond = 16 << 20,
     this.burstBytes = 32 << 20,
     this.maxPartials = 16,
+    this.maxPartialBytesPerMember = 3 << 29,
     this.partialIdleMs = 2 * 60 * 1000,
     this.maxBacklogBytes = 4 << 20,
+    this.rateMemoryMs = 2 * 60 * 1000,
   });
 
   /// Each member's blob bytes per second, both ways together, and the most at once (a token bucket).
   final int bytesPerSecond;
   final int burstBytes;
 
-  /// The most unfinished uploads the session holds at once.
+  /// The most unfinished uploads the session holds at once, and the most bytes one member's may hold in all.
   final int maxPartials;
+  final int maxPartialBytesPerMember;
 
-  /// An unfinished upload belongs to the member who started it until it has been idle this long; after that anyone
-  /// may resume it, and a new upload may take its place when [maxPartials] are held.
+  /// An unfinished upload is only its starter's to continue. Once it has been idle this long it may be dropped to
+  /// make room (for another upload, or under the quota), and then anyone may start that file again.
   final int partialIdleMs;
 
   /// A fetch is answered `busy` while more than this waits to go out to the member (when the transport knows).
   final int maxBacklogBytes;
+
+  /// How long a member's rate is remembered after it leaves, so reconnecting doesn't refill it.
+  final int rateMemoryMs;
 }
 
 /// A transport that can tell how many bytes wait to go out on a connection, so the host serves a fetch only to a
@@ -95,15 +103,27 @@ class _Bucket {
   int at;
 }
 
-/// The host's blob transfer: it checks each upload chunk (permission, a declared blob, the offset, the size, the
-/// session's quota and the member's rate), appends it to the blob's unfinished file, and moves the whole into the
-/// store only when its SHA-256 is the content id; it serves a fetch only of a declared, stored blob, a chunk at a
-/// time, to a member who may see the project. It sends nothing itself.
+/// The host's blob transfer: it checks each upload chunk (permission, a declared blob, the uploader's own
+/// unfinished file, the offset, the size, the session's quota, the member's share and rate), appends it to the
+/// blob's unfinished file while hashing it, and moves the whole into the store only when its SHA-256 is the content
+/// id; it serves a fetch only of a declared, stored blob, a chunk at a time, to a member who may see the project.
+/// It sends nothing itself.
+///
+/// Who started an unfinished upload is kept in memory only, so a host that starts ([start]) drops every unfinished
+/// upload it finds: nobody could prove it is theirs.
 class BlobHost {
   BlobHost([this.settings = const BlobTransferSettings()]);
   final BlobTransferSettings settings;
   final _owners = <String, (String, int)>{};
   final _buckets = <String, _Bucket>{};
+
+  /// Drops the unfinished uploads [store] holds from before this host (call once, as the host starts).
+  void start(BlobStore store) {
+    for (final p in store.partials.toList()) {
+      store.deletePartial(p);
+    }
+    _owners.clear();
+  }
 
   bool _take(String member, int bytes, int now) {
     final b = _buckets[member] ??= _Bucket(settings.burstBytes.toDouble(), now);
@@ -113,6 +133,31 @@ class BlobHost {
     b.tokens -= bytes;
     return true;
   }
+
+  bool _idle(String hash, int now) {
+    final o = _owners[hash];
+    return o == null || now - o.$2 >= settings.partialIdleMs;
+  }
+
+  void _drop(BlobStore store, String hash) {
+    store.deletePartial(hash);
+    _owners.remove(hash);
+  }
+
+  // Drops idle unfinished uploads other than [keep], oldest first, until [fits] holds; whether it does.
+  bool _makeRoom(BlobStore store, String keep, int now, bool Function() fits) {
+    if (fits()) return true;
+    final idle = [for (final p in store.partials) if (p != keep && _idle(p, now)) p]
+      ..sort((a, b) => (_owners[a]?.$2 ?? 0).compareTo(_owners[b]?.$2 ?? 0));
+    for (final p in idle) {
+      _drop(store, p);
+      if (fits()) return true;
+    }
+    return false;
+  }
+
+  int _bytesOf(String member, BlobStore store) =>
+      _owners.entries.where((e) => e.value.$1 == member).fold(0, (a, e) => a + store.partialLength(e.key));
 
   BlobError _error(int epoch, String hash, String reason, String message) => BlobError(epoch: epoch, hash: hash, reason: reason, message: message);
 
@@ -135,25 +180,24 @@ class BlobHost {
     if (size > maxBlobBytes || size > store.maxBlobBytes) return (_error(epoch, hash, BlobReason.tooLarge, 'Over $maxBlobBytes bytes.'), null);
     if (store.has(hash)) return (BlobStatus(epoch: epoch, hash: hash, offset: size, size: size, complete: true), null);
     final owner = _owners[hash];
-    if (owner != null && owner.$1 != member && now - owner.$2 < settings.partialIdleMs) {
-      return (_error(epoch, hash, BlobReason.busy, 'Someone else is uploading this file.'), null);
+    if (store.partials.contains(hash) && owner?.$1 != member) {
+      // Only its starter continues an unfinished upload; once idle it is dropped and anyone may start over.
+      if (!_idle(hash, now)) return (_error(epoch, hash, BlobReason.busy, 'Someone else is uploading this file.'), null);
+      _drop(store, hash);
     }
     final have = store.partialLength(hash);
-    if (have == 0 && !store.partials.contains(hash) && store.partials.length >= settings.maxPartials) {
-      // An abandoned upload (idle past partialIdleMs, or from before a restart) gives its place up.
-      final idle = store.partials.where((p) {
-        final o = _owners[p];
-        return o == null || now - o.$2 >= settings.partialIdleMs;
-      }).firstOrNull;
-      if (idle == null) return (_error(epoch, hash, BlobReason.busy, 'Too many uploads at once: try again shortly.'), null);
-      store.deletePartial(idle);
-      _owners.remove(idle);
+    if (have == 0 && !store.partials.contains(hash) &&
+        !_makeRoom(store, hash, now, () => store.partials.length < settings.maxPartials)) {
+      return (_error(epoch, hash, BlobReason.busy, 'Too many uploads at once: try again shortly.'), null);
     }
     // A resumed upload starts where the host is: any other offset gets the host's, and the member goes on from it.
     if (m.offset != have) return (BlobStatus(epoch: epoch, hash: hash, offset: have, size: size, complete: false), null);
     final n = m.data.length;
     if ((n == 0 && size != 0) || have + n > size) return (_error(epoch, hash, BlobReason.invalid, 'The chunk does not fit the declared size.'), null);
-    if (store.totalBytes + store.partialBytes + n > store.quotaBytes) {
+    if (_bytesOf(member, store) + n > settings.maxPartialBytesPerMember) {
+      return (_error(epoch, hash, BlobReason.quota, 'Your unfinished uploads hold over ${settings.maxPartialBytesPerMember} bytes.'), null);
+    }
+    if (!_makeRoom(store, hash, now, () => store.totalBytes + store.partialBytes + n <= store.quotaBytes)) {
       return (_error(epoch, hash, BlobReason.quota, 'Over the session\'s quota of ${store.quotaBytes} bytes.'), null);
     }
     if (!_take(member, n, now)) return (_error(epoch, hash, BlobReason.busy, 'Too fast: try again shortly.'), null);
@@ -196,11 +240,19 @@ class BlobHost {
     return BlobData(epoch: epoch, hash: hash, offset: m.offset, size: size, data: data);
   }
 
-  /// Forgets [member]'s rate (it left). Its unfinished uploads stay for it, or anyone after the idle time, to resume.
-  void leave(String member) {
-    _buckets.remove(member);
-    _owners.removeWhere((_, o) => o.$1 == member);
+  /// [member] was removed from the session: its unfinished uploads go now.
+  void removed(String member, BlobStore store) {
+    for (final h in [for (final e in _owners.entries) if (e.value.$1 == member) e.key]) {
+      _drop(store, h);
+    }
   }
+
+  /// Housekeeping: forgets rates unused for [BlobTransferSettings.rateMemoryMs] (a member who left and came back
+  /// within it keeps its rate).
+  void sweep(int now) => _buckets.removeWhere((_, b) => now - b.at >= settings.rateMemoryMs);
+
+  /// Who started [hash]'s unfinished upload, if anyone is known to have.
+  String? uploaderOf(String hash) => _owners[hash]?.$1;
 
   void clear() {
     _owners.clear();
@@ -218,15 +270,35 @@ typedef SideSend = bool Function(ClientMessage Function(int epoch) build);
 /// unfinished `.part` file that is checked against its content id and renamed into place. It belongs to the session,
 /// never to the member's library: [purge] removes it when the member leaves (owner, 2026-12-03).
 class SessionBlobCache {
-  SessionBlobCache(this.dir, {this.maxBytes = 4 << 30});
+  SessionBlobCache._(this.session, this.dir, this.maxBytes);
 
-  /// The cache of [sessionId] under [root]; the id must be a session id, so it can't name another folder.
+  /// The cache of [sessionId] under [root]; the id must be a session id, so it can't name another folder. This is
+  /// the only way to make one, so [purge] only ever deletes one session's folder.
   factory SessionBlobCache.forSession(Directory root, String sessionId, {int maxBytes = 4 << 30}) {
     if (!isValidSessionId(sessionId)) throw ArgumentError.value(sessionId, 'sessionId', 'not a session id');
-    final sep = Platform.pathSeparator;
-    return SessionBlobCache(Directory('${root.path}$sep$sessionId${sep}blobs'), maxBytes: maxBytes);
+    final session = Directory('${root.path}${Platform.pathSeparator}$sessionId');
+    return SessionBlobCache._(session, Directory('${session.path}${Platform.pathSeparator}blobs'), maxBytes);
   }
 
+  /// Deletes the caches under [root] of every session but [keep] (the sessions this device is in now): run at the
+  /// app's start, so a cache a crash or a forced stop left behind doesn't outlive its session. Only folders named as
+  /// a session id and holding nothing but a `blobs` folder are touched. Returns the session ids removed.
+  static List<String> sweep(Directory root, {Set<String> keep = const {}}) {
+    final out = <String>[];
+    if (!root.existsSync()) return out;
+    for (final e in root.listSync(followLinks: false)) {
+      final name = e.uri.pathSegments.where((p) => p.isNotEmpty).last;
+      if (e is! Directory || !isValidSessionId(name) || keep.contains(name)) continue;
+      final inside = e.listSync(followLinks: false);
+      if (inside.any((x) => x is! Directory || x.uri.pathSegments.where((p) => p.isNotEmpty).last != 'blobs')) continue;
+      e.deleteSync(recursive: true);
+      out.add(name);
+    }
+    return out;
+  }
+
+  /// The session's folder (`<root>/<session id>`), and its blobs inside it.
+  final Directory session;
   final Directory dir;
 
   /// The most bytes the cache may hold, unfinished files included.
@@ -291,7 +363,6 @@ class SessionBlobCache {
 
   /// Deletes the whole cache (the member left the session).
   void purge() {
-    final session = dir.parent;
     if (session.existsSync()) session.deleteSync(recursive: true);
   }
 }
@@ -598,10 +669,11 @@ class BlobUploader {
       case BlobError():
         final u = _uploads[m.hash];
         if (u == null || u.state != BlobUploadState.sending) return;
-        if (m.reason == BlobReason.busy) {
+        if (m.reason == BlobReason.busy || m.reason == BlobReason.restart) {
+          // Busy: later. Restart: the host dropped what it had, and its answer to the next query says so (0).
           u
             ..state = BlobUploadState.queued
-            .._retryAt = clock() + retryMs;
+            .._retryAt = clock() + (m.reason == BlobReason.busy ? retryMs : 0);
         } else {
           _fail(u, m.reason);
         }

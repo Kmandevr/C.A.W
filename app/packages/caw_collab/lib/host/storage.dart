@@ -79,6 +79,7 @@ class BlobRefused implements Exception {
   static const hashMismatch = 'hash_mismatch';
   static const tooLarge = 'too_large';
   static const quota = 'quota';
+  static const restart = 'restart';
 
   @override
   String toString() => 'BlobRefused($reason): $message';
@@ -121,15 +122,55 @@ abstract class BlobStore {
   /// How many bytes of [hash]'s unfinished upload are stored (0 when none).
   int partialLength(String hash);
 
-  /// Appends [bytes] to [hash]'s unfinished upload at [offset], which must be where it ends.
-  void appendPartial(String hash, int offset, Uint8List bytes);
+  // The running SHA-256 of each unfinished upload and how many bytes it has taken, so a commit never reads the
+  // whole file again (1 GiB would stall the host's isolate).
+  final _running = <String, (Sha256, int)>{};
 
-  /// Moves [hash]'s finished upload into the store once its SHA-256 is [hash] (atomically, never half there); a
-  /// mismatch deletes it and throws [BlobRefused.hashMismatch].
-  void commitPartial(String hash);
+  /// Appends [bytes] to [hash]'s unfinished upload at [offset], which must be where it ends, and adds them to its
+  /// running hash.
+  void appendPartial(String hash, int offset, Uint8List bytes) {
+    if (offset != partialLength(hash)) throw StateError('the offset is not where the upload ends');
+    var r = _running[hash];
+    if (offset == 0) r = (Sha256(), 0);
+    writePartial(hash, bytes);
+    if (r != null && r.$2 == offset) {
+      r.$1.add(bytes);
+      _running[hash] = (r.$1, offset + bytes.length);
+    } else {
+      _running.remove(hash);
+    }
+  }
+
+  /// Moves [hash]'s finished upload into the store once its running SHA-256 is [hash] (atomically, never half
+  /// there). A mismatch deletes it and throws [BlobRefused.hashMismatch]; an upload whose running hash was lost
+  /// (one from before this store was opened) is deleted and refused with [BlobRefused.restart], to be sent again.
+  void commitPartial(String hash) {
+    final r = _running.remove(hash);
+    if (r == null || r.$2 != partialLength(hash)) {
+      deletePartial(hash);
+      throw const BlobRefused(BlobRefused.restart, 'the upload\'s check was lost: send it again from the start');
+    }
+    if (r.$1.hex() != hash) {
+      deletePartial(hash);
+      throw const BlobRefused(BlobRefused.hashMismatch, 'the bytes do not have the declared hash');
+    }
+    movePartial(hash);
+  }
 
   /// Drops [hash]'s unfinished upload.
-  void deletePartial(String hash);
+  void deletePartial(String hash) {
+    _running.remove(hash);
+    removePartial(hash);
+  }
+
+  /// Appends to the unfinished file (the implementation's part).
+  void writePartial(String hash, Uint8List bytes);
+
+  /// Moves the checked unfinished file into place (the implementation's part).
+  void movePartial(String hash);
+
+  /// Deletes the unfinished file (the implementation's part).
+  void removePartial(String hash);
 }
 
 /// Everything one session's host keeps: a cache of the session, never the owner's project (hosting is not
@@ -251,22 +292,13 @@ class MemoryBlobStore extends BlobStore {
   int partialLength(String hash) => _parts[hash]?.length ?? 0;
 
   @override
-  void appendPartial(String hash, int offset, Uint8List bytes) {
-    if (offset != partialLength(hash)) throw StateError('the offset is not where the upload ends');
-    (_parts[hash] ??= BytesBuilder()).add(bytes);
-  }
+  void writePartial(String hash, Uint8List bytes) => (_parts[hash] ??= BytesBuilder()).add(bytes);
 
   @override
-  void commitPartial(String hash) {
-    final p = _parts.remove(hash);
-    if (p == null) throw StateError('no upload of $hash');
-    final bytes = p.takeBytes();
-    if (sha256Hex(bytes) != hash) throw const BlobRefused(BlobRefused.hashMismatch, 'the bytes do not have the declared hash');
-    _blobs[hash] = bytes;
-  }
+  void movePartial(String hash) => _blobs[hash] = _parts.remove(hash)!.takeBytes();
 
   @override
-  void deletePartial(String hash) => _parts.remove(hash);
+  void removePartial(String hash) => _parts.remove(hash);
 }
 
 /// A session's storage in memory: it survives a [HostCore] being thrown away, as a disk would.

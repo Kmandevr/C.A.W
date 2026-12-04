@@ -307,6 +307,119 @@ void main() {
       expect(store.partials, [sha256Hex(b)]);
     });
 
+    test('idle unfinished uploads give way under the quota, and each member\'s unfinished bytes are capped', () {
+      final store = MemoryBlobStore(quotaBytes: 100);
+      final h = BlobHost(const BlobTransferSettings(partialIdleMs: 1000, maxPartialBytesPerMember: 70));
+      final a = bytesOf(80, 1), b = bytesOf(60, 2), c = bytesOf(40, 3);
+      BlobOp op(Uint8List d) => BlobOp(hash: sha256Hex(d), size: d.length, format: 'wav', author: owner, clientSeq: 1, baseSeq: 0);
+      HostMessage put(String who, Uint8List d, int off, int n, int now) =>
+          h.put(1, who, BlobPut(epoch: 1, hash: sha256Hex(d), offset: off, data: Uint8List.sublistView(d, off, off + n)), now,
+              store: store, declared: op(d), mayUpload: true, maxBlobBytes: 1000).$1;
+      expect(put('kim', a, 0, 60, 0), isA<BlobStatus>());
+      // kim's share: 60 held, 20 more would pass 70.
+      expect((put('kim', c, 0, 20, 10) as BlobError).reason, BlobReason.quota);
+      // sam's 60 would pass the session's 100 while kim's upload is live...
+      expect((put('sam', b, 0, 60, 500) as BlobError).reason, BlobReason.quota);
+      // ...and takes its room once kim's has been idle.
+      expect((put('sam', b, 0, 60, 1000) as BlobStatus).complete, isTrue);
+      expect(store.partials, isEmpty);
+      expect(store.has(sha256Hex(b)), isTrue);
+    });
+
+    test('a removed member\'s unfinished uploads are deleted', () async {
+      final (rig, o, k) = await session();
+      final data = bytesOf(2 * mib);
+      final hash = sha256Hex(data);
+      o.submit([declare(o, hash, data.length)]);
+      await rig.net.settle();
+      rig.net.post(k.conn!, BlobPut(epoch: k.epoch, hash: hash, offset: 0, data: Uint8List.sublistView(data, 0, mib)));
+      await rig.net.settle();
+      expect(rig.storage.blobs.partials, [hash]);
+      o.submit([AccessOp(member: 'kim', grants: const [], author: owner, clientSeq: o.nextCs(), baseSeq: 0)]);
+      await rig.net.settle();
+      expect(rig.storage.blobs.partials, isEmpty);
+    });
+
+    test('a host that starts drops unfinished uploads nobody can claim; the uploader starts again', () async {
+      final (rig, o, _) = await session();
+      final data = bytesOf(2 * mib);
+      final hash = sha256Hex(data);
+      o.submit([declare(o, hash, data.length)]);
+      await rig.net.settle();
+      rig.net.post(o.conn!, BlobPut(epoch: o.epoch, hash: hash, offset: 0, data: Uint8List.sublistView(data, 0, mib)));
+      await rig.net.settle();
+      expect(rig.storage.blobs.partialLength(hash), mib);
+      rig.recover();
+      expect(rig.storage.blobs.partials, isEmpty);
+      o.joined = false;
+      o.join();
+      await rig.net.settle();
+      final u = uploaderFor(rig, o)..upload(hash, data.length, (off, n) => Uint8List.sublistView(data, off, off + n));
+      await rig.net.settle();
+      expect(u.uploads[hash]!.state, BlobUploadState.done);
+      expect(rig.storage.blobs.get(hash), data);
+    });
+
+    test('only the uploader continues its upload, across a disconnect, until it has been idle', () async {
+      final (rig, o, k) = await session(settings: const HostSettings(blobTransfer: BlobTransferSettings(partialIdleMs: 60000)));
+      final data = bytesOf(2 * mib);
+      final hash = sha256Hex(data);
+      o.submit([declare(o, hash, data.length)]);
+      await rig.net.settle();
+      rig.net.post(k.conn!, BlobPut(epoch: k.epoch, hash: hash, offset: 0, data: Uint8List.sublistView(data, 0, mib)));
+      await rig.net.settle();
+      rig.net.hangUp(k.conn!);
+      k.joined = false;
+      await rig.net.settle();
+      // The owner can't append junk to kim's upload, nor restart it, while it is kim's.
+      rig.net.post(o.conn!, BlobPut(epoch: o.epoch, hash: hash, offset: mib, data: Uint8List(mib)));
+      rig.net.post(o.conn!, BlobPut(epoch: o.epoch, hash: hash, offset: 0, data: Uint8List(mib)));
+      await rig.net.settle();
+      expect(o.side.whereType<BlobError>().map((e) => e.reason), [BlobReason.busy, BlobReason.busy]);
+      expect(rig.storage.blobs.partialLength(hash), mib);
+      k.join();
+      await rig.net.settle();
+      final u = uploaderFor(rig, k)..upload(hash, data.length, (off, n) => Uint8List.sublistView(data, off, off + n));
+      await rig.net.settle();
+      expect(u.uploads[hash]!.state, BlobUploadState.done);
+      expect(rig.storage.blobs.get(hash), data);
+
+      // An idle upload is dropped for whoever comes next, who starts it over.
+      final other = bytesOf(2 * mib, 4);
+      final h2 = sha256Hex(other);
+      o.submit([declare(o, h2, other.length)]);
+      await rig.net.settle();
+      rig.net.post(k.conn!, BlobPut(epoch: k.epoch, hash: h2, offset: 0, data: Uint8List.sublistView(other, 0, mib)));
+      await rig.net.settle();
+      rig.clock.now += 60000;
+      rig.net.post(o.conn!, BlobPut(epoch: o.epoch, hash: h2, offset: mib, data: Uint8List.sublistView(other, mib)));
+      await rig.net.settle();
+      final st = o.side.whereType<BlobStatus>().last;
+      expect((st.hash, st.offset, st.complete), (h2, 0, false));
+      expect(rig.storage.blobs.partials, isEmpty);
+    });
+
+    test('a member\'s byte rate is kept when it reconnects', () async {
+      final (rig, o, k) = await session(
+          settings: const HostSettings(blobTransfer: BlobTransferSettings(bytesPerSecond: 1024, burstBytes: mib)));
+      final data = bytesOf(mib);
+      final hash = sha256Hex(data);
+      o.submit([declare(o, hash, data.length)]);
+      await rig.net.settle();
+      rig.storage.blobs.put(hash, data);
+      rig.net.post(k.conn!, BlobGet(epoch: k.epoch, hash: hash, offset: 0));
+      await rig.net.settle();
+      expect(k.side.whereType<BlobData>(), hasLength(1));
+      rig.net.hangUp(k.conn!);
+      k.joined = false;
+      await rig.net.settle();
+      k.join();
+      await rig.net.settle();
+      rig.net.post(k.conn!, BlobGet(epoch: k.epoch, hash: hash, offset: 0));
+      await rig.net.settle();
+      expect(k.side.whereType<BlobError>().single.reason, BlobReason.busy);
+    });
+
     test('a fetch is refused while the member\'s backlog is large', () {
       final store = MemoryBlobStore();
       final data = bytesOf(100);
@@ -405,6 +518,38 @@ void main() {
       expect(() => store.commitPartial(bad), throwsA(isA<BlobRefused>().having((e) => e.reason, 'reason', BlobRefused.hashMismatch)));
       expect(store.partials, isEmpty);
       expect(store.has(bad), isFalse);
+    });
+
+    test('a commit hashes as chunks arrive; an upload whose running hash was lost is refused to be sent again', () {
+      final dir = Directory('${tmp.path}/store');
+      final data = bytesOf(3000);
+      final hash = sha256Hex(data);
+      final first = FileBlobStore(dir)..appendPartial(hash, 0, Uint8List.sublistView(data, 0, 1000));
+      // The file changes behind the store's back: the running hash, not the file, decides.
+      File('${dir.path}/$hash.part').writeAsBytesSync(Uint8List(1000));
+      first.appendPartial(hash, 1000, Uint8List.sublistView(data, 1000));
+      first.commitPartial(hash);
+      expect(first.has(hash), isTrue);
+      final h2 = sha256Hex(bytesOf(10, 1));
+      FileBlobStore(dir).appendPartial(h2, 0, bytesOf(10, 1));
+      expect(() => FileBlobStore(dir).commitPartial(h2), throwsA(isA<BlobRefused>().having((e) => e.reason, 'reason', BlobRefused.restart)));
+      expect(FileBlobStore(dir).partials, isEmpty);
+    });
+
+    test('the startup sweep removes other sessions\' caches and leaves the rest alone', () {
+      final root = Directory('${tmp.path}/caches');
+      for (final id in ['old1', 'old2', 'live']) {
+        final c = SessionBlobCache.forSession(root, id);
+        final d = bytesOf(5);
+        c.append(sha256Hex(d), 0, d);
+      }
+      Directory('${root.path}/not a session/blobs').createSync(recursive: true);
+      File('${root.path}/odd/notes.txt')
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('x');
+      expect(SessionBlobCache.sweep(root, keep: {'live'})..sort(), ['old1', 'old2']);
+      expect(root.listSync().map((e) => e.uri.pathSegments.where((p) => p.isNotEmpty).last).toSet(), {'live', 'not a session', 'odd'});
+      expect(SessionBlobCache.sweep(Directory('${tmp.path}/none')), isEmpty);
     });
 
     test('leaving removes the session cache', () {
