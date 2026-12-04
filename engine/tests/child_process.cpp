@@ -13,7 +13,6 @@
 #endif
 #include <windows.h>
 #else
-#include <climits>
 #include <csignal>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -105,11 +104,10 @@ ChildProcess::~ChildProcess() {
 bool ChildProcess::start(const std::vector<std::string>& args, const std::vector<caw::isolation::NativeHandle>&,
                          std::string* error) {
     // Descriptors are inherited when their close-on-exec flag is clear (ShmRegion::setInheritable).
+    // Linux: the running image itself, even if a rebuild has replaced the file on disk since it started.
     std::string path;
 #if defined(__linux__)
-    char buf[PATH_MAX];
-    const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-    if (n > 0) path.assign(buf, static_cast<std::size_t>(n));
+    if (access("/proc/self/exe", X_OK) == 0) path = "/proc/self/exe";
 #endif
     if (path.empty() && argv0) path = argv0;
     if (path.empty()) {

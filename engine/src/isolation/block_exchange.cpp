@@ -115,6 +115,7 @@ void AudioSide::process(const float* const* in, float* const* out, uint32_t chan
     s.seq = seq;
     s.start = pos_;
     s.frames = frames;
+    if (!events) eventCount = 0;
     if (eventCount > params_.events) {
         stats_.badEvents.store(stats_.badEvents.load(std::memory_order_relaxed) + (eventCount - params_.events),
                                std::memory_order_relaxed);
@@ -123,7 +124,7 @@ void AudioSide::process(const float* const* in, float* const* out, uint32_t chan
     const uint64_t producerFaults = toHost_.faults();
     s.sent = toHost_.push(seq, in, channels, frames, events, eventCount);
     if (!s.sent) bump(toHost_.faults() != producerFaults ? stats_.faults : stats_.dropped);
-    waker_.notify();
+    if (s.sent) waker_.notify();  // nothing new for a host that has not kept up
     // 2. Take whatever the host has finished (at most a ring's worth: bounded).
     for (uint32_t i = 0; i < params_.slots; ++i) {
         BlockView b;
