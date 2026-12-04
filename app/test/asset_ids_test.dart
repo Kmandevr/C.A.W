@@ -482,6 +482,25 @@ void main() {
       expect(state.audioDirectory.existsSync() && state.audioDirectory.listSync().isNotEmpty, isFalse,
           reason: 'nothing was copied into the project opened since');
     });
+
+    test('an import whose project was left meanwhile is not deduped against or added to the next one', () async {
+      final wav = writeTestWav('${tmp.path}/in/loop.wav', seconds: 0.5);
+      final bytes = wav.readAsBytesSync();
+      final kept = file('next/audio/loop.wav', bytes);
+      state.userPickedFiles.add(kept);
+      final next = ProjectDoc(id: 'next-${tmp.path.split('/').last}', name: 'Next',
+          assets: [AudioAssetDoc(id: 'n', path: kept, name: 'loop', sha256: sha256Hex(bytes))]);
+      final firstDir = state.audioDirectory;
+      Stream<List<int>> read() async* {
+        yield bytes;
+        state.project = next;  // the user opened another project while the file was copied
+      }
+      await expectLater(state.importAudio('loop.wav', read), throwsA(isA<FormatException>()));
+      expect(next.assets.single.id, 'n');
+      expect(File(kept).readAsBytesSync(), bytes, reason: 'nothing of the next project was deleted');
+      expect(state.audioDirectory.existsSync() && state.audioDirectory.listSync().isNotEmpty, isFalse);
+      if (firstDir.existsSync()) firstDir.deleteSync(recursive: true);
+    });
   });
 }
 

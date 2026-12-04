@@ -57,6 +57,12 @@ extension AudioEdit on AppState {
   /// or throws a [FormatException] with the engine's reason when the file isn't audio it can read.
   Future<AudioAssetDoc> importAudio(String name, Stream<List<int>> Function() read,
       {void Function(int bytes)? onProgress, double? bpm}) async {
+    final opened = project;
+    // Another project opened while this one's file was copied, hashed or read: it is no import of that one's, and
+    // nothing of either is deduped or deleted (the copy stays in this project's folder).
+    void stillOpen() {
+      if (!identical(project, opened)) throw const FormatException('Another project was opened during the import.');
+    }
     final dir = audioDirectory;
     await dir.create(recursive: true);
     final base = safeAudioName(name);
@@ -83,13 +89,17 @@ extension AudioEdit on AppState {
     // (the new copy goes), so one file is one asset (G8).
     await assetCache.load();
     final sha = await assetCache.hashOf(out.path);
+    stillOpen();
     if (sha != null) {
-      if (await assetWithContent(sha, except: out.path) case final same?) {
+      final same = await assetWithContent(sha, except: out.path);
+      stillOpen();
+      if (same != null) {
         if (await out.exists()) await out.delete();
         return same;
       }
     }
     final info = await audioIo.loadAsset(out.path);
+    stillOpen();
     if (!info.ok) {
       if (await out.exists()) await out.delete();
       throw FormatException(info.error.isEmpty ? 'The engine could not read this file.' : info.error);
