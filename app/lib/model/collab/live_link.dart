@@ -1,18 +1,19 @@
 // The real CollabLink: hosting through the in-app host (hosting.dart) with this device's own client joined to it as
 // the owner (its access changes and lock breaks go through that client), joining someone's invite over the pinned
-// TLS transport (a join can be cancelled while it connects or knocks), presence both ways, the member's fetched
-// sounds (assets.dart: deleted on leaving without a copy grant, moved to the kept folder with one, and swept at start
-// when a crash left them) and LAN discovery (nsd.dart). It goes idle by itself when the host ends the session or
-// removes this member; CollabSession (session.dart) sees that and drops a session-only copy.
-//
-// Not built yet: carrying the open project into the session and the session's song into the editor (the AppState
-// bridge); until then a hosted session starts empty and a member sees the session's people, not its song.
+// TLS transport (a join can be cancelled while it connects or knocks), presence both ways, the session's sounds on
+// this device (assets.dart: fetched on demand, uploaded when they are this device's own; deleted on leaving without
+// a copy grant, moved to the kept folder with one, and swept at start when a crash left them) and LAN discovery
+// (nsd.dart). A dropped member connection is made again with backoff under the same device key; the link goes idle
+// by itself when the host ends the session or removes this member, or the host stays out of reach, and
+// CollabSession (session.dart) sees that and drops a session-only copy. As a SongLink it gives the song bridge
+// (song_bridge.dart) the session's client.
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 
 import 'package:caw_collab/caw_collab.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../platform/nsd.dart';
 import '../project.dart' show ProjectDoc;
@@ -22,7 +23,33 @@ import 'identity.dart';
 import 'link.dart';
 import 'rights.dart';
 
-class LiveCollabLink implements CollabLink {
+/// The waits between tries to reach the host again after a dropped connection; null once they are used up.
+class ReconnectBackoff {
+  ReconnectBackoff([this.delays = defaultDelays]);
+
+  /// About two minutes in all, then the session ends on this device.
+  static const defaultDelays = [
+    Duration(seconds: 1), Duration(seconds: 2), Duration(seconds: 4), Duration(seconds: 8), Duration(seconds: 15),
+    Duration(seconds: 15), Duration(seconds: 15), Duration(seconds: 15), Duration(seconds: 15), Duration(seconds: 15),
+  ];
+
+  final List<Duration> delays;
+  int _tries = 0;
+
+  int get tries => _tries;
+
+  /// The wait before the next try, or null when there is none.
+  Duration? next() => _tries < delays.length ? delays[_tries++] : null;
+
+  /// Whether a host's answer [reason] ends the session rather than asking for another try: removed, ended, gone,
+  /// not this member's.
+  static bool ends(String? reason) => const {
+        Refused.removed, Refused.sessionEnded, Refused.noSession, Refused.unauthorized, Refused.replaced, NetJoinError.pinMismatch,
+        NetJoinError.wrongSession,
+      }.contains(reason);
+}
+
+class LiveCollabLink implements CollabLink, SongLink {
   LiveCollabLink({
     required this.hosting,
     required this.discovery,
@@ -32,6 +59,7 @@ class LiveCollabLink implements CollabLink {
     required this.appVersion,
     this.net = const NetSettings(),
     this.passwordIterations = PasswordHash.defaultIterations,
+    this.reconnectDelays = ReconnectBackoff.defaultDelays,
   }) : keptRoot = keptRoot ?? Directory('${cacheRoot.parent.path}${Platform.pathSeparator}kept') {
     _hostingSub = hosting.changes.listen((_) => _changed());
     _nearbySub = discovery.sessions.listen((_) => _changed());
@@ -57,6 +85,9 @@ class LiveCollabLink implements CollabLink {
   final NetSettings net;
   final int passwordIterations;
 
+  /// The waits between tries to reach the host again ([ReconnectBackoff]).
+  final List<Duration> reconnectDelays;
+
   late final StreamSubscription<void> _hostingSub, _nearbySub;
   final _changes = StreamController<void>.broadcast();
   SessionPhase _phase = SessionPhase.idle;
@@ -73,7 +104,37 @@ class LiveCollabLink implements CollabLink {
   PresenceView _presence = PresenceView();
   final _sender = PresenceSender();
   CollabAssets? _assets;
+  BlobUploader? _uploader;
   HostCertificate? _cert;
+  InviteLink? _invite;
+  bool _reconnecting = false;
+  final _song = StreamController<Change?>.broadcast();
+
+  void _songChanged([Change? change]) {
+    if (!_song.isClosed) _song.add(change);
+  }
+
+  @override
+  SyncClient? get songClient => _phase == SessionPhase.hosting || _phase == SessionPhase.joined ? _client : null;
+  @override
+  CollabAssets? get songAssets => _assets;
+  @override
+  BlobUploader? get songUploader => _uploader;
+  @override
+  String? get songSessionId => _sessionId;
+  @override
+  Stream<Change?> get songChanges => _song.stream;
+  @override
+  Directory get missingRoot => Directory('${cacheRoot.parent.path}${Platform.pathSeparator}missing');
+  @override
+  Directory keptSounds(String sessionId) =>
+      Directory('${keptRoot.path}${Platform.pathSeparator}$sessionId${Platform.pathSeparator}blobs');
+  @override
+  bool get reconnecting => _reconnecting;
+
+  /// Closes the connection as a dropped network would (tests).
+  @visibleForTesting
+  void debugDropConnection() => _link?.close();
 
   void _changed() {
     if (!_changes.isClosed) _changes.add(null);
@@ -194,6 +255,7 @@ class LiveCollabLink implements CollabLink {
       _myName = cleanSessionName(draft.name) ?? '';
       final bound = hosting.bindAddress!;
       final client = _newClient(id, token: ownerToken);
+      _attachAssets(client, sessionId);
       _link = await NetClientLink.connect(
           addresses: [bound == InternetAddress.anyIPv4.address ? InternetAddress.loopbackIPv4.address : bound],
           port: hosting.port!, sessionId: sessionId, fingerprint: cert.fingerprint, key: id.deviceKey, client: client,
@@ -303,12 +365,8 @@ class LiveCollabLink implements CollabLink {
       _myName = name;
       final client = _newClient(id, invite: invite.secret, password: password);
       _sessionId = invite.sessionId;
-      final cache = SessionBlobCache.forSession(cacheRoot, invite.sessionId);
-      _assets = CollabAssets(
-          cache: cache,
-          fetcher: BlobFetcher(cache: cache, send: client.sendSide),
-          declared: () => client.hasState ? client.confirmed.blobs : const {});
-      _assets!.onChange = (_, _) => _changed();
+      _invite = invite;
+      _attachAssets(client, invite.sessionId);
       final joined = await NetClientLink.join(invite, key: id.deviceKey, client: client, settings: net, cancel: cancel.future,
           onKnocking: () {
         if (attempt != _attempt) return;
@@ -342,6 +400,20 @@ class LiveCollabLink implements CollabLink {
     _changed();
   }
 
+  /// The session's sounds on this device: fetched into its cache, and this device's own sent up.
+  void _attachAssets(SyncClient client, String sessionId) {
+    final cache = SessionBlobCache.forSession(cacheRoot, sessionId);
+    _assets = CollabAssets(
+        cache: cache,
+        fetcher: BlobFetcher(cache: cache, send: client.sendSide),
+        declared: () => client.hasState ? client.confirmed.blobs : const {});
+    _assets!.onChange = (_, _) {
+      _changed();
+      _songChanged();
+    };
+    _uploader = BlobUploader(send: client.sendSide)..onChange = (_) => _songChanged();
+  }
+
   SyncClient _newClient(CollabIdentity id, {String? token, String? invite, String? password}) {
     final client = _client = SyncClient.create(
         schema: projectSchema,
@@ -360,16 +432,27 @@ class LiveCollabLink implements CollabLink {
       _ownerId = client.owner;
       _hold(client);
       if (_myName.isNotEmpty) _sender.setAvatar(_myName);
+      // Back after a dropped connection: what was made meanwhile goes up, transfers pick up where they were.
+      if (client.drafts.any((d) => d.reason == null)) client.publishDrafts();
+      _assets?.fetcher.connected();
+      _uploader?.connected();
       _changed();
+      _songChanged();
     };
     client.onSideMessage = (m) {
       if (m is PresenceNotice) _presence.apply(m);
       if (m is LockAnswer) _sender.answer(m);
       _assets?.fetcher.receive(m);
+      _uploader?.receive(m);
     };
-    client.onChange = (_) {
+    client.onChange = (change) {
       _hold(client);
       _changed();
+      _songChanged(change);
+    };
+    client.onConfirmed = () {
+      _hold(client);
+      _songChanged();
     };
     _ticker?.cancel();
     _ticker = Timer.periodic(const Duration(milliseconds: 100), (_) => _tick());
@@ -388,14 +471,65 @@ class LiveCollabLink implements CollabLink {
     c.tick();
     _hold(c);
     _assets?.fetcher.tick();
+    _uploader?.tick();
     if (c.joined) {
       final m = _sender.next(c.epoch);
       if (m != null) c.sendSide((_) => m);
     }
-    // The host ended the session or removed this member.
-    if (_phase == SessionPhase.joined && _link != null && _link!.isClosed && !c.connected) {
-      _problem = 'The session ended, or the host removed you.';
-      unawaited(leave());
+    if (_phase == SessionPhase.joined && !_reconnecting && _link != null && _link!.isClosed && !c.connected) {
+      if (ReconnectBackoff.ends(c.lastRefusal?.reason)) {
+        // The host ended the session or removed this member.
+        _problem = 'The session ended, or the host removed you.';
+        unawaited(leave());
+      } else {
+        // A dropped connection: made again under the same device key, the session kept meanwhile.
+        unawaited(_reconnect(c));
+      }
+    }
+  }
+
+  /// Tries to reach the host again with [c] (its queue and drafts kept) with backoff; ends the session on this
+  /// device when the host says it is over or stays out of reach.
+  Future<void> _reconnect(SyncClient c) async {
+    final invite = _invite, id = _id;
+    if (invite == null || id == null) return;
+    _reconnecting = true;
+    _changed();
+    _songChanged();
+    final backoff = ReconnectBackoff(reconnectDelays);
+    bool current() => identical(_client, c) && _phase == SessionPhase.joined;
+    try {
+      while (true) {
+        final wait = backoff.next();
+        if (wait == null) break;
+        await Future<void>.delayed(wait);
+        if (!current()) return;
+        try {
+          c.lastRefusal = null;
+          final l = await NetClientLink.connect(
+              addresses: invite.addresses, port: invite.port, sessionId: invite.sessionId, fingerprint: invite.fingerprint,
+              key: id.deviceKey, client: c, settings: net);
+          if (!current()) {
+            l.close();
+            return;
+          }
+          _link = l;
+          return;
+        } on NetJoinError catch (e) {
+          if (ReconnectBackoff.ends(e.reason)) {
+            _problem = 'The session ended, or the host removed you.';
+            break;
+          }
+        }
+      }
+      if (current()) {
+        _problem ??= 'Lost the connection to the host.';
+        _reconnecting = false;
+        await leave();
+      }
+    } finally {
+      _reconnecting = false;
+      _changed();
     }
   }
 
@@ -411,8 +545,9 @@ class LiveCollabLink implements CollabLink {
     if (c != null) _hold(c);
     _phase = SessionPhase.leaving;
     _changed();
-    // A member with a copy grant keeps the sounds it fetched; without one they go with the session-only copy.
-    await _reset(purge: !wasHosting && !holdsCopyGrant(_heldGrants), keep: !wasHosting);
+    // The host and a member with a copy grant keep the sounds they fetched; without one they go with the
+    // session-only copy.
+    await _reset(purge: !wasHosting && !holdsCopyGrant(_heldGrants), keep: true);
     if (wasHosting) await hosting.stop();
     _phase = SessionPhase.idle;
     _changed();
@@ -427,6 +562,8 @@ class LiveCollabLink implements CollabLink {
     _link = null;
     _client = null;
     _heldGrants = const [];
+    _uploader = null;
+    _invite = null;
     final a = _assets;
     if (purge) {
       a?.leave();
@@ -461,5 +598,6 @@ class LiveCollabLink implements CollabLink {
     await _hostingSub.cancel();
     await _nearbySub.cancel();
     await _changes.close();
+    await _song.close();
   }
 }

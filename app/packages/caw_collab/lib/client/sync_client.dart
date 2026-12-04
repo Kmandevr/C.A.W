@@ -270,6 +270,9 @@ class SyncClient {
   /// Called after each welcome, when presence and blob transfers may (re)start.
   void Function()? onJoined;
 
+  /// Called when the confirmed state moves on: confirmed ops applied (anyone's), or a snapshot taken.
+  void Function()? onConfirmed;
+
   /// Sends a presence or blob message built for the current epoch; false when not joined.
   bool sendSide(ClientMessage Function(int epoch) build) {
     final t = _transport;
@@ -676,6 +679,7 @@ class SyncClient {
         _drain();
         _sweep();
         _persistShadow();
+        onConfirmed?.call();
         return;
       }
     } else if (!hasState) {
@@ -758,6 +762,7 @@ class SyncClient {
     if (!incremental) _view = null;
     _sweep();
     if (_opsSinceShadow >= settings.shadowEveryOps) _persistShadow();
+    onConfirmed?.call();
   }
 
   /// Drops the changes the confirmed state now holds.

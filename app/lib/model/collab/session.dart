@@ -1,8 +1,8 @@
 // The live session as the screens see it: a ChangeNotifier over a CollabLink that reads roles and copy grants from
 // members' grants, composes the grants a role, an assignment and a copy grant make (shown at once, until the host
 // confirms them), answers save and export through the copy rule (rights.dart), drops a session-only copy however the
-// session ends, and checks the host's own contribution rights against the invite's. Behind the collaboration flag
-// (collab_flag.dart).
+// session ends (or hands a kept one to the song bridge, song_bridge.dart), and checks the host's own contribution
+// rights against the invite's. Behind the collaboration flag (collab_flag.dart).
 import 'dart:async';
 
 import 'package:caw_collab/caw_collab.dart';
@@ -40,6 +40,13 @@ class CollabSession extends ChangeNotifier implements SessionCopyGate {
   /// Called when this device leaves a session whose song it may not keep, or the host ends it or removes this
   /// device: the open session copy goes, unsaved.
   Future<void> Function()? onPurge;
+
+  /// Called when this device leaves a session whose song it may keep (the host, or a member given a copy), before
+  /// the session's own state is forgotten: the song bridge takes the kept sounds into the library.
+  Future<void> Function()? onKeep;
+
+  /// Whether the last session this device left kept its song (null: none left yet).
+  bool? lastKept;
 
   @override
   String? sessionProjectId;
@@ -92,6 +99,7 @@ class CollabSession extends ChangeNotifier implements SessionCopyGate {
   // Starting and ending.
 
   Future<void> host() async {
+    lastKept = null;  // the last session's ending is not this one's
     await link.host(draft);
     _owned = true;
     _active = true;
@@ -99,6 +107,7 @@ class CollabSession extends ChangeNotifier implements SessionCopyGate {
 
   Future<void> join(InviteLink invite, {required String name, String? password}) async {
     _accepted = false;
+    lastKept = null;  // the last session's ending is not this one's
     await link.join(invite, name: name, password: password);
     if (inSession) _active = true;
   }
@@ -131,9 +140,13 @@ class CollabSession extends ChangeNotifier implements SessionCopyGate {
   }
 
   Future<void> _purge() async {
-    final keep = mayKeepCopy;
+    final keep = lastKept = mayKeepCopy;
     try {
-      if (!keep) await onPurge?.call();
+      if (keep) {
+        await onKeep?.call();
+      } else {
+        await onPurge?.call();
+      }
     } finally {
       sessionProjectId = null;
       _owned = false;

@@ -191,7 +191,7 @@ extension SampleUse on AppState {
   /// followed; on Android each file is opened as a session handle and kept open). Then the missing-files check.
   Future<void> resolveLinkedSamples() async {
     final opened = project;
-    if (!opened.assets.any((a) => a.link != null)) return;
+    if (foreignSongOpen || !opened.assets.any((a) => a.link != null)) return;
     final lib = sampleLibrary;
     await lib.load(refresh: false);
     final moves = <(String, String)>[];
@@ -268,7 +268,8 @@ extension SampleUse on AppState {
   bool isLinkedSampleFile(String path) {
     for (final a in project.assets) {
       if (a.link != null && a.path == path) {
-        if (isSessionPath(path)) return true;
+        // A handle through /proc only when this device opened it for a link (never one a project names).
+        if (isSessionPath(path)) return sessionPathNames.containsKey(path);
         final lf = sampleLibrary.folder(a.link!.root);
         return lf != null && isInsideFolders(path, [lf.location]);
       }

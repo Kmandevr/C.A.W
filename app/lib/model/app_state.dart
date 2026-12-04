@@ -60,6 +60,7 @@ part 'app_state/projects.dart';
 part 'app_state/assets.dart';
 part 'app_state/library.dart';
 part 'app_state/arrange.dart';
+part 'app_state/collab_song.dart';
 
 /// A request to bring the views (Arrange, an open piano roll) back to [step] (sixteenth steps): the transport's ⏮.
 /// [always] (a double tap, Ctrl+Home: the project start) scrolls them there; otherwise (one tap, the loop start) a
@@ -239,6 +240,18 @@ class AppState extends ChangeNotifier implements StressHost {
 
   /// The live session's copy rule (collab/rights.dart), set while this device is in a session; null outside one.
   SessionCopyGate? sessionCopy;
+
+  /// Called after every edit of the open project and every bookkeeping change of it (the live session's song
+  /// bridge, collab/song_bridge.dart, sends what changed); null outside a session.
+  void Function()? onProjectEdit;
+
+  /// The id of a project whose paths another device named (a live session's song on a member): nothing of opening
+  /// a file is done to it by itself (no linked samples resolved, no files hashed or found by content), so a path
+  /// the session names is never read here. Null otherwise.
+  String? foreignSongId;
+
+  /// Whether the open project is [foreignSongId]'s.
+  bool get foreignSongOpen => foreignSongId != null && project.id == foreignSongId;
 
   /// Whether the open project may be kept: saved, logged, duplicated, exported or made a template. Only a session's
   /// song on a member the host gave no copy is held back; the app's own projects never are.
@@ -869,7 +882,9 @@ class AppState extends ChangeNotifier implements StressHost {
     return hadTimber;
   }
 
-  Future<void> _switchTo(ProjectDoc p, {bool saveCurrent = true}) async {
+  /// Opens [p]. [normalize]: what opening a file does to it first ([_normalizeOpened]); off for a live session's
+  /// song, which its bridge has already made this device's own.
+  Future<void> _switchTo(ProjectDoc p, {bool saveCurrent = true, bool normalize = true}) async {
     rememberArrangeView();  // the project being left keeps its zoom and scroll (#244)
     if (saveCurrent) await flush();
     engine?.stop();
@@ -884,7 +899,7 @@ class AppState extends ChangeNotifier implements StressHost {
     for (final notifier in _layerValueTicks.values) { notifier.dispose(); }
     _moduleValueTicks.clear();
     _layerValueTicks.clear();
-    final hadTimber = _normalizeOpened(p);
+    final hadTimber = normalize && _normalizeOpened(p);
     // A project with no file yet is being made now: it records when (an old one without the field stays unknown).
     if (p.created == null && !(await _storage?.has(p.id) ?? true)) p.created = DateTime.now().toUtc();
     _spent

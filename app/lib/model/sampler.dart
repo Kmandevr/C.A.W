@@ -143,6 +143,9 @@ class SamplerState {
 
   static const maxZones = 4096;
 
+  /// The engine's limit on the state (bytes of JSON; `kMaxSamplerStateBytes` in engine/src/builtin_sampler.h).
+  static const maxStateBytes = 4 << 20;
+
   Map<String, dynamic> toJson() => {'zones': [for (final z in zones) z.toJson()]};
 
   static SamplerState fromJson(Map<String, dynamic> j) =>
@@ -156,6 +159,30 @@ class SamplerState {
       return j is Map<String, dynamic> ? fromJson(j) : SamplerState();
     } catch (_) {
       return SamplerState();
+    }
+  }
+
+  /// [state] read in full, or null when any of it can't be read: not base64, over the engine's limit, not strict
+  /// UTF-8, not `{"zones": [...]}`, too many zones, or a zone [SamplerZone.fromJson] refuses. Unlike [fromBase64],
+  /// nothing is skipped, so what Dart reads is all the engine could read.
+  static SamplerState? readStrict(String? state) {
+    if (state == null || state.isEmpty) return SamplerState();
+    if (state.length > (maxStateBytes + 2) ~/ 3 * 4) return null;
+    try {
+      final bytes = base64Decode(state);
+      if (bytes.length > maxStateBytes) return null;
+      final j = jsonDecode(utf8.decode(bytes));
+      if (j is! Map) return null;
+      final zones = j['zones'];
+      if (zones == null) return SamplerState();
+      if (zones is! List || zones.length > maxZones) return null;
+      final out = <SamplerZone>[];
+      for (final z in zones) {
+        out.add(SamplerZone.fromJson(z) ?? (throw const FormatException('a zone Dart can\'t read')));
+      }
+      return SamplerState(out);
+    } catch (_) {
+      return null;
     }
   }
 

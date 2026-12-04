@@ -436,6 +436,7 @@ extension AppStateEngineSync on AppState {
     _recordHistory(byOps: byOps);
     _saveTimer?.cancel();
     _saveTimer = Timer(Duration(milliseconds: settings.autosaveMs), flush);
+    onProjectEdit?.call();
   }
 
   /// Lets the frames waiting to be drawn go first (launch work runs between the startup reveal's frames).

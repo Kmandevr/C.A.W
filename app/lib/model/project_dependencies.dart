@@ -83,17 +83,47 @@ bool isSafeLocalPath(String path) {
   return true;
 }
 
+/// [use]'s state as Dart writes it, for a component whose engine state names a file (Flock and Sampler; no other
+/// built-in's state parser reads a path: engine/src/builtin_*.cpp, checked 2026-12-04): re-encoded from what Dart
+/// reads, or null (the default state) when Dart can't read all of it ([readFlockState], [SamplerState.readStrict]),
+/// so the engine never sees a path Dart doesn't. Any other component's state is returned as it is.
+String? pathStateAsDartWrites(ComponentUseDoc use) {
+  final s = use.state;
+  if (s == null || s.isEmpty) return s;
+  if (use.id == flockComponentId) {
+    final f = readFlockState(s);
+    return f == null ? null : flockStateFor(f.path, assetId: f.path == null ? null : f.asset);
+  }
+  if (use.id == samplerComponentId) return SamplerState.readStrict(s)?.toBase64();
+  return s;
+}
+
+/// Whether [use]'s state may name a file Dart can't see (a Flock or Sampler state Dart can't read in full).
+bool hasUnreadablePathState(ComponentUseDoc use) {
+  final s = use.state;
+  if (s == null || s.isEmpty) return false;
+  if (use.id == flockComponentId) return readFlockState(s) == null;
+  if (use.id == samplerComponentId) return SamplerState.readStrict(s) == null;
+  return false;
+}
+
 /// Replaces every path in [p] that [isSafeLocalPath] refuses with one in [missingDir] of the same file name, so it
 /// shows as missing (Locate… finds it by name) and nothing ever looks at the original. [moved] hears each change.
-/// Returns how many paths moved.
+/// A Flock or Sampler state Dart can't read in full (so it may name a file Dart can't see) goes back to the
+/// default state. Returns how many paths moved and states went.
 int quarantineUnsafePaths(ProjectDoc p, String missingDir, {void Function(String from, String to)? moved}) {
   // A process or device path (/proc, /dev) is a session handle or a device, never a project's file.
   bool bad(String path) => !isSafeLocalPath(path) || isSessionPath(path) || path.replaceAll('\\', '/').startsWith('/dev/');
   final unsafe = <String>{};
+  var dropped = 0;
   for (final a in p.assets) {
     if (bad(a.path)) unsafe.add(a.path);
   }
   for (final (_, use) in projectComponentUses(p)) {
+    if (hasUnreadablePathState(use)) {
+      use.state = null;
+      dropped++;
+    }
     for (final s in use.samples) {
       if (s.path case final path? when bad(path)) unsafe.add(path);
     }
@@ -115,7 +145,7 @@ int quarantineUnsafePaths(ProjectDoc p, String missingDir, {void Function(String
     relinkProjectPath(p, from, to, keepId: true);
     moved?.call(from, to);
   }
-  return unsafe.length;
+  return unsafe.length + dropped;
 }
 
 /// Whether [path] is inside one of [roots] (folders; compared without case where the system ignores it).

@@ -1,6 +1,7 @@
 // Puts this device's live session (behind the collaboration flag) under the app: made once the app's support folder
-// is known, tied to the app state's copy rule (save and export ask it) and its purge (leaving drops a session-only
-// copy), and found by the project menu and the presence marks through [CollabScope.of]. The session's wiring is the
+// is known, tied to the app state's copy rule (save and export ask it), its purge (leaving drops a session-only
+// copy) and the song bridge (the session's song in the editor), and found by the project menu and the presence marks
+// through [CollabScope.of]. The session's wiring is the
 // model's (model/collab/live_session.dart); with the flag off it is only its child.
 import 'dart:async';
 
@@ -9,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import '../../model/app_state.dart';
 import '../../model/collab/live_session.dart';
 import '../../model/collab/session.dart';
+import '../../model/collab/song_bridge.dart';
 
 class CollabHost extends StatefulWidget {
   const CollabHost({super.key, required this.state, required this.child, this.session, this.open = openLiveSession});
@@ -27,6 +29,7 @@ class CollabHost extends StatefulWidget {
 
 class _CollabHostState extends State<CollabHost> {
   CollabSession? _session;
+  SongBridge? _bridge;
   bool _owned = false;
 
   @override
@@ -56,10 +59,12 @@ class _CollabHostState extends State<CollabHost> {
     _session = s;
     widget.state.sessionCopy = s;
     s.onPurge = widget.state.dropSessionCopy;
+    _bridge = SongBridge(widget.state, s)..attach();
   }
 
   @override
   void dispose() {
+    _bridge?.dispose();
     final s = _session;
     if (s != null) {
       if (identical(widget.state.sessionCopy, s)) widget.state.sessionCopy = null;
