@@ -124,20 +124,46 @@ void main() {
     expect(t.n.silenced, isFalse);
   });
 
-  test('a save that hangs does not hold the close past its limit', () async {
-    final s = bare(silence: false);
+  test('one deadline covers the whole close: a take that will not stop and a save that hangs end within it',
+      () async {
+    final s = bare();
     final t = silencer(s);
+    await settle(t.n);
     Future<void> hangs() => Completer<void>().future;
     AppClose.savers.add(hangs);
-    final limit = AppClose.saveLimit;
-    AppClose.saveLimit = const Duration(milliseconds: 50);
-    addTearDown(() {
-      AppClose.savers.remove(hangs);
-      AppClose.saveLimit = limit;
-    });
+    addTearDown(() => AppClose.savers.remove(hangs));
     final sw = Stopwatch()..start();
-    await AppClose.run(s, silencer: t.n);
-    expect(sw.elapsed, lessThan(const Duration(seconds: 1)));
+    await AppClose.run(s,
+        silencer: t.n, limit: const Duration(milliseconds: 200), stopTake: () => Completer<void>().future);
+    expect(sw.elapsed, lessThan(const Duration(milliseconds: 600)), reason: 'stop, saves and the rest share one budget');
+    expect(AppClose.limit + const Duration(milliseconds: 500), lessThanOrEqualTo(AppClose.nativeLimit),
+        reason: 'the native side ends the process only after the whole Dart budget, with a margin');
+  });
+
+  test('the save starts only after the take has stopped and been placed; savers before the project', () async {
+    final s = bare(silence: false);
+    final t = silencer(s);
+    final order = <String>[];
+    Future<void> saver() async => order.add('saver');
+    AppClose.savers.add(saver);
+    addTearDown(() => AppClose.savers.remove(saver));
+    await AppClose.run(s, silencer: t.n, stopTake: () async {
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      order.add('take placed');
+    }, flush: () async => order.add('project'));
+    expect(order, ['take placed', 'saver', 'project']);
+  });
+
+  test('a take that cannot stop in time is given up, and the saves still run in what is left', () async {
+    final s = bare(silence: false);
+    final t = silencer(s);
+    final order = <String>[];
+    await AppClose.run(s,
+        silencer: t.n,
+        limit: const Duration(milliseconds: 300),
+        stopTake: () => Completer<void>().future,
+        flush: () async => order.add('project'));
+    expect(order, ['project']);
   });
 
   group('with the engine', () {
