@@ -296,8 +296,10 @@ void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp)
             s.aheadQuiet = 0;  // play-ahead: tracks go ahead a quiet stretch after Play, not all in its first callback
             s.aheadQuietNeed = 0;  // ... the short one, even after notes played into it before
             s.stopKept = false;    // what a Stop kept running rings on into the new pass
-            s.playFadeLen = playRampLen_;
-            s.playFadeIn = s.ahead < 0 ? slotFadeIn : 0;
+            if (s.ahead < 0) {  // a track gone ahead: its producer owns the fade count (runInstrument) and carries it on
+                s.playFadeLen = playRampLen_;
+                s.playFadeIn = slotFadeIn;
+            }
             if (!s.active) continue;
             if (s.ahead >= 0) {  // play-ahead: playing on from its history (aheadRewind); its producer owns its chains
                 const double target = slotTarget(s);
