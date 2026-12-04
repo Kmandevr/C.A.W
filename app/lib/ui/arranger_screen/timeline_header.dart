@@ -174,6 +174,10 @@ class _TimelineHeader extends StatelessWidget {
             child: Text(layer.name, maxLines: 1, overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
                 color: Color.lerp(Neon.text, color, selected ? 0.35 : 0.15)))));
+        // Who else is on this track in a live session (behind the collaboration flag): their avatars, a lock, a
+        // recording dot.
+        final collab = CollabScope.of(context);
+        final marks = collab == null ? null : TrackPresenceMarks(session: collab, node: layer.id);
         // The upright meter and the sideways one cross-fade as the header crosses the width.
         // M and S beside the name need their chips, the folder's chevron and a little of the name.
         final msRoom = (layer.isFolder ? FolderButton.width + 3 : 3) + 2 * chip + 2 + 14;
@@ -187,6 +191,7 @@ class _TimelineHeader extends StatelessWidget {
             const SizedBox(width: 3),
             pop('frozen', layer.frozen, FrozenBadge(state: state, layer: layer, size: 12)),
             name,
+            ?marks,
             pop('ms', ms && w >= msRoom, Row(mainAxisSize: MainAxisSize.min, children: [mute, const SizedBox(width: 2), solo])),
           ])));
         }
@@ -196,6 +201,7 @@ class _TimelineHeader extends StatelessWidget {
           // A frozen track's snowflake (freeze, 1.0.5), fading and scaling in and out like the header's controls.
           pop('frozen', layer.frozen, FrozenBadge(state: state, layer: layer)),
           name,
+          ?marks,
           // A deep folder's header can get narrow: M and S move to their own row's place, the icons go first.
           if (oneRow) pop('ms', w >= msRoom, Row(mainAxisSize: MainAxisSize.min, children: [mute, const SizedBox(width: 2), solo])),
           // Arm sits by the name when the header has room for both; a phone's one-row header puts it by the meter.
