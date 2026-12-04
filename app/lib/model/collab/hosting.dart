@@ -1,0 +1,475 @@
+// Hosting a live-collaboration session from inside the app: the session's NetHost and HostCore run on a collab
+// isolate of their own (sockets, TLS, the WAL), the platform's host service keeps the app alive with its
+// notification while the session runs (lib/platform/session_host_service.dart), and LAN discovery advertises it
+// with non-secret facts only (lib/platform/nsd.dart). Hidden groundwork: nothing in the app starts it yet.
+import 'dart:async';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:caw_collab/caw_collab.dart';
+
+import '../../platform/nsd.dart';
+import '../../platform/session_host_service.dart';
+
+final _hex64 = RegExp(r'^[0-9a-f]{64}$');
+
+/// What a hosted session starts with. [ownerToken] and the invite hashes stay on this device: they reach the
+/// collab isolate and the session's storage only, never an advertisement.
+class HostingRequest {
+  HostingRequest({
+    required this.sessionId,
+    required this.owner,
+    required this.ownerToken,
+    required this.hostApp,
+    required this.fileVersion,
+    this.displayName,
+    this.lobby = Lobby.private,
+    this.password,
+    this.invites = const {},
+    this.port = 0,
+    this.bindAddress,
+    this.advertise = true,
+  }) {
+    // The session id names the session's storage folder: checked before any path is made from it.
+    if (!isValidSessionId(sessionId)) throw ArgumentError.value(sessionId, 'sessionId');
+    if (!AuthorIds.isValid(owner)) throw ArgumentError.value(owner, 'owner');
+    if (ownerToken.length < minProposedToken || ownerToken.length > 256) {
+      throw ArgumentError('the owner token must be $minProposedToken to 256 characters');
+    }
+  }
+
+  final String sessionId;
+
+  /// The project owner's member id.
+  final String owner;
+
+  /// The owner's secret token (at least 128 random bits), which the owner's own client sends in its hello.
+  final String ownerToken;
+  final String hostApp;
+  final int fileVersion;
+
+  /// The name shown in the notification and advertised on the network, when the host chose one; else
+  /// [defaultSessionName], never the project's name by default.
+  final String? displayName;
+  final Lobby lobby;
+
+  /// A private lobby's password hash, if any.
+  final PasswordHash? password;
+
+  /// Live invites by secret hash ([inviteSecretHash]), each with the role it grants.
+  final Map<String, Role> invites;
+
+  /// The port to listen on (0: any free one).
+  final int port;
+
+  /// The local address to listen on; null: the Wi-Fi or Ethernet address when the platform knows it
+  /// ([LanDiscovery.lanAddress]), else every IPv4 interface. Either way only peers on this device or its local
+  /// network are taken (`NetHost.lanOnly`).
+  final String? bindAddress;
+
+  /// Whether to advertise the session on the local network.
+  final bool advertise;
+}
+
+/// The host could not start.
+class HostingError implements Exception {
+  HostingError(this.message);
+  final String message;
+  @override
+  String toString() => 'HostingError: $message';
+}
+
+/// A device waiting to be let in, as the collab isolate reports it.
+class HostingKnock {
+  const HostingKnock(this.id, this.member, this.address);
+  final String id;
+  final String member;
+  final String address;
+}
+
+enum HostingState { idle, starting, running, stopping }
+
+/// The in-app host: one session at a time.
+class SessionHosting {
+  SessionHosting(
+      {required this.service, required this.discovery, required this.dataDir, NetSettings? netSettings, bool? allowAnyInterface})
+      : netSettings = netSettings ?? const NetSettings(),
+        allowAnyInterface = allowAnyInterface ?? !Platform.isAndroid;
+
+  final SessionHostService service;
+  final LanDiscovery discovery;
+
+  /// Where hosted sessions keep their storage (one folder per session id).
+  final Directory dataDir;
+  final NetSettings netSettings;
+
+  /// Whether the host may listen on every IPv4 interface when the platform knows no Wi-Fi or Ethernet address
+  /// (desktop and tests). Off on Android: there, without one the phone is on mobile data, a VPN or its own hotspot,
+  /// where peers in private ranges are a carrier's or a VPN's, not the user's own network, so it does not host.
+  final bool allowAnyInterface;
+
+  HostingState _state = HostingState.idle;
+  HostingRequest? _request;
+  Isolate? _isolate;
+  SendPort? _commands;
+  ReceivePort? _events, _exit;
+  Completer<void>? _stopped;
+  StreamSubscription<void>? _stopButton;
+  int? _port;
+  String? _bound;
+  int _members = 0;
+  bool _serviceRunning = false, _advertised = false;
+  final _knocks = <String, HostingKnock>{};
+
+  // Invites added live, by session id: kept over later recoveries and restarts as if the request named them.
+  final _added = <String, Map<String, Role>>{};
+  final _changes = StreamController<void>.broadcast();
+
+  HostingState get state => _state;
+
+  /// The port the session listens on, while running.
+  int? get port => _port;
+
+  /// The local address the session listens on, while running ('0.0.0.0': every IPv4 interface).
+  String? get bindAddress => _bound;
+
+  /// How many members are connected.
+  int get members => _members;
+
+  /// Whether the platform's host service is up (false where there is none, or Android refused it).
+  bool get serviceRunning => _serviceRunning;
+
+  /// Whether the session is advertised on the local network.
+  bool get advertised => _advertised;
+
+  /// The knocks waiting for an answer, oldest first.
+  List<HostingKnock> get knocks => List.unmodifiable(_knocks.values);
+
+  /// Each change of state, members or knocks.
+  Stream<void> get changes => _changes.stream;
+
+  /// Starts hosting [request] with [certificate]: the collab isolate first (throws [HostingError] when it can't
+  /// listen or the session can't be opened), then the host service, then the advertisement.
+  Future<void> start(HostingRequest request, HostCertificate certificate) async {
+    if (_state != HostingState.idle) throw StateError('already hosting');
+    _state = HostingState.starting;
+    _request = request;
+    _changed();
+    final started = Completer<int>();
+    final events = _events = ReceivePort();
+    final exit = _exit = ReceivePort();
+    _stopped = Completer<void>();
+    events.listen((m) => _onEvent(m, started));
+    exit.listen((_) => _onExit(started));
+    try {
+      final any = InternetAddress.anyIPv4.address;
+      final bind = request.bindAddress ?? await discovery.lanAddress() ?? (allowAnyInterface ? any : null);
+      if (bind == null || (bind == any && !allowAnyInterface)) {
+        throw HostingError('Hosting needs Wi-Fi or Ethernet: connect to your local network and try again.');
+      }
+      final a = InternetAddress.tryParse(bind);
+      if (a == null || (bind != any && !isLanAddress(a))) {
+        throw HostingError('$bind is not an address on this device\'s local network');
+      }
+      _bound = bind;
+      _isolate = await Isolate.spawn(_hostMain, _spec(request, certificate, events.sendPort, bind),
+          onExit: exit.sendPort, debugName: 'collab host');
+      _port = await started.future;
+    } on Object catch (e) {
+      await _teardown();
+      throw e is HostingError ? e : HostingError('the host could not start: $e');
+    }
+    _state = HostingState.running;
+    _stopButton = service.stopRequests.listen((_) => unawaited(stop()));
+    _serviceRunning = await service.show(name: _displayName, members: 0);
+    if (request.advertise && _state == HostingState.running) {
+      _advertised = await discovery.register(
+          SessionAdvert(displayName: request.displayName, port: _port!));
+    }
+    _changed();
+  }
+
+  String get _displayName => cleanSessionName(_request?.displayName ?? '') ?? defaultSessionName;
+
+  Map<String, Object?> _spec(HostingRequest r, HostCertificate cert, SendPort reply, String bind) => {
+        'reply': reply,
+        'bind': bind,
+        'dir': '${dataDir.path}${Platform.pathSeparator}${r.sessionId}',
+        'certificate': cert.toJson(),
+        'sessionId': r.sessionId,
+        'owner': r.owner,
+        'ownerToken': r.ownerToken,
+        'hostApp': r.hostApp,
+        'fileVersion': r.fileVersion,
+        'lobby': r.lobby.name,
+        'password': r.password?.encoded,
+        'invites': {for (final e in r.invites.entries) e.key: e.value.wire},
+        // Added live before: a recovery keeps those still stored; a new session never starts with them.
+        'added': [...?_added[r.sessionId]?.keys],
+        'port': r.port,
+        'net': _netSpec(netSettings),
+      };
+
+  void _onEvent(Object? m, Completer<int> started) {
+    if (m is! Map) return;
+    switch (m['ev']) {
+      case 'ready':
+        _commands = m['commands'] as SendPort?;
+      case 'started':
+        if (!started.isCompleted) started.complete(m['port'] as int);
+      case 'failed':
+        if (!started.isCompleted) started.completeError(HostingError(m['error'] as String? ?? 'unknown'));
+      case 'knock':
+        final k = HostingKnock(m['id'] as String, m['member'] as String, m['address'] as String);
+        _knocks[k.id] = k;
+        _changed();
+      case 'knockGone':
+        if (_knocks.remove(m['id']) != null) _changed();
+      case 'members':
+        final n = m['count'] as int;
+        if (n != _members) {
+          _members = n;
+          if (_serviceRunning && _state == HostingState.running) {
+            unawaited(service.show(name: _displayName, members: n));
+          }
+          _changed();
+        }
+      case 'stopped':
+        _stopped?.complete();
+    }
+  }
+
+  void _onExit(Completer<int> started) {
+    if (!started.isCompleted) started.completeError(HostingError('the host stopped while starting'));
+    if (!(_stopped?.isCompleted ?? true)) _stopped!.complete();
+    // The isolate ended without being asked (a crash): the service and the advertisement go with it.
+    if (_state == HostingState.running) unawaited(stop());
+  }
+
+  /// Lets a knocking device in.
+  void admit(String knockId) {
+    if (_knocks.remove(knockId) == null) return;
+    _commands?.send({'op': 'admit', 'id': knockId});
+    _changed();
+  }
+
+  /// Turns a knocking device away.
+  void refuse(String knockId) {
+    if (_knocks.remove(knockId) == null) return;
+    _commands?.send({'op': 'refuse', 'id': knockId});
+    _changed();
+  }
+
+  /// The invites [addInvite] added to session [sessionId] while this controller ran it. A restart through this
+  /// controller keeps them as if its request named them; a restart after the app itself restarts keeps them only
+  /// when its request names them (pass these). Either way only one still stored and unused stays live.
+  Map<String, Role> addedInvites(String sessionId) => Map.unmodifiable(_added[sessionId] ?? const {});
+
+  /// Adds a live invite by its secret's hash ([inviteSecretHash]) to the running session; false when it is not
+  /// running, the invite table is full or the hash is already there.
+  Future<bool> addInvite(String secretHash, {Role role = Role.collaborator, int uses = 1}) async {
+    final c = _commands;
+    if (_state != HostingState.running || c == null || !_hex64.hasMatch(secretHash) || uses < 1) return false;
+    final reply = ReceivePort();
+    final session = _request!.sessionId;
+    c.send({'op': 'invite', 'hash': secretHash, 'role': role.wire, 'uses': uses, 'reply': reply.sendPort});
+    try {
+      final ok = await reply.first.timeout(const Duration(seconds: 5)) == true;
+      if (ok) (_added[session] ??= {})[secretHash] = role;
+      return ok;
+    } on TimeoutException {
+      return false;
+    } finally {
+      reply.close();
+    }
+  }
+
+  /// Stops hosting: the advertisement goes, then the host (every connection closed, the log synced), then the
+  /// service and its notification. Safe to call at any time.
+  Future<void> stop() async {
+    if (_state == HostingState.idle || _state == HostingState.stopping) return;
+    _state = HostingState.stopping;
+    _changed();
+    await _teardown();
+  }
+
+  Future<void> _teardown() async {
+    await _stopButton?.cancel();
+    _stopButton = null;
+    if (_advertised) await discovery.unregister();
+    _advertised = false;
+    final isolate = _isolate;
+    if (isolate != null) {
+      _commands?.send({'op': 'stop'});
+      try {
+        await _stopped!.future.timeout(const Duration(seconds: 5));
+      } on TimeoutException {
+        isolate.kill(priority: Isolate.immediate);
+      }
+    }
+    if (_serviceRunning) await service.hide();
+    _serviceRunning = false;
+    _events?.close();
+    _exit?.close();
+    _events = _exit = null;
+    _isolate = null;
+    _commands = null;
+    _port = null;
+    _bound = null;
+    _members = 0;
+    _knocks.clear();
+    _request = null;
+    _state = HostingState.idle;
+    _changed();
+  }
+
+  void _changed() {
+    if (!_changes.isClosed) _changes.add(null);
+  }
+}
+
+Map<String, Object?> _netSpec(NetSettings s) => {
+      'handshakeMs': s.handshakeTimeout.inMilliseconds,
+      'idleMs': s.idleTimeout.inMilliseconds,
+      'pingMs': s.pingInterval.inMilliseconds,
+      'knockMs': s.knockTimeout.inMilliseconds,
+    };
+
+NetSettings _netFrom(Map spec) => NetSettings(
+      handshakeTimeout: Duration(milliseconds: spec['handshakeMs'] as int),
+      idleTimeout: Duration(milliseconds: spec['idleMs'] as int),
+      pingInterval: Duration(milliseconds: spec['pingMs'] as int),
+      knockTimeout: Duration(milliseconds: spec['knockMs'] as int),
+    );
+
+// ---------------------------------------------------------------------------------------------------------------
+// The collab isolate
+
+/// How often the collab isolate reports the member count, and every how many reports it runs the session's
+/// housekeeping ([HostCore.tick]; the standalone host ticks every 10 s).
+const _reportEvery = Duration(seconds: 2);
+const _ticksPerReport = 5;
+
+Future<void> _hostMain(Map<String, Object?> spec) async {
+  final reply = spec['reply'] as SendPort;
+  final commands = ReceivePort();
+  reply.send({'ev': 'ready', 'commands': commands.sendPort});
+  final NetHost net;
+  final FileHostStorage storage;
+  HostCore host;
+  final sessionId = spec['sessionId'] as String;
+  try {
+    final cert = HostCertificate.fromJson(spec['certificate']);
+    net = NetHost(
+        certificate: cert,
+        address: InternetAddress(spec['bind'] as String),
+        requestedPort: spec['port'] as int,
+        settings: _netFrom(spec['net'] as Map),
+        lanOnly: true);
+    storage = FileHostStorage(Directory(spec['dir'] as String));
+    host = _openSession(spec, storage, net.outboxFor(sessionId));
+    net.attach(sessionId, host);
+    await net.start();
+  } on Object catch (e) {
+    reply.send({'ev': 'failed', 'error': e is StateError ? e.message : e is ArgumentError ? '${e.message}' : '$e'});
+    commands.close();
+    return;
+  }
+  net.onKnock = (k) => reply.send({'ev': 'knock', 'id': k.id, 'member': k.member, 'address': k.address});
+  net.onKnockGone = (k) => reply.send({'ev': 'knockGone', 'id': k.id});
+  reply.send({'ev': 'started', 'port': net.port});
+
+  var reports = 0, lastCount = -1;
+  final timer = Timer.periodic(_reportEvery, (_) {
+    if (++reports % _ticksPerReport == 0) {
+      try {
+        if (host.state == HostState.failed) {
+          net.attach(sessionId, null);
+          host = HostCore.recover(
+              schema: projectSchema, storage: storage, outbox: net.outboxFor(sessionId), hostApp: spec['hostApp'] as String);
+          _applyAccess(host, spec);
+          net.attach(sessionId, host);
+        } else {
+          host.tick();
+        }
+      } on Object {
+        // The next round tries again; a session that can't recover stays failed and refuses joins.
+      }
+    }
+    final n = host.connectedMembers.length;
+    if (n != lastCount) {
+      lastCount = n;
+      reply.send({'ev': 'members', 'count': n});
+    }
+  });
+
+  await for (final m in commands) {
+    if (m is! Map) continue;
+    switch (m['op']) {
+      case 'admit':
+        net.admit(m['id'] as String);
+      case 'refuse':
+        net.refuse(m['id'] as String);
+      case 'invite':
+        final role = Role.values.firstWhere((r) => r.wire == m['role'], orElse: () => Role.viewer);
+        final ok = host.addInvite(m['hash'] as String, role: role, uses: m['uses'] as int);
+        // Kept over a rebuild of a failed host ([_applyAccess] keeps what the spec names).
+        if (ok) (spec['added'] as List).add(m['hash']);
+        (m['reply'] as SendPort).send(ok);
+      case 'stop':
+        timer.cancel();
+        await net.shutdown();
+        try {
+          storage.wal.sync();
+          storage.wal.close();
+        } on Object {
+          // Every acked op is already synced.
+        }
+        reply.send({'ev': 'stopped'});
+        commands.close();
+    }
+  }
+}
+
+/// The request's lobby, password and invites over a recovered session: what the host asks for now wins. Stored
+/// invites that neither the request nor [SessionHosting.addInvite] named are revoked; one named that is not stored
+/// (new, or already used up) is not added, since a used-up invite must not come back (a new one is added with
+/// [SessionHosting.addInvite]).
+void _applyAccess(HostCore h, Map<String, Object?> spec) {
+  final pw = spec['password'];
+  final lobby = Lobby.values.byName(spec['lobby'] as String);
+  if (h.config.lobby != lobby || h.config.password?.encoded != pw) {
+    h.setLobby(lobby, password: pw == null ? null : PasswordHash.parse(pw as String));
+  }
+  h.revokeInvitesExcept({...(spec['invites'] as Map).keys.cast<String>(), ...(spec['added'] as List).cast<String>()});
+}
+
+HostCore _openSession(Map<String, Object?> spec, FileHostStorage storage, HostOutbox outbox) {
+  final hostApp = spec['hostApp'] as String;
+  final pw = spec['password'];
+  final password = pw == null ? null : PasswordHash.parse(pw as String);
+  if (pw != null && password == null) throw StateError('the password hash is malformed or too weak');
+  final invites = (spec['invites'] as Map).map((k, v) => MapEntry(k as String, Invite(role: Role.values.firstWhere((r) => r.wire == v))));
+  if (!storage.isEmpty) {
+    final h = HostCore.recover(schema: projectSchema, storage: storage, outbox: outbox, hostApp: hostApp);
+    if (h.config.owner != spec['owner']) {
+      storage.wal.close();
+      throw StateError('the stored session has another owner');
+    }
+    _applyAccess(h, spec);
+    return h;
+  }
+  return HostCore.create(
+      config: SessionConfig(
+          sessionId: spec['sessionId'] as String,
+          owner: spec['owner'] as String,
+          hostApp: hostApp,
+          fileVersion: spec['fileVersion'] as int,
+          lobby: Lobby.values.byName(spec['lobby'] as String),
+          password: password,
+          invites: invites),
+      schema: projectSchema,
+      storage: storage,
+      outbox: outbox,
+      ownerToken: spec['ownerToken'] as String);
+}

@@ -33,6 +33,18 @@
          feedback (HTTPS to the C.A.W-Telemetry relay). No plugin the app uses adds it, so release builds need it
          here (debug and profile have their own for development). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Live collaboration, hosting a session on this device (SessionHostService.kt; hidden groundwork, nothing starts
+         it yet): a foreground service of type connectedDevice keeps the session's host running in the background.
+         Android 14+ needs FOREGROUND_SERVICE_CONNECTED_DEVICE and one of the type's listed permissions, of which
+         CHANGE_WIFI_MULTICAST_STATE is the one C.A.W uses anyway: LanDiscovery.kt holds a Wi-Fi multicast lock while it
+         advertises or discovers sessions over NsdManager. Both are normal permissions, granted at install
+         (developer.android.com foreground service types, NsdManager and WifiManager.MulticastLock, read 2026-12-04). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- The hosting device's own address on its Wi-Fi or Ethernet network, so the session's host listens there rather
+         than on mobile data (LanDiscovery.kt lanAddress; ConnectivityManager needs it, a normal permission,
+         developer.android.com, read 2026-12-04). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Handing a downloaded update to the system installer, only when the user presses Update; Android asks the
          user to allow "install unknown apps" for C.A.W first (UpdateInstaller.kt). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -99,6 +111,13 @@
             android:exported="false"
             android:stopWithTask="false"
             android:foregroundServiceType="mediaPlayback|microphone" />
+        <!-- Hosting a collaboration session: not exported; its Stop button is an explicit, immutable PendingIntent, and
+             a swipe from Recents closes the app as with playback (AppClose.kt). -->
+        <service
+            android:name=".SessionHostService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="connectedDevice" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

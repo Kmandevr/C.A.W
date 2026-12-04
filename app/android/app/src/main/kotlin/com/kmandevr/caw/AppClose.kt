@@ -114,6 +114,7 @@ object AppClose {
         NotificationSilence.restore(app)
         MediaControls.live?.close()
         PlaybackService.end(app)
+        SessionHostService.end(app)
         val me = Process.myPid()
         try {
             app.getSystemService(ActivityManager::class.java)?.runningAppProcesses?.forEach {

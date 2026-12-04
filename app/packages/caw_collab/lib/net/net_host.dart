@@ -54,6 +54,38 @@ String netAddressGroup(String address) {
   return '${[for (var i = 0; i < 8; i += 2) ((b[i] << 8) | b[i + 1]).toRadixString(16)].join(':')}::/64';
 }
 
+/// Whether [a] is this device or on its local network: loopback (only with [loopback]), IPv4 private (10/8,
+/// 172.16/12, 192.168/16) or link-local (169.254/16), IPv6 link-local (fe80::/10) or unique local (fc00::/7), and
+/// an IPv4-mapped IPv6 address as its IPv4 address. Carrier-grade NAT space (100.64/10) is not: a carrier gives it
+/// to many subscribers, so a phone on mobile data would be reachable from strangers' devices; nor are public,
+/// multicast, broadcast or unspecified addresses.
+bool isLanAddress(InternetAddress a, {bool loopback = true}) {
+  var b = a.rawAddress;
+  if (b.length == 16) {
+    var mapped = b[10] == 0xff && b[11] == 0xff;
+    for (var i = 0; i < 10 && mapped; i++) {
+      mapped = b[i] == 0;
+    }
+    if (mapped) {
+      b = b.sublist(12);
+    } else {
+      var isLoop = b[15] == 1;
+      for (var i = 0; i < 15 && isLoop; i++) {
+        isLoop = b[i] == 0;
+      }
+      if (isLoop) return loopback;
+      if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return true;  // fe80::/10
+      return (b[0] & 0xfe) == 0xfc;  // fc00::/7
+    }
+  }
+  if (b.length != 4) return false;
+  if (b[0] == 127) return loopback;
+  if (b[0] == 10) return true;
+  if (b[0] == 172 && (b[1] & 0xf0) == 16) return true;
+  if (b[0] == 192 && b[1] == 168) return true;
+  return b[0] == 169 && b[1] == 254;
+}
+
 enum _Stage { opening, knocking, admitted }
 
 class _Peer {
@@ -111,7 +143,13 @@ class _Peer {
 class NetHost implements HostTransport {
   /// A listener on [address] (every IPv4 interface by default) and [port] (0: any free one), presenting
   /// [certificate]; it listens from [start].
-  NetHost({required this.certificate, Object? address, this.requestedPort = 0, this.settings = const NetSettings(), Random? random})
+  NetHost(
+      {required this.certificate,
+      Object? address,
+      this.requestedPort = 0,
+      this.settings = const NetSettings(),
+      this.lanOnly = false,
+      Random? random})
       : address = address ?? InternetAddress.anyIPv4,
         _random = random ?? Random.secure();
 
@@ -119,6 +157,11 @@ class NetHost implements HostTransport {
   final NetSettings settings;
   final Object address;
   final int requestedPort;
+
+  /// Takes connections only from this device and its local network ([isLanAddress]), closing any other before
+  /// TLS: the in-app host listens on every interface, mobile data and VPNs included. The standalone host leaves
+  /// it off and relies on its `--bind` address.
+  final bool lanOnly;
   final Random _random;
   RawServerSocket? _server;
   Timer? _sweeper;
@@ -194,7 +237,9 @@ class NetHost implements HostTransport {
   void _accept(RawSocket socket) {
     final address = _addressOf(socket);
     final group = netAddressGroup(address);
-    if (_closed || _peers.length >= settings.maxConnections ||
+    final from = InternetAddress.tryParse(address);
+    if (_closed ||
+        (lanOnly && (from == null || !isLanAddress(from))) || _peers.length >= settings.maxConnections ||
         _peers.values.where((p) => p.group == group).length >= settings.maxConnectionsPerAddress ||
         _peers.values.where(_unjoined).length >= settings.maxUnjoined ||
         _peers.values.where((p) => p.group == group && _unjoined(p)).length >= settings.maxUnjoinedPerAddress) {
