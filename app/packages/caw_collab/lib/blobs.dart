@@ -75,7 +75,8 @@ class BlobTransferSettings {
   /// The most unfinished uploads the session holds at once.
   final int maxPartials;
 
-  /// An unfinished upload belongs to the member who started it until it has been idle this long.
+  /// An unfinished upload belongs to the member who started it until it has been idle this long; after that anyone
+  /// may resume it, and a new upload may take its place when [maxPartials] are held.
   final int partialIdleMs;
 
   /// A fetch is answered `busy` while more than this waits to go out to the member (when the transport knows).
@@ -139,7 +140,14 @@ class BlobHost {
     }
     final have = store.partialLength(hash);
     if (have == 0 && !store.partials.contains(hash) && store.partials.length >= settings.maxPartials) {
-      return (_error(epoch, hash, BlobReason.busy, 'Too many uploads at once: try again shortly.'), null);
+      // An abandoned upload (idle past partialIdleMs, or from before a restart) gives its place up.
+      final idle = store.partials.where((p) {
+        final o = _owners[p];
+        return o == null || now - o.$2 >= settings.partialIdleMs;
+      }).firstOrNull;
+      if (idle == null) return (_error(epoch, hash, BlobReason.busy, 'Too many uploads at once: try again shortly.'), null);
+      store.deletePartial(idle);
+      _owners.remove(idle);
     }
     // A resumed upload starts where the host is: any other offset gets the host's, and the member goes on from it.
     if (m.offset != have) return (BlobStatus(epoch: epoch, hash: hash, offset: have, size: size, complete: false), null);

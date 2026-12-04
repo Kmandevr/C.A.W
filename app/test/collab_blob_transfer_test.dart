@@ -292,6 +292,21 @@ void main() {
       expect(u.uploads[hash]!.state, BlobUploadState.done);
     });
 
+    test('an abandoned unfinished upload is someone else\'s to resume, or gives its place up, after the idle time', () {
+      final store = MemoryBlobStore();
+      final h = BlobHost(const BlobTransferSettings(maxPartials: 1, partialIdleMs: 1000));
+      final a = bytesOf(20, 1), b = bytesOf(20, 2);
+      BlobOp op(Uint8List d) => BlobOp(hash: sha256Hex(d), size: 20, format: 'wav', author: owner, clientSeq: 1, baseSeq: 0);
+      HostMessage put(String who, Uint8List d, int off, int now) =>
+          h.put(1, who, BlobPut(epoch: 1, hash: sha256Hex(d), offset: off, data: Uint8List.sublistView(d, off, off + 10)), now,
+              store: store, declared: op(d), mayUpload: true, maxBlobBytes: 100).$1;
+      expect(put('kim', a, 0, 0), isA<BlobStatus>());
+      expect((put('sam', a, 10, 500) as BlobError).reason, BlobReason.busy);
+      expect((put('sam', b, 0, 500) as BlobError).reason, BlobReason.busy);
+      expect((put('sam', b, 0, 1000) as BlobStatus).offset, 10);
+      expect(store.partials, [sha256Hex(b)]);
+    });
+
     test('a fetch is refused while the member\'s backlog is large', () {
       final store = MemoryBlobStore();
       final data = bytesOf(100);
