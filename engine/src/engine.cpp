@@ -2104,7 +2104,9 @@ void Engine::runInstrument(Slot& s, int m, const TrackClock& c) noexcept {
         std::fill_n(s.instL, m, 0.0f);
         std::fill_n(s.instR, m, 0.0f);
     }
-    if (s.playFadeIn > 0 && !c.ahead) {  // Play mid-loop (startPlay): the new pass comes in at its source
+    // Play mid-loop (startPlay): the new pass comes in at its source. A track gone ahead meanwhile carries it on in its
+    // producer, which owns the slot's chains (and this count) until it hands them back.
+    if (s.playFadeIn > 0) {
         for (int i = 0; i < m && s.playFadeIn > 0; ++i, --s.playFadeIn) {
             const float w = static_cast<float>(s.playFadeLen - s.playFadeIn + 1) / static_cast<float>(s.playFadeLen + 1);
             s.instL[i] *= w;
