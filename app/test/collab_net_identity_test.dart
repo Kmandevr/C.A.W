@@ -84,6 +84,18 @@ void main() {
       expect(i.toString(), isNot(contains(i.secret)));
     });
 
+    test('the host\'s terms word round-trips, and is optional', () {
+      final t = InviteLink.create(addresses: ['10.0.0.2'], port: 9, sessionId: 's', fingerprint: fp, terms: 'reserved');
+      expect(t.encode(), endsWith('&t=reserved'));
+      expect(InviteLink.parse(t.encode()).terms, 'reserved');
+      expect(InviteLink.parse(make().encode()).terms, isNull);
+      expect(() => InviteLink.create(addresses: ['10.0.0.2'], port: 9, sessionId: 's', fingerprint: fp, terms: 'Bad!'),
+          throwsArgumentError);
+      for (final bad in ['${make().encode()}&t=', '${make().encode()}&t=UPPER', '${make().encode()}&t=${'a' * 17}', '${t.encode()}&t=own']) {
+        expect(() => InviteLink.parse(bad), throwsA(isA<InviteFormatError>()), reason: bad);
+      }
+    });
+
     test('a fresh invite has a fresh secret', () {
       final a = InviteLink.create(addresses: ['10.0.0.2'], port: 1, sessionId: 's', fingerprint: fp);
       final b = InviteLink.create(addresses: ['10.0.0.2'], port: 1, sessionId: 's', fingerprint: fp);

@@ -11,6 +11,7 @@ import '../model/app_state.dart';
 import '../model/midi_clips.dart';
 import '../model/midi_file.dart';
 import '../model/project.dart';
+import 'collab/copy_guard.dart';
 
 void _say(BuildContext context, String text) =>
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
@@ -60,6 +61,7 @@ Future<MidiImport> _readOffThread(Uint8List bytes, int beats, bool adopt, String
 
 /// Asks where to save [clip] as a .mid and writes it (the project's tempo and meter).
 Future<void> exportClipAsMidi(BuildContext context, AppState state, ClipDoc clip) async {
+  if (refuseSessionCopy(context, state)) return;
   try {
     final bytes = clipToMidi(state.project, clip);
     if (bytes == null) throw const FormatException('the clip\'s pattern is missing or has an error');

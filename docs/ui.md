@@ -331,6 +331,10 @@ The broader UI specification below records design intent as well as current beha
   - an APK under 30 MB (v1's artifact zip is about 25 MB)
 - **Measure with:** Flutter DevTools and Perfetto on Android.
 
+## Live session (hidden behind the collaboration flag)
+
+The owner's look (2026-12-03, no mockup step): fit the existing theme, hide no setting, stay digestible. The session sheet is a glass sheet of cards in the theme's colours, as Settings' cards are: each group's everyday rows, every row naming its default, and an **Advanced** fold that opens the rest in place. Long choices (the contribution rights) wrap as chips on a phone instead of scrolling sideways. Presence uses the host-given member colours from the track palette, always with the authenticated handle beside the chosen name. A join that is connecting or knocking has a **Cancel** under its button; the consent keeps the full key behind **Show the full key**; when the host's own rights differ from the invite's, the member's view becomes a yellow card with the host's rights, **I agree to these rights** and Leave; an access change shows at once and a failed one comes back with a one-line note on the Members card. What each screen does: [app](app.md), "The live session UI".
+
 ## Not yet implemented
 
 Clip-following automation, the sampler's per-zone filters and envelopes beyond the zone ADSR, and time selection marquee for audio clips are not part of the current implementation.

@@ -1,7 +1,7 @@
 // The project as caw_collab's shared tree and back: toTree and fromTree between a ProjectDoc and the project schema,
 // one node per track, clip, audio clip, pattern, device, send and automation lane; view-only fields stay local.
 //
-// Nothing in the app calls it yet. It works on the project file's JSON ([ProjectDoc.toJson]), so the tree holds
+// The app calls only [ProjectTree.trackNodes] yet (the session sheet's track assignment). It works on the project file's JSON ([ProjectDoc.toJson]), so the tree holds
 // exactly what a save writes and [ProjectTree.fromTree] reads it back through [ProjectDoc.fromJson], the file's own
 // checked reader.
 import 'dart:convert';
@@ -215,6 +215,16 @@ abstract final class ProjectTree {
     ];
     // A plain JSON copy: the reader gets mutable maps and lists of the types a decoded file has.
     return ProjectDoc.fromJson(jsonDecode(jsonEncode(j)) as Map<String, dynamic>);
+  }
+
+  /// Each track's node id in [doc]'s tree by the track's id ([LayerDoc.id]), as [toTree] gives them: what a session
+  /// names a track by (presence, locks, assignment).
+  static Map<String, String> trackNodes(ProjectDoc doc) {
+    final tree = toTree(doc);
+    return {
+      for (final n in tree.children(rootId, 'tracks'))
+        if (tree.node(n)?.fields['id'] case final String id) id: n,
+    };
   }
 
   static Iterable<Map<String, dynamic>> _maps(Object? raw) =>

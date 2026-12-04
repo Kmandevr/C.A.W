@@ -127,6 +127,7 @@ extension _TrackMenus on _ArrangerScreenState {
       s.unfreezeTrack(layer);
       return;
     }
+    if ((v == 'freeze' || v == 'refreeze' || v == 'bounce') && refuseSessionCopy(context, s)) return;
     if (v == 'freeze' || v == 'refreeze') {
       if (v == 'refreeze') s.unfreezeTrack(layer);
       await runTrackRender(context, 'Freeze ${layer.name}', () => s.freezeTrack(layer));
@@ -387,6 +388,7 @@ extension _TrackMenus on _ArrangerScreenState {
       s.splitClips(at: v == 'split' ? splitAt : playhead);
     }
     if (v == 'bounce') {
+      if (refuseSessionCopy(context, s)) return;
       final chosen = s.selectedClipIds.contains(clip.id)
           ? [for (final c in layer.clips) if (s.selectedClipIds.contains(c.id)) c] : [clip];
       await runTrackRender(context, 'Bounce ${chosen.length == 1 ? s.clipName(clip) : '${chosen.length} clips'}',

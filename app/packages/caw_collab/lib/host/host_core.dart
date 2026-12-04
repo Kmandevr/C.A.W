@@ -732,7 +732,14 @@ class HostCore {
       } else {
         token = issued = randomSecret(random);
       }
-      final grants = role.grants;
+      final without = [for (final g in role.grants) if (g.capability != Capability.renderExport) g];
+      final grants = m == config.owner
+          ? role.grants
+          : switch (settings.memberCopies) {
+              MemberCopies.byRole => role.grants,
+              MemberCopies.none => without,
+              MemberCopies.everyone => [...without, const Grant(Capability.renderExport, rootId)],
+            };
       permissions.set(m, grants);
       _tokens[m] = secretHash(token);
       _lastSeen[m] = _now;
@@ -761,7 +768,8 @@ class HostCore {
     _scores[m] = score.clamp(0, settings.maxScore).toDouble();
     outbox.send(connection, Welcome(
         epoch: _epoch, sessionId: config.sessionId, seq: _seq, grants: permissions.grantsOf(m), owner: config.owner,
-        token: issued, fence: _fence, lastClientSeq: _lastHandled(m)));
+        token: issued, fence: _fence, lastClientSeq: _lastHandled(m), terms: settings.terms,
+        copies: settings.memberCopies.wire));
     _catchup(connection, h.lastSeq, h.epoch);
     for (final n in presence.snapshot(_epoch, _now, except: m)) {
       outbox.send(connection, n);

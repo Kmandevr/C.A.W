@@ -72,6 +72,7 @@ This note records what C.A.W.'s music-production workflows can do today, area by
 - Maintain phone and desktop parity, touch targets, keyboard/action access and accessible editing gestures.
 - Preserve local/offline operation and low CPU/RAM overhead on weak devices.
 - Keep edits cheap to show: a project change that bypasses `AppState`'s edit paths (`_save`, `_sync`, the value ticks) leaves `AppState.docGen` as it was, and Arrange's kept track headers and clips (#235) would not show it; route it through them.
+- Keep the copy rule: a new way to write, duplicate or send out the open project asks `AppState.mayKeepProject` (and the UI `refuseSessionCopy`), so a live session's song stays session-only on a member the host gave no copy ([app](app.md), "The live session UI").
 - Keep launch quick: work added to `AppState.init` or `openStorage` reports a step on `AppState.startup` (`app/lib/model/startup_progress.dart`), so the startup screen shows it instead of a silent wait.
 - Keep audio callback work bounded, allocation-free, lock-free and free of I/O, logging, UI calls and unbounded loops.
 - Perform file access, waveform generation, analysis, stretching and export off the audio callback using bounded background work.

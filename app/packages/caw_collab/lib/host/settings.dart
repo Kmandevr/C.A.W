@@ -43,6 +43,8 @@ class HostSettings {
     this.whoMayHost = HostEligibility.editors,
     this.maxScore = 1000,
     this.defaultRole = Role.collaborator,
+    this.memberCopies = MemberCopies.byRole,
+    this.terms,
     this.passwordTriesPerMinute = 5,
     this.passwordTriesPerMinuteGlobal = 30,
     this.passwordChecksAtOnce = 1,
@@ -111,6 +113,17 @@ class HostSettings {
   /// and the owner can narrow it with an access change.
   final Role defaultRole;
 
+  /// Which members get the copy grant (`render_export` on the project: keeping, saving and exporting a copy of the
+  /// song) when they are admitted: what their role holds, none (only the owner's access change gives it, one member
+  /// at a time: the app's "all rights reserved" sessions; owner, 2026-12-03: only the host and those it gives a copy
+  /// keep the song) or every member whatever the role (the app's "shared with credit"). The owner always keeps it.
+  /// The welcome tells each member which, so the rights it was shown can be checked against the host's.
+  final MemberCopies memberCopies;
+
+  /// The session's contribution terms as one word (`[a-z]{1,16}`, the app's rights choice), or null: sent in every
+  /// welcome, since an invite's own word is not signed by the host and could have been changed on the way.
+  final String? terms;
+
   /// Password tries one address (or transport identity) may make in any 60 seconds, and all addresses together.
   final int passwordTriesPerMinute;
   final int passwordTriesPerMinuteGlobal;
@@ -159,6 +172,7 @@ class HostSettings {
   /// Why these settings can't work, or null when they can.
   String? get problem {
     if (worstSnapshotBytes > maxSnapshotBytes) return 'a snapshot could reach $worstSnapshotBytes bytes, over $maxSnapshotBytes';
+    if (terms != null && !isTermsWord(terms!)) return 'the terms are not one word of a to z';
     if (maxMembers < 1 || maxKnownMembers < maxMembers) return 'the member caps are out of order';
     if (passwordChecksAtOnce < 1 || passwordQueue < 0) return 'the password check caps are out of range';
     if (passwordIterations < PasswordHash.floor) return 'password iterations are under ${PasswordHash.floor}';
@@ -173,3 +187,28 @@ class HostSettings {
     return null;
   }
 }
+
+/// Which admitted members get the copy grant ([HostSettings.memberCopies]), and its word in a welcome.
+enum MemberCopies {
+  /// What the member's role holds (a collaborator has it, a viewer not).
+  byRole('role'),
+
+  /// No member: only the owner's access change gives it.
+  none('none'),
+
+  /// Every member, whatever its role.
+  everyone('all');
+
+  const MemberCopies(this.wire);
+  final String wire;
+
+  static MemberCopies? byWire(String? wire) {
+    for (final c in values) {
+      if (c.wire == wire) return c;
+    }
+    return null;
+  }
+}
+
+/// Whether [s] is a terms word: one to 16 letters a to z ([HostSettings.terms], `InviteLink.terms`).
+bool isTermsWord(String s) => RegExp(r'^[a-z]{1,16}$').hasMatch(s);

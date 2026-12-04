@@ -21,6 +21,7 @@ import '../glass.dart';
 import '../native_trust_sheet.dart';
 import '../theme.dart';
 import '../panel_motion.dart';
+import '../collab/copy_guard.dart';
 
 void _snack(BuildContext context, String text, {SnackBarAction? action}) =>
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text), action: action));
@@ -57,6 +58,7 @@ class ProjectFilePicker {
 
 /// Export project…: the dependency checklist, then the .caw file saved where the user picks.
 Future<void> exportPortableProject(BuildContext context, AppState state) async {
+  if (refuseSessionCopy(context, state)) return;
   try {
     final deps = await state.projectDependencies();
     if (!context.mounted) return;

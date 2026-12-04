@@ -1,7 +1,8 @@
 // The in-app host (lib/model/collab/hosting.dart) with fake host-service and discovery platforms and a real
 // collab isolate on localhost sockets: start brings up the host, then the service, then the advertisement; the
 // owner's device joins over TLS; stop tears all three down and closes the port; a host that can't listen starts
-// nothing else; the notification's Stop button stops hosting; nothing secret is advertised.
+// nothing else; the notification's Stop button stops hosting; nothing secret is advertised; the roster reports
+// grants, and a revoked invite admits no one.
 import 'dart:async';
 import 'dart:io';
 
@@ -410,6 +411,88 @@ void main() {
     await link;
     await until(() => client.joined, what: 'the invited member\'s welcome');
     expect(hosting.knocks, isEmpty);
+  });
+
+  test('the roster reports each member\'s grants, member copies off strips the copy grant, and a revoked invite admits no one', () async {
+    await hosting.start(
+        HostingRequest(
+            sessionId: 'sess-host-1', owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp,
+            fileVersion: _fileVersion, invites: {inviteSecretHash(inviteSecret): Role.collaborator}, memberCopies: MemberCopies.none, terms: 'reserved'),
+        cert);
+    final owner = await joinAsOwner(hosting.port!);
+    await until(() => owner.joined, what: 'the owner joined');
+    final key = await DeviceKey.generate();
+    SyncClient member(String invite) => SyncClient.create(
+        schema: projectSchema,
+        member: key.memberId,
+        store: MemoryClientStore(),
+        version: VersionInfo(
+            appVersion: _hostApp,
+            format: ProjectFormat(fileVersion: _fileVersion, schemaHash: projectSchema.hash),
+            protocol: collabProtocol),
+        invite: invite);
+    final kim = member(inviteSecret);
+    final joining = NetClientLink.connect(
+        addresses: ['127.0.0.1'], port: hosting.port!, sessionId: 'sess-host-1', fingerprint: cert.fingerprint, key: key,
+        client: kim, inviteSecret: inviteSecret);
+    await until(() => hosting.knocks.isNotEmpty, what: 'the knock');
+    hosting.admit(hosting.knocks.single.id);
+    await joining;
+    await until(() => kim.joined, what: 'kim joined');
+    expect(kim.grants.map((g) => g.capability), isNot(contains(Capability.renderExport)));
+    expect(kim.terms, 'reserved', reason: 'the welcome carries the host\'s own terms');
+    expect(kim.copies, MemberCopies.none);
+    await until(() => hosting.roster.length == 2 && hosting.roster.every((m) => m.connected), what: 'the roster');
+    final k = hosting.roster.firstWhere((m) => m.id == key.memberId);
+    expect(k.grants.map((g) => g.capability), contains(Capability.editContent));
+    expect(hosting.roster.firstWhere((m) => m.id == ownerKey.memberId).grants.map((g) => g.capability),
+        contains(Capability.renderExport));
+
+    // A revoked invite is gone at the host: a device knocking with it is refused before it reaches the door.
+    final later = randomSecret();
+    expect(await hosting.addInvite(inviteSecretHash(later)), isTrue);
+    expect(await hosting.revokeInvite(inviteSecretHash(later)), isTrue);
+    expect(await hosting.revokeInvite(inviteSecretHash(later)), isFalse, reason: 'already gone');
+    expect(hosting.addedInvites('sess-host-1'), isEmpty);
+    final other = await DeviceKey.generate();
+    final sam = SyncClient.create(
+        schema: projectSchema,
+        member: other.memberId,
+        store: MemoryClientStore(),
+        version: VersionInfo(
+            appVersion: _hostApp,
+            format: ProjectFormat(fileVersion: _fileVersion, schemaHash: projectSchema.hash),
+            protocol: collabProtocol),
+        invite: later);
+    await expectLater(
+        NetClientLink.connect(
+            addresses: ['127.0.0.1'], port: hosting.port!, sessionId: 'sess-host-1', fingerprint: cert.fingerprint,
+            key: other, client: sam, inviteSecret: later),
+        throwsA(isA<NetJoinError>()));
+    expect(hosting.knocks, isEmpty);
+  });
+
+  test('revoking an invite refuses the knock already waiting with it', () async {
+    await hosting.start(request(), cert);
+    final key = await DeviceKey.generate();
+    final client = SyncClient.create(
+        schema: projectSchema,
+        member: key.memberId,
+        store: MemoryClientStore(),
+        version: VersionInfo(
+            appVersion: _hostApp,
+            format: ProjectFormat(fileVersion: _fileVersion, schemaHash: projectSchema.hash),
+            protocol: collabProtocol),
+        invite: inviteSecret);
+    final joining = NetClientLink.connect(
+        addresses: ['127.0.0.1'], port: hosting.port!, sessionId: 'sess-host-1', fingerprint: cert.fingerprint, key: key,
+        client: client, inviteSecret: inviteSecret);
+    final refused = expectLater(joining, throwsA(isA<NetJoinError>()));
+    await until(() => hosting.knocks.isNotEmpty, what: 'the knock');
+    expect(await hosting.revokeInvite(inviteSecretHash(inviteSecret)), isTrue);
+    await refused;
+    await until(() => hosting.knocks.isEmpty, what: 'the knock gone from the door');
+    expect(client.joined, isFalse);
   });
 
   test('without a name the host chose, the session is advertised and shown under a generic one', () async {

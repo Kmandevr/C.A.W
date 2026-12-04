@@ -17,6 +17,7 @@ import '../tree.dart';
 import '../values.dart';
 import '../host/host_core.dart' show HostReject, minProposedToken;
 import '../host/messages.dart';
+import '../host/settings.dart' show MemberCopies;
 import '../host/versions.dart';
 import 'changes.dart';
 import 'client_store.dart';
@@ -231,6 +232,14 @@ class SyncClient {
 
   /// The session this member joined (from the first welcome), kept with the queue.
   String? sessionId;
+
+  /// The project owner's member id, as the latest welcome named it.
+  String? owner;
+
+  /// The session's contribution terms word and which members get the copy grant, as the latest welcome named them
+  /// (null from an older host): the host's own say, which the invite's unsigned word is checked against.
+  String? terms;
+  MemberCopies? copies;
 
   /// The member's grants: from the latest welcome, then from confirmed `access` ops naming it.
   List<Grant> grants = const [];
@@ -596,6 +605,9 @@ class SyncClient {
       return;
     }
     sessionId = m.sessionId;
+    owner = m.owner;
+    terms = m.terms;
+    copies = MemberCopies.byWire(m.copies);
     if (t != null) token = t;
     fence = m.fence ?? fence;
     grants = m.grants;

@@ -23,6 +23,7 @@ import 'haptics.dart';
 import 'panel_motion.dart';
 import 'theme.dart';
 import 'widgets.dart';
+import 'collab/copy_guard.dart';
 
 class _QueuedExport {
   const _QueuedExport({
@@ -48,7 +49,12 @@ class _QueuedExport {
 }
 
 /// Opens the Export page over the frame (it was the Export workspace, folded into the project menu with #139).
-Future<void> showExportPage(BuildContext context, AppState state) => Navigator.of(context).push(panelRoute<void>(context,
+Future<void> showExportPage(BuildContext context, AppState state) async {
+  if (refuseSessionCopy(context, state)) return;
+  return _openExportPage(context, state);
+}
+
+Future<void> _openExportPage(BuildContext context, AppState state) => Navigator.of(context).push(panelRoute<void>(context,
       (_) => GlassPage(
         child: Scaffold(
           backgroundColor: Glass.active ? Colors.transparent : null,
@@ -436,6 +442,7 @@ class _ExportPageState extends State<ExportPage> {
 
   Future<void> _export() async {
     if (_job != null || _midiBusy || _saving || _queueRunning) return;
+    if (refuseSessionCopy(context, s)) return; // the song may have become a session-only copy while this was open
     if (_kind == ExportKind.midi) {
       await _exportMidi();
       return;
