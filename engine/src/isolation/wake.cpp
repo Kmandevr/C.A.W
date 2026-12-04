@@ -17,10 +17,10 @@ bool blockWaiting(const RingControl* c) noexcept {
 
 void Waker::notify() noexcept {
     if (mode_.load(std::memory_order_relaxed) != WakeMode::Signal || !control_ || !event_) return;
-    control_->wakeWord.fetch_add(1, std::memory_order_release);
-    // Pairs with the fence in Waiter::wait: either the host sees the new wake word or this sees its waiting flag.
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    if (control_->consumerWaiting.load(std::memory_order_relaxed) != 0) {
+    // Sequentially consistent with Waiter::wait's flag store and wake-word load (store, then load, on each side):
+    // either the host sees the new wake word or this sees its waiting flag, so a wake is never lost.
+    control_->wakeWord.fetch_add(1, std::memory_order_seq_cst);
+    if (control_->consumerWaiting.load(std::memory_order_seq_cst) != 0) {
         event_->signal(&control_->wakeWord);
         ++signals_;
     }
@@ -28,9 +28,8 @@ void Waker::notify() noexcept {
 
 void Waiter::wait(uint32_t token, uint32_t timeoutUs) noexcept {
     if (mode_ == WakeMode::Signal && event_ && WakeEvent::supported()) {
-        control_->consumerWaiting.store(1, std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_seq_cst);
-        if (control_->wakeWord.load(std::memory_order_relaxed) == token && !blockWaiting(control_))
+        control_->consumerWaiting.store(1, std::memory_order_seq_cst);
+        if (control_->wakeWord.load(std::memory_order_seq_cst) == token && !blockWaiting(control_))
             event_->wait(&control_->wakeWord, token, timeoutUs);
         control_->consumerWaiting.store(0, std::memory_order_relaxed);
         return;
