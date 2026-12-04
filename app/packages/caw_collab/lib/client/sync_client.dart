@@ -7,6 +7,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import '../codec.dart';
+import '../diagnostics.dart';
 import '../fractional_key.dart';
 import '../ids.dart';
 import '../limits.dart';
@@ -246,6 +247,10 @@ class SyncClient {
   /// The latest refusal the host sent (why the connection ended), or null.
   Refused? lastRefusal;
 
+  /// Where counts and fixed-list codes (never names or content) go for anonymous telemetry; null: nowhere.
+  CollabDiagnostics? diagnostics;
+  bool _everJoined = false;
+
   /// Host messages dropped as malformed, and why the latest was.
   int malformed = 0;
   String? lastProblem;
@@ -448,7 +453,10 @@ class SyncClient {
 
   /// The transport lost [transport] (or the host ended it).
   void closed(ClientTransport transport, String reason) {
-    if (identical(transport, _transport)) _closed();
+    if (identical(transport, _transport)) {
+      _closed();
+      notifyDiagnostics(diagnostics, (d) => d.dropped(reason == 'the host went quiet' ? CollabCodes.idle : CollabCodes.lost));
+    }
   }
 
   void _closed() {
@@ -468,6 +476,7 @@ class SyncClient {
     if ((!_joined || !hasState || _fullResync) && now - _connectedAt >= settings.joinTimeoutMs) {
       // No welcome (lost, or refused without word), or no state to resume from: a fresh connection asks again.
       if (!hasState) _fullResync = true;
+      notifyDiagnostics(diagnostics, (d) => d.syncFailed(CollabCodes.joinTimeout));
       disconnect();
       return;
     }
@@ -541,9 +550,10 @@ class SyncClient {
     }
   }
 
-  void _malformed(String why) {
+  void _malformed(String why, {String code = CollabCodes.malformed}) {
     malformed++;
     lastProblem = why;
+    notifyDiagnostics(diagnostics, (d) => d.syncFailed(code));
   }
 
   void _handle(HostMessage m) {
@@ -594,6 +604,8 @@ class SyncClient {
     fence = m.fence ?? fence;
     grants = m.grants;
     _joined = true;
+    notifyDiagnostics(diagnostics, (d) => _everJoined ? d.reconnected() : d.sessionJoined());
+    _everJoined = true;
     _backoff = false;
     _epoch = max(_epoch, m.epoch);
     // A host behind this state, or a newer host, sends a snapshot that replaces it even when it is older.
@@ -697,7 +709,7 @@ class SyncClient {
         shadow.apply(op);
       } on OpRejected catch (e) {
         // The host and this replica disagree: start over from a whole snapshot.
-        _malformed('confirmed op ${op.seq} does not apply: ${e.message}');
+        _malformed('confirmed op ${op.seq} does not apply: ${e.message}', code: CollabCodes.diverged);
         _fullResync = true;
         _buffer.clear();
         _view = null;

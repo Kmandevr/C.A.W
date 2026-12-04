@@ -8,6 +8,7 @@ export 'client/client_store.dart';
 export 'client/memory_link.dart';
 export 'client/sync_client.dart';
 export 'codec.dart';
+export 'diagnostics.dart';
 export 'fractional_key.dart';
 export 'host/crc32.dart';
 export 'host/file_storage.dart';

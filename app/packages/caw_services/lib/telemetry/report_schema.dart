@@ -13,6 +13,11 @@ const maxFeedbackChars = 5000;
 /// H2: at most 20 error entries.
 const maxErrorEntries = 20;
 
+/// The fixed code lists of the report's `collab` (owner, 2026-12-03); a code outside its list counts as "other".
+const collabJoinFailureCodes = {'pin_mismatch', 'unreachable', 'timeout', 'protocol', 'wrong_session', 'refused', 'other'};
+const collabDropCodes = {'idle', 'lost', 'other'};
+const collabSyncFailureCodes = {'malformed', 'diverged', 'join_timeout', 'other'};
+
 /// The screen ids `usage.screens` may name (the app's three sections). Anything else is sent as "other", as the
 /// server does (H2).
 const screenIds = {'build', 'files', 'arrange'};
@@ -266,6 +271,28 @@ class TelemetryAllowList {
           },
       maxErrorEntries);
 
+  // Live collaboration (owner, 2026-12-03): counts, bucketed latency and codes from fixed lists only.
+  static TelemetryRule _codes(Set<String> allowed) => (v) {
+        if (v is! Map) return null;
+        final out = <String, int>{};
+        for (final e in v.entries) {
+          final n = _int(0, 1000000)(e.value);
+          if (n is! int) continue;
+          final key = e.key is String && allowed.contains(e.key) ? e.key as String : 'other';
+          out[key] = (out[key] ?? 0) + n;
+        }
+        return out;
+      };
+
+  late final TelemetryRule _collabRule = _object({
+    'sessions': _object({'hosted': _int(0, 1000), 'joined': _int(0, 1000)}),
+    'reconnects': _int(0, 1000000),
+    'latencyMs': (v) => v is List && v.length == 5 && v.every((e) => e is int && e >= 0 && e <= 1000000) ? List<Object?>.of(v) : null,
+    'joinFailures': _codes(collabJoinFailureCodes),
+    'drops': _codes(collabDropCodes),
+    'syncFailures': _codes(collabSyncFailureCodes),
+  });
+
   late final TelemetryRule _report = _object({
     'schema': _int(reportSchemaVersion, reportSchemaVersion),
     'receipt': _match(_hex32),
@@ -306,6 +333,7 @@ class TelemetryAllowList {
       }),
     }),
     'stress': _nullable(_stressRule),
+    'collab': _nullable(_collabRule), // optional (owner, 2026-12-03)
     'errors': _errorsRule,
   });
 
