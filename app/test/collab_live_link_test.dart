@@ -2,7 +2,6 @@
 // discovery platforms: a device hosts (its own client joins as the owner), makes an invite that names the session's
 // rights, a second device joins it through the knock, the host sees its name and grants, gives it a copy and takes
 // its role down, and leaving deletes the member's session cache.
-import 'dart:async';
 import 'dart:io';
 
 import 'package:caw/model/collab/hosting.dart';
