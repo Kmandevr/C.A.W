@@ -1,5 +1,7 @@
 // The host's settings, every one with a working default, so hosting needs no choices (owner, 2026-11-27).
+import '../blobs.dart';
 import '../limits.dart';
+import '../presence.dart';
 import 'password.dart';
 import 'permissions.dart';
 import 'storage.dart';
@@ -55,6 +57,8 @@ class HostSettings {
     this.maxBlobBytes = 1 << 30,
     this.blobQuotaBytes = 4 << 30,
     this.limits = CollabLimits.standard,
+    this.presence = const PresenceSettings(),
+    this.blobTransfer = const BlobTransferSettings(),
   });
 
   /// The most members connected at once; the project's owner is always let in.
@@ -140,6 +144,12 @@ class HostSettings {
 
   /// The caps on each op and batch.
   final CollabLimits limits;
+
+  /// Presence's rate and the soft locks' lease and caps.
+  final PresenceSettings presence;
+
+  /// Blob transfer's rate, unfinished uploads and send backlog.
+  final BlobTransferSettings blobTransfer;
 
   /// The most bytes a snapshot of a session at these settings can take: the tree plus each known member's grants
   /// (about 80 bytes each), token and dedupe memory (about 120 bytes per outcome), the invites and 1 MiB of room.

@@ -7,10 +7,12 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../blobs.dart';
 import '../codec.dart';
 import '../ids.dart';
 import '../limits.dart';
 import '../ops.dart';
+import '../presence.dart';
 import '../schema.dart';
 import '../tree.dart';
 import '../values.dart';
@@ -73,6 +75,7 @@ abstract final class HostReject {
   static const wrongAuthor = 'wrong_author';
   static const unsupported = 'unsupported';
   static const limit = 'limit';
+  static const locked = 'locked';
 }
 
 const _recOp = 1, _recMeta = 2;
@@ -219,6 +222,12 @@ class HostCore {
   /// The host's tree: every confirmed op applied, in seq order.
   CollabTree tree;
   final permissions = Permissions();
+
+  /// Who is here and what they are doing, and the soft locks (never stored).
+  late final presence = PresenceHub(settings.presence);
+
+  /// Chunked blob uploads and fetches.
+  late final blobTransfer = BlobHost(settings.blobTransfer);
 
   HostState _state = HostState.running;
   int _epoch = 1, _epochStartSeq = 0, _seq = 0, _lsn = 0;
@@ -456,9 +465,35 @@ class HostCore {
     final m = c?.member;
     if (m != null) {
       if (!connectedMembers.contains(m)) _scores.remove(m);
-      if (_state == HostState.running) _sendSessionUpdates();
+      if (_state == HostState.running) {
+        _left(m);
+        _sendSessionUpdates();
+      }
     }
   }
+
+  /// [member]'s connection closed: when it was its last, its presence goes and its soft locks are released.
+  void _left(String member) {
+    if (connectedMembers.contains(member)) return;
+    blobTransfer.leave(member);
+    final n = presence.leave(_epoch, member, _now);
+    if (n != null) _fanOut(n);
+  }
+
+  /// Sends [message] to every joined connection but [except]'s member's.
+  void _fanOut(HostMessage message, {String? except}) {
+    for (final e in _conns.entries) {
+      final m = e.value.member;
+      if (m != null && m != except) outbox.send(e.key, message);
+    }
+  }
+
+  bool _exists(String node) => tree.node(node) != null && tree.isVisible(node);
+
+  bool _mayEdit(String member, String node) =>
+      permissions.allows(tree, member, Capability.editContent, node) ||
+      permissions.allows(tree, member, Capability.editCode, node) ||
+      permissions.allows(tree, member, Capability.routingSettings, node);
 
   /// A message arrived as text: decoded with the limits; a malformed one ends the connection.
   Future<void> receiveText(String connection, String text) async {
@@ -512,9 +547,42 @@ class HostCore {
       case Bye():
         _conns.remove(connection);
         outbox.close(connection, 'bye');
-        if (c.member != null) _sendSessionUpdates();
+        if (c.member != null) {
+          _left(c.member!);
+          _sendSessionUpdates();
+        }
       case FenceNotice():
         break;
+      case PresenceSend():
+        final m = c.member;
+        if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
+        final n = presence.update(_epoch, m, message, now, exists: _exists, mayEdit: (node) => _mayEdit(m, node));
+        if (n != null) _fanOut(n, except: m);
+      case LockRequest():
+        final m = c.member;
+        if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
+        final (answer, n) = presence.lock(_epoch, m, message, now, exists: _exists, mayEdit: (node) => _mayEdit(m, node));
+        outbox.send(connection, answer);
+        if (n != null) _fanOut(n, except: m);
+      case BlobQuery():
+        final m = c.member;
+        if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
+        outbox.send(connection, blobTransfer.query(_epoch, message, store: storage.blobs, declared: tree.blobs[message.hash], mayView: permissions.canView(m)));
+      case BlobPut():
+        final m = c.member;
+        if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
+        final (answer, done) = blobTransfer.put(_epoch, m, message, now,
+            store: storage.blobs, declared: tree.blobs[message.hash], mayUpload: permissions.holdsAnywhere(m, Capability.editContent),
+            maxBlobBytes: settings.maxBlobBytes);
+        outbox.send(connection, answer);
+        if (done != null) _fanOut(done, except: m);
+      case BlobGet():
+        final m = c.member;
+        if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
+        final o = outbox;
+        outbox.send(connection, blobTransfer.get(_epoch, m, message, now,
+            store: storage.blobs, declared: tree.blobs[message.hash], mayView: permissions.canView(m),
+            backlog: o is HostBacklog ? (o as HostBacklog).queuedBytes(connection) : null));
     }
   }
 
@@ -534,7 +602,10 @@ class HostCore {
     outbox.send(connection, Refused(epoch: _epoch, reason: reason, message: message));
     outbox.close(connection, reason);
     final c = _conns.remove(connection);
-    if (c?.member != null && _state == HostState.running) _sendSessionUpdates();
+    if (c?.member != null && _state == HostState.running) {
+      _left(c!.member!);
+      _sendSessionUpdates();
+    }
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -679,6 +750,9 @@ class HostCore {
         epoch: _epoch, sessionId: config.sessionId, seq: _seq, grants: permissions.grantsOf(m), owner: config.owner,
         token: issued, fence: _fence, lastClientSeq: _lastHandled(m)));
     _catchup(connection, h.lastSeq, h.epoch);
+    for (final n in presence.snapshot(_epoch, _now, except: m)) {
+      outbox.send(connection, n);
+    }
     _sendSessionUpdates();
   }
 
@@ -885,6 +959,13 @@ class HostCore {
         reject(op.clientSeq, HostReject.permission, denied);
         continue;
       }
+      if (op is TextOp) {
+        final locked = presence.textProblem(op, _now);
+        if (locked != null) {
+          reject(op.clientSeq, HostReject.locked, locked);
+          continue;
+        }
+      }
       if (op is RestoreOp) {
         reject(op.clientSeq, HostReject.unsupported, 'Restore is not available in sessions yet.');
         continue;
@@ -955,6 +1036,9 @@ class HostCore {
         outbox.close(e.key, Refused.removed);
         _conns.remove(e.key);
       }
+    }
+    for (final k in kicked) {
+      _left(k);
     }
     if (sessionChanged || kicked.isNotEmpty) _sendSessionUpdates();
     if (_seq - _snapshotSeq >= settings.snapshotEveryOps) _writeSnapshot();
@@ -1138,7 +1222,12 @@ class HostCore {
       _writeSnapshot();
     }
     _pruneInvites();
-    if (_state == HostState.running) _pruneIdle();
+    if (_state == HostState.running) {
+      _pruneIdle();
+      for (final n in [...presence.expire(_epoch, now), ...presence.flushAll(_epoch, now)]) {
+        _fanOut(n, except: n.member);
+      }
+    }
     for (final m in [_tries, _joins, _resumes, _invitesMade]) {
       m.removeWhere((_, w) => w.count(now) == 0);
     }
@@ -1166,6 +1255,8 @@ class HostCore {
     _appendMeta({'k': 'ended', 'at': _endedAt});
     _sync();
     _state = HostState.ended;
+    presence.clear();
+    blobTransfer.clear();
     _writeSnapshot();
     for (final id in _conns.keys.toList()) {
       outbox.send(id, Refused(epoch: _epoch, reason: Refused.sessionEnded, message: 'The session has ended.'));
@@ -1192,6 +1283,8 @@ class HostCore {
     }
     _conns.clear();
     storage.purge();
+    presence.clear();
+    blobTransfer.clear();
     _state = HostState.purged;
   }
 

@@ -104,6 +104,9 @@ class TestMember implements MemoryEndpoint {
   final rejected = <int, String>{};
   final _buffer = <int, Op>{};
   final refusals = <String>[];
+
+  /// Presence and blob messages, in order.
+  final side = <HostMessage>[];
   final refusalMessages = <String>[];
   final closes = <String>[];
   List<Successor> successors = const [];
@@ -196,6 +199,8 @@ class TestMember implements MemoryEndpoint {
         successors = m.successors;
         if (m.state != null) state = m.state;
       case Refused():
+      case PresenceNotice() || LockAnswer() || BlobStatus() || BlobData() || BlobError():
+        side.add(m);
     }
   }
 
