@@ -13,8 +13,10 @@ import 'model/busy_work.dart';
 import 'model/companion/companion_updates.dart';
 import 'model/automation_writer.dart';
 import 'model/av_sync.dart';
+import 'model/app_close.dart';
 import 'model/background_playback.dart';
 import 'model/media_transport.dart';
+import 'model/notification_silencer.dart';
 import 'model/component_bench.dart';
 import 'model/live_midi.dart';
 import 'model/midi_out_routing.dart';
@@ -30,7 +32,9 @@ import 'platform/display_rate.dart';
 import 'platform/haptics_device.dart';
 import 'platform/mic_permission.dart';
 import 'platform/update_installer.dart';
+import 'platform/app_close.dart';
 import 'platform/media_controls.dart';
+import 'platform/notification_silence.dart';
 import 'platform/playback_service.dart';
 import 'platform/midi_input.dart';
 import 'platform/midi_output.dart';
@@ -127,6 +131,10 @@ Future<void> main(List<String> args) async {
   // Other apps' audio and the media buttons: the audio focus while playing, and the media session's buttons drive the
   // transport through the same handling as the notification's (media_transport.dart).
   MediaTransport.current = MediaTransport(state, platformMediaControls(), act: background.act);
+  // Settings › Sound › Silence notification sounds while C.A.W is open (notification_silencer.dart).
+  NotificationSilencer.current = NotificationSilencer(state, platformNotificationSilence());
+  // Swiping C.A.W away from Recents (Android) closes it after a last save (app_close.dart).
+  listenForAppClose(() => AppClose.run(state));
 
   runApp(CawApp(state: state));
   state.init();

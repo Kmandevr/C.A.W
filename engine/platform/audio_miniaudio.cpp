@@ -28,6 +28,7 @@
 
 #include "caw.h"
 #include "capi_internal.h"
+#include "audio_attributes.h"
 #include "buffer_tuner.h"
 #include "device_choice.h"
 #include "device_period.h"
@@ -747,6 +748,17 @@ ma_uint32 smallestPeriod(Audio* a, const CawEngine* e, const ma_device_id* id, b
     return a->smallestFrames;
 }
 
+// audio_attributes.h's choices as miniaudio's AAudio config (usage and content type, output only).
+void applyOutputAttributes(ma_device_config& cfg) {
+    const caw::OutputAttributes o = caw::outputAttributes();
+    cfg.aaudio.usage = o.usage == caw::StreamUsage::Media ? ma_aaudio_usage_media : ma_aaudio_usage_game;
+    cfg.aaudio.contentType = o.content == caw::StreamContent::Music ? ma_aaudio_content_type_music : ma_aaudio_content_type_default;
+}
+
+ma_aaudio_input_preset aaudioPresetFor(caw::InputPreset p) {
+    return p == caw::InputPreset::Unprocessed ? ma_aaudio_input_preset_unprocessed : ma_aaudio_input_preset_voice_recognition;
+}
+
 // Opens and starts the device on [a]'s context: [id] (null: the default), [frames] a callback (0: the device's
 // own), exclusive mode when asked and the backend takes it (shared if refused). MA_SUCCESS or why not.
 ma_result openDevice(Audio* a, const CawEngine* e, const ma_device_id* id, ma_uint32 frames, bool exclusive,
@@ -766,14 +778,11 @@ ma_result openDevice(Audio* a, const CawEngine* e, const ma_device_id* id, ma_ui
     a->lowLatency = e->bufferMode != CAW_BUFFER_BATTERY;
     a->lowLatencyAsked = a->lowLatency;
     if (const char* v = std::getenv("CAW_LOAD_STABILIZER"); v && v[0] == '1') a->stabilizerAsked = true;
-    // AAUDIO_USAGE_GAME (#236): [Fact, developer.android.com/games/sdk/oboe/low-latency-audio, read 2026-11-17] the
-    // low-latency guide asks for it "to take full advantage of latency optimizations, especially when connected to
-    // Bluetooth headsets". [Fact, AOSP AudioAttributes.java main, read 2026-11-17] USAGE_GAME's volume stream is
-    // STREAM_MUSIC (toVolumeStreamType), the media volume, as USAGE_MEDIA's (AAudio's default); [Fact, NDK r30
-    // aaudio/AAudio.h] API 28 (miniaudio skips it where setUsage is missing) and MEDIA and GAME are the two usages
-    // other apps' playback capture may take. Kept over a reroute (miniaudio 0.11.25 ma_device_reinit__aaudio copies
-    // aaudio.usage). Every AAudio route: the app can't tell the route before the stream opens.
-    cfg.aaudio.usage = ma_aaudio_usage_game;
+    // AAUDIO_USAGE_MEDIA with AAUDIO_CONTENT_TYPE_MUSIC (2026-12-04, docs/decisions.md; was USAGE_GAME since #236).
+    // [Fact, miniaudio 0.11.25 source] ma_create_and_configure_AAudioStreamBuilder__aaudio passes usage to
+    // AAudioStreamBuilder_setUsage (API 28; older systems keep the default, media) and ma_device_reinit__aaudio
+    // keeps it over a reroute. Every AAudio route: the app can't tell the route before the stream opens.
+    applyOutputAttributes(cfg);
     cfg.performanceProfile = a->lowLatency ? ma_performance_profile_low_latency : ma_performance_profile_conservative;
     a->frames = frames;
     if (frames > 0) {
@@ -930,6 +939,8 @@ ma_device* initCapture(Audio* a, const CaptureRequest& q, std::string& deviceId,
     cfg.capture.pDeviceID = found ? &chosen : nullptr;
     cfg.capture.shareMode = ma_share_mode_shared;
     cfg.sampleRate = static_cast<ma_uint32>(q.rate);
+    // AAudio input preset (setInputPreset, API 28: miniaudio leaves the default where it is missing).
+    cfg.aaudio.inputPreset = aaudioPresetFor(caw::inputPreset());
     cfg.performanceProfile = q.lowLatency ? ma_performance_profile_low_latency : ma_performance_profile_conservative;
     cfg.dataCallback = captureCallback;
     cfg.pUserData = a;

@@ -134,7 +134,7 @@ extension AppStateProjects on AppState {
   /// Goes back one step of project edits (the transport's undo, Ctrl+Z outside an editor with its own).
   bool undo() {
     _historyTimer?.cancel();
-    final done = _historyMoved(history.undoStep(_snapshot(), _applyHistoryOps));
+    final done = _historyMoved(history.undoStep(_snapshot(), _applyHistoryOps), RevisionLog.undo);
     if (done) EasterEggs.instance.undone();
     return done;
   }
@@ -142,7 +142,36 @@ extension AppStateProjects on AppState {
   bool redo() {
     EasterEggs.instance.streakBroken();
     _historyTimer?.cancel();
-    return _historyMoved(history.redoStep(_snapshot(), _applyHistoryOps));
+    return _historyMoved(history.redoStep(_snapshot(), _applyHistoryOps), RevisionLog.redo);
+  }
+
+  /// A revision of the open project in its log ([ProjectStorage.appendRevision]): every settled burst of edits,
+  /// undo, redo, restore and other author's ops, with the project as it now stands ([current], its JSON), so a crash
+  /// before the next save loses nothing. Activity makes an automatic checkpoint every
+  /// [RevisionLog.autoCheckpointEvery].
+  void _logRevision(String current, {String? kind}) {
+    final storage = _storage;
+    if (storage == null || starting) return;
+    final (k, label) = kind != null ? (kind, null) : (_nextRevision ?? (RevisionLog.edit, null));
+    _nextRevision = null;
+    final now = _wallClock();
+    final seq = storage.appendRevision(project.id, current, kind: k, author: revisionAuthor, label: label, at: now);
+    final last = _lastCheckpoint;
+    if (last != null && now.difference(last) < RevisionLog.autoCheckpointEvery) return;
+    _lastCheckpoint = now;
+    final previous = _checkpointing ?? Future<void>.value();
+    final doc = project;
+    late final Future<void> mine;
+    mine = previous
+        .then((_) => storage.createRestorePoint(doc,
+            keep: settings.restorePointsKept, kind: CheckpointKind.auto, author: revisionAuthor, json: current, now: now,
+            seq: seq))
+        .then<void>((_) {}, onError: (Object _) {})
+        // Once written it is forgotten, so a later flush never waits on a future from another zone.
+        .whenComplete(() {
+          if (identical(_checkpointing, mine)) _checkpointing = null;
+        });
+    _checkpointing = mine;
   }
 
   /// Ops another author made (live collaboration; nothing sends them yet): applied as an edit of the project, but
@@ -165,16 +194,23 @@ extension AppStateProjects on AppState {
     } finally {
       _restoring = false;
     }
-    if (!starting) history.foreign(applied.reversed, _snapshot());
+    if (!starting) {
+      history.foreign(applied.reversed, _snapshot());
+      if (applied.isNotEmpty) _logRevision(_snapshot(reuse: true), kind: RevisionLog.remote);
+    }
     notifyListeners();
     return applied;
   }
 
-  bool _historyMoved(HistoryMove? move) => switch (move) {
-        null => false,
-        HistoryRestore(:final text) => _restore(text),
-        HistoryApplied() => true,
-      };
+  bool _historyMoved(HistoryMove? move, String kind) {
+    final moved = switch (move) {
+      null => false,
+      HistoryRestore(:final text) => _restore(text),
+      HistoryApplied() => true,
+    };
+    if (moved) _logRevision(_snapshot(reuse: true), kind: kind);
+    return moved;
+  }
 
   /// An op step of the history, applied as one edit, then loaded as a whole-project undo loads its snapshot: the
   /// project's objects are new, as screens holding them have always seen after an undo.
@@ -251,7 +287,11 @@ extension AppStateProjects on AppState {
     }
     _foldTimeSpent();
     final storage = _storage;
-    if (storage != null) await storage.save(project, json: _snapshot());
+    if (storage != null) {
+      await storage.save(project, json: _snapshot());
+      await _checkpointing;
+      await storage.revisionsWritten();
+    }
   }
 
   /// Adds the time counted since the last save to the project (whole seconds; the rest keeps counting).
@@ -275,7 +315,8 @@ extension AppStateProjects on AppState {
     final storage = _storage;
     if (storage == null || starting) return false;
     await flush();
-    await storage.createRestorePoint(project, keep: settings.restorePointsKept);
+    await storage.createRestorePoint(project, keep: settings.restorePointsKept, author: revisionAuthor);
+    _lastCheckpoint = _wallClock();
     return true;
   }
 
@@ -293,7 +334,8 @@ extension AppStateProjects on AppState {
       try {
         final doc = await storage.load(summary.id);
         if (doc == null) continue;
-        await storage.createRestorePoint(doc, keep: settings.restorePointsKept);
+        await storage.createRestorePoint(doc,
+            keep: settings.restorePointsKept, kind: CheckpointKind.preUpdate, author: revisionAuthor);
         made++;
       } catch (_) {
         // A project this version can't read (damaged, or from a newer version) is left as it is.
@@ -302,13 +344,37 @@ extension AppStateProjects on AppState {
     return made;
   }
 
+  /// Brings the open project back to restore point [restorePointId] as a new change: a checkpoint of where it
+  /// stands is made first, then the restore is one step of the undo history (so it can be undone like any edit) and
+  /// one revision of the log; nothing before it is removed.
   Future<bool> restoreProjectVersion(String restorePointId) async {
     final storage = _storage;
     if (storage == null || starting) return false;
     final snapshot = await storage.loadRestorePoint(project.id, restorePointId);
     if (snapshot == null) return false;
-    await storage.createRestorePoint(project, keep: settings.restorePointsKept);
-    await _switchTo(snapshot);
+    await flush();
+    await storage.createRestorePoint(project,
+        keep: settings.restorePointsKept, kind: CheckpointKind.preRestore, author: revisionAuthor);
+    _lastCheckpoint = _wallClock();
+    // The open burst ends as its own step; the restore is the next.
+    _historyTimer?.cancel();
+    history.settle(_snapshot(reuse: true));
+    // The project's own stats (time spent, the last export) are not edits: a restore keeps them, as an undo does.
+    snapshot
+      ..timeSpentSeconds = project.timeSpentSeconds
+      ..lastExport = project.lastExport;
+    // Opened as a project is: a checkpoint is a project file, maybe from an older version or naming a stale handle.
+    _normalizeOpened(snapshot);
+    _nextRevision = (RevisionLog.restore, restorePointId);
+    project = snapshot;
+    // Content ids and files found by their content are no edits (G8): the restore keeps them, so its step and its
+    // revision hold them.
+    _reapplyBookkeeping();
+    _afterHistoryMove();  // a whole-project edit: sent, saved and redrawn, its burst open
+    endUndoStep();
+    _nextRevision = null;
+    await flush();
+    unawaited(checkMissingFiles().catchError((Object _) {}));
     return true;
   }
 
@@ -466,6 +532,7 @@ extension AppStateProjects on AppState {
     if (storage == null || ids.isEmpty) return null;
     final open = ids.contains(project.id);
     if (open) {
+      endUndoStep();  // its last burst is a revision now, in the log that goes with it, not a moment later
       await flush();
       _saveTimer?.cancel();
     }

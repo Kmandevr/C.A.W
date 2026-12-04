@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../actions/actions.dart';
+import '../model/app_close.dart';
 import '../model/cpp_workbench.dart';
 import '../model/automation_writer.dart';
 import '../model/live_midi.dart';
@@ -219,6 +220,7 @@ class _ShellState extends State<Shell> {
     _opened = DesktopWindow.current.openedFiles.listen(_openFiles);
     s.settings.addListener(_onSettings);
     _sections.addListener(_onSection);
+    AppClose.savers.add(_saveForClose);
     _life = AppLifecycleListener(
       onPause: () {
         _dock.flush();
@@ -236,6 +238,12 @@ class _ShellState extends State<Shell> {
     );
   }
 
+  // Swiped away from Recents (AppClose): the dock's open editors and Build's code are saved with the project.
+  Future<void> _saveForClose() async {
+    await _dock.flush();
+    await s.saveCppWorkbenches();
+  }
+
   /// The app's Back handler: at the frame, Back goes back a section before the app goes to the background.
   BackDispatcher? _back;
 
@@ -250,6 +258,7 @@ class _ShellState extends State<Shell> {
 
   @override
   void dispose() {
+    AppClose.savers.remove(_saveForClose);
     if (_back?.root == _sections.back) _back?.root = null;
     s.removeListener(_privacyCheck);
     Telemetry.active.removeListener(_privacyCheck);

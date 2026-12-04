@@ -42,6 +42,7 @@ import 'pattern_doc.dart';
 import 'playhead_clock.dart';
 import 'settings.dart';
 import 'project_library.dart' show TrashBatch;
+import 'revision_log.dart';
 import 'storage.dart';
 import 'startup_progress.dart';
 import 'stress_runner.dart' show StressHost;
@@ -71,9 +72,10 @@ class RevealStartRequest {
 }
 
 class AppState extends ChangeNotifier implements StressHost {
-  AppState({Settings? settings, AudioRoute? audioRoute, int Function()? clockUs})
+  AppState({Settings? settings, AudioRoute? audioRoute, int Function()? clockUs, DateTime Function()? wallClock})
       : settings = settings ?? Settings(),
-        _clockUs = clockUs ?? _monotonicUs {
+        _clockUs = clockUs ?? _monotonicUs,
+        _wallClock = wallClock ?? DateTime.now {
     latency = LatencyComp(
         store: LatencyStore(this.settings.dir == null
             ? null : File('${this.settings.dir!.path}${Platform.pathSeparator}latency.json')),
@@ -84,7 +86,8 @@ class AppState extends ChangeNotifier implements StressHost {
       ..addListener(_latencyChanged);
     history
       ..verifyOps = _verifyOpStep
-      ..stableStamp = (() => (project.timeSpentSeconds, project.lastExport));
+      ..stableStamp = (() => (project.timeSpentSeconds, project.lastExport))
+      ..onStep = ((current) => _logRevision(current));
     _light = this.settings.lightMode;
     _performanceMode = this.settings.performanceMode;
     _density = this.settings.density;
@@ -518,6 +521,23 @@ class AppState extends ChangeNotifier implements StressHost {
   /// for the op step that called it; null when it put nothing back.
   String? _keptAfterRestore;
 
+  /// The time of day, for revisions and checkpoints (tests give their own).
+  final DateTime Function() _wallClock;
+
+  /// Who makes this device's revisions and checkpoints: its collaboration member id once the app has one (null
+  /// until then: this device).
+  String? revisionAuthor;
+
+  /// When the open project last got a checkpoint (or was opened): activity makes the next one
+  /// [RevisionLog.autoCheckpointEvery] later.
+  DateTime? _lastCheckpoint;
+
+  /// The automatic checkpoint being written ([flush] waits for it).
+  Future<void>? _checkpointing;
+
+  /// The kind and label of the next step's revision (a restore), instead of an edit.
+  (String, String?)? _nextRevision;
+
   // The project's JSON as last encoded: autosave writes it and the undo step that settles 100 ms later reuses it,
   // so a burst of edits encodes the project once, not twice (#174). Any edit or value move ([_docGen]) drops it.
   ({int gen, ProjectDoc project, String text})? _encoded;
@@ -750,19 +770,10 @@ class AppState extends ChangeNotifier implements StressHost {
     _changed();
   }
 
-  Future<void> _switchTo(ProjectDoc p, {bool saveCurrent = true}) async {
-    rememberArrangeView();  // the project being left keeps its zoom and scroll (#244)
-    if (saveCurrent) await flush();
-    engine?.stop();
-    pausedStep = null;
-    _transportOn = false;
-    _lastGoodRunSources.clear();
-    _libraryUndo.clear();
-    _automationUndo.clear();
-    for (final notifier in _moduleValueTicks.values) { notifier.dispose(); }
-    for (final notifier in _layerValueTicks.values) { notifier.dispose(); }
-    _moduleValueTicks.clear();
-    _layerValueTicks.clear();
+  /// What opening [p] does to it before it is shown (a project opened, or a restore point restored): retired
+  /// instruments and effects resolved, unsafe paths made missing files, freezes whose files are gone dropped. One
+  /// load step, no undo step. Returns whether it had Timber (the open notice says so).
+  bool _normalizeOpened(ProjectDoc p) {
     // The retired synths as Flagship presets, and presets' values into the knobs (the engine does the same when it
     // plays, so a project opened without the engine library still sounds right).
     // Timber (removed in 1.1.3) as its new instruments: said once, in the notice line, when such a project opens.
@@ -780,9 +791,26 @@ class AppState extends ChangeNotifier implements StressHost {
     } on ArgumentError {
       // An id storage refuses has no folder; its paths stay as they are and the engine refuses the project.
     }
+    dropMissingFreezes(p);
+    return hadTimber;
+  }
+
+  Future<void> _switchTo(ProjectDoc p, {bool saveCurrent = true}) async {
+    rememberArrangeView();  // the project being left keeps its zoom and scroll (#244)
+    if (saveCurrent) await flush();
+    engine?.stop();
+    pausedStep = null;
+    _transportOn = false;
+    _lastGoodRunSources.clear();
+    _libraryUndo.clear();
+    _automationUndo.clear();
+    for (final notifier in _moduleValueTicks.values) { notifier.dispose(); }
+    for (final notifier in _layerValueTicks.values) { notifier.dispose(); }
+    _moduleValueTicks.clear();
+    _layerValueTicks.clear();
+    final hadTimber = _normalizeOpened(p);
     // A project with no file yet is being made now: it records when (an old one without the field stays unknown).
     if (p.created == null && !(await _storage?.has(p.id) ?? true)) p.created = DateTime.now().toUtc();
-    dropMissingFreezes(p);
     _spent
       ..reset()
       ..start();
@@ -796,6 +824,7 @@ class AppState extends ChangeNotifier implements StressHost {
     };
     _historyTimer?.cancel();
     history.reset(_snapshot());
+    _lastCheckpoint = _wallClock();
     masterValueTick.value++;
     info = {};
     selectedModuleId = p.modules.isEmpty ? null : p.modules.first.id;

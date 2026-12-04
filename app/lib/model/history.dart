@@ -260,7 +260,11 @@ class ProjectHistory {
     if (before == null || before == current) return;
     final whole = coarse || ops.isEmpty || !(verifyOps?.call(ops, before, current, stamp) ?? true);
     _steps.push(whole ? SnapshotStep(before) : OpStep(ops), _foreign);
+    onStep?.call(current);
   }
+
+  /// Called with the project's JSON each time a settle records a step (the revision log keeps each as a revision).
+  void Function(String current)? onStep;
 
   /// The snapshot to go back to, given the project now stands at [current]; null when there is none. For a history
   /// of whole-project steps only (an op step needs [undoStep]).

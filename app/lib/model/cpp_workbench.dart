@@ -428,11 +428,14 @@ class CppWorkbench extends ChangeNotifier {
       ..clear()
       ..addAll(texts);
     final trust = state.nativeComponents?.trust;
+    Future<void>? trustSaved;
     if (own && trust != null) {
       trust.markAuthored(c);
-      unawaited(_saveTrust(trust));
+      trustSaved = _saveTrust(trust);
     }
     await state.flush();
+    // Awaited too: a save for the app's close (AppClose) must not end before the trust record is written.
+    if (trustSaved != null) await trustSaved;
   }
 
   // The check workspace: this component's current code, written fresh for each check or completion.

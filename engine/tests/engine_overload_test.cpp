@@ -14,6 +14,7 @@
 #include "caw.h"
 #include "detmath.h"
 #include "device_render.h"
+#include "audio_attributes.h"
 #include "buffer_tuner.h"
 #include "device_choice.h"
 #include "device_period.h"
@@ -387,6 +388,14 @@ TEST(the_buffer_tuner_tunes_fully_only_an_output_opened_without_a_size) {
     CHECK(tunesBuffer(0));
     CHECK(!tunesBuffer(1024));  // Auto while not recording, Battery
     CHECK(!tunesBuffer(256));   // a size the user chose
+}
+
+// 2026-12-04: Android's audio system gets MEDIA/MUSIC for the output (not GAME, which may meet game-specific system
+// effects) and UNPROCESSED for a recording (audio_attributes.h, mapped in audio_miniaudio.cpp).
+TEST(the_stream_attributes_ask_for_media_music_and_an_unprocessed_input) {
+    CHECK(outputAttributes().usage == StreamUsage::Media);
+    CHECK(outputAttributes().content == StreamContent::Music);
+    CHECK(inputPreset() == InputPreset::Unprocessed);
 }
 
 // 1.1.2 (the owner's dropouts at a 20-30 % meter): every other output only grows, from the size its stream opened

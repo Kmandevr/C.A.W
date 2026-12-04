@@ -1,6 +1,6 @@
 // Where Android routes audio (AudioManager.getDevices and, from Android 13, getAudioDevicesForAttributes) and when
-// that changes (AudioDeviceCallback), over "caw/audio_route" and "caw/audio_route/events", so output latency
-// compensation can pick the right per-device offset. Device types go out as AudioDeviceInfo's raw TYPE_* ints.
+// that changes (AudioDeviceCallback; from API 31 also OnModeChangedListener), over "caw/audio_route" and
+// "caw/audio_route/events", so output latency compensation can pick the right per-device offset. Device types go out as AudioDeviceInfo's raw TYPE_* ints.
 // "openBluetoothSettings" opens the system's Bluetooth page (LE Audio, low-latency modes; an app can't pick a codec);
 // "openDeveloperOptions" opens Developer options, where the user picks the Bluetooth codec and rate, or says they are off.
 // AudioNoisy sends AudioManager.ACTION_AUDIO_BECOMING_NOISY over "caw/audio_noisy" (#244: pause when unplugged).
@@ -33,6 +33,11 @@ class AudioRoute(private val context: Context) : EventChannel.StreamHandler, Met
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { send() }
     }
 
+    // From Android 12 (API 31) the system says when the audio mode changes (a call, voice typing's communication mode).
+    // Typed Any? so older systems never resolve the API 31 class.
+    private val modeListener: Any? =
+        if (Build.VERSION.SDK_INT >= 31) AudioManager.OnModeChangedListener { send() } else null
+
     private fun send() {
         // Android routes a little after it reports the device; a second look catches the settled route.
         sink?.success(snapshot())
@@ -51,7 +56,21 @@ class AudioRoute(private val context: Context) : EventChannel.StreamHandler, Met
             val media = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
             routed = try { audio.getAudioDevicesForAttributes(media).map(::describe) } catch (e: Exception) { emptyList() }
         }
-        return mapOf("outputs" to outputs, "inputs" to inputs, "routed" to routed, "sdk" to Build.VERSION.SDK_INT)
+        return mapOf("outputs" to outputs, "inputs" to inputs, "routed" to routed, "sdk" to Build.VERSION.SDK_INT,
+            "mode" to modeName(audio.mode))
+    }
+
+    // AudioManager.getMode(): a communication or call mode left on is what makes other audio sound processed.
+    private fun modeName(mode: Int): String = when (mode) {
+        AudioManager.MODE_NORMAL -> "NORMAL"
+        AudioManager.MODE_RINGTONE -> "RINGTONE"
+        AudioManager.MODE_IN_CALL -> "IN_CALL"
+        AudioManager.MODE_IN_COMMUNICATION -> "IN_COMMUNICATION"
+        AudioManager.MODE_CALL_SCREENING -> "CALL_SCREENING"
+        AudioManager.MODE_CALL_REDIRECT -> "CALL_REDIRECT"
+        AudioManager.MODE_COMMUNICATION_REDIRECT -> "COMMUNICATION_REDIRECT"
+        AudioManager.MODE_CURRENT -> "CURRENT"
+        else -> "UNKNOWN($mode)"
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -90,10 +109,12 @@ class AudioRoute(private val context: Context) : EventChannel.StreamHandler, Met
     override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
         sink = events
         audio.registerAudioDeviceCallback(callback, main)
+        if (Build.VERSION.SDK_INT >= 31) modeListener?.let { audio.addOnModeChangedListener(context.mainExecutor, it as AudioManager.OnModeChangedListener) }
     }
 
     override fun onCancel(arguments: Any?) {
         audio.unregisterAudioDeviceCallback(callback)
+        if (Build.VERSION.SDK_INT >= 31) modeListener?.let { audio.removeOnModeChangedListener(it as AudioManager.OnModeChangedListener) }
         sink = null
     }
 }

@@ -315,6 +315,19 @@ COMPLETION: process : [#bool#]process(<#const AudioProcessBlock &block#>)
       w.dispose();
     });
 
+    test('saving the user\'s own code has written the trust record by the time it returns (the close awaits it)',
+        () async {
+      final (state, _) = setUpState(fail: false);
+      final doc = state.newCppEffect();
+      final w = state.cppWorkbench(doc.id);
+      w.edit('src/effect.cpp', '// mine, changed');
+      await w.save();
+      final file = File('${dir.path}/trust.json');
+      expect(file.existsSync(), isTrue);
+      expect(file.readAsStringSync(), contains(doc.componentId));
+      w.dispose();
+    });
+
     test('a new effect builds and loads as trusted, and the build keeps a version', () async {
       final (state, loads) = setUpState(fail: false);
       final doc = state.newCppEffect(name: 'Fuzz');
