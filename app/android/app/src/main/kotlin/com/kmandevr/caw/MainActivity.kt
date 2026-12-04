@@ -193,7 +193,7 @@ class MainActivity : FlutterActivity() {
         playback = pb
         playbackChannel.setMethodCallHandler(pb)
         // Swiping C.A.W away from Recents closes it, after the Dart side's last save (AppClose.kt).
-        AppClose.channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "caw/app_close")
+        AppClose.attach(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "caw/app_close"))
         // Settings › Sound › Silence notification sounds (NotificationSilence.kt): first, whatever a run that crashed
         // or was killed left silenced comes back; the Dart side silences again if it should.
         NotificationSilence.restore(applicationContext)
@@ -403,13 +403,16 @@ class MainActivity : FlutterActivity() {
 
     // While the app closes (AppClose.kt), the Flutter engine outlives this activity for the Dart side's last save;
     // the process ends right after, engine and all.
-    override fun shouldDestroyEngineWithHost(): Boolean = !AppClose.closing && super.shouldDestroyEngineWithHost()
+    override fun shouldDestroyEngineWithHost(): Boolean =
+        !(AppClose.closing && AppClose.owns(this)) && super.shouldDestroyEngineWithHost()
 
     override fun onDestroy() {
-        // Finishing (not a configuration change): the user swiped C.A.W away; Back never finishes it, it moves the
-        // task behind. The close starts before the engine would go, so the Dart side can still save.
-        if (isFinishing && !isChangingConfigurations) AppClose.close(this)
-        if (!AppClose.closing) AppClose.channel = null  // this engine goes with the activity
+        // Finishing (not a configuration change) as the main task's root: the user swiped C.A.W away; Back never
+        // finishes it, it moves the task behind. The close starts before the engine would go, so the Dart side can
+        // still save. A copy another app started in its own task closes nothing (AppClose.kt).
+        val main = AppClose.owns(this)
+        if (isFinishing && !isChangingConfigurations) AppClose.onActivityFinishing(this)
+        AppClose.detach(this)  // this engine goes with the activity (only if it was the close's one)
         stopMonitoring()
         bluetoothMidi?.close()
         bluetoothMidi = null
@@ -420,7 +423,7 @@ class MainActivity : FlutterActivity() {
         updateInstaller = null
         companion?.dispose()
         companion = null
-        playback?.close(isFinishing)
+        playback?.close(isFinishing && main)
         playback = null
         mediaControls?.close()
         mediaControls = null

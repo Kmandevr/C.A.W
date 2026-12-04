@@ -156,10 +156,11 @@ class PlaybackService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Swiped away from Recents: the user closed the app, so it closes (AppClose.kt): playback and recording stop,
-        // the project is saved, and the service, its notification and the process end.
+        // Swiped away from Recents: when it was C.A.W's main task, the user closed the app, so it closes
+        // (AppClose.kt): playback and recording stop, the project is saved, and the service, its notification and
+        // the process end.
         super.onTaskRemoved(rootIntent)
-        AppClose.close(this)
+        AppClose.onTaskRemoved(this)
     }
 
     override fun onDestroy() {
@@ -218,9 +219,12 @@ class PlaybackService : Service() {
 class PlaybackChannel(private val activity: Activity, private val channel: MethodChannel) : MethodChannel.MethodCallHandler {
     private var pending: MethodChannel.Result? = null
 
+    private val ownListener: (String) -> Unit
+
     init {
         val main = Handler(Looper.getMainLooper())
-        PlaybackService.listener = { action -> main.post { channel.invokeMethod("action", action) } }
+        ownListener = { action -> main.post { channel.invokeMethod("action", action) } }
+        PlaybackService.listener = ownListener
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -276,11 +280,12 @@ class PlaybackChannel(private val activity: Activity, private val channel: Metho
         return true
     }
 
-    /** The activity is going away for good: the buttons have nothing to drive, and playback stops with the app
-     *  (while the app closes, AppClose.kt ends the service once the last save is done). */
-    fun close(finishing: Boolean) {
-        PlaybackService.listener = null
-        if (finishing && !AppClose.closing) PlaybackService.hide(activity.applicationContext)
+    /** The activity is going away: the buttons have nothing to drive here ([mainFinishing]: C.A.W's own activity
+     *  finishing, so playback stops with the app; while the app closes, AppClose.kt ends the service once the last
+     *  save is done). A copy another app started leaves the real engine's buttons and service alone. */
+    fun close(mainFinishing: Boolean) {
+        if (PlaybackService.listener === ownListener) PlaybackService.listener = null
+        if (mainFinishing && !AppClose.closing) PlaybackService.hide(activity.applicationContext)
     }
 
     companion object {
