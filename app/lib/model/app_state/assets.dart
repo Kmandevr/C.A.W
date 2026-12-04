@@ -81,6 +81,7 @@ extension AppStateAssets on AppState {
     _saveTimer?.cancel();
     _saveTimer = Timer(Duration(milliseconds: settings.autosaveMs), flush);
     if (!starting && !_restoring) history.rebase(_snapshot());
+    onProjectEdit?.call();
     notifyListeners();
   }
 

@@ -1,6 +1,8 @@
 // What the session sheet drives: the link to one live session (hosting it here, or joining one), as an interface
 // with plain values, so the screens and their tests don't need sockets. LiveCollabLink (live_link.dart) is the real
 // one over the in-app host, discovery and the TLS transport.
+import 'dart:io';
+
 import 'package:caw_collab/caw_collab.dart';
 
 import '../../platform/nsd.dart';
@@ -215,10 +217,39 @@ abstract class CollabLink {
   /// This member's own grants (as a member), or the owner's (as the host).
   List<Grant> get myGrants;
 
-  /// The session's assets on this device, by content id (empty while hosting: the host has them all).
+  /// The session's declared assets as this device holds them, by content id.
   Map<String, CollabAssetStatus> get assets;
 
   /// Leaves the session, or ends it when hosting: a member without a copy grant loses its fetched files; one with
   /// it keeps them. The link also goes idle by itself when the host ends the session or removes this member.
   Future<void> leave();
+}
+
+/// What the song bridge (song_bridge.dart) needs of a link besides [CollabLink]: this device's sync client in the
+/// session, its sounds and uploads, and every change in them. The live link is one; a link without it (the screens'
+/// tests) carries no song.
+abstract interface class SongLink {
+  /// This device's client in the session while hosting or joined (the same one through a reconnect), else null.
+  SyncClient? get songClient;
+
+  /// The session's sounds on this device (fetched on demand into the session's cache).
+  CollabAssets? get songAssets;
+
+  /// Sends this device's own sounds the session declared to the host.
+  BlobUploader? get songUploader;
+
+  /// The session's id while in one.
+  String? get songSessionId;
+
+  /// Each change of the client (with it), and each other event (null): joined again, a sound's state moved.
+  Stream<Change?> get songChanges;
+
+  /// Where a sound not on this device is named until it is (a path never made).
+  Directory get missingRoot;
+
+  /// Where leaving moved the sounds of session [sessionId] that this device may keep (`<kept>/<id>/blobs`).
+  Directory keptSounds(String sessionId);
+
+  /// Whether a dropped connection is being made again.
+  bool get reconnecting;
 }

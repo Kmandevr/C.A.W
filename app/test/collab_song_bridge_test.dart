@@ -1,0 +1,434 @@
+// The live session's song bridge (lib/model/collab/song_bridge.dart) over the in-memory host: hosting seeds the
+// session with the open project and its sound, a member opens it as a session-only copy that equals the host's and
+// fetches the sound ("downloading" first), edits go both ways (a knob in place, a tempo and a new track as the whole
+// project), undo stays each member's, a refused edit rolls back, leaving drops a copy without the grant and keeps one
+// with it (its sound moved into the library and the hash cache), and a dropped member catches up when it is back.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:caw/model/app_state.dart';
+import 'package:caw/model/audio_clips.dart';
+import 'package:caw/model/audio_edit.dart';
+import 'package:caw/model/collab/assets.dart';
+import 'package:caw/model/collab/link.dart';
+import 'package:caw/model/collab/project_ops.dart';
+import 'package:caw/model/collab/rights.dart';
+import 'package:caw/model/collab/session.dart';
+import 'package:caw/model/collab/song_bridge.dart';
+import 'package:caw/model/default_project.dart';
+import 'package:caw/model/instance_ids.dart';
+import 'package:caw/model/project.dart';
+import 'package:caw/model/settings.dart';
+import 'package:caw/platform/nsd.dart';
+import 'package:caw_collab/caw_collab.dart';
+import 'package:caw_services/sha256.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const hostId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const kimId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const ownerToken = 'song-owner-token-0123456789abcdefghij';
+const appVersion = '1.1.4-test';
+const sessionId = 'sess1';
+
+VersionInfo get version => VersionInfo(
+    appVersion: appVersion,
+    format: ProjectFormat(fileVersion: ProjectDoc.fileVersion, schemaHash: projectSchema.hash),
+    protocol: collabProtocol);
+
+/// One device's link to the in-memory host: the live link's song side (client, sounds, uploads, kept folder) with
+/// none of its sockets.
+class MemoryLink implements CollabLink, SongLink {
+  MemoryLink(this.net, this.member, this.root, {String? token})
+      : client = SyncClient.create(schema: projectSchema, member: member, store: MemoryClientStore(), version: version, token: token);
+
+  final MemoryNetwork net;
+  final String member;
+  final Directory root;
+  final SyncClient client;
+  MemoryClientLink? conn;
+  CollabAssets? _assets;
+  BlobUploader? _up;
+  final _changes = StreamController<void>.broadcast();
+  final _song = StreamController<Change?>.broadcast();
+  List<Grant> _held = const [];
+
+  @override
+  SessionPhase phase = SessionPhase.idle;
+
+  void _changed([Change? c]) {
+    _changes.add(null);
+    _song.add(c);
+  }
+
+  Future<void> _open(SessionPhase as) async {
+    final cache = SessionBlobCache.forSession(Directory('${root.path}/cache'), sessionId);
+    _assets = CollabAssets(
+        cache: cache,
+        fetcher: BlobFetcher(cache: cache, send: client.sendSide, minIntervalMs: 0),
+        declared: () => client.hasState ? client.confirmed.blobs : const {})
+      ..onChange = (_, _) => _changed();
+    _up = BlobUploader(send: client.sendSide, minIntervalMs: 0)..onChange = (_) => _changed();
+    client
+      ..onChange = (c) {
+        if (client.grants.isNotEmpty) _held = client.grants;
+        _changed(c);
+      }
+      ..onConfirmed = () {
+        if (client.grants.isNotEmpty) _held = client.grants;
+        _changed();
+      }
+      ..onSideMessage = (m) {
+        _assets?.fetcher.receive(m);
+        _up?.receive(m);
+      }
+      ..onJoined = () {
+        if (client.drafts.any((d) => d.reason == null)) client.publishDrafts();
+        _assets?.fetcher.connected();
+        _up?.connected();
+        _changed();
+      };
+    conn = MemoryClientLink.open(net, client, address: member == hostId ? '10.0.0.1' : '10.0.0.2');
+    await net.settle();
+    phase = as;
+    _changed();
+  }
+
+  /// The connection drops (the network, not the host).
+  void drop() => client.disconnect();
+
+  /// The same client connects again.
+  Future<void> reconnect() async {
+    conn = MemoryClientLink.open(net, client, address: '10.0.0.2');
+    await net.settle();
+  }
+
+  @override
+  Future<void> host(HostDraft draft) => _open(SessionPhase.hosting);
+  @override
+  Future<void> join(InviteLink invite, {required String name, String? password}) => _open(SessionPhase.joined);
+
+  @override
+  Future<void> leave() async {
+    final hosting = phase == SessionPhase.hosting;
+    phase = SessionPhase.leaving;
+    _changed();
+    final a = _assets;
+    if (a != null) {
+      if (hosting || holdsCopyGrant(_held)) {
+        a.fetcher.cancelAll();
+        final to = Directory('${root.path}/kept/$sessionId');
+        if (a.cache.session.existsSync()) {
+          to.parent.createSync(recursive: true);
+          a.cache.session.renameSync(to.path);
+        }
+      } else {
+        a.leave();
+      }
+    }
+    conn?.close();
+    phase = SessionPhase.idle;
+    _changed();
+  }
+
+  // The song side.
+  @override
+  SyncClient? get songClient => phase == SessionPhase.hosting || phase == SessionPhase.joined ? client : null;
+  @override
+  CollabAssets? get songAssets => _assets;
+  @override
+  BlobUploader? get songUploader => _up;
+  @override
+  String? get songSessionId => sessionId;
+  @override
+  Stream<Change?> get songChanges => _song.stream;
+  @override
+  Directory get missingRoot => Directory('${root.path}/missing');
+  @override
+  Directory keptSounds(String id) => Directory('${root.path}/kept/$id/blobs');
+  @override
+  bool get reconnecting => false;
+
+  // The rest of a link, unused here.
+  @override
+  Stream<void> get changes => _changes.stream;
+  @override
+  String? get self => member;
+  @override
+  String? problem;
+  @override
+  ContributionRights? get rights => ContributionRights.ownerReserved;
+  @override
+  ContributionRights? get invitedRights => null;
+  @override
+  bool get rightsFromHost => true;
+  @override
+  MemberCopies? get hostCopies => MemberCopies.none;
+  @override
+  List<SessionInvite> get invites => const [];
+  @override
+  Future<SessionInvite> makeInvite({required Role role, required int uses}) => throw UnimplementedError();
+  @override
+  Future<bool> revokeInvite(SessionInvite invite) async => false;
+  @override
+  List<SessionKnock> get knocks => const [];
+  @override
+  void admit(String knockId) {}
+  @override
+  void refuse(String knockId) {}
+  @override
+  List<SessionMember> get members => const [];
+  @override
+  Future<bool> setAccess(String member, List<Grant> grants) async {
+    client.edit(AccessOp(member: member, grants: grants, author: this.member, clientSeq: 0, baseSeq: 0));
+    return true;
+  }
+
+  @override
+  void breakLock(String node) {}
+  @override
+  String? get address => null;
+  @override
+  bool get advertised => false;
+  @override
+  List<DiscoveredSession> get nearby => const [];
+  @override
+  Future<bool> startDiscovery() async => false;
+  @override
+  Future<void> stopDiscovery() async {}
+  @override
+  Future<void> cancelJoin() async {}
+  @override
+  List<Grant> get myGrants => client.grants;
+  @override
+  Map<String, CollabAssetStatus> get assets {
+    final a = _assets;
+    if (a == null || !client.hasState) return const {};
+    return {for (final id in client.confirmed.blobs.keys) id: a.statusOf(id)};
+  }
+}
+
+/// One device: its app state, its session over [link] and its bridge.
+class Device {
+  Device(this.link) {
+    state = AppState(settings: Settings())..starting = false;
+    session = CollabSession(link)..onPurge = state.dropSessionCopy;
+    state.sessionCopy = session;
+    bridge = SongBridge(state, session, pushDelay: Duration.zero)..attach();
+  }
+  final MemoryLink link;
+  late final AppState state;
+  late final CollabSession session;
+  late final SongBridge bridge;
+
+  LayerDoc layer(String id) => state.project.layers.firstWhere((l) => l.id == id);
+  String get shared => canonicalJson(link.client.confirmed.snapshot());
+
+  void dispose() {
+    bridge.dispose();
+    session.dispose();
+    state.dispose();
+  }
+}
+
+/// The host's project: two tracks with a device each, and one sound in its audio folder with its content id.
+ProjectDoc hostSong(Uint8List sound) {
+  final id = newId('p');
+  final dir = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}caw-audio${Platform.pathSeparator}$id')
+    ..createSync(recursive: true);
+  final file = File('${dir.path}${Platform.pathSeparator}kick.wav')..writeAsBytesSync(sound);
+  return ProjectDoc(id: id, name: 'Band song', bpm: 120, layers: [
+    LayerDoc(id: 'tdrums001', name: 'Drums', color: 0, components: [ComponentUseDoc('org.caw.eq', {'gain': 0.5})],
+        audioClips: [AudioClipDoc(id: 'acl000001', assetId: 'kick', lengthSeconds: 1)]),
+    LayerDoc(id: 'tbass0001', name: 'Bass', color: 1, components: [ComponentUseDoc('org.caw.comp', {'ratio': 0.2})]),
+  ], assets: [AudioAssetDoc(id: 'kick', path: file.path, name: 'kick.wav', sha256: sha256Hex(sound))])
+    ..settleIds();
+}
+
+void main() {
+  late Directory root;
+  late MemoryNetwork net;
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(loadDefaultProject);
+  late Device host, kim;
+  final sound = Uint8List.fromList(List.generate(300000, (i) => (i * 7 + 3) & 0xff));
+  final hash = sha256Hex(sound);
+  final cleanup = <Directory>[];
+
+  Future<void> until(bool Function() done, String what, {Duration within = const Duration(seconds: 20)}) async {
+    final end = DateTime.now().add(within);
+    while (!done()) {
+      if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
+      await net.settle();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
+
+  /// Both devices settled on one confirmed tree, and each project is what that tree holds.
+  Future<void> converged(String what) async {
+    await until(
+        () =>
+            host.bridge.inSync && kim.bridge.inSync && host.link.client.settled && kim.link.client.settled &&
+            host.shared == kim.shared &&
+            canonicalJson(host.link.client.view.snapshot()) == canonicalJson(kim.link.client.view.snapshot()),
+        'both devices converge: $what');
+  }
+
+  setUp(() async {
+    root = Directory.systemTemp.createTempSync('caw_song_bridge_');
+    net = MemoryNetwork(seed: Random().nextInt(1 << 20));
+    final core = HostCore.create(
+        config: SessionConfig(sessionId: sessionId, owner: hostId, hostApp: appVersion, fileVersion: ProjectDoc.fileVersion),
+        schema: projectSchema,
+        storage: MemoryHostStorage(),
+        outbox: net,
+        ownerToken: ownerToken,
+        settings: const HostSettings(memberCopies: MemberCopies.none));
+    net.attach(core);
+    host = Device(MemoryLink(net, hostId, Directory('${root.path}/host')..createSync(), token: ownerToken));
+    kim = Device(MemoryLink(net, kimId, Directory('${root.path}/kim')..createSync()));
+    host.state.project = hostSong(sound);
+    host.state.history.reset(jsonEncode(host.state.project.toJson()));
+    cleanup.add(host.state.audioDirectory);
+  });
+
+  tearDown(() {
+    host.dispose();
+    kim.dispose();
+    for (final d in cleanup) {
+      if (d.existsSync()) d.deleteSync(recursive: true);
+    }
+    cleanup.clear();
+    root.deleteSync(recursive: true);
+  });
+
+  Future<void> start() async {
+    await host.session.host();
+    await until(() => host.link.client.settled && host.link.client.confirmed.blobs.containsKey(hash), 'the seed and its sound declared');
+    await kim.session.join(InviteLink.create(addresses: ['10.0.0.1'], port: 1, sessionId: sessionId, fingerprint: 'ab' * 32), name: 'Kim');
+    await until(() => kim.state.project.id == kim.session.sessionProjectId, 'kim opened the session copy');
+    cleanup.add(kim.state.audioDirectory);
+  }
+
+  test('a hosted project seeds the session; a member opens it as a session-only copy and fetches its sound', () async {
+    final seen = <CollabAssetState>{};
+    await host.session.host();
+    await until(() => host.session.sessionProjectId == host.state.project.id, 'the host\'s open project is the session\'s song');
+    await until(() => host.link.client.settled && host.link.client.confirmed.blobs.containsKey(hash), 'the seed');
+    expect(host.link.client.confirmed.blobs[hash]!.size, sound.length, reason: 'its sound declared by content id');
+    await kim.session.join(InviteLink.create(addresses: ['10.0.0.1'], port: 1, sessionId: sessionId, fingerprint: 'ab' * 32), name: 'Kim');
+    kim.link._assets!.onChange = (id, s) {
+      seen.add(s.state);
+      kim.link._changed();
+    };
+    await until(() => kim.state.project.id == kim.session.sessionProjectId, 'kim opened the session copy');
+    cleanup.add(kim.state.audioDirectory);
+    await converged('the seed');
+    final a = kim.state.project, b = host.state.project;
+    expect(a.id, isNot(b.id), reason: 'the copy has its own id on this device');
+    expect(a.name, b.name);
+    expect(a.layers.map((l) => l.id), b.layers.map((l) => l.id));
+    expect(a.layers[0].components[0].params, b.layers[0].components[0].params);
+    expect(a.layers[0].audioClips.single.assetId, 'kick');
+    expect(kim.state.mayKeepProject, isFalse, reason: 'no copy grant: a session-only copy');
+    expect(() => kim.state.requireKeep(), throwsA(isA<SessionCopyRefused>()));
+
+    await until(() => File(kim.state.project.assets.single.path).existsSync(), 'the sound fetched and relinked');
+    final path = kim.state.project.assets.single.path;
+    expect(path, startsWith('${root.path}/kim/cache/'), reason: 'from the session\'s cache, not the library');
+    expect(File(path).readAsBytesSync(), sound);
+    expect(seen, contains(CollabAssetState.downloading), reason: 'the "downloading" state showed while it came');
+    expect(host.state.project.assets.single.path, startsWith(host.state.audioDirectory.path), reason: 'the host\'s own path stays');
+    await converged('after the fetch');
+    expect(host.shared, kim.shared, reason: 'a path on one device never reaches the session');
+  });
+
+  test('edits go both ways, undo stays each member\'s, and a refused edit rolls back', () async {
+    await start();
+    await converged('the seed');
+
+    // A knob from the host (in place), a tempo and a new track from Kim (as the whole project).
+    host.state.mixLayer(host.layer('tdrums001'), volume: 0.3);
+    await converged('the host\'s fader');
+    expect(kim.layer('tdrums001').volume, 0.3);
+    kim.state.editProject((p) => p.bpm = 99);
+    kim.state.apply(ProjectInsert(kProjectNode, OpList.layers, kAtEnd, LayerDoc(id: 'tkeys0001', name: 'Keys', color: 2)));
+    await converged('kim\'s tempo and track');
+    expect(host.state.project.bpm, 99);
+    expect(host.state.project.layers.map((l) => l.id), ['tdrums001', 'tbass0001', 'tkeys0001']);
+
+    // Kim pans the bass; the host turns its volume down; Kim's undo takes back only her pan.
+    kim.state.endUndoStep();
+    kim.state.mixLayer(kim.layer('tbass0001'), pan: 0.5);
+    kim.state.endUndoStep();
+    await converged('kim\'s pan');
+    host.state.mixLayer(host.layer('tbass0001'), volume: 0.2);
+    host.state.endUndoStep();
+    await converged('the host\'s volume');
+    expect(kim.state.undo(), isTrue);
+    await converged('kim\'s undo');
+    expect(host.layer('tbass0001').pan, 0.0, reason: 'her pan went back everywhere');
+    expect(host.layer('tbass0001').volume, 0.2, reason: 'the host\'s change stays');
+    expect(kim.layer('tbass0001').volume, 0.2);
+    expect(host.state.project.layers.map((l) => l.id), contains('tkeys0001'), reason: 'her earlier steps stay');
+
+    // The host makes Kim a viewer; her edit is refused and rolls back.
+    await host.link.setAccess(kimId, Role.viewer.grants);
+    await until(() => kim.link.client.grants.length == Role.viewer.grants.length, 'kim is a viewer');
+    kim.state.mixLayer(kim.layer('tdrums001'), volume: 0.9);
+    expect(kim.layer('tdrums001').volume, 0.9);
+    await until(() => kim.bridge.refusal != null, 'the refusal');
+    await converged('after the refusal');
+    expect(kim.layer('tdrums001').volume, 0.3, reason: 'rolled back to the session\'s value');
+    expect(host.layer('tdrums001').volume, 0.3);
+    expect(kim.link.client.drafts, isEmpty);
+  });
+
+  test('leaving without a copy drops the session-only copy', () async {
+    await start();
+    await converged('the seed');
+    final copy = kim.state.project.id;
+    await kim.session.leave();
+    expect(kim.state.project.id, isNot(copy), reason: 'the copy closed unsaved');
+    expect(kim.session.sessionProjectId, isNull);
+    expect(Directory('${root.path}/kim/cache/$sessionId').existsSync(), isFalse);
+    expect(Directory('${root.path}/kim/kept').existsSync(), isFalse);
+  });
+
+  test('a copy holder keeps a normal project, its fetched sound moved into the library', () async {
+    await start();
+    await host.link.setAccess(kimId, CollabSession.grantsFor(Role.collaborator, copy: true));
+    await until(() => kim.session.mayKeepCopy, 'kim holds the copy grant');
+    await until(() => File(kim.state.project.assets.single.path).existsSync(), 'the sound fetched');
+    await converged('the seed');
+    final copy = kim.state.project.id;
+    expect(kim.state.mayKeepProject, isTrue);
+    await kim.session.leave();
+    expect(kim.state.project.id, copy, reason: 'the song stays open as kim\'s own');
+    expect(kim.session.sessionProjectId, isNull);
+    expect(kim.state.mayKeepProject, isTrue);
+    final path = kim.state.project.assets.single.path;
+    expect(path, startsWith(kim.state.audioDirectory.path), reason: 'the sound is in the library now');
+    expect(File(path).readAsBytesSync(), sound);
+    expect(kim.state.assetCache.knownPath(hash), path, reason: 'the hash cache knows it');
+    expect(Directory('${root.path}/kim/kept/$sessionId').existsSync(), isFalse, reason: 'nothing left in the kept folder');
+  });
+
+  test('a dropped member edits offline and catches up when it is back', () async {
+    await start();
+    await converged('the seed');
+    kim.link.drop();
+    await until(() => !kim.link.client.connected, 'kim offline');
+    kim.state.mixLayer(kim.layer('tbass0001'), pan: -0.4);
+    host.state.mixLayer(host.layer('tdrums001'), volume: 0.7);
+    await until(() => host.link.client.settled, 'the host\'s edit confirmed');
+    await until(() => kim.link.client.drafts.isNotEmpty, 'kim\'s edit held as a draft');
+    expect(kim.layer('tdrums001').volume, isNot(0.7), reason: 'not heard while offline');
+    await kim.link.reconnect();
+    await converged('kim back');
+    expect(kim.layer('tdrums001').volume, 0.7);
+    expect(host.layer('tbass0001').pan, -0.4, reason: 'her offline edit reached the host');
+  });
+}

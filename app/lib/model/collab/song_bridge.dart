@@ -1,0 +1,598 @@
+// The live session's song in the editor (behind the collaboration flag): hosting from an open project seeds the
+// session's tree with it, its sounds declared by content id and sent to the host; joining opens the session's song as
+// a session-only copy (its id the session's, so the copy rule holds save and export back). Every edit of the open
+// song goes up as tree ops (the edited project as a tree, against the session's view: tree_diff.dart); other
+// members' changes come down as one edit of the open project through the usual project update, no step of this
+// user's undo (simple sets as ops in place, anything else as the whole project). A refused edit rolls back: the
+// session's view drops it and the project follows. Paths are each device's own: a sound is named on this device by
+// where it is here (its own file, the session cache, or a path never made while it is fetched) and in the session by
+// the path the tree has. Leaving with the song kept moves the session's fetched sounds into the library.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:caw_collab/caw_collab.dart';
+import 'package:caw_services/sha256.dart';
+import 'package:flutter/foundation.dart';
+
+import '../app_state.dart';
+import '../asset_ids.dart';
+import '../audio_edit.dart' show AudioEdit, safeAudioName;
+import '../project.dart';
+import '../project_dependencies.dart';
+import '../project_package.dart' show ProjectPackaging;
+import 'assets.dart';
+import 'link.dart';
+import 'project_ops.dart';
+import 'project_tree.dart';
+import 'session.dart';
+import 'tree_diff.dart';
+
+/// Project fields that stay each device's own: the project's id, its stats and the app that saved it.
+const _localRootFields = {'id', 'created', 'time_spent_s', 'last_export', 'saved_with'};
+
+/// Kinds whose node keeps the project's own id in its `id` field (project_tree.dart).
+const _idKinds = {'track', 'clip', 'audio_clip', 'pattern'};
+
+class SongBridge extends ChangeNotifier {
+  SongBridge(this.state, this.session, {this.pushDelay = const Duration(milliseconds: 40)});
+
+  final AppState state;
+  final CollabSession session;
+
+  /// How long edits gather before they go up (a drag's steps go as one).
+  final Duration pushDelay;
+
+  /// Why this device's last edit didn't reach the session (the host refused it, or it is over the session's
+  /// limits); it was rolled back. Cleared by the next session.
+  String? refusal;
+
+  SongLink? get _link => switch (session.link) {
+        final SongLink l => l,
+        _ => null,
+      };
+
+  StreamSubscription<Change?>? _sub;
+  SyncClient? _client;
+  String? _sessionId;
+  bool _opening = false, _dirty = false, _applying = false, _paused = false, _attached = false;
+  Timer? _pushTimer, _pullTimer;
+
+  // This device's path of each sound by the session's, and back (only those that differ).
+  Map<String, String> _toShared = {};
+  Map<String, String> _toLocal = {};
+
+  // The paths standing for sounds not here yet: the session's path and content id of each.
+  final _missing = <String, ({String shared, String? id})>{};
+  final _declaring = <String>{};
+  final _uploads = <String, String>{};
+
+  /// Whether the open project is the session's song and goes both ways.
+  bool get bridging => _client != null && !_paused && state.project.id == session.sessionProjectId;
+
+  /// Whether the open song and the session's view hold the same project, nothing waiting either way.
+  bool get inSync {
+    final c = _client;
+    if (c == null || !c.hasState || !bridging || _dirty || _pushTimer != null || _pullTimer != null) return false;
+    try {
+      return treeDiff(c.view, _shared(state.project, c.view)).isEmpty;
+    } on Object {
+      return false;
+    }
+  }
+
+  void attach() {
+    if (_attached) return;
+    _attached = true;
+    session.addListener(_onSession);
+    state.addListener(_onState);
+    state.onProjectEdit = _edited;
+    session.onKeep = _keep;
+    _sub = _link?.songChanges.listen(_onSong);
+    _onSession();
+  }
+
+  @override
+  void dispose() {
+    if (_attached) {
+      session.removeListener(_onSession);
+      state.removeListener(_onState);
+      if (state.onProjectEdit == _edited) state.onProjectEdit = null;
+      if (session.onKeep == _keep) session.onKeep = null;
+      unawaited(_sub?.cancel());
+    }
+    _stop();
+    super.dispose();
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Starting and stopping
+
+  void _onSession() {
+    final c = _link?.songClient;
+    if (c == null) {
+      if (_client != null) _stop();
+      return;
+    }
+    if (!identical(c, _client) && !_opening) unawaited(_start(c));
+  }
+
+  void _onSong(Change? change) {
+    if (change != null) _noteRefusal(change);
+    if (_client == null) {
+      _onSession();
+      return;
+    }
+    _schedulePull();
+  }
+
+  /// The open project changed hands: leaving the session's song pauses the bridge; coming back to it catches up.
+  void _onState() {
+    if (_client == null) return;
+    final on = state.project.id == session.sessionProjectId;
+    if (!on && !_paused) {
+      _paused = true;
+      _pushTimer?.cancel();
+      _pushTimer = null;
+      _dirty = false;
+    } else if (on && _paused) {
+      _paused = false;
+      _schedulePull();
+    }
+  }
+
+  static bool _hasSong(CollabTree t) => t.node(rootId)?.fields.containsKey('id') ?? false;
+
+  Future<void> _start(SyncClient c) async {
+    if (!c.hasState) return;
+    _sessionId = _link?.songSessionId;
+    _toShared = {};
+    _toLocal = {};
+    _missing.clear();
+    _declaring.clear();
+    _uploads.clear();
+    refusal = null;
+    _paused = false;
+    if (session.isHosting) {
+      // The open project seeds the session: everything it holds goes up as ops, its sounds declared.
+      _client = c;
+      session.sessionProjectId = state.project.id;
+      if (_hasSong(c.view)) {
+        _schedulePull();
+      } else {
+        _dirty = true;
+        _push();
+      }
+      notifyListeners();
+      return;
+    }
+    if (!_hasSong(c.view)) return;  // the host's seed hasn't come yet
+    _opening = true;
+    try {
+      final id = newId('p');
+      final doc = ProjectTree.fromTree(c.view, id: id)
+        ..created = null
+        ..timeSpentSeconds = 0
+        ..lastExport = null;
+      _localize(doc);
+      // The copy rule holds from the moment the copy opens: its id is the session's before it is open.
+      session.sessionProjectId = id;
+      await state.openSessionSong(doc);
+      if (!identical(_link?.songClient, c)) {
+        // The session ended while the copy opened: a copy this device may not keep goes now.
+        if (session.lastKept == false && state.project.id == id) {
+          session.sessionProjectId = id;
+          try {
+            await state.dropSessionCopy();
+          } finally {
+            session.sessionProjectId = null;
+          }
+        }
+        return;
+      }
+      _client = c;
+      notifyListeners();
+      _schedulePull();
+    } on Object catch (e) {
+      // A tree the project reader refuses (a seed still arriving): tried again at the next change.
+      debugPrint('Session song not opened yet: $e');
+    } finally {
+      _opening = false;
+    }
+  }
+
+  void _stop() {
+    _pushTimer?.cancel();
+    _pullTimer?.cancel();
+    _pushTimer = _pullTimer = null;
+    _client = null;
+    _dirty = false;
+    _paused = false;
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // This device's edits up
+
+  void _edited() {
+    if (_applying || !bridging) return;
+    _dirty = true;
+    _pushTimer ??= Timer(pushDelay, () {
+      _pushTimer = null;
+      _push();
+    });
+  }
+
+  /// Sends what the open project has that the session's view doesn't, and declares its new sounds.
+  void _push() {
+    final c = _client;
+    _pushTimer?.cancel();
+    _pushTimer = null;
+    if (c == null || !c.hasState || !bridging) return;
+    _dirty = false;
+    final CollabTree want;
+    try {
+      want = _shared(state.project, c.view);
+    } on Object {
+      _refused('This change is over the session\'s limits.');
+      _schedulePull();
+      return;
+    }
+    for (final op in treeDiff(c.view, want, author: c.member)) {
+      try {
+        c.edit(op);
+      } on OpRejected {
+        _refused('This change is over the session\'s limits.');
+        _schedulePull();
+        break;
+      } on ClientFull {
+        _refused('Too many changes are waiting for the host.');
+        _schedulePull();
+        break;
+      }
+    }
+    _declareSounds(c);
+  }
+
+  /// [p] as the session's tree: its sounds named by the session's paths, its own fields as the session has them.
+  CollabTree _shared(ProjectDoc p, CollabTree view) {
+    var doc = p;
+    if (_toShared.isNotEmpty) {
+      doc = ProjectDoc.fromJson(jsonDecode(jsonEncode(p.toJson())) as Map<String, dynamic>);
+      for (final MapEntry(key: local, value: shared) in _toShared.entries) {
+        relinkProjectPath(doc, local, shared, keepId: true);
+      }
+    }
+    final t = ProjectTree.toTree(doc);
+    if (_hasSong(view)) {
+      final root = view.node(rootId)!.fields, mine = t.node(rootId)!.fields;
+      for (final f in _localRootFields) {
+        if (canonicalJson(root[f]) == canonicalJson(mine[f])) continue;
+        t.apply(SetOp(node: rootId, field: f, value: root[f], author: 'local', clientSeq: 0, baseSeq: 0));
+      }
+    }
+    return t;
+  }
+
+  void _refused(String why) {
+    refusal = why;
+    notifyListeners();
+  }
+
+  /// A change the host refused: a refusal for want of permission comes back as a draft, which is dropped (with
+  /// every draft after it) so the project rolls back; any other refusal has already left the view.
+  void _noteRefusal(Change change) {
+    final reason = change.reason;
+    if (reason == null || reason == Change.discarded) return;
+    if (change.status == ChangeStatus.draft && reason == HostReject.permission) {
+      _refused('You don\'t have the right to change that in this session.');
+      _client?.discardDrafts();
+    } else if (change.status == ChangeStatus.rejected) {
+      _refused(switch (reason) {
+        HostReject.permission => 'You don\'t have the right to change that in this session.',
+        HostReject.locked => 'Someone else is editing that right now.',
+        _ => 'The host didn\'t take that change.',
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // The session's changes down
+
+  void _schedulePull() => _pullTimer ??= Timer(Duration.zero, _pull);
+
+  void _pull() {
+    _pullTimer = null;
+    final c = _client;
+    if (c == null || !c.hasState || !bridging || _opening) return;
+    if (state.sessionSongWaits) {
+      _pullTimer = Timer(const Duration(milliseconds: 200), _pull);
+      return;
+    }
+    if (_dirty) _push();  // this device's own edits first, so they are in the view
+    final view = c.view;
+    try {
+      final local = _shared(state.project, view);
+      final remote = treeDiff(local, view, author: 'session');
+      if (remote.isNotEmpty) {
+        _applying = true;
+        try {
+          final quick = _quickOps(remote, local, view);
+          if (quick != null) state.applyForeignOps(quick);
+          if (quick == null || treeDiff(_shared(state.project, view), view).isNotEmpty) {
+            final next = ProjectTree.fromTree(view, local: state.project, id: state.project.id);
+            _localize(next);
+            state.applySessionSong(next, _touched(remote, local, view));
+          }
+        } finally {
+          _applying = false;
+        }
+      }
+    } on Object catch (e) {
+      // The session's tree as a project was refused by the project reader: the open project stays as it is.
+      debugPrint('Session change not applied: $e');
+    }
+    _relinkFound();
+    _needMissing();
+    _uploadReady(c);
+  }
+
+  /// The session's [remote] changes as ops of the project when every one is a set the project's ops cover (a mix
+  /// value, a knob, a bypass, a send, a clip's place), else null.
+  static List<ProjectOp>? _quickOps(List<Op> remote, CollabTree local, CollabTree view) {
+    final out = <ProjectOp>[];
+    for (final op in remote) {
+      if (op is! SetOp) return null;
+      final sets = _asSets(op, local, view);
+      if (sets == null) return null;
+      out.addAll(sets);
+    }
+    return out;
+  }
+
+  static List<ProjectSet>? _asSets(SetOp op, CollabTree local, CollabTree view) {
+    final v = op.value, f = op.field;
+    if (op.node == rootId) return f == 'master' && v is num ? [ProjectSet(kMasterNode, OpField.volume, v.toDouble())] : null;
+    final n = view.node(op.node);
+    if (n == null) return null;
+    final id = n.fields['id'];
+    bool? flag() => v == null ? false : (v is bool ? v : null);
+    switch (n.kind) {
+      case 'track' when id is String:
+        if ((f == 'volume' || f == 'pan') && v is num) return [ProjectSet(id, f, v.toDouble())];
+        if ((f == 'mute' || f == 'solo') && flag() != null) return [ProjectSet(id, f, flag())];
+      case 'device':
+        if (f == 'bypass' && flag() != null) return [ProjectSet(op.node, OpField.bypass, flag())];
+        if (f == 'auto_gain' && flag() != null) return [ProjectSet(op.node, OpField.autoGain, flag())];
+        if (f == 'params' && (v == null || v is Map)) {
+          final was = local.node(op.node)?.fields['params'];
+          final before = was is Map ? was : const {}, after = v is Map ? v : const {};
+          final out = <ProjectSet>[];
+          for (final k in {...before.keys, ...after.keys}) {
+            final x = after[k];
+            if (k is! String || (x != null && x is! num)) return null;
+            if (x == before[k]) continue;
+            out.add(ProjectSet(op.node, OpField.param(k), (x as num?)?.toDouble()));
+          }
+          return out;
+        }
+      case 'send':
+        if (f == 'level' && v is num) return [ProjectSet(op.node, OpField.level, v.toDouble())];
+        if ((f == 'pre' || f == 'mute') && flag() != null) return [ProjectSet(op.node, f, flag())];
+      case 'clip' when id is String:
+        final field = const {'start_steps': OpField.start, 'length_steps': OpField.length, 'source_offset_steps': OpField.offset}[f];
+        if (field != null && v is int) return [ProjectSet(id, field, v)];
+    }
+    return null;
+  }
+
+  /// What [remote] changed, as ops of the project naming it: this user's own undo steps skip those.
+  static List<ProjectOp> _touched(List<Op> remote, CollabTree local, CollabTree view) {
+    String nodeOf(String node) {
+      final n = view.node(node) ?? local.node(node);
+      final id = n?.fields['id'];
+      return n != null && _idKinds.contains(n.kind) && id is String ? id : node;
+    }
+
+    final out = <ProjectOp>[];
+    for (final op in remote) {
+      switch (op) {
+        case SetOp(:final node, :final field):
+          if (node == rootId) {
+            if (field == 'master') out.add(const ProjectSet(kMasterNode, OpField.volume, null));
+            continue;
+          }
+          out.addAll(_asSets(op, local, view) ?? [ProjectSet(nodeOf(node), field, null)]);
+        case InsertOp(:final node) || MoveOp(:final node) || DeleteOp(:final node) || ReviveOp(:final node):
+          out.add(ProjectDelete(nodeOf(node)));
+        default:
+      }
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Sounds
+
+  /// Names [doc]'s sounds by where they are on this device: its own file (by content, or a file of its own the
+  /// session names), the session's cache, or a path never made while it is fetched. A path the session names that
+  /// isn't this device's own is never read.
+  void _localize(ProjectDoc doc) {
+    final toShared = <String, String>{}, toLocal = <String, String>{};
+    _missing.clear();
+    final assets = _link?.songAssets;
+    for (final r in projectAssetRefs(doc)) {
+      final shared = r.path;
+      if (toLocal.containsKey(shared)) continue;
+      final id = r.assetId;
+      String? found = _found(id, assets);
+      if (found == null && (id == null || session.isHosting) && state.isProjectFile(shared) && File(shared).existsSync()) {
+        found = shared;
+      }
+      var local = found ?? _placeholder(shared, id);
+      // One file of this device stands for one path of the session's (two paths of one content: the second waits).
+      if (local != shared && toShared.containsKey(local)) local = _placeholder(shared, id);
+      if (local == _placeholder(shared, id)) _missing[local] = (shared: shared, id: id);
+      toLocal[shared] = local;
+      if (local != shared) toShared[local] = shared;
+    }
+    for (final MapEntry(key: shared, value: local) in toLocal.entries) {
+      if (local != shared) relinkProjectPath(doc, shared, local, keepId: true);
+    }
+    _toShared = toShared;
+    _toLocal = toLocal;
+  }
+
+  String? _found(String? id, CollabAssets? assets) {
+    if (id == null || !isBlobHash(id)) return null;
+    return state.assetCache.knownPath(id, allow: state.isProjectFile) ?? assets?.statusOf(id).path;
+  }
+
+  /// The path a sound not on this device is named by (never made: the engine finds no file and plays silence).
+  String _placeholder(String shared, String? id) {
+    final sep = Platform.pathSeparator;
+    final key = sha256Hex(utf8.encode(shared)).substring(0, 16);
+    final name = safeAudioName(shared.split(RegExp(r'[/\\]')).last);
+    return '${_link?.missingRoot.path ?? Directory.systemTemp.path}$sep${_sessionId ?? 'session'}$sep$key$sep$name';
+  }
+
+  /// Sounds that arrived (fetched, or found by content) take the place of their placeholders.
+  void _relinkFound() {
+    if (_missing.isEmpty || !bridging) return;
+    final assets = _link?.songAssets;
+    final moves = <String, String>{};
+    for (final MapEntry(key: local, value: m) in _missing.entries.toList()) {
+      final found = _found(m.id, assets);
+      if (found == null || _toShared.containsKey(found)) continue;
+      moves[local] = found;
+      _missing.remove(local);
+      _toShared.remove(local);
+      _toShared[found] = m.shared;
+      _toLocal[m.shared] = found;
+    }
+    if (moves.isEmpty) return;
+    _applying = true;
+    try {
+      state.relinkSessionFiles(moves);
+    } finally {
+      _applying = false;
+    }
+  }
+
+  /// Asks for the sounds the open song needs that aren't here (the "downloading" state shows meanwhile).
+  void _needMissing() {
+    final assets = _link?.songAssets;
+    if (assets == null || _missing.isEmpty) return;
+    final used = {for (final r in projectAssetRefs(state.project)) r.path};
+    for (final MapEntry(key: local, value: m) in _missing.entries) {
+      final id = m.id;
+      if (id == null || !used.contains(local)) continue;
+      if (assets.statusOf(id).state == CollabAssetState.missing) assets.need(id);
+    }
+  }
+
+  /// Declares the open project's sounds the session doesn't know yet, when they are this device's own files and hold
+  /// their content id; each goes up once the host confirms it.
+  void _declareSounds(SyncClient c) {
+    final declared = c.view.blobs;
+    for (final r in projectAssetRefs(state.project)) {
+      final id = r.assetId, path = r.path;
+      if (id == null || !isBlobHash(id) || declared.containsKey(id) || _declaring.contains(id) || _uploads.containsKey(id)) continue;
+      if (_toShared.containsKey(path) || !state.isProjectFile(path)) continue;
+      _declaring.add(id);
+      unawaited(_declare(c, id, path));
+    }
+  }
+
+  Future<void> _declare(SyncClient c, String id, String path) async {
+    try {
+      final sha = await state.assetCache.hashOf(path);
+      if (sha != id || !identical(_client, c) || !c.hasState || c.view.blobs.containsKey(id)) return;
+      final size = await File(path).length();
+      final dot = path.lastIndexOf('.');
+      final ext = dot < 0 ? '' : path.substring(dot + 1).toLowerCase();
+      final format = RegExp(r'^[a-z0-9]{1,8}$').hasMatch(ext) ? ext : 'bin';
+      c.edit(BlobOp(hash: id, size: size, format: format, author: c.member, clientSeq: 0, baseSeq: 0));
+      _uploads[id] = path;
+    } on Object {
+      // Not sent: the file went, or the session refused the declaration; tried again at the next edit.
+    } finally {
+      _declaring.remove(id);
+    }
+    _uploadReady(c);
+  }
+
+  /// Sends each declared sound of this device's once the host has confirmed its declaration.
+  void _uploadReady(SyncClient c) {
+    final up = _link?.songUploader;
+    if (up == null || _uploads.isEmpty || !c.hasState) return;
+    final confirmed = c.confirmed.blobs;
+    for (final id in _uploads.keys.toList()) {
+      final op = confirmed[id];
+      if (op == null) continue;
+      up.uploadFile(id, op.size, _uploads.remove(id)!);
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Leaving with the song kept
+
+  /// This device keeps the song (the host, or a member given a copy): the sounds it fetched in the session, which
+  /// leaving moved to the kept folder, go into the open project's library folder and the hash cache, and the
+  /// project names them there. Only with the copy grant ([CollabSession.mayKeepCopy]); never another project.
+  Future<void> _keep() async {
+    final id = _sessionId, link = _link;
+    if (id == null || link == null || !session.mayKeepCopy) return;
+    if (state.project.id != session.sessionProjectId) return;
+    final kept = link.keptSounds(id);
+    final moves = <String, String>{};
+    final dir = state.audioDirectory;
+    for (final r in projectAssetRefs(state.project)) {
+      final hash = r.assetId;
+      if (hash == null || !isBlobHash(hash) || moves.containsKey(r.path)) continue;
+      // A sound the session gave this device (from its cache, or one still missing), not one of its own files.
+      if (!_toShared.containsKey(r.path) || state.isProjectFile(r.path)) continue;
+      final src = File('${kept.path}${Platform.pathSeparator}$hash');
+      if (!src.existsSync()) continue;
+      try {
+        await dir.create(recursive: true);
+        final shared = _toShared[r.path] ?? _missing[r.path]?.shared ?? r.path;
+        final base = safeAudioName(shared.split(RegExp(r'[/\\]')).last);
+        var out = File('${dir.path}${Platform.pathSeparator}$base');
+        for (var n = 2; out.existsSync(); n++) {
+          final dot = base.lastIndexOf('.');
+          out = File('${dir.path}${Platform.pathSeparator}${dot <= 0 ? '$base-$n' : '${base.substring(0, dot)}-$n${base.substring(dot)}'}');
+        }
+        try {
+          await src.rename(out.path);
+        } on FileSystemException {
+          await src.copy(out.path);
+          await src.delete();
+        }
+        await state.assetCache.remember(out.path, hash);
+        moves[r.path] = out.path;
+      } on FileSystemException {
+        // Left in the kept folder.
+      }
+    }
+    if (moves.isNotEmpty) {
+      _applying = true;
+      try {
+        state.relinkSessionFiles(moves);
+      } finally {
+        _applying = false;
+      }
+      unawaited(state.assetCache.save());
+    }
+    try {
+      final folder = kept.parent;
+      if (folder.existsSync() && kept.listSync().isEmpty) folder.deleteSync(recursive: true);
+    } on FileSystemException {
+      // Swept with the kept folder later.
+    }
+    _toShared = {};
+    _toLocal = {};
+    _missing.clear();
+    await state.flush();
+  }
+}
