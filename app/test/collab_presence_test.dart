@@ -321,7 +321,7 @@ void main() {
     });
 
     test('an avatar name is cleaned of control and direction characters and cut short', () {
-      final a = Avatar.fromJson({'name': ' K‮im\u0007${'x' * 60}', 'color': 2});
+      final a = Avatar.fromJson({'name': ' K\u202eim\u0007${'x' * 60}', 'color': 2});
       expect(a.name, 'Kim${'x' * 29}');
       final m = decodeClientMessage(encodeMessage(presence(TestMember(MemoryNetwork(), 'kim'), avatar: const Avatar('Kim', 2), rec: true)));
       expect(m, isA<PresenceSend>().having((p) => p.setsRecording, 'rec', isTrue).having((p) => p.recording, 'track', isNull));
