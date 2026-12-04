@@ -367,7 +367,7 @@ jobs:
           flutter build apk --flavor github --release --target-platform android-arm64 --split-debug-info=build/symbols \
             --dart-define=CAW_CHANNEL="$CAW_CHANNEL" --dart-define=CAW_RELAY_URL="$CAW_RELAY_URL" \
             --dart-define=CAW_APP_KEY="$CAW_APP_KEY" --dart-define=CAW_BUILD="${GITHUB_SHA::12}" \
-            --android-project-arg=hubCertSha256="$HUB_CERT_SHA256"
+            --dart-define=CAW_COLLAB=true --android-project-arg=hubCertSha256="$HUB_CERT_SHA256"
           ccache --show-stats || true
           mv build/app/outputs/flutter-apk/app-github-release.apk "$GITHUB_WORKSPACE/caw-android.apk"
           (cd build/symbols && zip -q "$GITHUB_WORKSPACE/caw-android-symbols.zip" ./*.symbols)
