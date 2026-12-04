@@ -23,13 +23,13 @@ The main session coordinates only: plan, merge, record decisions, keep this file
 - Away (owner): raise Arm64 cost ceilings only (overshoot + margin, documented); release 1.1.4-alpha.N after each merged batch (collab UI hidden until done); if usage runs low, merge what's built first, then G15, then UI.
 
 ## In flight
-- Session branch pushed (Main + session UI + Stop/Pause, both reviewed and fixed). PR creation was denied by the permission classifier 3 times; waiting for the owner to open it or allow `gh api` POST to pulls. Then merge, version PR 1.1.4-alpha.3, release.
-- song-bridge worktree: carry the project into hosted/joined sessions, copy-holder save, reconnect (agent running).
+- Session branch pushed = Main + session UI + Stop/Pause + song bridge (3 security rounds) + Windows DNS-SD + native test fix; full flutter test passed locally (one file reloaded mid-run, passes alone). Branch installables dispatch running (Windows compile of nsd_channel.cpp, APK).
+- PR creation denied by the permission classifier: owner must open it or allow `gh api` POST pulls. Then merge, version PR 1.1.4-alpha.3, release.
 
 ## Next
-1. After the PR: review song-bridge (security + code), PR. Then Windows DNS-SD, 1.1.5 plug-in hosting.
-2. Owner questions pending: AI-prompt interface; peers' device types in telemetry; removed assets still served?; relay deploy go-ahead (Telemetry #1 merged, not deployed); credit-mode copy after a role change.
-- Owner action: Play Console connectedDevice declaration.
+1. After merge: 1.1.5 plug-in hosting (AutoStacc-Hub docs/caw/plugin-hosting-plan.md).
+2. Owner questions: AI-prompt interface; peers' device types; removed assets served?; relay deploy (Telemetry #1 merged, not deployed); credit-mode copy after role change; how refused edits / reconnecting should look.
+- Owner action: Play Console connectedDevice declaration; a two-device test of Windows discovery.
 
 ## Open
 - Echo: appears after voice typing in another app, fades out by itself, survives swipe-away, not always force-stop; Rook measured clean. Likely phone audio processing; #337 switches to MEDIA and logs the audio mode. Owner to try: Sound → Battery and back while it echoes.
