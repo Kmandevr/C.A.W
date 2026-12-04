@@ -1,30 +1,25 @@
 // Puts this device's live session (behind the collaboration flag) under the app: made once the app's support folder
 // is known, tied to the app state's copy rule (save and export ask it) and its purge (leaving drops a session-only
-// copy), and found by the project menu and the presence marks through [CollabScope.of]. With the flag off it is
-// only its child.
+// copy), and found by the project menu and the presence marks through [CollabScope.of]. The session's wiring is the
+// model's (model/collab/live_session.dart); with the flag off it is only its child.
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/widgets.dart';
-import 'package:path_provider/path_provider.dart';
 
 import '../../model/app_state.dart';
-import '../../model/collab/collab_flag.dart';
-import '../../model/collab/hosting.dart';
-import '../../model/collab/identity.dart';
-import '../../model/collab/live_link.dart';
+import '../../model/collab/live_session.dart';
 import '../../model/collab/session.dart';
-import '../../platform/nsd.dart';
-import '../../platform/session_host_service.dart';
-import '../../version.dart';
 
 class CollabHost extends StatefulWidget {
-  const CollabHost({super.key, required this.state, required this.child, this.session});
+  const CollabHost({super.key, required this.state, required this.child, this.session, this.open = openLiveSession});
   final AppState state;
   final Widget child;
 
-  /// A session to use instead of the live one (tests).
+  /// A session to use instead of the live one (tests); not disposed here.
   final CollabSession? session;
+
+  /// Opens the live session (null with the flag off).
+  final Future<CollabSession?> Function() open;
 
   @override
   State<CollabHost> createState() => _CollabHostState();
@@ -32,36 +27,29 @@ class CollabHost extends StatefulWidget {
 
 class _CollabHostState extends State<CollabHost> {
   CollabSession? _session;
-  LiveCollabLink? _live;
+  bool _owned = false;
 
   @override
   void initState() {
     super.initState();
     if (widget.session != null) {
       _attach(widget.session!);
-    } else if (CollabFlag.enabled) {
+    } else {
       unawaited(_open());
     }
   }
 
   Future<void> _open() async {
-    final Directory base;
-    try {
-      base = await getApplicationSupportDirectory();
-    } on Object {
-      return; // no support folder (a test without the plugin): no sessions
+    final s = await widget.open();
+    if (s == null) return;
+    if (!mounted) {
+      s.dispose(); // the app closed while it opened: nothing stays listening
+      return;
     }
-    final sep = Platform.pathSeparator;
-    final discovery = platformLanDiscovery();
-    final link = _live = LiveCollabLink(
-      hosting: SessionHosting(
-          service: platformSessionHostService(), discovery: discovery, dataDir: Directory('${base.path}${sep}collab${sep}hosted')),
-      discovery: discovery,
-      identity: () => CollabIdentity.open(base: base),
-      cacheRoot: Directory('${base.path}${sep}collab${sep}cache'),
-      appVersion: appVersion,
-    );
-    if (mounted) setState(() => _attach(CollabSession(link)));
+    setState(() {
+      _owned = true;
+      _attach(s);
+    });
   }
 
   void _attach(CollabSession s) {
@@ -72,10 +60,11 @@ class _CollabHostState extends State<CollabHost> {
 
   @override
   void dispose() {
-    if (identical(widget.state.sessionCopy, _session)) widget.state.sessionCopy = null;
-    if (widget.session == null) {
-      _session?.dispose();
-      unawaited(_live?.dispose());
+    final s = _session;
+    if (s != null) {
+      if (identical(widget.state.sessionCopy, s)) widget.state.sessionCopy = null;
+      if (s.onPurge == widget.state.dropSessionCopy) s.onPurge = null;
+      if (_owned) s.dispose();
     }
     super.dispose();
   }

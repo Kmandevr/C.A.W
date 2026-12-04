@@ -28,6 +28,7 @@ import '../model/settings.dart';
 import 'back_dispatcher.dart';
 import 'collab/collab_scope.dart';
 import 'collab/presence_marks.dart';
+import 'collab/copy_guard.dart';
 import 'pointer_input.dart';
 import 'arrange/audio_clip_view.dart';
 import 'arrange/audio_input_ui.dart';

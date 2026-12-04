@@ -441,6 +441,7 @@ extension _RollTools on _PatternEditorState {
   }
 
   Future<void> _exportMidi({required bool clip}) async {
+    if (refuseSessionCopy(context, s)) return;
     _flush();
     final d = _doc;
     if (d == null) return;

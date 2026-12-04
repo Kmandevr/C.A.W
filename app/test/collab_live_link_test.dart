@@ -1,7 +1,9 @@
 // The live session link (lib/model/collab/live_link.dart) end to end on localhost, with fake host-service and
 // discovery platforms: a device hosts (its own client joins as the owner), makes an invite that names the session's
-// rights, a second device joins it through the knock, the host sees its name and grants, gives it a copy and takes
-// its role down, and leaving deletes the member's session cache.
+// rights, a second device joins it through the knock and gets the host's own rights in the welcome, the host sees its
+// name and grants, gives it a copy and takes its role down, and leaving keeps a copy holder's fetched sounds; a member
+// without a copy loses its cache, and its open copy when the host removes it; a join is cancelled while it knocks; a
+// crash's leftover cache is swept at start.
 import 'dart:io';
 
 import 'package:caw/model/collab/hosting.dart';
@@ -63,12 +65,15 @@ void main() {
 
     final joining = member.join(parsed, name: 'Kim');
     await until(() => host.link.knocks.isNotEmpty, 'the knock');
-    expect(member.phase, SessionPhase.knocking);
+    await until(() => member.phase == SessionPhase.knocking, 'kim told she is knocking');
     host.link.admit(host.link.knocks.single.id);
     await joining;
     expect(member.phase, SessionPhase.joined);
     expect(member.link.rights, ContributionRights.ownerReserved);
     await until(() => member.link.myGrants.isNotEmpty, 'kim\'s grants');
+    expect(member.link.rightsFromHost, isTrue, reason: 'the welcome named the host\'s own terms');
+    expect(member.link.hostCopies, MemberCopies.none);
+    expect(member.rightsDiffer, isFalse);
     expect(member.mayKeepCopy, isFalse, reason: 'all rights reserved: no copy until the host gives one');
 
     SessionMember? kim() => host.link.members.where((m) => m.id == member.link.self).firstOrNull;
@@ -86,14 +91,73 @@ void main() {
     expect(CollabSession.assignedOf(kim()!), ['lab12cd34']);
 
     final cache = Directory('${root.path}/kim/cache/${parsed.sessionId}');
-    cache.createSync(recursive: true);
-    Directory('${cache.path}/blobs').createSync();
+    Directory('${cache.path}/blobs').createSync(recursive: true);
+    var purged = 0;
+    member.onPurge = () async => purged++;
     await member.leave();
     expect(member.phase, SessionPhase.idle);
-    expect(cache.existsSync(), isFalse, reason: 'leaving deletes the session\'s fetched sounds');
+    expect(cache.existsSync(), isFalse, reason: 'out of the swept cache');
+    expect(Directory('${root.path}/kim/kept/${parsed.sessionId}/blobs').existsSync(), isTrue,
+        reason: 'a copy holder keeps the sounds it fetched');
+    expect(purged, 0, reason: 'and its copy');
     await until(() => kim()?.connected == false || kim() == null, 'kim gone from the host');
 
     await host.leave();
     expect(host.phase, SessionPhase.idle);
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('removed by the host, a member without a copy loses its cache and its open copy', () async {
+    final host = CollabSession(link(root, 'host'))..draft.rights = ContributionRights.ownerReserved;
+    final member = CollabSession(link(root, 'kim'));
+    addTearDown(() async {
+      await member.leave();
+      await host.leave();
+    });
+    await host.host();
+    final invite = InviteLink.parse((await host.link.makeInvite(role: Role.collaborator, uses: 1)).text);
+    final joining = member.join(invite, name: 'Kim');
+    await until(() => host.link.knocks.isNotEmpty, 'the knock');
+    host.link.admit(host.link.knocks.single.id);
+    await joining;
+    await until(() => member.link.myGrants.isNotEmpty, 'kim\'s grants');
+    final cache = Directory('${root.path}/kim/cache/${invite.sessionId}');
+    Directory('${cache.path}/blobs').createSync(recursive: true);
+    var purged = 0;
+    member
+      ..sessionProjectId = 'song'
+      ..onPurge = () async => purged++;
+    SessionMember? kim() => host.link.members.where((m) => m.id == member.link.self).firstOrNull;
+    await until(() => kim()?.grants != null, 'kim on the host\'s list');
+    expect(await host.remove(kim()!), isTrue);
+    await until(() => member.phase == SessionPhase.idle, 'kim dropped', within: const Duration(seconds: 30));
+    await until(() => purged == 1, 'kim\'s session-only copy dropped');
+    expect(member.sessionProjectId, isNull);
+    expect(cache.existsSync(), isFalse);
+    expect(member.link.problem, contains('removed you'));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a join cancelled while it knocks closes its connection and leaves the door empty', () async {
+    final host = CollabSession(link(root, 'host'));
+    final member = CollabSession(link(root, 'kim'));
+    addTearDown(() async {
+      await member.leave();
+      await host.leave();
+    });
+    await host.host();
+    final invite = InviteLink.parse((await host.link.makeInvite(role: Role.collaborator, uses: 1)).text);
+    final joining = member.join(invite, name: 'Kim');
+    await until(() => member.phase == SessionPhase.knocking, 'kim knocking');
+    await member.cancelJoin();
+    expect(member.phase, SessionPhase.idle);
+    await joining; // returns without an error: the person gave up
+    await until(() => host.link.knocks.isEmpty, 'the knock gone from the host\'s door');
+    expect(member.link.problem, isNull);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a cache a crash left behind is swept when the link is made', () {
+    final left = Directory('${root.path}/kim/cache/AbCdEfGhIjKlMnOp/blobs')..createSync(recursive: true);
+    File('${left.path}/${'a' * 64}').writeAsStringSync('x');
+    link(root, 'kim');
+    expect(left.parent.existsSync(), isFalse);
+  });
 }

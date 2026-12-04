@@ -4,21 +4,30 @@
 // (a session-only copy is purged), the presence marks and the downloading chip, the copy rule at save and export,
 // the hidden flag, and the sheet's goldens.
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
+import 'package:caw/engine/engine.dart';
 import 'package:caw/model/app_state.dart';
 import 'package:caw/model/collab/assets.dart';
 import 'package:caw/model/collab/collab_flag.dart';
 import 'package:caw/model/collab/link.dart';
+import 'package:caw/model/collab/live_session.dart';
+import 'package:caw/model/collab/project_tree.dart';
 import 'package:caw/model/collab/rights.dart';
 import 'package:caw/model/collab/session.dart';
+import 'package:caw/model/freeze.dart';
 import 'package:caw/model/project.dart';
+import 'package:caw/model/project_package.dart';
+import 'package:caw/model/templates.dart';
 import 'package:caw/platform/nsd.dart';
 import 'package:caw/ui/collab/collab_scope.dart';
 import 'package:caw/ui/collab/consent_sheet.dart';
 import 'package:caw/ui/collab/copy_guard.dart';
 import 'package:caw/ui/collab/presence_marks.dart';
 import 'package:caw/ui/collab/session_sheet.dart';
+import 'package:caw/ui/frame/sections.dart';
+import 'package:caw/ui/shell.dart';
 import 'package:caw/ui/theme.dart';
 import 'package:caw_collab/caw_collab.dart';
 import 'package:flutter/material.dart';
@@ -44,6 +53,12 @@ class FakeLink implements CollabLink {
   @override
   ContributionRights? rights;
   @override
+  ContributionRights? invitedRights;
+  @override
+  bool rightsFromHost = false;
+  @override
+  MemberCopies? hostCopies;
+  @override
   List<SessionInvite> invites = [];
   @override
   List<SessionKnock> knocks = [];
@@ -64,8 +79,14 @@ class FakeLink implements CollabLink {
   (InviteLink, String, String?)? joined;
   final access = <(String, List<Grant>)>[];
   final admitted = <String>[], refused = <String>[], broken = <String>[];
-  int leaves = 0;
+  int leaves = 0, cancels = 0;
   bool joinFails = false;
+
+  /// setAccess answers false (not connected), or answers true without the host ever confirming it.
+  bool accessFails = false, neverConfirms = false;
+
+  /// A join waits on this while it is set (connecting).
+  Completer<void>? joinGate;
 
   @override
   Stream<void> get changes => _changes.stream;
@@ -75,6 +96,7 @@ class FakeLink implements CollabLink {
     hosted = draft;
     phase = SessionPhase.hosting;
     rights = draft.rights;
+    rightsFromHost = true;
     address = '192.168.1.20:47100';
     advertised = draft.advertise;
     myGrants = Role.owner.grants;
@@ -117,7 +139,9 @@ class FakeLink implements CollabLink {
 
   @override
   Future<bool> setAccess(String member, List<Grant> grants) async {
+    if (accessFails) return false;
     access.add((member, grants));
+    if (neverConfirms) return true;
     members = [
       for (final m in members)
         if (m.id != member) m
@@ -144,9 +168,31 @@ class FakeLink implements CollabLink {
       changed();
       throw CollabLinkError(problem!);
     }
+    rights = invitedRights = ContributionRights.byWire(invite.terms);
+    final gate = joinGate;
+    if (gate != null) {
+      phase = SessionPhase.connecting;
+      changed();
+      await gate.future;
+      if (phase != SessionPhase.connecting) return; // cancelled
+    }
     joined = (invite, name, password);
     phase = SessionPhase.joined;
-    rights = ContributionRights.byWire(invite.terms);
+    changed();
+  }
+
+  /// The host's welcome named [terms] and [copies].
+  void welcome(ContributionRights terms, MemberCopies copies) {
+    rights = terms;
+    hostCopies = copies;
+    rightsFromHost = true;
+    changed();
+  }
+
+  @override
+  Future<void> cancelJoin() async {
+    cancels++;
+    phase = SessionPhase.idle;
     changed();
   }
 
@@ -155,7 +201,24 @@ class FakeLink implements CollabLink {
     leaves++;
     phase = SessionPhase.idle;
     members = [];
+    rightsFromHost = false;
+    hostCopies = null;
     changed();
+  }
+
+  /// The host ended the session or removed this device: the link goes idle by itself.
+  void dropped() {
+    phase = SessionPhase.idle;
+    members = [];
+    myGrants = [];
+    changed();
+  }
+}
+
+/// Lets the link's change events reach the session.
+Future<void> settle() async {
+  for (var i = 0; i < 5; i++) {
+    await Future<void>.delayed(Duration.zero);
   }
 }
 
@@ -225,7 +288,7 @@ void main() {
       expect(s.mayKeepProject, isFalse);
       link.myGrants = grantsOf(Role.collaborator, copy: true);
       expect(s.mayKeepProject, isTrue);
-      link.myGrants = const [];
+      link.myGrants = grantsOf(Role.collaborator); // the host took the copy grant back
       final before = s.project;
       await s.duplicateProject();
       expect(s.project, same(before), reason: 'a session-only copy is not duplicated');
@@ -243,6 +306,103 @@ void main() {
       link.myGrants = grantsOf(Role.viewer, copy: true);
       await session.leave();
       expect(purged, 1);
+    });
+  });
+
+  group('the review fixes in the model', () {
+    test('the host ending the session or removing this device drops a session-only copy, as leaving does', () async {
+      var purged = 0;
+      session.onPurge = () async => purged++;
+      await session.join(InviteLink.parse(inviteText()), name: 'Kim');
+      session.sessionProjectId = 'song';
+      link.dropped();
+      await settle();
+      expect(purged, 1);
+      expect(session.sessionProjectId, isNull);
+
+      // A copy grant seen before the removal (which empties the grants) is kept: a copy given can't be taken back.
+      await session.join(InviteLink.parse(inviteText()), name: 'Kim');
+      link.myGrants = grantsOf(Role.viewer, copy: true);
+      link.changed();
+      await settle();
+      session.sessionProjectId = 'song';
+      link.dropped();
+      await settle();
+      expect(purged, 1);
+      expect(session.sessionProjectId, isNull);
+    });
+
+    test('the owner keeps the song while the session ends, not only while hosting', () async {
+      await session.host();
+      link.phase = SessionPhase.leaving;
+      expect(session.mayKeepCopy, isTrue);
+      var purged = 0;
+      session.onPurge = () async => purged++;
+      await session.leave();
+      expect(purged, 0);
+      expect(session.ownsSession, isFalse, reason: 'forgotten once the session is over');
+    });
+
+    test('shared with credit gives every member the copy grant; a role change keeps it', () async {
+      expect(ContributionRights.sharedWithCredit.memberCopies, MemberCopies.everyone);
+      expect(ContributionRights.ownerReserved.memberCopies, MemberCopies.none);
+      expect(ContributionRights.eachKeepsOwn.memberCopies, MemberCopies.none);
+      await link.host(session.draft..rights = ContributionRights.sharedWithCredit);
+      final kim = SessionMember(id: kimId, grants: grantsOf(Role.viewer, copy: true));
+      link.members = [...link.members, kim];
+      expect(await session.setRole(kim, Role.collaborator), isTrue);
+      expect(CollabSession.hasCopyGrant(link.access.last.$2), isTrue);
+      expect(CollabSession.roleOf(link.members.last), MemberRole.collaborator);
+    });
+
+    test('the copy grant and the assignment change only themselves: a custom set stays custom', () async {
+      await link.host(session.draft);
+      const custom = [Grant(Capability.editCode, rootId), Grant(Capability.manageAccess, rootId)];
+      link.members = [...link.members, const SessionMember(id: kimId, grants: custom)];
+      SessionMember kim() => link.members.firstWhere((m) => m.id == kimId);
+      expect(CollabSession.roleOf(kim()), MemberRole.custom);
+      await session.setCopy(kim(), true);
+      await session.assign(kim(), ['lab12cd34']);
+      final g = {for (final x in link.access.last.$2) '${x.capability.name}@${x.scope}'};
+      expect(g, {
+        'editCode@$rootId', 'manageAccess@$rootId', 'renderExport@$rootId', 'editContent@lab12cd34', 'editCode@lab12cd34',
+      });
+      expect(CollabSession.roleOf(kim()), MemberRole.custom);
+      await session.setCopy(kim(), false);
+      expect(CollabSession.hasCopyGrant(kim().grants!), isFalse);
+      expect(CollabSession.assignedOf(kim()), ['lab12cd34']);
+    });
+
+    test('the host\'s own rights are checked against the invite\'s unsigned word', () async {
+      await session.join(InviteLink.parse(inviteText()), name: 'Kim');
+      expect(session.rightsDiffer, isFalse, reason: 'nothing from the host yet');
+      link.welcome(ContributionRights.ownerReserved, MemberCopies.none);
+      expect(session.rightsDiffer, isFalse);
+      link.welcome(ContributionRights.ownerReserved, MemberCopies.everyone);
+      expect(session.rightsDiffer, isTrue, reason: 'copies for everyone are not what "reserved" said');
+      link.welcome(ContributionRights.sharedWithCredit, MemberCopies.everyone);
+      expect(session.needsConsent, isTrue);
+      session.acceptRights();
+      expect(session.needsConsent, isFalse);
+      await session.leave();
+      await session.join(InviteLink.parse(inviteText(terms: null)), name: 'Kim');
+      link.welcome(ContributionRights.ownerReserved, MemberCopies.none);
+      expect(session.needsConsent, isFalse, reason: 'an invite naming none was shown as reserved, and agreed to');
+    });
+
+    test('a session-only copy is refused in the model: template, project file, restore and renders', () async {
+      final s = AppState()..starting = false;
+      addTearDown(s.dispose);
+      s.project = ProjectDoc(id: 'song', name: 'Song');
+      s.sessionCopy = session;
+      session.sessionProjectId = 'song';
+      await session.join(InviteLink.parse(inviteText()), name: 'Kim');
+      expect(() => s.saveProjectTemplate('Mine'), throwsA(isA<SessionCopyRefused>()));
+      await expectLater(s.writeProjectFile(const [], const {}), throwsA(isA<SessionCopyRefused>()));
+      expect(await s.restoreProjectVersion('any'), isFalse);
+      final layer = LayerDoc(id: 'l1', name: 'Bass', color: 0);
+      expect(await s.freezeTrack(layer).done, sessionOnlyReason);
+      expect(await s.bounceTrack(layer).done, sessionOnlyReason);
     });
   });
 
@@ -379,6 +539,33 @@ void main() {
       expect(find.byKey(const ValueKey('member-$kimId')), findsNothing);
     });
 
+    testWidgets('quick changes build on each other until the host confirms; an unconfirmed or failed one says so', (tester) async {
+      link.neverConfirms = true;
+      link.members = [...link.members, SessionMember(id: kimId, name: 'Kim', grants: grantsOf(Role.collaborator))];
+      await pumpSheet(tester, session, tracks: [(id: 'lab12cd34', name: 'Bass')]);
+      await tester.tap(find.textContaining('@fedc-ba98').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('session-switch-copy-$kimId')));
+      await tester.pump();
+      expect(tester.widget<Text>(find.byKey(const ValueKey('member-status-$kimId'))).data, contains('keeps a copy'),
+          reason: 'shown as made while the host confirms');
+      await tester.tap(find.byKey(ValueKey('assign-$kimId-lab12cd34')));
+      await tester.pump();
+      expect(CollabSession.hasCopyGrant(link.access.last.$2), isTrue, reason: 'the second change keeps the first');
+      expect(link.access.last.$2.any((g) => g.scope == 'lab12cd34'), isTrue);
+      await tester.pump(const Duration(seconds: 11));
+      expect(find.byKey(const ValueKey('members-error')), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const ValueKey('member-status-$kimId'))).data, contains('session-only copy'),
+          reason: 'back to what the host says');
+
+      link.neverConfirms = false;
+      link.accessFails = true;
+      await tester.tap(find.byKey(const ValueKey('session-switch-copy-$kimId')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('isn\'t connected'), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const ValueKey('member-status-$kimId'))).data, contains('session-only copy'));
+    });
+
     testWidgets('the owner and this device are not editable; ending asks first', (tester) async {
       await pumpSheet(tester, session);
       expect(find.byKey(ValueKey('session-switch-copy-$me')), findsNothing);
@@ -471,6 +658,58 @@ void main() {
       expect(find.textContaining('Could not reach'), findsWidgets);
     });
 
+    testWidgets('a join can be cancelled while it connects', (tester) async {
+      link.joinGate = Completer<void>();
+      await pumpSheet(tester, session);
+      await tester.enterText(find.byKey(const ValueKey('join-invite')), inviteText());
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('join-start')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('consent-name')), 'Kim');
+      await tester.ensureVisible(find.byKey(const ValueKey('consent-agree')));
+      await tester.tap(find.byKey(const ValueKey('consent-agree')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('consent-join')));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.text('Connecting…'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('join-cancel')));
+      await tester.pumpAndSettle();
+      expect(link.cancels, 1);
+      link.joinGate!.complete();
+      await tester.pumpAndSettle();
+      expect(link.joined, isNull, reason: 'the cancelled join never became a session');
+      expect(find.byKey(const ValueKey('join-cancel')), findsNothing);
+      expect(find.byKey(const ValueKey('host-card')), findsOneWidget);
+    });
+
+    testWidgets('the host\'s own rights differing from the invite\'s ask again before going on', (tester) async {
+      await session.join(InviteLink.parse(inviteText()), name: 'Kim');
+      link.welcome(ContributionRights.sharedWithCredit, MemberCopies.everyone);
+      await pumpSheet(tester, session);
+      expect(find.byKey(const ValueKey('session-rights-changed')), findsOneWidget);
+      expect(find.text('Shared with credit'), findsOneWidget);
+      expect(find.textContaining('The invite said "All rights reserved by the owner"'), findsOneWidget);
+      expect(find.byKey(const ValueKey('session-leave')), findsOneWidget, reason: 'or leave');
+      await tester.tap(find.byKey(const ValueKey('rights-accept')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('session-joined')), findsOneWidget);
+    });
+
+    testWidgets('the consent shows the whole pinned key on request', (tester) async {
+      tester.view.physicalSize = const Size(390, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(theme: Neon.theme(), home: Scaffold(body: JoinConsentSheet(invite: InviteLink.parse(inviteText())))));
+      expect(find.byKey(const ValueKey('consent-key')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('consent-key-toggle')));
+      await tester.pump();
+      final shown = tester.widget<SelectableText>(find.byKey(const ValueKey('consent-key'))).data!;
+      expect(shown.replaceAll(RegExp(r'\s'), ''), 'cd' * 32);
+      expect(shown, startsWith('cdcd cdcd'));
+    });
+
     testWidgets('leaving a session-only copy says it is removed', (tester) async {
       await link.join(InviteLink.parse(inviteText()), name: 'Kim');
       await pumpSheet(tester, session);
@@ -532,7 +771,7 @@ void main() {
       expect(refuseSessionCopy(ctx, s), isFalse);
     });
 
-    testWidgets('with the flag off there is no session; on, the scope carries one', (tester) async {
+    testWidgets('with the flag off no session opens, whatever would open one', (tester) async {
       final s = AppState();
       addTearDown(s.dispose);
       CollabSession? seen;
@@ -541,21 +780,134 @@ void main() {
             return const SizedBox();
           });
       CollabFlag.debugOverride = false;
-      addTearDown(() => CollabFlag.debugOverride = null);
-      expect(CollabFlag.enabled, isFalse);
+      debugOpenLiveSession = () async => session;
+      addTearDown(() {
+        CollabFlag.debugOverride = null;
+        debugOpenLiveSession = null;
+      });
+      expect(await openLiveSession(), isNull);
       await tester.pumpWidget(CollabHost(state: s, child: probe()));
+      await tester.pump();
       expect(seen, isNull);
       expect(s.sessionCopy, isNull);
-      await tester.pumpWidget(const SizedBox());
-      await tester.pumpWidget(CollabHost(state: s, session: session, child: probe()));
-      expect(seen, same(session));
-      expect(s.sessionCopy, same(session));
     });
 
-    test('the flag is off in a build without the define', () {
-      CollabFlag.debugOverride = null;
-      expect(CollabFlag.enabled, const bool.fromEnvironment('CAW_COLLAB'));
+    testWidgets('with the flag on the host opens the session, ties it to the app state and disposes it', (tester) async {
+      final s = AppState();
+      addTearDown(s.dispose);
+      CollabSession? seen;
+      var disposed = 0;
+      final live = CollabSession(link, onDispose: () async => disposed++);
+      CollabFlag.debugOverride = true;
+      debugOpenLiveSession = () async => live;
+      addTearDown(() {
+        CollabFlag.debugOverride = null;
+        debugOpenLiveSession = null;
+      });
+      await tester.pumpWidget(CollabHost(state: s, child: Builder(builder: (c) {
+        seen = CollabScope.of(c);
+        return const SizedBox();
+      })));
+      await tester.pump();
+      expect(seen, same(live));
+      expect(s.sessionCopy, same(live));
+      expect(live.onPurge, isNotNull);
+      await tester.pumpWidget(const SizedBox());
+      expect(disposed, 1);
+      expect(s.sessionCopy, isNull);
     });
+
+    testWidgets('a session that opens after the host is gone is disposed, not left listening', (tester) async {
+      final s = AppState();
+      addTearDown(s.dispose);
+      final gate = Completer<CollabSession?>();
+      var disposed = 0;
+      await tester.pumpWidget(CollabHost(state: s, open: () => gate.future, child: const SizedBox()));
+      await tester.pumpWidget(const SizedBox());
+      gate.complete(CollabSession(link, onDispose: () async => disposed++));
+      await tester.pump();
+      expect(disposed, 1);
+      expect(s.sessionCopy, isNull);
+    });
+
+    test('the flag is off in this build and no workflow builds with it on', () {
+      CollabFlag.debugOverride = null;
+      expect(const bool.fromEnvironment('CAW_COLLAB'), isFalse);
+      expect(CollabFlag.enabled, isFalse);
+      final workflows = Directory('../.github/workflows');
+      expect(workflows.existsSync(), isTrue);
+      for (final f in workflows.listSync().whereType<File>()) {
+        expect(f.readAsStringSync(), isNot(contains('CAW_COLLAB')), reason: f.path);
+      }
+    });
+  });
+
+  group('the shell with the flag off and on (needs CAW_LIB)', () {
+    final lib = Platform.environment['CAW_LIB'];
+    final skip = lib == null || lib.isEmpty;
+
+    AppState app() {
+      final a = AppState();
+      a.engine = Engine.create();
+      a.project = a.demoProject();
+      a.selectedModuleId = a.project.modules.first.id;
+      a.ready = true;
+      a.starting = false;
+      return a;
+    }
+
+    Future<void> pumpShell(WidgetTester tester, AppState a) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(theme: Neon.theme(), home: Shell(state: a)));
+      await tester.pumpAndSettle();
+      SectionController.of(tester.element(find.byType(Scaffold).first)).show(Section.arrange);
+      await tester.pumpAndSettle();
+    }
+
+    Future<bool> menuHasSession(WidgetTester tester) async {
+      await tester.tap(find.byKey(const ValueKey('project-menu')).first);
+      await tester.pumpAndSettle();
+      final has = find.byKey(const ValueKey('project-session')).evaluate().isNotEmpty;
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      return has;
+    }
+
+    testWidgets('off: no session entry in the project menu, no avatars in the status row, no track marks', (tester) async {
+      CollabFlag.debugOverride = false;
+      debugOpenLiveSession = () async => session;
+      addTearDown(() {
+        CollabFlag.debugOverride = null;
+        debugOpenLiveSession = null;
+      });
+      final a = app();
+      addTearDown(a.dispose);
+      await pumpShell(tester, a);
+      expect(find.byType(PresenceStrip), findsNothing);
+      expect(find.byType(TrackPresenceMarks), findsNothing);
+      expect(await menuHasSession(tester), isFalse);
+    }, skip: skip);
+
+    testWidgets('on: the entry, the avatars and a member\'s mark on its track', (tester) async {
+      CollabFlag.debugOverride = true;
+      debugOpenLiveSession = () async => session;
+      addTearDown(() {
+        CollabFlag.debugOverride = null;
+        debugOpenLiveSession = null;
+      });
+      final a = app();
+      addTearDown(a.dispose);
+      await link.host(session.draft);
+      final track = a.project.layers.firstWhere((l) => !l.isFolder);
+      final node = ProjectTree.trackNodes(a.project)[track.id]!;
+      link.members = [...link.members, SessionMember(id: kimId, name: 'Kim', grants: grantsOf(Role.collaborator), selection: [node])];
+      await pumpShell(tester, a);
+      expect(find.byType(PresenceStrip), findsWidgets);
+      expect(find.byKey(ValueKey('track-marks-$node')), findsWidgets);
+      expect(await menuHasSession(tester), isTrue);
+    }, skip: skip);
   });
 
   group('goldens', () {

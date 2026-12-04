@@ -1,6 +1,7 @@
 // The live session sheet (behind the collaboration flag): host or join when in no session; while hosting the door,
 // invites and members; as a member the members and this device's copy rule; and leaving or ending, each a glass
 // card of its own.
+import 'package:caw_collab/caw_collab.dart' show MemberCopies;
 import 'package:flutter/material.dart';
 
 import '../../model/collab/link.dart';
@@ -105,6 +106,7 @@ class SessionSheet extends StatelessWidget {
   Widget _joined(BuildContext context) {
     final keep = session.mayKeepCopy;
     final rights = session.link.rights;
+    if (session.needsConsent) return _rightsChanged(context, rights ?? ContributionRights.ownerReserved);
     return Column(key: const ValueKey('session-joined'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       SessionCard(
         key: const ValueKey('joined-status'),
@@ -123,6 +125,48 @@ class SessionSheet extends StatelessWidget {
         ],
       ),
       MembersCard(session: session, tracks: tracks),
+      _leaveButton(context, hosting: false),
+    ]);
+  }
+
+  /// The host's own rights (its welcome) are not what the invite said: agree to them again, or leave.
+  Widget _rightsChanged(BuildContext context, ContributionRights said) {
+    final shown = session.link.invitedRights ?? ContributionRights.ownerReserved;
+    final copies = session.link.hostCopies;
+    return Column(key: const ValueKey('session-rights-changed'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      SessionCard(
+        title: 'The host\'s rights differ',
+        icon: Icons.gavel,
+        color: Neon.yellow,
+        rows: [
+          CardNote('The invite said "${shown.label}", but the host says:', color: Neon.yellow, icon: Icons.warning_amber),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(said.label, key: const ValueKey('rights-host-label'), style: const TextStyle(fontWeight: FontWeight.w700, color: Neon.yellow)),
+          ),
+          CardNote(said.notice, key: const ValueKey('rights-host-notice')),
+          if (copies != null && copies != said.memberCopies)
+            CardNote(
+                copies == MemberCopies.everyone
+                    ? 'The host gives every member a copy of the song.'
+                    : copies == MemberCopies.none
+                        ? 'The host gives no member a copy unless it chooses to, one person at a time.'
+                        : 'The host gives a copy to members whose role carries one.',
+                key: const ValueKey('rights-host-copies')),
+          const CardNote(copyRule),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+            child: FilledButton(
+              key: const ValueKey('rights-accept'),
+              onPressed: () {
+                Haptics.tap();
+                session.acceptRights();
+              },
+              child: const Text('I agree to these rights'),
+            ),
+          ),
+        ],
+      ),
       _leaveButton(context, hosting: false),
     ]);
   }

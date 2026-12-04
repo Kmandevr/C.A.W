@@ -50,6 +50,7 @@ class _JoinCardState extends State<JoinCard> {
   Future<void> _paste() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final t = data?.text?.trim();
+    if (!mounted) return;
     if (t != null && t.isNotEmpty) setState(() => _invite.text = t);
   }
 
@@ -150,6 +151,19 @@ class _JoinCardState extends State<JoinCard> {
                   }),
                 ),
               ),
+              if (widget.session.phase == SessionPhase.connecting || widget.session.phase == SessionPhase.knocking)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('join-cancel'),
+                    onPressed: () {
+                      Haptics.tap();
+                      unawaited(widget.session.cancelJoin());
+                    },
+                    icon: const Icon(Icons.close),
+                    label: const Text('Cancel'),
+                  ),
+                ),
             ],
           );
         },

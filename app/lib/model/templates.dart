@@ -202,6 +202,7 @@ extension Templates on AppState {
   /// Saves the project as a template named [name] (REAPER's Save project as template: tracks, effects, sends,
   /// clips, master and project settings). Returns it.
   TemplateDoc saveProjectTemplate(String name) {
+    requireKeep(); // a session-only copy is never made a template (collab/rights.dart)
     final json = jsonDecode(jsonEncode(project.toJson())) as Map<String, dynamic>;
     final t = TemplateDoc(id: templateStore.newId(), name: name.trim(), kind: TemplateKind.project, json: json,
         summary: '${project.layers.length} tracks · ${project.bpm.toStringAsFixed(0)} BPM');

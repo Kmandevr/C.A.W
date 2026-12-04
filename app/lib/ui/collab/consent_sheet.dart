@@ -9,6 +9,12 @@ import '../adaptive_sheet.dart';
 import '../haptics.dart';
 import '../theme.dart';
 
+/// [fingerprint] in groups of four hex digits, eight to a line.
+String groupedKey(String fingerprint) {
+  final groups = [for (var i = 0; i < fingerprint.length; i += 4) fingerprint.substring(i, i + 4 > fingerprint.length ? fingerprint.length : i + 4)];
+  return [for (var i = 0; i < groups.length; i += 8) groups.skip(i).take(8).join(' ')].join('\n');
+}
+
 /// What the person agreed to join with.
 class JoinConsent {
   const JoinConsent({required this.name, this.password});
@@ -32,7 +38,7 @@ class JoinConsentSheet extends StatefulWidget {
 class _JoinConsentSheetState extends State<JoinConsentSheet> {
   late final _name = TextEditingController(text: widget.name);
   final _password = TextEditingController();
-  bool _agreed = false;
+  bool _agreed = false, _key = false;
 
   @override
   void dispose() {
@@ -57,6 +63,23 @@ class _JoinConsentSheetState extends State<JoinConsentSheet> {
       content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         para('Host ${widget.invite.addresses.first}:${widget.invite.port}, key ${pin.substring(0, 8)}…${pin.substring(56)}. '
             'C.A.W checks this key before it sends anything.', color: Neon.dim, size: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            key: const ValueKey('consent-key-toggle'),
+            style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
+            onPressed: () {
+              Haptics.tap();
+              setState(() => _key = !_key);
+            },
+            child: Text(_key ? 'Hide the full key' : 'Show the full key'),
+          ),
+        ),
+        if (_key)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: SelectableText(groupedKey(pin), key: const ValueKey('consent-key'), style: Neon.code(size: 12)),
+          ),
         Text(shown.label, key: const ValueKey('consent-rights'), style: const TextStyle(fontWeight: FontWeight.w700, color: Neon.yellow)),
         const SizedBox(height: 4),
         para(shown.notice, key: const ValueKey('consent-notice')),

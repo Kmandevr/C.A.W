@@ -102,6 +102,17 @@ class SessionMember {
 
   /// The authenticated handle: the member id's first eight hex digits, which a name can't fake.
   String get handle => memberHandle(id);
+
+  /// "Kim @3f9a-c21b", or the handle alone before the name arrives.
+  String get label {
+    final n = name;
+    return n == null || n.isEmpty ? handle : '$n $handle';
+  }
+
+  /// The same member with [grants] instead.
+  SessionMember withGrants(List<Grant>? grants) => SessionMember(
+      id: id, name: name, grants: grants, connected: connected, isOwner: isOwner, isSelf: isSelf, locks: locks,
+      recording: recording, selection: selection);
 }
 
 /// A member id's short handle, `@` and its first eight hex digits in two groups.
@@ -149,8 +160,19 @@ abstract class CollabLink {
   /// Why the last session ended or a join failed, if it did; cleared by the next start.
   String? get problem;
 
-  /// The session's contribution rights: the host's choice, or, as a member, what the invite said (null: it didn't).
+  /// The session's contribution rights: the host's choice; as a member, what the host's welcome said once it has
+  /// ([rightsFromHost]), until then what the invite said (null: it didn't).
   ContributionRights? get rights;
+
+  /// As a member, what the invite said (what the consent showed; null: it didn't, shown as all rights reserved).
+  ContributionRights? get invitedRights;
+
+  /// Whether [rights] are the host's own say (hosting, or a welcome that named them) rather than the invite's
+  /// unsigned word.
+  bool get rightsFromHost;
+
+  /// Which members the host gives a copy at admission, as its welcome said (null: not said).
+  MemberCopies? get hostCopies;
 
   // Hosting.
 
@@ -183,8 +205,12 @@ abstract class CollabLink {
   Future<bool> startDiscovery();
   Future<void> stopDiscovery();
 
-  /// Joins [invite] as [name], with [password] when the host asks for one; throws [CollabLinkError].
+  /// Joins [invite] as [name], with [password] when the host asks for one; throws [CollabLinkError] (not when
+  /// [cancelJoin] stopped it: it then returns with the link idle).
   Future<void> join(InviteLink invite, {required String name, String? password});
+
+  /// Gives up a join still connecting or knocking: its connection closes and nothing it reached is kept.
+  Future<void> cancelJoin();
 
   /// This member's own grants (as a member), or the owner's (as the host).
   List<Grant> get myGrants;
@@ -192,6 +218,7 @@ abstract class CollabLink {
   /// The session's assets on this device, by content id (empty while hosting: the host has them all).
   Map<String, CollabAssetStatus> get assets;
 
-  /// Leaves the session, or ends it when hosting: a member's session-only copy and fetched files are deleted.
+  /// Leaves the session, or ends it when hosting: a member without a copy grant loses its fetched files; one with
+  /// it keeps them. The link also goes idle by itself when the host ends the session or removes this member.
   Future<void> leave();
 }

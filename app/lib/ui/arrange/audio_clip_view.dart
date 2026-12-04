@@ -32,6 +32,7 @@ import 'long_press_menu.dart';
 import 'pitch_editor.dart';
 import 'take_chip.dart';
 import 'track_color.dart';
+import '../collab/copy_guard.dart';
 
 /// What an in-progress gesture on the clip changes; the clip draws it at once and the project takes it on release.
 enum _Grab { none, move, trimStart, trimEnd, fadeIn, fadeOut, curveIn, curveOut, gain, stretch }
@@ -646,6 +647,7 @@ Future<void> showAudioClipMenu(BuildContext context, AppState s, LayerDoc layer,
           () => s.consolidateAudioClips(layer, consolidate));
       return;
     case 'bounce':
+      if (!context.mounted || refuseSessionCopy(context, s)) return;
       // Bouncing mutes the clips it renders: a frozen track asks "Unfreeze to edit?" first.
       if (!context.mounted || !await editableOrUnfreeze(context, s, layer) || !context.mounted) return;
       final chosen = s.selectedClipIds.contains(clip.id)

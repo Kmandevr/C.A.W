@@ -2,6 +2,7 @@
 // only the host and the people the host gives a copy keep the song) and the gate save and export ask.
 //
 // [Assumption] The notice texts below wait on a lawyer's check before collaboration is switched on.
+import 'package:caw_collab/caw_collab.dart' show Capability, Grant, MemberCopies, rootId;
 
 /// The host's choice of contribution rights for one session, shown to everyone before they join.
 enum ContributionRights {
@@ -28,9 +29,12 @@ enum ContributionRights {
   /// The notice joining people read ([Assumption], pending a lawyer's check).
   final String notice;
 
-  /// Whether a member's role brings a copy when they join (`HostSettings.memberCopies`); otherwise only the host's
-  /// per-person copy grant gives one.
+  /// Whether every member gets a copy when they join, whatever their role; otherwise only the host's per-person copy
+  /// grant gives one.
   bool get membersKeepCopy => this == sharedWithCredit;
+
+  /// The host setting that does it ([HostSettings.memberCopies]): every member's copy grant at admission, or none.
+  MemberCopies get memberCopies => membersKeepCopy ? MemberCopies.everyone : MemberCopies.none;
 
   static ContributionRights? byWire(String? wire) {
     for (final r in values) {
@@ -52,6 +56,9 @@ const String copyCaveat = 'This stops casual copying, not a determined copier: a
 /// (`render_export` on the project, given by the rights choice or by the host one person at a time).
 bool mayKeepSessionCopy({required bool isHost, required bool granted}) => isHost || granted;
 
+/// Whether [grants] hold the copy grant: `render_export` on the project.
+bool holdsCopyGrant(List<Grant> grants) => grants.any((g) => g.capability == Capability.renderExport && g.scope == rootId);
+
 /// What save and export ask while a session's song is open: whether the project [projectId] is a session-only copy
 /// this device may not keep. The app's own projects are never held back.
 abstract interface class SessionCopyGate {
@@ -64,3 +71,12 @@ abstract interface class SessionCopyGate {
 
 /// Why save and export are off for a session-only copy, one line.
 const String sessionOnlyReason = 'Session-only copy: the host hasn\'t given you a copy to keep.';
+
+/// What a save, export, render or template of a session-only copy throws in the model (the screens say
+/// [sessionOnlyReason] before it gets there).
+class SessionCopyRefused implements Exception {
+  const SessionCopyRefused();
+  String get message => sessionOnlyReason;
+  @override
+  String toString() => sessionOnlyReason;
+}

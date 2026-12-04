@@ -1,6 +1,9 @@
 // The real CollabLink: hosting through the in-app host (hosting.dart) with this device's own client joined to it as
 // the owner (its access changes and lock breaks go through that client), joining someone's invite over the pinned
-// TLS transport, presence both ways, the member's fetched sounds (assets.dart) and LAN discovery (nsd.dart).
+// TLS transport (a join can be cancelled while it connects or knocks), presence both ways, the member's fetched
+// sounds (assets.dart: deleted on leaving without a copy grant, moved to the kept folder with one, and swept at start
+// when a crash left them) and LAN discovery (nsd.dart). It goes idle by itself when the host ends the session or
+// removes this member; CollabSession (session.dart) sees that and drops a session-only copy.
 //
 // Not built yet: carrying the open project into the session and the session's song into the editor (the AppState
 // bridge); until then a hosted session starts empty and a member sees the session's people, not its song.
@@ -25,20 +28,31 @@ class LiveCollabLink implements CollabLink {
     required this.discovery,
     required this.identity,
     required this.cacheRoot,
+    Directory? keptRoot,
     required this.appVersion,
     this.net = const NetSettings(),
     this.passwordIterations = PasswordHash.defaultIterations,
-  }) {
+  }) : keptRoot = keptRoot ?? Directory('${cacheRoot.parent.path}${Platform.pathSeparator}kept') {
     _hostingSub = hosting.changes.listen((_) => _changed());
     _nearbySub = discovery.sessions.listen((_) => _changed());
+    // No session is open yet: whatever is under the cache root was left by a crash or a forced stop.
+    try {
+      SessionBlobCache.sweep(cacheRoot);
+    } on FileSystemException {
+      // Tried again at the next start.
+    }
   }
 
   final SessionHosting hosting;
   final LanDiscovery discovery;
   final Future<CollabIdentity> Function() identity;
 
-  /// Where a member's fetched sounds live, one folder per session (deleted on leave).
+  /// Where a member's fetched sounds live, one folder per session (deleted on leave, and swept at start).
   final Directory cacheRoot;
+
+  /// Where a member with a copy grant keeps a session's fetched sounds after leaving (`<keptRoot>/<session id>`),
+  /// outside the swept cache root.
+  final Directory keptRoot;
   final String appVersion;
   final NetSettings net;
   final int passwordIterations;
@@ -48,7 +62,10 @@ class LiveCollabLink implements CollabLink {
   SessionPhase _phase = SessionPhase.idle;
   CollabIdentity? _id;
   String? _problem, _sessionId, _ownerId;
-  ContributionRights? _rights;
+  ContributionRights? _rights, _invitedRights;
+  List<Grant> _heldGrants = const [];
+  int _attempt = 0;
+  Completer<void>? _cancel;
   final _invites = <SessionInvite>[];
   SyncClient? _client;
   NetClientLink? _link;
@@ -71,7 +88,20 @@ class LiveCollabLink implements CollabLink {
   @override
   String? get problem => _problem;
   @override
-  ContributionRights? get rights => _rights;
+  ContributionRights? get rights {
+    final c = _client;
+    if (_phase == SessionPhase.joined && c != null && c.terms != null) {
+      return ContributionRights.byWire(c.terms) ?? ContributionRights.ownerReserved;
+    }
+    return _rights;
+  }
+
+  @override
+  ContributionRights? get invitedRights => _phase == SessionPhase.hosting ? null : _invitedRights;
+  @override
+  bool get rightsFromHost => _phase == SessionPhase.hosting || (_phase == SessionPhase.joined && _client?.terms != null);
+  @override
+  MemberCopies? get hostCopies => _phase == SessionPhase.joined ? _client?.copies : null;
   @override
   List<SessionInvite> get invites => List.unmodifiable(_invites);
   @override
@@ -151,7 +181,8 @@ class LiveCollabLink implements CollabLink {
             // port), so it starts with one whose secret no one ever had, revoked as soon as it runs.
             invites: {seed: Role.viewer},
             advertise: draft.advertise,
-            memberCopies: draft.rights.membersKeepCopy,
+            memberCopies: draft.rights.memberCopies,
+            terms: draft.rights.wire,
             maxMembers: draft.maxMembers,
             defaultRole: draft.openRole,
           ),
@@ -262,10 +293,13 @@ class LiveCollabLink implements CollabLink {
     if (_phase != SessionPhase.idle) throw const CollabLinkError('Already in a session.');
     _phase = SessionPhase.connecting;
     _problem = null;
-    _rights = ContributionRights.byWire(invite.terms);
+    _rights = _invitedRights = ContributionRights.byWire(invite.terms);
+    final attempt = ++_attempt;
+    final cancel = _cancel = Completer<void>();
     _changed();
     try {
       final id = _id ??= await identity();
+      if (attempt != _attempt) return;
       _myName = name;
       final client = _newClient(id, invite: invite.secret, password: password);
       _sessionId = invite.sessionId;
@@ -275,18 +309,37 @@ class LiveCollabLink implements CollabLink {
           fetcher: BlobFetcher(cache: cache, send: client.sendSide),
           declared: () => client.hasState ? client.confirmed.blobs : const {});
       _assets!.onChange = (_, _) => _changed();
-      _link = await NetClientLink.join(invite, key: id.deviceKey, client: client, settings: net, onKnocking: () {
+      final joined = await NetClientLink.join(invite, key: id.deviceKey, client: client, settings: net, cancel: cancel.future,
+          onKnocking: () {
+        if (attempt != _attempt) return;
         _phase = SessionPhase.knocking;
         _changed();
       });
+      if (attempt != _attempt) {
+        joined.close(); // cancelled as the host let it in: nothing stays connected
+        return;
+      }
+      _link = joined;
       _phase = SessionPhase.joined;
       _changed();
     } on Object catch (e) {
+      if (attempt != _attempt || (e is NetJoinError && e.reason == NetJoinError.cancelled)) return;
       _problem = e is NetJoinError ? e.message : 'Joining failed: $e';
       await _reset(purge: true);
       _changed();
       throw CollabLinkError(_problem!);
     }
+  }
+
+  @override
+  Future<void> cancelJoin() async {
+    if (_phase != SessionPhase.connecting && _phase != SessionPhase.knocking) return;
+    _attempt++;
+    final c = _cancel;
+    _cancel = null;
+    if (c != null && !c.isCompleted) c.complete();
+    await _reset(purge: true);
+    _changed();
   }
 
   SyncClient _newClient(CollabIdentity id, {String? token, String? invite, String? password}) {
@@ -305,6 +358,7 @@ class LiveCollabLink implements CollabLink {
     _presence.onChange = (_) => _changed();
     client.onJoined = () {
       _ownerId = client.owner;
+      _hold(client);
       if (_myName.isNotEmpty) _sender.setAvatar(_myName);
       _changed();
     };
@@ -313,16 +367,26 @@ class LiveCollabLink implements CollabLink {
       if (m is LockAnswer) _sender.answer(m);
       _assets?.fetcher.receive(m);
     };
-    client.onChange = (_) => _changed();
+    client.onChange = (_) {
+      _hold(client);
+      _changed();
+    };
     _ticker?.cancel();
     _ticker = Timer.periodic(const Duration(milliseconds: 100), (_) => _tick());
     return client;
+  }
+
+  /// The latest grants this device held that were not none: a removal empties them, but whether it may keep what
+  /// it has (a copy given can't be taken back) is the last grants before that.
+  void _hold(SyncClient c) {
+    if (identical(c, _client) && c.grants.isNotEmpty) _heldGrants = c.grants;
   }
 
   void _tick() {
     final c = _client;
     if (c == null) return;
     c.tick();
+    _hold(c);
     _assets?.fetcher.tick();
     if (c.joined) {
       final m = _sender.next(c.epoch);
@@ -340,30 +404,56 @@ class LiveCollabLink implements CollabLink {
 
   @override
   Future<void> leave() async {
+    if (_phase == SessionPhase.connecting || _phase == SessionPhase.knocking) return cancelJoin();
     if (_phase == SessionPhase.idle || _phase == SessionPhase.leaving) return;
     final wasHosting = _phase == SessionPhase.hosting;
+    final c = _client;
+    if (c != null) _hold(c);
     _phase = SessionPhase.leaving;
     _changed();
-    await _reset(purge: !wasHosting);
+    // A member with a copy grant keeps the sounds it fetched; without one they go with the session-only copy.
+    await _reset(purge: !wasHosting && !holdsCopyGrant(_heldGrants), keep: !wasHosting);
     if (wasHosting) await hosting.stop();
     _phase = SessionPhase.idle;
     _changed();
   }
 
-  /// Closes the connection and forgets the session; with [purge], a member's fetched sounds are deleted.
-  Future<void> _reset({bool purge = false}) async {
+  /// Closes the connection and forgets the session; with [purge], a member's fetched sounds are deleted, else with
+  /// [keep] moved to [keptRoot].
+  Future<void> _reset({bool purge = false, bool keep = false}) async {
     _ticker?.cancel();
     _ticker = null;
     _link?.close();
     _link = null;
     _client = null;
-    if (purge) _assets?.leave();
+    _heldGrants = const [];
+    final a = _assets;
+    if (purge) {
+      a?.leave();
+    } else if (keep && a != null) {
+      a.fetcher.cancelAll();
+      _keep(a.cache);
+    }
     _assets = null;
     _presence.clear();
     _invites.clear();
     _sessionId = null;
     _ownerId = null;
     if (_phase != SessionPhase.leaving) _phase = SessionPhase.idle;
+  }
+
+  /// Moves a session's fetched sounds out of the swept cache to [keptRoot] (a copy holder's; the app's bridge will
+  /// take them into the kept song). One that can't be moved stays and is swept at the next start.
+  void _keep(SessionBlobCache cache) {
+    try {
+      if (!cache.session.existsSync()) return;
+      final to = Directory('${keptRoot.path}${Platform.pathSeparator}${cache.session.uri.pathSegments.where((p) => p.isNotEmpty).last}');
+      keptRoot.createSync(recursive: true);
+      if (to.existsSync()) to.deleteSync(recursive: true);
+      cache.session.renameSync(to.path);
+    } on FileSystemException {
+      // Left in the cache.
+    }
   }
 
   Future<void> dispose() async {

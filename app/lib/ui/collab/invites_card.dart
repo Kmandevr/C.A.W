@@ -33,8 +33,9 @@ class _InvitesCardState extends State<InvitesCard> {
       await widget.session.link.makeInvite(role: d.inviteRole, uses: d.inviteUses);
     } on CollabLinkError catch (e) {
       _error = e.message;
+    } finally {
+      if (mounted) setState(() => _making = false);
     }
-    if (mounted) setState(() => _making = false);
   }
 
   @override

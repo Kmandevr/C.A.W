@@ -51,7 +51,7 @@ import 'templates.dart';
 import 'easter_eggs.dart';
 import 'project_names.dart';
 import 'collab/project_ops.dart';
-import 'collab/rights.dart' show SessionCopyGate;
+import 'collab/rights.dart' show SessionCopyGate, SessionCopyRefused;
 import 'play_ahead_intent.dart';
 
 part 'app_state/playback.dart';
@@ -247,10 +247,17 @@ class AppState extends ChangeNotifier implements StressHost {
     return g == null || g.sessionProjectId != project.id || g.mayKeepCopy;
   }
 
+  /// Throws [SessionCopyRefused] when the open project is a session-only copy: what every way out of the app (a
+  /// file, a render, a template, a restore) checks in the model, whatever screen asked.
+  void requireKeep() {
+    if (!mayKeepProject) throw const SessionCopyRefused();
+  }
+
   /// Leaves a session-only copy (the member left or was removed): it closes unsaved and the newest own project
   /// opens, as after a delete.
   Future<void> dropSessionCopy() async {
-    if (mayKeepProject) return;
+    final g = sessionCopy;
+    if (g == null || g.sessionProjectId != project.id) return;
     _saveTimer?.cancel();
     await _leaveGoneProject();
   }

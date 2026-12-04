@@ -442,6 +442,7 @@ class _ExportPageState extends State<ExportPage> {
 
   Future<void> _export() async {
     if (_job != null || _midiBusy || _saving || _queueRunning) return;
+    if (refuseSessionCopy(context, s)) return; // the song may have become a session-only copy while this was open
     if (_kind == ExportKind.midi) {
       await _exportMidi();
       return;

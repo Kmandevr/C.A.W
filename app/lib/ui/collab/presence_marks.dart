@@ -17,10 +17,7 @@ Color memberColor(SessionMember m) {
 }
 
 /// "Kim @3f9a-c21b", or the handle alone before the name arrives.
-String memberLabel(SessionMember m) {
-  final n = m.name;
-  return n == null || n.isEmpty ? m.handle : '$n ${m.handle}';
-}
+String memberLabel(SessionMember m) => m.label;
 
 /// A round avatar: the name's first letter on the member's colour, with its label as the tooltip.
 class MemberAvatar extends StatelessWidget {

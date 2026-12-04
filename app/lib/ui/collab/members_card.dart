@@ -24,7 +24,8 @@ class MembersCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final members = session.link.members;
+    final members = session.members;
+    final error = session.accessError;
     final rights = session.link.rights;
     return SessionCard(
       key: const ValueKey('members-card'),
@@ -34,14 +35,15 @@ class MembersCard extends StatelessWidget {
       trailing: Text('${members.where((m) => m.connected).length}', style: const TextStyle(color: Neon.pink, fontWeight: FontWeight.w700)),
       rows: [
         if (rights != null) CardNote('${rights.label}. $copyRule', icon: Icons.gavel),
-        for (final m in members) _MemberTile(session: session, member: m, tracks: tracks),
+        if (error != null) CardNote(error, key: const ValueKey('members-error'), color: Neon.pink, icon: Icons.error_outline),
+        for (final m in members) _MemberTile(key: ValueKey(m.id), session: session, member: m, tracks: tracks),
       ],
     );
   }
 }
 
 class _MemberTile extends StatefulWidget {
-  const _MemberTile({required this.session, required this.member, required this.tracks});
+  const _MemberTile({super.key, required this.session, required this.member, required this.tracks});
   final CollabSession session;
   final SessionMember member;
   final List<SessionTrack> tracks;

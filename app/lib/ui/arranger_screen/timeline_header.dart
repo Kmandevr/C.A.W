@@ -174,10 +174,10 @@ class _TimelineHeader extends StatelessWidget {
             child: Text(layer.name, maxLines: 1, overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
                 color: Color.lerp(Neon.text, color, selected ? 0.35 : 0.15)))));
-        // Who else is on this track in a live session (behind the collaboration flag): their avatars, a lock, a
-        // recording dot.
+        // Who else is on this track in a live session (behind the collaboration flag; the track's node id in the
+        // session's tree): their avatars, a lock, a recording dot.
         final collab = CollabScope.of(context);
-        final marks = collab == null ? null : TrackPresenceMarks(session: collab, node: layer.id);
+        final marks = collab == null ? null : TrackPresenceMarks(session: collab, node: collab.trackNode(state.project, layer.id));
         // The upright meter and the sideways one cross-fade as the header crosses the width.
         // M and S beside the name need their chips, the folder's chevron and a little of the name.
         final msRoom = (layer.isFolder ? FolderButton.width + 3 : 3) + 2 * chip + 2 + 14;

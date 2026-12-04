@@ -350,7 +350,7 @@ extension AppStateProjects on AppState {
   /// one revision of the log; nothing before it is removed.
   Future<bool> restoreProjectVersion(String restorePointId) async {
     final storage = _storage;
-    if (storage == null || starting) return false;
+    if (storage == null || starting || !mayKeepProject) return false;
     final snapshot = await storage.loadRestorePoint(project.id, restorePointId);
     if (snapshot == null) return false;
     await flush();

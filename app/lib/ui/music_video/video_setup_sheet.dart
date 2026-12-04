@@ -248,6 +248,7 @@ class _MusicVideoPanelState extends State<MusicVideoPanel> {
 
   /// Renders the video (or its quick draft) in the background: the sheet can close and the user work on.
   Future<void> _start({bool draft = false}) async {
+    if (refuseSessionCopy(context, s)) return;
     final problem = o.problem(_caps);
     if (problem != null) {
       Haptics.error();
