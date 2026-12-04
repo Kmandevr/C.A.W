@@ -13,6 +13,7 @@ option(CAW_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer"
 option(CAW_TSAN "Build with ThreadSanitizer (Clang; the mix pool's stress test, engine.yml)" OFF)
 option(CAW_CLAP "Build the CLAP export tests: example plug-ins and a test host (fetches the CLAP headers)" OFF)
 option(CAW_VST3 "Build the VST3 export tests: example plug-ins and a test host (fetches the VST3 interface headers)" OFF)
+option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host) and its engine side (built, not wired)" OFF)
 get_filename_component(CAW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
 # Public source-level C++ SDK. Internal engine headers stay private to engine targets.
@@ -224,6 +225,16 @@ else()
 endif()
 target_sources(caw_core PRIVATE src/isolation/spsc_ring.cpp src/isolation/wake.cpp src/isolation/block_exchange.cpp
   ${CAW_ISOLATION_PLATFORM})
+# The isolated plug-in host (1.1.5, built, not wired): control messages, the host process and its supervisor.
+if(CAW_ISOLATED_HOST)
+  if(WIN32)
+    set(CAW_ISOLATED_HOST_PLATFORM platform/isolation_host_win.cpp)
+  else()
+    set(CAW_ISOLATED_HOST_PLATFORM platform/isolation_host_posix.cpp)
+  endif()
+  target_sources(caw_core PRIVATE src/isolation/control_protocol.cpp src/isolation/host_process.cpp
+    src/isolation/isolated_processor.cpp ${CAW_ISOLATED_HOST_PLATFORM})
+endif()
 target_sources(caw_core PRIVATE src/note_fx_host.cpp)  # per-note FX (#127): slot racks, the voice-bus host, the manager
 target_sources(caw_core PRIVATE src/patch.cpp src/patch_nodes.cpp)  # the patch model (routing plan step 3; not yet used)
 target_include_directories(caw_core PRIVATE src)
@@ -233,6 +244,12 @@ target_link_libraries(caw_core PUBLIC CAW::SDK Threads::Threads ${CMAKE_DL_LIBS}
 set_target_properties(caw_core PROPERTIES CXX_VISIBILITY_PRESET hidden C_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 # The component testing suite (#163): offline measurements of C++ effects.
 target_sources(caw_core PRIVATE src/analysis.cpp src/component_test.cpp)
+if(CAW_ISOLATED_HOST)
+  add_executable(caw_plugin_host src/isolation/plugin_host_main.cpp src/isolation/plugin_host.cpp)
+  target_include_directories(caw_plugin_host PRIVATE src)
+  target_compile_options(caw_plugin_host PRIVATE ${CAW_FLAGS})
+  target_link_libraries(caw_plugin_host PRIVATE caw_core)
+endif()
 target_sources(caw_core PRIVATE src/component_profile.cpp src/component_bench.cpp)  # the plug-in benchmark (#197)
 target_sources(caw_core PRIVATE src/sample_pack.cpp)  # the sample-pack maker (#164)
 target_sources(caw_core PRIVATE src/midi_fx.cpp src/midi_fx_effects.cpp)  # 1.1.0: MIDI effects before an instrument
@@ -515,6 +532,11 @@ target_include_directories(caw_cli PRIVATE src)
   target_sources(caw_tests PRIVATE tests/scan_test.cpp tests/scan_load_test.cpp tests/scan_bypass_test.cpp tests/scan_syscall_test.cpp)  # the pre-load scan (1.0.7)
   # The isolation ring (1.1.5): two-process tests relaunch caw_tests as its own child (--child, child_process.h).
   target_sources(caw_tests PRIVATE tests/isolation_test.cpp tests/child_process.cpp)
+  if(CAW_ISOLATED_HOST)  # the host process's two-process tests (round trip, crash, hang, give-up, parent death)
+    target_sources(caw_tests PRIVATE tests/isolated_host_test.cpp)
+    target_compile_definitions(caw_tests PRIVATE "CAW_PLUGIN_HOST_PATH=\"$<TARGET_FILE:caw_plugin_host>\"")
+    add_dependencies(caw_tests caw_plugin_host)
+  endif()
   target_link_libraries(caw_tests PRIVATE caw_core)
   # Compile the consumer test with only CAW::SDK's public include path; no engine/src access.
   add_library(caw_sdk_public_compile OBJECT tests/public_cpp_sdk_test.cpp)

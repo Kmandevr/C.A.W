@@ -6,11 +6,11 @@
 #include <cstdint>
 #include <string>
 
-// The region's fixed layout (version 1), every offset a multiple of a 64-byte cache line:
+// The region's fixed layout (version 2), every offset a multiple of a 64-byte cache line:
 //
 //   RegionHeader (64 B)   magic "CAWI", version, the ring parameters, the total size and both rings' offsets
 //   ring 0 (engine to host), then ring 1 (host to engine), each:
-//     RingControl (192 B) writeSeq | readSeq | wake word and waiting flag, one cache line each
+//     RingControl (192 B) writeSeq | readSeq | wake word, waiting flag and heartbeat, one cache line each
 //     slots[slots]        SlotHeader (64 B: seq, frames, channels, event count), events[maxEvents] (16 B each,
 //                         padded to a line), planar float audio [maxChannels][maxFrames] (each channel padded to a line)
 //
@@ -27,7 +27,7 @@
 namespace caw::isolation {
 
 inline constexpr uint32_t kRegionMagic = 0x49574143u;  // "CAWI" in little-endian byte order
-inline constexpr uint32_t kRegionVersion = 1;
+inline constexpr uint32_t kRegionVersion = 2;  // 2: the host's heartbeat in ring 1's control
 inline constexpr std::size_t kCacheLine = 64;
 // Hard limits a header is checked against on attach.
 inline constexpr uint32_t kMaxRingChannels = 16;
@@ -70,6 +70,7 @@ struct RingControl {
     alignas(kCacheLine) std::atomic<uint64_t> readSeq;   // the consumer's
     alignas(kCacheLine) std::atomic<uint32_t> wakeWord;  // the producer bumps it on an optional wake (wake.h)
     std::atomic<uint32_t> consumerWaiting;               // the consumer sets it while it sleeps on wakeWord
+    std::atomic<uint64_t> heartbeat;  // ring 1's only: the host's loop counts here; a still count is a hung host
 };
 static_assert(sizeof(RingControl) == 3 * kCacheLine);
 

@@ -66,6 +66,10 @@ public:
     uint64_t answered() const noexcept { return answered_; }  // blocks up to this sequence number have been answered
     bool lastBlockHit() const noexcept { return lastHit_; }    // the last block played the host's output
     uint32_t lastFadedFrames() const noexcept { return faded_; }  // its leading frames that a fade changed
+    // The host's heartbeat (ring 1's control): any thread may read it; a count that stops moving is a hung host.
+    uint64_t hostHeartbeat() const noexcept {
+        return ready_ ? view_.ring[1].control->heartbeat.load(std::memory_order_relaxed) : 0;
+    }
 
 private:
     struct Sent {
@@ -153,6 +157,8 @@ public:
     Waiter& waiter() noexcept { return waiter_; }
     const RingParams& params() const noexcept { return input_.layout().params; }
     uint64_t faults() const noexcept { return input_.faults() + output_.faults(); }
+    // One beat of the host's loop, every pass whether or not a block was waiting (the engine watches it).
+    void beat() noexcept { view_.ring[1].control->heartbeat.fetch_add(1, std::memory_order_relaxed); }
 
 private:
     RegionView view_;

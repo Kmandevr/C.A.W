@@ -493,7 +493,8 @@ TEST(isolation_attach_refuses_malformed_headers) {
     };
     const std::size_t full = mem.size;
     refuses("magic", [](RegionHeader& h) { h.magic ^= 1; }, full, "magic");
-    refuses("version", [](RegionHeader& h) { h.version = 2; }, full, "version");
+    refuses("version", [](RegionHeader& h) { h.version = kRegionVersion + 1; }, full, "version");
+    refuses("old version", [](RegionHeader& h) { h.version = 1; }, full, "version");
     refuses("header size", [](RegionHeader& h) { h.headerBytes = 8; }, full, "header size");
     refuses("no channels", [](RegionHeader& h) { h.channels = 0; }, full, "channels");
     refuses("too many channels", [](RegionHeader& h) { h.channels = kMaxRingChannels + 1; }, full, "channels");
