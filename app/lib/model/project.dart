@@ -495,9 +495,13 @@ class ComponentUseDoc {
 /// One sample slot of a component (the drums' pads): a file the app keeps ([path]) or a built-in pack sound
 /// ([builtin]), never both. The engine's limits (engine/src/project.cpp): 256 entries, slot 0..65535.
 class ComponentSampleDoc {
-  ComponentSampleDoc(this.slot, {this.path, this.builtin, this._uid});
+  ComponentSampleDoc(this.slot, {this.path, this.builtin, this.assetId, this._uid});
   final int slot;
   final String? path, builtin;
+
+  /// The sha256 of the file at [path] (G8): its identity beyond this device, where [path] is a cache entry. Null for a
+  /// built-in sound, and until the file has been hashed.
+  String? assetId;
 
   /// Its instance id (`cs…`, lib/model/instance_ids.dart).
   String get uid => _uid ??= newId(InstanceIds.sample);
@@ -507,7 +511,8 @@ class ComponentSampleDoc {
   String get label => builtin ?? (path ?? '').split(RegExp(r'[/\\]')).last;
 
   Map<String, dynamic> toJson({bool withIds = false}) =>
-      {'slot': slot, if (path != null) 'path': path, if (builtin != null) 'builtin': builtin, if (withIds) 'uid': uid};
+      {'slot': slot, if (path != null) 'path': path, if (builtin != null) 'builtin': builtin,
+        if (path != null && assetId != null) 'asset': assetId, if (withIds) 'uid': uid};
 
   static ComponentSampleDoc? fromJson(Object? j) {
     if (j is! Map) return null;
@@ -515,7 +520,7 @@ class ComponentSampleDoc {
     final path = _boundedProjectText(j['path'], 4096), builtin = _boundedProjectText(j['builtin'], 256);
     if (slot is! int || slot < 0 || slot > 65535 || path.isEmpty == builtin.isEmpty) return null;
     return ComponentSampleDoc(slot, path: path.isEmpty ? null : path, builtin: builtin.isEmpty ? null : builtin,
-        uid: InstanceIds.read(j['uid'], InstanceIds.sample));
+        assetId: path.isEmpty ? null : cleanAssetId(j['asset']), uid: InstanceIds.read(j['uid'], InstanceIds.sample));
   }
 
   /// One entry per slot (the last wins), at most 256.
@@ -1282,8 +1287,10 @@ class ProjectDoc {
 
   /// Stores what [states] reports (Engine.componentStates, per layer id; null for the master) into the
   /// component entries, so the saved project carries each effect's state. Entries it doesn't name keep theirs.
-  /// Returns whether any entry changed.
-  bool storeComponentStates(Map<int, ({String state, int version})> Function(String? layerId) states) {
+  /// Returns whether any entry changed. [keep] gets each entry and the state the engine reported, and returns the
+  /// state to store (the app's own notes the engine doesn't keep, such as content ids: asset_ids.dart).
+  bool storeComponentStates(Map<int, ({String state, int version})> Function(String? layerId) states,
+      {String? Function(ComponentUseDoc use, String? state)? keep}) {
     var changed = false;
     void store(List<ComponentUseDoc> chain, String? layerId, [ComponentUseDoc? instrument]) {
       if (chain.isEmpty && instrument == null) return;
@@ -1291,7 +1298,8 @@ class ProjectDoc {
         final use = index == instrumentIndex ? instrument : (index >= 0 && index < chain.length ? chain[index] : null);
         if (use == null) return;
         // An empty state is no state: the component keeps nothing beyond its parameters.
-        final state = s.state.isEmpty ? null : s.state;
+        final reported = s.state.isEmpty ? null : s.state;
+        final state = keep == null ? reported : keep(use, reported);
         if (use.state != state || use.stateVersion != s.version) changed = true;
         use.state = state;
         use.stateVersion = s.version;

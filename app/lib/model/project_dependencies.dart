@@ -6,7 +6,7 @@ import 'dart:io';
 import '../ui/theme.dart';
 import 'cpp_component.dart';
 import 'flock.dart';
-import 'audio_clips.dart' show isSessionPath;
+import 'audio_clips.dart' show isSessionPath, numberedName;
 import 'project.dart';
 import 'sampler.dart';
 import 'user_presets.dart';
@@ -110,9 +110,9 @@ int quarantineUnsafePaths(ProjectDoc p, String missingDir, {void Function(String
     if (name.isEmpty || name.startsWith('.')) name = 'file$name';
     var to = '$missingDir${Platform.pathSeparator}$name';
     for (var n = 2; !taken.add(to.toLowerCase()); n++) {
-      to = '$missingDir${Platform.pathSeparator}${name.replaceFirst(RegExp(r'(\.[^.]*)?$'), ' $n\$1')}';
+      to = '$missingDir${Platform.pathSeparator}${numberedName(name, n)}';
     }
-    relinkProjectPath(p, from, to);
+    relinkProjectPath(p, from, to, keepId: true);
     moved?.call(from, to);
   }
   return unsafe.length;
@@ -334,18 +334,23 @@ Future<List<ProjectDependency>> findMissingFiles(ProjectDoc p) async {
 /// Points every reference in [p] to the file [from] at [to] instead: audio assets, sample slots, sampler zones and
 /// Flock's sample.
 /// Returns how many references moved.
-int relinkProjectPath(ProjectDoc p, String from, String to) {
+///
+/// The references keep their content id (G8) only when [keepId] says the file at [to] has the same content (a
+/// verified copy, a package's own file, a path moved while its file is missing); any other relink clears it, and the
+/// new file is hashed the next time the project is checked.
+int relinkProjectPath(ProjectDoc p, String from, String to, {bool keepId = false}) {
   var moved = 0;
   for (final a in p.assets) {
     if (a.path == from) {
       a.path = to;
+      if (!keepId) a.sha256 = null;
       moved++;
     }
   }
   for (final (_, use) in projectComponentUses(p)) {
     if (use.samples.any((s) => s.path == from)) {
       use.samples = [
-        for (final s in use.samples) s.path == from ? ComponentSampleDoc(s.slot, path: to) : s,
+        for (final s in use.samples) s.path == from ? ComponentSampleDoc(s.slot, path: to, assetId: keepId ? s.assetId : null, uid: s.uid) : s,
       ];
       moved++;
     }
@@ -355,6 +360,7 @@ int relinkProjectPath(ProjectDoc p, String from, String to) {
       for (final z in zones.zones) {
         if (z.path == from) {
           z.path = to;
+          if (!keepId) z.assetId = null;
           changed = true;
           moved++;
         }
@@ -362,7 +368,7 @@ int relinkProjectPath(ProjectDoc p, String from, String to) {
       if (changed) use.state = zones.toBase64();
     }
     if (flockSampleOf(use) == from) {
-      use.state = flockStateFor(to);
+      use.state = flockStateFor(to, assetId: keepId ? flockAssetOf(use) : null);
       moved++;
     }
   }

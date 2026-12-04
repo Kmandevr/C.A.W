@@ -14,6 +14,10 @@ import '../engine/engine.dart';
 import '../engine/execution.dart';
 import '../platform/audio_route.dart';
 import '../platform/resource_signals.dart';
+import 'asset_ids.dart';
+import 'audio_clips.dart' show AudioAssetDoc, numberedName;
+import 'audio_edit.dart' show AudioEdit, safeAudioName;
+import 'project_package.dart' show ProjectPackaging;
 import 'audio_devices.dart';
 import 'av_sync.dart';
 import 'latency_comp.dart';
@@ -51,6 +55,7 @@ import 'play_ahead_intent.dart';
 part 'app_state/playback.dart';
 part 'app_state/engine_sync.dart';
 part 'app_state/projects.dart';
+part 'app_state/assets.dart';
 part 'app_state/library.dart';
 part 'app_state/arrange.dart';
 
@@ -509,6 +514,10 @@ class AppState extends ChangeNotifier implements StressHost {
   Timer? _historyTimer;
   bool _restoring = false;
 
+  /// The project's JSON after [_restore] put bookkeeping back on it (content ids, relinks: app_state/assets.dart),
+  /// for the op step that called it; null when it put nothing back.
+  String? _keptAfterRestore;
+
   // The project's JSON as last encoded: autosave writes it and the undo step that settles 100 ms later reuses it,
   // so a burst of edits encodes the project once, not twice (#174). Any edit or value move ([_docGen]) drops it.
   ({int gen, ProjectDoc project, String text})? _encoded;
@@ -548,6 +557,10 @@ class AppState extends ChangeNotifier implements StressHost {
 
   /// The most project JSON an op step is checked for before it is kept (larger: the burst keeps the whole project).
   static const verifyMaxChars = 1 << 20;
+
+  /// The most bytes of files read to give content ids each time a project opens (G8; files the cache knows are
+  /// free): a project with more is given the rest over its next opens, so an open never reads gigabytes.
+  static int openHashBudgetBytes = 256 << 20;
 
   /// Time with the project open and the app in front (the card's "time spent" in Files), counted from here.
   final Stopwatch _spent = Stopwatch();
@@ -801,5 +814,8 @@ class AppState extends ChangeNotifier implements StressHost {
     // Linked sample files first (their paths on this device), then what is still missing (sample_use.dart).
     unawaited(resolveLinkedSamples().catchError((_) {}).then((_) => checkMissingFiles()));
     unawaited(purgeFrozenAudio());
+    // Older projects (paths only) gain their content ids here, a budget per open (it stops when another opens); a
+    // file that moved is found by its content.
+    unawaited(hashProjectFiles(budgetBytes: openHashBudgetBytes).then((n) => n > 0 ? checkMissingFiles() : null).catchError((_) {}));
   }
 }

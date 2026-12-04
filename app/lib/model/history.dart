@@ -204,6 +204,16 @@ class ProjectHistory {
   /// state stored): the burst it falls in keeps the whole project.
   void changedOutsideOps() => _coarse = true;
 
+  /// The project changed by bookkeeping that is no edit (content ids given to its files, a moved file found by its
+  /// content; asset_ids.dart) and now stands at [current]: no step and redo is kept. With nothing pending the
+  /// history takes [current] as where it stands, so the next step's "before" has the change and an undo keeps it;
+  /// with a burst open (or ops or a change outside them pending) the change rides in that burst instead. [force]:
+  /// right after an undo or redo, where the project stood at the history's last stable point but for this change.
+  void rebase(String current, {bool force = false}) {
+    if (_stable == null || (!force && (_open || _coarse || _pending.isNotEmpty))) return;
+    _setStable(current);
+  }
+
   /// A new project (or one just opened): no history, and [current] is where it stands.
   void reset(String current) {
     _steps.clear();

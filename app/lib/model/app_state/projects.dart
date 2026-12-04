@@ -187,8 +187,12 @@ extension AppStateProjects on AppState {
       _restoring = false;
     }
     final current = _snapshot();
+    _keptAfterRestore = null;
     if (inverses.isNotEmpty) _restore(current);
-    return (inverses: inverses, current: current);
+    // Bookkeeping put back on the project after the ops (content ids, relinks) is where the history stands.
+    final now = _keptAfterRestore ?? current;
+    _keptAfterRestore = null;
+    return (inverses: inverses, current: now);
   }
 
   bool _restore(String snapshot) {
@@ -199,7 +203,14 @@ extension AppStateProjects on AppState {
       project = ProjectDoc.fromJson(jsonDecode(snapshot) as Map<String, dynamic>)
         ..timeSpentSeconds = spent
         ..lastExport = exported;
+      // Content ids and files found by their content are no edits: no undo takes them away (G8).
+      final kept = _reapplyBookkeeping();
       _afterHistoryMove();
+      if (kept) {
+        final now = _snapshot();
+        history.rebase(now, force: true);
+        _keptAfterRestore = now;
+      }
     } finally {
       _restoring = false;
     }
@@ -235,7 +246,7 @@ extension AppStateProjects on AppState {
     // Native effects' running state (save_state) goes into the project, so a reload or an export starts from it.
     final e = engine;
     if (e != null) {
-      if (project.storeComponentStates(e.componentStates)) changedOutsideOps();
+      if (project.storeComponentStates(e.componentStates, keep: keepAssetIds)) changedOutsideOps();
       _docGen++;
     }
     _foldTimeSpent();

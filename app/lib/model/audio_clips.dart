@@ -91,9 +91,13 @@ class LinkedRef {
 /// used in place ([link]); referenced by absolute path.
 class AudioAssetDoc {
   AudioAssetDoc({required this.id, required this.path, required this.name, this.bpm, this.seconds = 0,
-      this.channels = 0, this.sourceRate = 0, this.recorded = false, this.link});
+      this.channels = 0, this.sourceRate = 0, this.recorded = false, this.link, this.sha256});
   final String id;
   String path, name;
+
+  /// The sha256 of the file's bytes, 64 lower-case hex digits: the asset's identity beyond this device, where [path]
+  /// is only a cache entry (G8). Null until hashed (an older project gains it when it opens).
+  String? sha256;
 
   /// Set for a file in a linked sample folder: [path] is where it is on this device this session.
   LinkedRef? link;
@@ -117,6 +121,7 @@ class AudioAssetDoc {
         if (channels > 0) 'channels': channels,
         if (sourceRate > 0) 'source_rate': sourceRate,
         if (recorded) 'recorded': true,
+        if (sha256 != null) 'sha256': sha256,
       };
 
   Map<String, dynamic> toEngineJson() => {'id': id, 'path': path, if (bpm != null) 'bpm': bpm};
@@ -129,8 +134,18 @@ class AudioAssetDoc {
     return AudioAssetDoc(id: id, path: path, link: LinkedRef.fromJson(j['link']), name: _text(j['name'], 128).isEmpty ? _baseName(path) : _text(j['name'], 128),
         bpm: bpm is num && bpm.isFinite && bpm > 0 ? bpm.toDouble().clamp(20.0, 999.0) : null,
         seconds: _num(j['seconds'], 0, 0, 3 * 3600), channels: _num(j['channels'], 0, 0, 2).round(),
-        sourceRate: _num(j['source_rate'], 0, 0, 768000).round(), recorded: j['recorded'] == true);
+        sourceRate: _num(j['source_rate'], 0, 0, 768000).round(), recorded: j['recorded'] == true, sha256: cleanAssetId(j['sha256']));
   }
+}
+
+/// [v] as a sha256 id (64 lower-case hex digits), or null when it is anything else. A project's ids are untrusted.
+String? cleanAssetId(Object? v) {
+  if (v is! String || v.length != 64) return null;
+  final s = v.toLowerCase();
+  for (final c in s.codeUnits) {
+    if (!((c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66))) return null;
+  }
+  return s;
 }
 
 /// A path that is only good for this run of the app: an open file handle through /proc (an Android document).
@@ -586,3 +601,8 @@ double _num(Object? v, double or, double lo, double hi) =>
     v is num && v.isFinite ? v.toDouble().clamp(lo, hi).toDouble() : or;
 
 String _baseName(String path) => path.split(RegExp(r'[/\\]')).last;
+
+/// [name] (a file name or archive path) with ` n` before its extension: `kick.wav` → `kick 2.wav`, `noext` →
+/// `noext 2`; a dot in a folder name is no extension. For a name already taken in a folder.
+String numberedName(String name, int n) =>
+    name.replaceFirstMapped(RegExp(r'(\.[^./\\]*)?$'), (m) => ' $n${m[1] ?? ''}');

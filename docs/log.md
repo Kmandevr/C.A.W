@@ -1,11 +1,12 @@
 ---
 title: Log
 summary: Dated history of changes, newest first.
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # Log
 
+- 2026-12-04: Content-hashed assets (G8, hidden groundwork): `AudioAssetDoc.sha256` and an `asset` id on sample slots, sampler zones and Flock's sample, hashed off the UI isolate on import, record and render and lazily for older projects; a per-device path cache, dedupe of the same content imported twice, and the ids carried through export and import (`asset_ids.dart`, `test/asset_ids_test.dart`).
 - 2026-12-03: The collab transport after a security review: an invite reaches a session only through a knock the owner admitted, a device holds no slot until the host core welcomes it (a hello deadline, then an admission deadline that a password check in progress holds, a small message cap and send queue, pings not counted), what the host queues for a member is bounded (pongs before the welcome, a catch-up after it), IPv6 counts by /64 with a cap on connections not yet joined, in all and per address, knocks are capped per invite and per address, Android backups leave the collab keys out, and `caw_host` builds from a committed lockfile ([app](app.md), [decisions](decisions.md)).
 - 2026-12-03: `caw_host`, the standalone session host program (`caw_collab/bin/`): sessions from a config file over file storage, a JSON event log without secrets, clean shutdown on SIGINT/SIGTERM, serving over the TLS WebSocket `NetHost` with a stored host identity and printed invites (`--invite`); CI builds it for Linux x64, Linux Arm64 and Windows x64 on Main, plus a container image ([app](app.md), [decisions](decisions.md)).
 - 2026-12-03: `caw_collab` gains its transport (`lib/net/`, not yet used by the app): a TLS WebSocket `HostTransport` with pinned self-signed host certificates, Ed25519 device keys signing each join, invite links with a 128-bit secret, knock-to-join, and size caps and deadlines; the app keeps the keys (`lib/model/collab/identity.dart`) ([app](app.md), [decisions](decisions.md)).

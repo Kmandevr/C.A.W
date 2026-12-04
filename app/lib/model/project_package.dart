@@ -12,6 +12,8 @@ import '../engine/engine.dart';
 import '../ui/theme.dart';
 import '../version.dart';
 import 'app_state.dart';
+import 'asset_ids.dart';
+import 'audio_clips.dart' show cleanAssetId, numberedName;
 import 'arrange_fx.dart';
 import 'audio_edit.dart';
 import 'native_components.dart';
@@ -81,21 +83,37 @@ void writeProjectPackage(String out, String projectJson, List<PackFile> files, L
   final zip = ZipWriter.create(out);
   try {
     final entries = <Map<String, Object?>>[...listed];
-    zip.addBytes('project.json', utf8.encode(projectJson));
-    for (final f in files) {
+    // The files' hashes first: they are the manifest's and, by each file's reference, the content ids in
+    // project.json (G8), so an export reads no file only to give it an id, and a stale id is corrected.
+    final fileShas = [for (final f in files) sha256OfFileSync(f.source)];
+    final listedShas = [
+      for (final (source, _) in hashOnly)
+        () {
+          try {
+            return sha256OfFileSync(source);
+          } catch (_) {
+            return '';
+          }
+        }(),
+    ];
+    final ids = <String, String>{
+      for (final (i, f) in files.indexed)
+        if (f.entry['reference'] case final String reference) reference: fileShas[i],
+      for (final (i, (_, entry)) in hashOnly.indexed)
+        if ((entry['reference'], listedShas[i]) case (final String reference, final sha) when sha.isNotEmpty) reference: sha,
+    };
+    zip.addBytes('project.json', utf8.encode(projectJsonWithIds(projectJson, ids)));
+    for (final (i, f) in files.indexed) {
       zip.addFile(f.archivePath, f.source);
       entries.add({...f.entry, 'path': f.archivePath, 'packaged': true, 'size': File(f.source).lengthSync(),
-          'sha256': sha256OfFileSync(f.source)});
+          'sha256': fileShas[i]});
     }
     for (final (path, bytes, entry) in extras) {
       zip.addBytes(path, bytes);
       entries.add({...entry, 'path': path, 'packaged': true, 'size': bytes.length, 'sha256': sha256Hex(bytes)});
     }
-    for (final (source, entry) in hashOnly) {
-      var sha = '';
-      try {
-        sha = sha256OfFileSync(source);
-      } catch (_) {}
+    for (final (i, (_, entry)) in hashOnly.indexed) {
+      final sha = listedShas[i];
       entries.add({...entry, 'packaged': false, if (sha.isNotEmpty) 'sha256': sha});
     }
     zip.addBytes('manifest.json', utf8.encode(const JsonEncoder.withIndent('  ').convert({
@@ -196,7 +214,7 @@ Future<_Unpacked> _unpack(String path, String audioDir, String binaryDir, String
       final base = safeArchiveName(name);
       var candidate = '$dir${Platform.pathSeparator}$base';
       for (var n = 2; File(candidate).existsSync() || taken.contains(candidate.toLowerCase()); n++) {
-        candidate = '$dir${Platform.pathSeparator}${base.replaceFirst(RegExp(r'(\.[^.]*)?$'), ' $n\$1')}';
+        candidate = '$dir${Platform.pathSeparator}${numberedName(base, n)}';
       }
       taken.add(candidate.toLowerCase());
       return candidate;
@@ -306,8 +324,6 @@ Future<void> _writeOffThread(String out, String projectJson, List<PackFile> file
         List<Map<String, Object?>> listed) =>
     Isolate.run(() => writeProjectPackage(out, projectJson, files, extras, hashOnly, listed));
 
-Future<String> _hashOffThread(String path) => Isolate.run(() => sha256OfFileSync(path));
-
 final Expando<Map<String, String>> _knownHashes = Expando('hashes of files a package listed');
 
 final Expando<Set<String>> _picked = Expando('files the user picked this session');
@@ -363,6 +379,11 @@ extension ProjectPackaging on AppState {
     final name = safeArchiveName(project.name.isEmpty ? 'Caw_Project' : project.name).replaceAll(' ', '_');
     final out = File('${dir.path}${Platform.pathSeparator}$name.$projectExtension');
     final pack = [for (final d in deps) if (selected.contains(d.key) && d.packageable) d];
+    final openedId = project.id;  // an undo makes a new ProjectDoc of the same project: that is no other project
+    // The files carry their content ids (G8), so the other side shares one identity. A package's are the hashes
+    // its writer makes anyway ([writeProjectPackage]); a plain project file gets what the open's budget allows.
+    if (pack.isEmpty) await hashProjectFiles(budgetBytes: AppState.openHashBudgetBytes, relink: false);
+    if (project.id != openedId) throw const FormatException('Another project was opened during the export.');
     final json = project.toJson();
     if (pack.isEmpty) {
       await out.writeAsString(const JsonEncoder.withIndent('  ').convert(json), flush: true);
@@ -378,7 +399,7 @@ extension ProjectPackaging on AppState {
     String unique(String path) {
       var p = path;
       for (var n = 2; !used.add(p.toLowerCase()); n++) {
-        p = path.replaceFirst(RegExp(r'(\.[^./]*)?$'), ' $n\$1');
+        p = numberedName(path, n);
       }
       return p;
     }
@@ -403,7 +424,7 @@ extension ProjectPackaging on AppState {
           }
           final archive = unique('assets/${safeArchiveName(d.name)}');
           final reference = 'package:$archive';
-          relinkProjectPath(copy, path, reference);
+          relinkProjectPath(copy, path, reference, keepId: true);
           files.add((archivePath: archive, source: path, entry: {...entry, 'reference': reference}));
         case DependencyKind.binary:
           if (!picked) continue;
@@ -518,7 +539,12 @@ extension ProjectPackaging on AppState {
     knownFileHashes.addAll(unpacked.hashes);
     await importProject(project, id: id, prepare: (copy) {
       for (final (reference, file, _) in unpacked.files) {
-        relinkProjectPath(copy, reference, file);
+        relinkProjectPath(copy, reference, file, keepId: true);
+      }
+      // The package's own hashes were checked against the files as they were unpacked: they are the content ids,
+      // whatever the project.json claimed (it is untrusted).
+      for (final (_, file, sha) in unpacked.files) {
+        if (cleanAssetId(sha) case final id?) applyAssetId(copy, file, id);
       }
       // Network, device and URL paths become missing files before anything looks at them (a hash goes along).
       quarantineUnsafePaths(copy, '$audioDir${Platform.pathSeparator}missing', moved: (from, to) {
@@ -530,28 +556,38 @@ extension ProjectPackaging on AppState {
   }
 
   /// Re-links the missing file [missing] to a copy of [source] in the project's audio folder (Locate… and
-  /// Replace…). With [verify] and a hash the package recorded, a different file is refused (FormatException).
-  Future<void> relinkMissingFile(ProjectDependency missing, String source, {bool verify = true}) async {
+  /// Replace…). With [verify] and a hash the package recorded (and verified), a different file is refused
+  /// (FormatException). A content id only the project records (G8) may be stale, or from a project file that came
+  /// from elsewhere: a different file is linked, and the warning to show is returned (null: nothing to say).
+  Future<String?> relinkMissingFile(ProjectDependency missing, String source, {bool verify = true}) async {
     final from = missing.path;
-    if (from == null) return;
+    if (from == null) return null;
     final expected = knownFileHashes[from];
+    final recorded = assetIdAt(project, from);
     final dir = audioDirectory;
     await dir.create(recursive: true);
     final base = safeAudioName(source.split(RegExp(r'[/\\]')).last);
     var out = File('${dir.path}${Platform.pathSeparator}$base');
     for (var n = 2; await out.exists(); n++) {
-      out = File('${dir.path}${Platform.pathSeparator}${base.replaceFirst(RegExp(r'(\.[^.]*)?$'), ' $n\$1')}');
+      out = File('${dir.path}${Platform.pathSeparator}${numberedName(base, n)}');
     }
     final size = await File(source).length();
     if (size > PackageLimits.audioBytes) throw const FormatException('The file is over 1 GB.');
     await File(source).copy(out.path);
     // The copy is what gets checked (the source could change between a check and a copy).
-    if (verify && expected != null && await _hashOffThread(out.path) != expected) {
+    final got = await assetCache.hashOf(out.path);
+    if (verify && expected != null && got != expected) {
       await out.delete();
       throw FormatException('${source.split(RegExp(r'[/\\]')).last} is not the file this project used.');
     }
-    editProject((p) => relinkProjectPath(p, from, out.path));
+    editProject((p) {
+      relinkProjectPath(p, from, out.path);
+      if (got != null) applyAssetId(p, out.path, got);
+    });
     knownFileHashes.remove(from);
     await checkMissingFiles();
+    return verify && expected == null && recorded != null && got != recorded
+        ? '${source.split(RegExp(r'[/\\]')).last} is not the same content this project recorded.'
+        : null;
   }
 }

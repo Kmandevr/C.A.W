@@ -57,12 +57,19 @@ extension AudioEdit on AppState {
   /// or throws a [FormatException] with the engine's reason when the file isn't audio it can read.
   Future<AudioAssetDoc> importAudio(String name, Stream<List<int>> Function() read,
       {void Function(int bytes)? onProgress, double? bpm}) async {
+    // Another project opened while this one's file was copied, hashed or read: it is no import of that one's, and
+    // nothing of either is deduped or deleted (the copy stays in this project's folder). An undo or redo makes a new
+    // ProjectDoc of the same project: the import goes on in it.
+    final openedId = project.id;
+    void stillOpen() {
+      if (project.id != openedId) throw const FormatException('Another project was opened during the import.');
+    }
     final dir = audioDirectory;
     await dir.create(recursive: true);
     final base = safeAudioName(name);
     var out = File('${dir.path}${Platform.pathSeparator}$base');
     for (var n = 2; await out.exists(); n++) {
-      out = File('${dir.path}${Platform.pathSeparator}${base.replaceFirst(RegExp(r'(\.[^.]*)?$'), ' $n\$1')}');
+      out = File('${dir.path}${Platform.pathSeparator}${numberedName(base, n)}');
     }
     final sink = out.openWrite();
     var copied = 0;
@@ -79,13 +86,28 @@ extension AudioEdit on AppState {
       if (await out.exists()) await out.delete();
       rethrow;
     }
+    // The copy's content id, off the UI isolate. The same content imported again is the asset the project already has
+    // (the new copy goes), so one file is one asset (G8).
+    await assetCache.load();
+    final sha = await assetCache.hashOf(out.path);
+    stillOpen();
+    if (sha != null) {
+      final same = await assetWithContent(sha, except: out.path);
+      stillOpen();
+      if (same != null) {
+        if (await out.exists()) await out.delete();
+        return same;
+      }
+    }
     final info = await audioIo.loadAsset(out.path);
+    stillOpen();
     if (!info.ok) {
       if (await out.exists()) await out.delete();
       throw FormatException(info.error.isEmpty ? 'The engine could not read this file.' : info.error);
     }
     final asset = addAssetFor(out.path, name: name.replaceFirst(RegExp(r'\.[^.]*$'), ''), info: info,
-        bpm: bpm ?? guessBpm(name));
+        bpm: bpm ?? guessBpm(name), sha256: sha);
+    if (sha != null) unawaited(assetCache.save());
     // Batch 1.0.4: a file whose name gave no tempo has it estimated from its onsets (kept only when sure).
     if (asset.bpm == null) unawaited(detectAssetTempo(asset).catchError((_) => null));
     return asset;
@@ -97,15 +119,16 @@ extension AudioEdit on AppState {
 
   /// Adds (or finds) the asset for a file already in app storage (a recording, a sample pack's WAV): no copy.
   AudioAssetDoc addAssetFor(String path, {String? name, AssetInfo? info, double? bpm, bool recorded = false,
-      double seconds = 0}) {
+      double seconds = 0, String? sha256}) {
     final known = project.assets.where((a) => a.path == path).firstOrNull;
     if (known != null) {
       if (info != null && info.ok) _fill(known, info);
+      if (sha256 != null) known.sha256 = sha256;
       return known;
     }
     final asset = AudioAssetDoc(id: newId('a'), path: path,
         name: name ?? path.split(RegExp(r'[/\\]')).last.replaceFirst(RegExp(r'\.[^.]*$'), ''),
-        bpm: bpm, recorded: recorded, seconds: seconds);
+        bpm: bpm, recorded: recorded, seconds: seconds, sha256: sha256);
     if (info != null && info.ok) _fill(asset, info);
     final hint = linkedPathHint.remove(path);
     if (hint != null) {

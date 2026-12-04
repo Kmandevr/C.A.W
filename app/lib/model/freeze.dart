@@ -62,6 +62,7 @@ extension Freeze on AppState {
             channels: 2, sourceRate: rate);
         editProject((p) {
           p.assets.add(asset);
+          hashAsset(asset).ignore();
           layer
             ..frozenAsset = asset.id
             ..frozenContext = p.freezeContext;
@@ -143,6 +144,7 @@ extension Freeze on AppState {
               stretch: AudioStretch.keepPitch, color: first.color);
           editProject((p) {
             p.assets.add(asset);
+            hashAsset(asset).ignore();
             final at = layer.audioClips.indexWhere((c) => ids.contains(c.id));
             layer.audioClips.removeWhere((c) => ids.contains(c.id));
             layer.audioClips.insert(at < 0 ? layer.audioClips.length : math.min(at, layer.audioClips.length), clip);
@@ -176,6 +178,7 @@ extension Freeze on AppState {
     );
     editProject((p) {
       p.assets.add(asset);
+      hashAsset(asset).ignore();
       p.layers.insert(p.layers.indexOf(source) + 1, track);
       if (muteTrack) source.mute = true;
       for (final c in source.clips) {

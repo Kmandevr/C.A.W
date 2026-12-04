@@ -6,6 +6,7 @@ import 'dart:math' as math;
 
 import 'app_state.dart';
 import 'arrange_fx.dart';
+import 'audio_clips.dart' show cleanAssetId;
 import 'project.dart';
 
 const samplerComponentId = 'org.caw.sampler';
@@ -26,9 +27,13 @@ class SamplerZone {
       this.tune = 0, this.transpose = 0, this.keytrack = 100, this.volume = 0, this.pan = 0, this.veltrack = 100,
       this.offset = 0, this.end = 0, this.loopMode, this.loopStart = 0, this.loopEnd = 0, this.loopCrossfade = 0,
       this.seqLength = 1, this.seqPosition = 1, this.loRand = 0, this.hiRand = 1, this.group = 0, this.offBy = 0,
-      this.attack = -1, this.decay = -1, this.sustain = -1, this.release = -1, this.stretch = false, this.stretchBpm = 0});
+      this.attack = -1, this.decay = -1, this.sustain = -1, this.release = -1, this.stretch = false, this.stretchBpm = 0,
+      this.assetId});
 
   String path;
+
+  /// The sha256 of the file at [path] (G8): its identity beyond this device; null until hashed.
+  String? assetId;
   int loKey, hiKey, root, loVel, hiVel, transpose;
   double tune, keytrack, volume, pan, veltrack;
   int offset, end;
@@ -57,7 +62,7 @@ class SamplerZone {
   bool covers(int key, int vel) => key >= loKey && key <= hiKey && vel >= loVel && vel <= hiVel;
 
   Map<String, dynamic> toJson() => {
-        'path': path, 'lokey': loKey, 'hikey': hiKey, 'pitch_keycenter': root, 'lovel': loVel, 'hivel': hiVel,
+        'path': path, if (assetId != null) 'asset': assetId, 'lokey': loKey, 'hikey': hiKey, 'pitch_keycenter': root, 'lovel': loVel, 'hivel': hiVel,
         if (tune != 0) 'tune': tune,
         if (transpose != 0) 'transpose': transpose,
         if (keytrack != 100) 'pitch_keytrack': keytrack,
@@ -88,7 +93,7 @@ class SamplerZone {
         j[k] is num && (j[k] as num).isFinite ? (j[k] as num).toDouble().clamp(lo, hi) : or;
     final mode = j['loop_mode'];
     final z = SamplerZone(
-      path: j['path'] as String,
+      path: j['path'] as String, assetId: cleanAssetId(j['asset']),
       loKey: i('lokey', 0, 0, 127), hiKey: i('hikey', 127, 0, 127), root: i('pitch_keycenter', 60, 0, 127),
       loVel: i('lovel', 1, 1, 127), hiVel: i('hivel', 127, 1, 127),
       tune: d('tune', 0, -9600, 9600), transpose: i('transpose', 0, -127, 127), keytrack: d('pitch_keytrack', 100, -1200, 1200),
