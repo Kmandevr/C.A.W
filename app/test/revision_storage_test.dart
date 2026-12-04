@@ -65,6 +65,7 @@ void main() {
     expect((await ProjectStorage(root).load('song'))!.bpm, 160);
     // New revisions carry on from the log's numbers.
     expect(fresh.appendRevision('song', text(back..bpm = 170)), 3);
+    await fresh.revisionsWritten(); // before tearDown deletes the folder
   });
 
   test('revisions the file already holds are not replayed over newer edits', () async {
