@@ -222,7 +222,7 @@ class ProjectStorage {
     _queueLog(() async {
       if (!await _file(id).exists()) return;
       final record = text.length < 64 << 10
-          ? RevisionLog.frame(RevisionLog.revisionJson(seq, when, kind, author: author, label: label, state: text))
+          ? RevisionLog.revisionRecord(seq, when, kind, author: author, label: label, state: text)
           : await _frameOffThread(seq, when, kind, author, label, text);
       await _append(id, seq, record);
     });
@@ -230,7 +230,7 @@ class ProjectStorage {
   }
 
   static Future<Uint8List> _frameOffThread(int seq, DateTime at, String kind, String? author, String? label, String state) =>
-      Isolate.run(() => RevisionLog.frame(RevisionLog.revisionJson(seq, at, kind, author: author, label: label, state: state)));
+      Isolate.run(() => RevisionLog.revisionRecord(seq, at, kind, author: author, label: label, state: state));
 
   /// Completes once every revision and compaction queued so far has landed.
   Future<void> revisionsWritten() => _logQueued == 0 ? Future<void>.value() : _logging;

@@ -69,8 +69,11 @@ abstract final class RevisionLog {
   /// The log's file name for project [id].
   static String fileName(String id) => '$id.log';
 
-  /// The most one record may hold (a project's own limit, [LibraryLimits.projectBytes]).
-  static const maxRecordBytes = 64 << 20;
+  /// The biggest project state a revision holds: a project's own limit ([LibraryLimits.projectBytes]).
+  static const maxStateBytes = 64 << 20;
+
+  /// The most one record may hold: a state of [maxStateBytes] and room for the revision's details.
+  static const maxRecordBytes = maxStateBytes + (16 << 10);
 
   /// A log over this many bytes is not read (nothing is recovered from it); the next write starts a new one.
   static const maxLogBytes = 128 << 20;
@@ -133,6 +136,16 @@ abstract final class RevisionLog {
     });
     if (state == null) return meta;
     return '${meta.substring(0, meta.length - 1)},"state":$state}';
+  }
+
+  /// A revision framed as one record ([revisionJson]). One whose state would make it bigger than a record may be
+  /// is kept without its state (its details still count, and the log reads on after it).
+  static Uint8List revisionRecord(int seq, DateTime at, String kind, {String? author, String? label, String? state}) {
+    final whole = frame(revisionJson(seq, at, kind, author: author, label: label, state: state));
+    if (state == null) return whole;
+    final body = int.parse(ascii.decode(whole.sublist(0, whole.indexOf(0x3A))));
+    if (body <= maxRecordBytes) return whole;
+    return frame(revisionJson(seq, at, kind, author: author, label: label));
   }
 
   static String _cut(String s, int n) => s.length <= n ? s : s.substring(0, n);

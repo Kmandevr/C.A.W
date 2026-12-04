@@ -75,6 +75,23 @@ void main() {
     expect(badRecord.lastSeq, 1);
   });
 
+  test('a project at the size limit still fits in a record with its details; a bigger one is kept without its state', () {
+    String state(int bytes) {
+      const head = '{"id":"p","pad":"', tail = '"}';
+      return '$head${'x' * (bytes - head.length - tail.length)}$tail';
+    }
+    final biggest = state(RevisionLog.maxStateBytes);
+    final record = RevisionLog.revisionRecord(1, DateTime.utc(2026), RevisionLog.edit,
+        author: 'a' * RevisionLog.maxAuthor, label: '\u0001' * RevisionLog.maxLabel, state: biggest);
+    final b = BytesBuilder()..add(RevisionLog.frame(RevisionLog.headJson('p')))..add(record);
+    expect(RevisionLog.scan(b.takeBytes(), 'p').lastState?.$1, 1);
+    final over = RevisionLog.revisionRecord(2, DateTime.utc(2026), RevisionLog.edit, state: state(RevisionLog.maxRecordBytes));
+    final c = BytesBuilder()..add(RevisionLog.frame(RevisionLog.headJson('p')))..add(over)..add(RevisionLog.frame(_rev(3)));
+    final s = RevisionLog.scan(c.takeBytes(), 'p');
+    expect([for (final r in s.revisions) r.seq], [2, 3], reason: 'the revision is kept, and the log goes on after it');
+    expect(s.lastState, isNull);
+  });
+
   test('compaction keeps every revision\'s details and only the newest unsaved state', () {
     final bytes = _log('p', [
       for (var i = 1; i <= 5; i++) _rev(i, state: {'id': 'p', 'bpm': 100 + i}),
