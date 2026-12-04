@@ -80,10 +80,17 @@ class ProjectStorage {
           final vf = File(viewPath);
           if (vf.existsSync() && vf.lengthSync() <= ProjectView.maxBytes) v = vf.readAsStringSync();
         } catch (_) {}
-        final fileJson = jsonDecode(t) as Map<String, dynamic>;
+        // A file that no longer reads (torn by a failing disk or another program) may still be recovered from
+        // the newest state its log holds; with none, it stays unreadable.
+        Map<String, dynamic>? fileJson;
+        try {
+          fileJson = jsonDecode(t) as Map<String, dynamic>;
+        } catch (_) {
+          fileJson = null;
+        }
         // The revision the file was saved at; the log's revisions after it (a crash before the next save) bring
         // the project to its newest state. A log that can't be read, or holds nothing newer, changes nothing.
-        final saved = switch (fileJson[revisionKey]) { final int n when n > 0 => n, _ => 0 };
+        final saved = switch (fileJson?[revisionKey]) { final int n when n > 0 => n, _ => 0 };
         var seq = saved;
         int? logEnd;
         Map<String, dynamic>? recovered;
@@ -103,6 +110,7 @@ class ProjectStorage {
           recovered = null;
         }
         if (recovered != null) return (recovered, '', '', null, seq, logEnd, true);
+        if (fileJson == null) throw const FormatException('The project file does not read.');
         final merged = ProjectView.merge(fileJson, v);
         // The two files as a save of this project would write them: when the disk has them otherwise (an old
         // project's view still in its file), the next save moves it and keeps the file's modified time.

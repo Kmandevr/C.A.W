@@ -68,6 +68,24 @@ void main() {
     await fresh.revisionsWritten(); // before tearDown deletes the folder
   });
 
+  test('a project file that no longer reads is recovered from its log\'s newest state', () async {
+    final p = song();
+    await storage.save(p);
+    storage.appendRevision('song', text(p..bpm = 150));
+    await storage.save(p);
+    await storage.revisionsWritten();
+    await file('song.json').writeAsString('{"id":"song","na');  // torn by a failing disk or another program
+    final fresh = ProjectStorage(root);
+    final back = await fresh.load('song');
+    expect(back?.bpm, 150);
+    await fresh.save(back!);
+    expect((await ProjectStorage(root).load('song'))!.bpm, 150, reason: 'the next save writes the file again');
+    // With no log to recover from, a damaged file still loads as nothing, as before.
+    await file('song.json').writeAsString('junk');
+    await file('song.log').delete();
+    expect(await ProjectStorage(root).load('song'), isNull);
+  });
+
   test('revisions the file already holds are not replayed over newer edits', () async {
     final p = song();
     await storage.save(p);
