@@ -163,6 +163,13 @@ class HostSettings {
     if (passwordChecksAtOnce < 1 || passwordQueue < 0) return 'the password check caps are out of range';
     if (passwordIterations < PasswordHash.floor) return 'password iterations are under ${PasswordHash.floor}';
     if (dedupeMemory < 1 || snapshotEveryOps < 1 || maxInviteUses < 1 || maxInvites < 1) return 'a count is under 1';
+    final p = presence, b = blobTransfer;
+    if (p.perSecond < 1 || p.burst < 1 || p.lockLeaseMs < 1 || p.maxLocksPerMember < 1 || p.maxLocks < 1 || p.lockMemory < 1) {
+      return 'a presence setting is under 1';
+    }
+    if (b.bytesPerSecond < 1 || b.burstBytes < blobChunkBytes || b.maxPartials < 1 || b.maxBacklogBytes < 0) {
+      return 'a blob transfer setting is out of range (the burst must hold one chunk of $blobChunkBytes bytes)';
+    }
     return null;
   }
 }
