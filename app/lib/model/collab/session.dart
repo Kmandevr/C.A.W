@@ -99,6 +99,7 @@ class CollabSession extends ChangeNotifier implements SessionCopyGate {
   // Starting and ending.
 
   Future<void> host() async {
+    lastKept = null;  // the last session's ending is not this one's
     await link.host(draft);
     _owned = true;
     _active = true;
@@ -106,6 +107,7 @@ class CollabSession extends ChangeNotifier implements SessionCopyGate {
 
   Future<void> join(InviteLink invite, {required String name, String? password}) async {
     _accepted = false;
+    lastKept = null;  // the last session's ending is not this one's
     await link.join(invite, name: name, password: password);
     if (inSession) _active = true;
   }

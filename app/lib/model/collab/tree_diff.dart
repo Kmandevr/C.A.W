@@ -30,6 +30,13 @@ List<Op> treeDiff(CollabTree from, CollabTree to, {String author = 'local'}) {
       // The nodes that stay where they are: the longest run of [wanted] already in this list in the same order.
       final at = {for (var i = 0; i < have.length; i++) have[i]: i};
       final kept = _longestRun([for (final c in wanted) at[c] ?? -1]).map((i) => wanted[i]).toSet();
+      // The key of the next kept node after each place, in one pass from the end.
+      final nextKept = List<String?>.filled(wanted.length, null);
+      String? after;
+      for (var i = wanted.length - 1; i >= 0; i--) {
+        nextKept[i] = after;
+        if (kept.contains(wanted[i])) after = from.node(wanted[i])!.key;
+      }
       String? prev;
       for (var i = 0; i < wanted.length; i++) {
         final c = wanted[i];
@@ -38,13 +45,7 @@ List<Op> treeDiff(CollabTree from, CollabTree to, {String author = 'local'}) {
           sync(c);
           continue;
         }
-        String? next;
-        for (var j = i + 1; j < wanted.length; j++) {
-          if (kept.contains(wanted[j])) {
-            next = from.node(wanted[j])!.key;
-            break;
-          }
-        }
+        final next = nextKept[i];
         final String key;
         try {
           key = FractionalKeys.between(prev, next);

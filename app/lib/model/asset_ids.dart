@@ -31,6 +31,10 @@ class AssetPathCache {
 
   final File? file;
   final int maxEntries;
+
+  /// Which paths may be read at all: the device's own roots (projects, audio, sample packs, drum samples, linked
+  /// library folders, files the user picked). Null allows any plain local file (a test's own cache).
+  bool Function(String path)? allow;
   final Future<String> Function(String path) _hasher;
   final Map<String, _Seen> _byPath = {};
   final Map<String, Future<String?>> _inFlight = {};
@@ -46,14 +50,25 @@ class AssetPathCache {
   /// [maxAssetBytes]; never throws. [onRead] hears the bytes read when this call reads the file (not when the
   /// cache answers, or another call is already reading it).
   Future<String?> hashOf(String path, {void Function(int bytes)? onRead}) {
-    if (!isSafeLocalPath(path)) return Future.value();
+    if (!mayRead(path)) return Future.value();
     return _inFlight[path] ??= _hash(path, onRead).whenComplete(() {
       _inFlight.remove(path);
     });
   }
 
+  /// Whether [path] may be read for its content: a safe local path, nothing under /proc, /dev or /sys (a handle or
+  /// a link into another file system), and under [allow]'s roots. The file itself is checked when it is read.
+  bool mayRead(String path) {
+    if (!isSafeLocalPath(path) || isSessionPath(path)) return false;
+    final s = path.replaceAll('\\', '/');
+    if (s.startsWith('/dev/') || s.startsWith('/sys/')) return false;
+    return allow?.call(path) ?? true;
+  }
+
   Future<String?> _hash(String path, void Function(int bytes)? onRead) async {
     try {
+      // The path itself, not where a link points: a link is never read.
+      if (await FileSystemEntity.type(path, followLinks: false) != FileSystemEntityType.file) return null;
       final before = await FileStat.stat(path);
       if (before.type != FileSystemEntityType.file || before.size > maxAssetBytes) return null;
       final seen = _byPath[path];
@@ -98,7 +113,7 @@ class AssetPathCache {
       if (e.value.sha != sha || skip.contains(e.key) || (allow != null && !allow(e.key))) continue;
       try {
         final stat = FileStat.statSync(e.key);
-        if (stat.type == FileSystemEntityType.file && stat.size == e.value.size &&
+        if (FileSystemEntity.typeSync(e.key, followLinks: false) == FileSystemEntityType.file && stat.type == FileSystemEntityType.file && stat.size == e.value.size &&
             stat.modified.millisecondsSinceEpoch == e.value.mtime) {
           return e.key;
         }

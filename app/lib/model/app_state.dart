@@ -245,6 +245,14 @@ class AppState extends ChangeNotifier implements StressHost {
   /// bridge, collab/song_bridge.dart, sends what changed); null outside a session.
   void Function()? onProjectEdit;
 
+  /// The id of a project whose paths another device named (a live session's song on a member): nothing of opening
+  /// a file is done to it by itself (no linked samples resolved, no files hashed or found by content), so a path
+  /// the session names is never read here. Null otherwise.
+  String? foreignSongId;
+
+  /// Whether the open project is [foreignSongId]'s.
+  bool get foreignSongOpen => foreignSongId != null && project.id == foreignSongId;
+
   /// Whether the open project may be kept: saved, logged, duplicated, exported or made a template. Only a session's
   /// song on a member the host gave no copy is held back; the app's own projects never are.
   bool get mayKeepProject {

@@ -21,6 +21,8 @@ import 'package:caw/model/collab/song_bridge.dart';
 import 'package:caw/model/default_project.dart';
 import 'package:caw/model/instance_ids.dart';
 import 'package:caw/model/project.dart';
+import 'package:caw/model/project_package.dart';
+import 'package:caw/model/sample_use.dart';
 import 'package:caw/model/settings.dart';
 import 'package:caw/platform/nsd.dart';
 import 'package:caw_collab/caw_collab.dart';
@@ -430,5 +432,81 @@ void main() {
     await converged('kim back');
     expect(kim.layer('tdrums001').volume, 0.7);
     expect(host.layer('tbass0001').pan, -0.4, reason: 'her offline edit reached the host');
+  });
+
+  group('a host that names this device\'s files', () {
+    /// The host's song with one more sound: [path] as the host names it, no content id, and [link] if given.
+    Future<void> hostNaming(String path, {LinkedRef? link}) async {
+      host.state.project
+        ..assets.add(AudioAssetDoc(id: 'evil', path: path, name: 'loop', link: link))
+        ..layers[1].audioClips.add(AudioClipDoc(id: 'acl000002', assetId: 'evil', lengthSeconds: 1));
+      host.state.history.reset(jsonEncode(host.state.project.toJson()));
+      await start();
+      await converged('the seed');
+      // Edits from Kim (her pushes declare sounds) and a later hashing pass find nothing to read.
+      kim.state.mixLayer(kim.layer('tbass0001'), volume: 0.6);
+      await converged('kim\'s edit');
+      expect(await kim.state.hashProjectFiles(), 0, reason: 'the session\'s song is never hashed here');
+      kim.state.mixLayer(kim.layer('tbass0001'), volume: 0.5);
+      await converged('kim\'s second edit');
+    }
+
+    void neverRead(String path, String secretHash) {
+      expect(host.link.client.confirmed.blobs.keys, [hash], reason: 'nothing of Kim\'s was declared');
+      expect(kim.state.project.assets.map((a) => a.path), isNot(contains(path)), reason: 'the session\'s path is a placeholder');
+      final evil = kim.state.project.assets.firstWhere((a) => a.id == 'evil');
+      expect(evil.sha256, isNull, reason: 'never hashed');
+      expect(File(evil.path).existsSync(), isFalse);
+      expect(kim.state.assetCache.knownPath(secretHash), isNull, reason: 'Kim\'s cache never read it');
+      expect(kim.link._up!.uploads, isEmpty, reason: 'nothing went up');
+    }
+
+    test('a /proc path to an app-private file, with a link and no content id, is never read or sent', () async {
+      final secret = File('${root.path}/kim/private/device.key')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('the device key');
+      final proc = '/proc/self/root${secret.path}';
+      expect(File(proc).readAsStringSync(), 'the device key', reason: 'the exploit\'s path reaches the file here');
+      await hostNaming(proc, link: const LinkedRef('lib-1', 'device.key'));
+      neverRead(proc, sha256Hex(utf8.encode('the device key')));
+      expect(kim.state.isLinkedSampleFile(proc), isFalse, reason: 'a /proc path only when this device linked it');
+      expect(await kim.state.assetCache.hashOf(proc), isNull, reason: 'nothing under /proc is hashed');
+    });
+
+    test('a predictable path to a file of Kim\'s own is never taken as hers or sent', () async {
+      final drum = File('${root.path}/kim/drum_samples/kick.wav')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(List.generate(5000, (i) => i * 3 & 0xff));
+      // A file of hers that would count as the project's own (a drum sample she picked).
+      kim.state.userPickedFiles.add(drum.path);
+      await hostNaming(drum.path);
+      neverRead(drum.path, sha256Hex(drum.readAsBytesSync()));
+    });
+
+    test('a sound Kim made in the copy after joining is declared and sent', () async {
+      await start();
+      await converged('the seed');
+      final mine = Uint8List.fromList(List.generate(40000, (i) => (i * 11 + 1) & 0xff));
+      final file = File('${kim.state.audioDirectory.path}/take.wav')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(mine);
+      await kim.state.assetCache.remember(file.path, sha256Hex(mine));
+      kim.state.editProject((p) => p.assets.add(AudioAssetDoc(id: 'take', path: file.path, name: 'take', sha256: sha256Hex(mine))));
+      await until(() => host.link.client.confirmed.blobs.containsKey(sha256Hex(mine)), 'her sound declared');
+      await until(() => kim.link._up!.uploads[sha256Hex(mine)]?.state == BlobUploadState.done, 'her sound sent');
+    });
+  });
+
+  test('a member asks for every declared sound, even one it holds: the host learns nothing of its files', () async {
+    // Kim already has the host's sound in another project of hers.
+    final other = Directory('${Directory.systemTemp.path}/caw-audio/${newId('p')}')..createSync(recursive: true);
+    cleanup.add(other);
+    final own = File('${other.path}/kick.wav')..writeAsBytesSync(sound);
+    kim.state.userPickedFiles.add(own.path);  // one she may play from
+    expect(await kim.state.assetCache.hashOf(own.path), hash);
+    await start();
+    await converged('the seed');
+    await until(() => kim.link._assets!.cache.pathOf(hash) != null, 'the sound asked for and fetched anyway');
+    expect(host.link.client.confirmed.blobs.keys, [hash]);
   });
 }

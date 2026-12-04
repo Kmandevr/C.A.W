@@ -6,7 +6,9 @@
 // user's undo (simple sets as ops in place, anything else as the whole project). A refused edit rolls back: the
 // session's view drops it and the project follows. Paths are each device's own: a sound is named on this device by
 // where it is here (its own file, the session cache, or a path never made while it is fetched) and in the session by
-// the path the tree has. Leaving with the song kept moves the session's fetched sounds into the library.
+// the path the tree has. A member never reads a path the session names: it asks the host for every sound the song
+// declares (whatever it holds, so the host learns nothing of its files) and declares only files it made in the
+// copy's own audio folder. Leaving with the song kept moves the session's fetched sounds into the library.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -65,6 +67,8 @@ class SongBridge extends ChangeNotifier {
   // The paths standing for sounds not here yet: the session's path and content id of each.
   final _missing = <String, ({String shared, String? id})>{};
   final _declaring = <String>{};
+  // The content ids the session's song names (a member asks for every one).
+  final _songIds = <String>{};
   final _uploads = <String, String>{};
 
   /// Whether the open project is the session's song and goes both ways.
@@ -175,8 +179,10 @@ class SongBridge extends ChangeNotifier {
         ..timeSpentSeconds = 0
         ..lastExport = null;
       _localize(doc);
-      // The copy rule holds from the moment the copy opens: its id is the session's before it is open.
+      // The copy rule holds from the moment the copy opens: its id is the session's before it is open. Its paths
+      // are the host's: nothing of opening a file reads them.
       session.sessionProjectId = id;
+      state.foreignSongId = id;
       await state.openSessionSong(doc);
       if (!identical(_link?.songClient, c)) {
         // The session ended while the copy opened: a copy this device may not keep goes now.
@@ -208,6 +214,7 @@ class SongBridge extends ChangeNotifier {
     _client = null;
     _dirty = false;
     _paused = false;
+    state.foreignSongId = null;
     notifyListeners();
   }
 
@@ -318,8 +325,9 @@ class SongBridge extends ChangeNotifier {
         _applying = true;
         try {
           final quick = _quickOps(remote, local, view);
-          if (quick != null) state.applyForeignOps(quick);
-          if (quick == null || treeDiff(_shared(state.project, view), view).isNotEmpty) {
+          // Every op landed: the project is the view (no second tree to check it by); else the whole project.
+          final landed = quick != null && state.applyForeignOps(quick).length == quick.length;
+          if (!landed) {
             final next = ProjectTree.fromTree(view, local: state.project, id: state.project.id);
             _localize(next);
             state.applySessionSong(next, _touched(remote, local, view));
@@ -333,7 +341,7 @@ class SongBridge extends ChangeNotifier {
       debugPrint('Session change not applied: $e');
     }
     _relinkFound();
-    _needMissing();
+    _requestSounds();
     _uploadReady(c);
   }
 
@@ -420,15 +428,17 @@ class SongBridge extends ChangeNotifier {
   void _localize(ProjectDoc doc) {
     final toShared = <String, String>{}, toLocal = <String, String>{};
     _missing.clear();
+    _songIds.clear();
+    final hosting = session.isHosting;
     final assets = _link?.songAssets;
     for (final r in projectAssetRefs(doc)) {
       final shared = r.path;
       if (toLocal.containsKey(shared)) continue;
       final id = r.assetId;
+      if (id != null && isBlobHash(id)) _songIds.add(id);
       String? found = _found(id, assets);
-      if (found == null && (id == null || session.isHosting) && state.isProjectFile(shared) && File(shared).existsSync()) {
-        found = shared;
-      }
+      // Only the host's own project names its own files; a member never takes a path the session named for one.
+      if (found == null && hosting && state.isProjectFile(shared) && File(shared).existsSync()) found = shared;
       var local = found ?? _placeholder(shared, id);
       // One file of this device stands for one path of the session's (two paths of one content: the second waits).
       if (local != shared && toShared.containsKey(local)) local = _placeholder(shared, id);
@@ -479,16 +489,31 @@ class SongBridge extends ChangeNotifier {
     }
   }
 
-  /// Asks for the sounds the open song needs that aren't here (the "downloading" state shows meanwhile).
-  void _needMissing() {
+  /// A member asks for every sound the song declares, whether or not it holds the content already (it may play its
+  /// own copy meanwhile): what it asks for never tells the host which files it has. The host's own device asks only
+  /// for what it lacks (members' sounds). The "downloading" state shows while they come.
+  void _requestSounds() {
     final assets = _link?.songAssets;
-    if (assets == null || _missing.isEmpty) return;
-    final used = {for (final r in projectAssetRefs(state.project)) r.path};
-    for (final MapEntry(key: local, value: m) in _missing.entries) {
-      final id = m.id;
-      if (id == null || !used.contains(local)) continue;
-      if (assets.statusOf(id).state == CollabAssetState.missing) assets.need(id);
+    if (assets == null) return;
+    final ids = session.isHosting ? {for (final m in _missing.values) ?m.id} : _songIds;
+    for (final id in ids) {
+      if (isBlobHash(id) && assets.statusOf(id).state == CollabAssetState.missing) assets.need(id);
     }
+  }
+
+  /// Whether this device may send [path]'s bytes to the session: a plain file (not a link, nothing under /proc,
+  /// /dev or /sys) that is the host's own project file, or, on a member, one it made in the copy's own audio folder
+  /// since it joined (an import, a recording, a render), never a path the session named.
+  bool _mayUpload(String path) {
+    if (_toShared.containsKey(path) || _missing.containsKey(path)) return false;
+    if (!state.assetCache.mayRead(path)) return false;
+    try {
+      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return false;
+    } on FileSystemException {
+      return false;
+    }
+    if (session.isHosting) return state.isProjectFile(path);
+    return state.foreignSongOpen && isInsideFolders(path, [state.audioDirectory.path]);
   }
 
   /// Declares the open project's sounds the session doesn't know yet, when they are this device's own files and hold
@@ -498,7 +523,7 @@ class SongBridge extends ChangeNotifier {
     for (final r in projectAssetRefs(state.project)) {
       final id = r.assetId, path = r.path;
       if (id == null || !isBlobHash(id) || declared.containsKey(id) || _declaring.contains(id) || _uploads.containsKey(id)) continue;
-      if (_toShared.containsKey(path) || !state.isProjectFile(path)) continue;
+      if (!_mayUpload(path)) continue;
       _declaring.add(id);
       unawaited(_declare(c, id, path));
     }
@@ -507,7 +532,7 @@ class SongBridge extends ChangeNotifier {
   Future<void> _declare(SyncClient c, String id, String path) async {
     try {
       final sha = await state.assetCache.hashOf(path);
-      if (sha != id || !identical(_client, c) || !c.hasState || c.view.blobs.containsKey(id)) return;
+      if (sha != id || !_mayUpload(path) || !identical(_client, c) || !c.hasState || c.view.blobs.containsKey(id)) return;
       final size = await File(path).length();
       final dot = path.lastIndexOf('.');
       final ext = dot < 0 ? '' : path.substring(dot + 1).toLowerCase();
@@ -530,7 +555,18 @@ class SongBridge extends ChangeNotifier {
     for (final id in _uploads.keys.toList()) {
       final op = confirmed[id];
       if (op == null) continue;
-      up.uploadFile(id, op.size, _uploads.remove(id)!);
+      final path = _uploads.remove(id)!;
+      // Checked again at every chunk: a file that became a link or left the allowed folders stops the upload.
+      up.upload(id, op.size, (offset, length) {
+        if (!_mayUpload(path)) throw FileSystemException('Not this device\'s own file to send', path);
+        final raf = File(path).openSync();
+        try {
+          raf.setPositionSync(offset);
+          return raf.readSync(length);
+        } finally {
+          raf.closeSync();
+        }
+      });
     }
   }
 

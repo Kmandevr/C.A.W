@@ -26,7 +26,20 @@ extension AppStateAssets on AppState {
   AssetPathCache get assetCache {
     final s = _storage;
     return _assetCaches[this] ??= AssetPathCache(
-        file: s == null ? null : File('${s.drumSamplesDirectory.parent.path}${Platform.pathSeparator}asset-hashes.json'));
+        file: s == null ? null : File('${s.drumSamplesDirectory.parent.path}${Platform.pathSeparator}asset-hashes.json'))
+      ..allow = isOwnRootPath;
+  }
+
+  /// Whether [path] is under one of this device's own roots, where a file may be read for its content: the
+  /// projects' audio, sample packs and drum samples, the linked library folders, or a file the user picked.
+  bool isOwnRootPath(String path) {
+    if (userPickedFiles.contains(path)) return true;
+    final s = storage;
+    return isInsideFolders(path, [
+      audioDirectory.parent.path,
+      if (s != null) ...[s.samplePacksDirectory(project.id).parent.path, s.drumSamplesDirectory.path],
+      for (final f in sampleLibrary.folders) f.location,
+    ]);
   }
 
   /// A cache of a test's own (a hasher that steps in while a file is read).
@@ -137,6 +150,7 @@ extension AppStateAssets on AppState {
   /// another project opens; an undo or redo meanwhile (a new ProjectDoc of the same project) does not stop it, and
   /// what it finds goes to the project as it stands then. Returns how many references changed.
   Future<int> hashProjectFiles({int? budgetBytes, bool relink = true}) async {
+    if (foreignSongOpen) return 0;  // another device's paths: never read here
     final openedId = project.id;
     bool left() => _disposed || project.id != openedId;
     final cache = assetCache;
