@@ -1,24 +1,30 @@
-// Settings › Sound › Silence notification sounds while C.A.W is open: Android's Do Not Disturb policy, set with the
-// user's Do Not Disturb access (NotificationSilence.kt) over "caw/notification_silence"; others have none (the row hides).
+// Settings › Sound › Silence notification sounds while C.A.W is open: C.A.W's own Do Not Disturb rule on Android 10+,
+// turned on and off with the user's Do Not Disturb access (NotificationSilence.kt) over "caw/notification_silence";
+// others have none (the row hides off Android, and is greyed out below Android 10).
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 
 abstract class NotificationSilence {
+  /// Whether this device can silence notification sounds for C.A.W (Android 10+).
+  Future<bool> supported();
+
   /// Whether C.A.W has the Do Not Disturb access it needs; null where there is no such thing.
   Future<bool?> granted();
 
   /// Opens the system's Do Not Disturb access page; false when none opened.
   Future<bool> openAccessSettings();
 
-  /// Silences notification sounds ([on]) or puts the user's own setting back; answers whether they are silenced now
-  /// (false without the access, or while the user's own Do Not Disturb is on).
+  /// Turns C.A.W's Do Not Disturb rule on ([on]) or off; answers whether it is on now, as Android reports it (false
+  /// without the access, below Android 10, or while the user has switched the rule off).
   Future<bool> set(bool on);
 }
 
 /// Windows and the desktop test builds: nothing to silence.
 class NoNotificationSilence implements NotificationSilence {
   const NoNotificationSilence();
+  @override
+  Future<bool> supported() async => false;
   @override
   Future<bool?> granted() async => null;
   @override
@@ -41,6 +47,8 @@ class AndroidNotificationSilence implements NotificationSilence {
     }
   }
 
+  @override
+  Future<bool> supported() async => await _call<bool>('supported') ?? false;
   @override
   Future<bool?> granted() async => await _call<bool>('granted') ?? false;
   @override

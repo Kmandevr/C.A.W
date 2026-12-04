@@ -15,9 +15,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Settings › Sound › Silence notification sounds while C.A.W is open (NotificationSilence.kt, off by default): lists
-         C.A.W in the system's Do Not Disturb access page, where the user grants it; a normal permission that grants
-         nothing by itself (developer.android.com Manifest.permission and NotificationManager, read 2026-12-04). -->
+    <!-- Settings › Sound › Silence notification sounds while C.A.W is open (NotificationSilence.kt, off by default,
+         Android 10+): lists C.A.W in the system's Do Not Disturb access page, where the user grants it, so C.A.W can
+         turn its own Do Not Disturb rule on and off; a normal permission that grants nothing by itself
+         (developer.android.com Manifest.permission and NotificationManager, read 2026-12-04). -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <!-- Bluetooth MIDI (BluetoothMidi.kt), asked for only when the user starts a scan in Settings › MIDI. Android 12+:
          the Nearby devices permissions, and the scan never derives location. Android 11 and earlier: the legacy
@@ -71,6 +72,14 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- The configuration activity of C.A.W's own Do Not Disturb rule (NotificationSilence.kt): Android
+                 requires one that handles this action for a rule without a condition provider service; from the
+                 rule's page in the system's settings it opens C.A.W. No rule-type metadata, so the system offers no
+                 way to create more such rules. -->
+            <intent-filter>
+                <action android:name="android.app.action.AUTOMATIC_ZEN_RULE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
             </intent-filter>
         </activity>
         <!-- The C++ compiler runs in its own process: a crash there only fails that build. -->

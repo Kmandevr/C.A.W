@@ -18,7 +18,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class FakeSilence implements NotificationSilence {
-  bool access = true;
+  bool access = true, canSilence = true;
+  @override
+  Future<bool> supported() async => canSilence;
   final calls = <String>[];
   int opened = 0;
   @override
@@ -108,6 +110,19 @@ void main() {
     await settle(n);
     expect(p.calls.last, 'on');
     expect(n.silenced, isTrue);
+  });
+
+  test('below Android 10 nothing is ever asked, whatever the setting', () async {
+    final s = bare();
+    final p = FakeSilence()..canSilence = false;
+    final n = NotificationSilencer(s, p, recorder: () => null);
+    addTearDown(n.dispose);
+    await settle(n);
+    s.foreground.value = false;
+    s.foreground.value = true;
+    await settle(n);
+    await n.release();
+    expect(p.calls, isEmpty);
   });
 
   test('the close gives the user\'s setting back and closes nothing more without an engine', () async {
@@ -218,17 +233,19 @@ void main() {
     final seen = <MethodCall>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (c) async {
       seen.add(c);
-      return switch (c.method) { 'granted' => false, 'set' => true, _ => true };
+      return switch (c.method) { 'granted' => false, 'set' => true, 'supported' => true, _ => true };
     });
     addTearDown(() =>
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
     const a = AndroidNotificationSilence();
+    expect(await a.supported(), isTrue);
     expect(await a.granted(), isFalse);
     expect(await a.set(true), isTrue);
     expect(await a.openAccessSettings(), isTrue);
-    expect([for (final c in seen) c.method], ['granted', 'set', 'openAccessSettings']);
-    expect(seen[1].arguments, {'on': true});
+    expect([for (final c in seen) c.method], ['supported', 'granted', 'set', 'openAccessSettings']);
+    expect(seen[2].arguments, {'on': true});
     expect(await const NoNotificationSilence().granted(), isNull);
+    expect(await const NoNotificationSilence().supported(), isFalse);
   });
 
   test('the setting is an Android-only row under Sound › Quality and buffer, found by its words', () {
@@ -276,5 +293,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(p.opened, 0);
     expect(find.textContaining('calls and alarms still ring'), findsOneWidget);
+  });
+
+  testWidgets('the row: below Android 10 it is shown greyed out, saying why', (tester) async {
+    final settings = Settings();
+    final p = FakeSilence()..canSilence = false;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ListenableBuilder(
+          listenable: settings,
+          builder: (_, _) => SilenceNotificationsRow(settings: settings, state: null, platform: p),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final tile = tester.widget<SwitchListTile>(find.byKey(const ValueKey('switch-audio.silenceNotifications')));
+    expect(tile.onChanged, isNull, reason: 'greyed out, not hidden');
+    expect(find.textContaining('Needs Android 10 or newer'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('switch-audio.silenceNotifications')), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(settings.silenceNotifications, isFalse);
+    expect(p.opened, 0);
   });
 }

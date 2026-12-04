@@ -1,6 +1,7 @@
-// Silence notification sounds while C.A.W is open (owner, 2026-12-04): with the setting on, notification sounds are
-// silenced (they still show) while the app is in front or plays or records, and the user's own Do Not Disturb setting
-// comes back when it goes behind stopped, stops playing behind, or closes (lib/platform/notification_silence.dart).
+// Silence notification sounds while C.A.W is open (owner, 2026-12-04): with the setting on, C.A.W's own Do Not Disturb
+// rule silences notification sounds (they still show) while the app is in front or plays or records, and is turned off
+// when it goes behind stopped, stops playing behind, or closes (lib/platform/notification_silence.dart). The user's own
+// Do Not Disturb is never changed. Below Android 10 nothing is asked.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -15,8 +16,13 @@ class NotificationSilencer {
     state.addListener(_onState);
     state.foreground.addListener(_retry);
     state.settings.addListener(_retry);
-    _sync(retry: true);
+    unawaited(platform.supported().then((yes) {
+      _supported = yes;
+      if (yes) _sync(retry: true);
+    }));
   }
+
+  bool _supported = false;  // until the platform has said so, nothing is asked
 
   /// The app's one (main.dart), for the settings row and the close.
   static NotificationSilencer? current;
@@ -33,7 +39,7 @@ class NotificationSilencer {
       state.settings.silenceNotifications &&
       (state.foreground.value || state.transportOn || (_recorder()?.recording ?? false));
 
-  /// Whether the platform said they are silenced, at the last answer.
+  /// Whether the platform said C.A.W's rule is on, at the last answer (read back from Android, not assumed).
   bool get silenced => _silenced;
   bool _silenced = false;
 
@@ -45,7 +51,7 @@ class NotificationSilencer {
   void _retry() => _sync(retry: true);
 
   void _sync({bool retry = false}) {
-    if (_disposed) return;
+    if (_disposed || !_supported) return;
     final r = _recorder();
     if (!identical(r, _watched)) {
       _watched?.removeListener(_onState);
@@ -73,7 +79,7 @@ class NotificationSilencer {
     }();
   }
 
-  /// The app is closing: the user's own setting comes back before the process ends.
+  /// The app is closing: C.A.W's rule goes off before the process ends (the native side turns it off too).
   Future<void> release() async {
     if (_asked == true || _silenced) {
       _asked = false;
