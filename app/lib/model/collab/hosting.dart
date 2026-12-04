@@ -1,7 +1,8 @@
 // Hosting a live-collaboration session from inside the app: the session's NetHost and HostCore run on a collab
 // isolate of their own (sockets, TLS, the WAL), the platform's host service keeps the app alive with its
 // notification while the session runs (lib/platform/session_host_service.dart), and LAN discovery advertises it
-// with non-secret facts only (lib/platform/nsd.dart). Hidden groundwork: nothing in the app starts it yet.
+// with non-secret facts only (lib/platform/nsd.dart). Started only from the session sheet, behind the collaboration
+// flag (live_link.dart).
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';

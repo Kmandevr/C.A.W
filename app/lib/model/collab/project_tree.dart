@@ -1,7 +1,7 @@
 // The project as caw_collab's shared tree and back: toTree and fromTree between a ProjectDoc and the project schema,
 // one node per track, clip, audio clip, pattern, device, send and automation lane; view-only fields stay local.
 //
-// Nothing in the app calls it yet. It works on the project file's JSON ([ProjectDoc.toJson]), so the tree holds
+// The app calls only [ProjectTree.trackNodes] yet (the session sheet's track assignment). It works on the project file's JSON ([ProjectDoc.toJson]), so the tree holds
 // exactly what a save writes and [ProjectTree.fromTree] reads it back through [ProjectDoc.fromJson], the file's own
 // checked reader.
 import 'dart:convert';
