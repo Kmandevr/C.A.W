@@ -113,8 +113,10 @@ class ProjectStorage {
       final doc = ProjectDoc.fromJson(decoded);
       // A recovered project is newer than its files: the next save writes them.
       _written = recovered ? null : (id, null, shared, view, moved);
-      _revisions[id] = seq;
-      logEnd == null ? _logEnds.remove(id) : _logEnds[id] = logEnd;
+      // Numbers this run gave never go back (revisions may still be on their way to the log), and while any are,
+      // the log's end stays this run's own: what the disk shows may be from before them.
+      if (seq > (_revisions[id] ?? 0)) _revisions[id] = seq;
+      if (_logQueued == 0) logEnd == null ? _logEnds.remove(id) : _logEnds[id] = logEnd;
       return doc;
     } on NewerProjectFormat {
       rethrow; // not damaged: the caller says so and leaves the file alone

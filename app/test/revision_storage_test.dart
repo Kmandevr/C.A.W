@@ -77,6 +77,19 @@ void main() {
     expect((await ProjectStorage(root).load('song'))!.bpm, 155);
   });
 
+  test('reading the open project while its revisions are still being written never reuses or cuts one', () async {
+    final p = song()..name = 'x' * (200 << 10);
+    await storage.save(p);
+    for (var round = 0; round < 5; round++) {
+      storage.appendRevision('song', text(p..bpm = 100.0 + round));
+      await storage.load('song'); // as backing up every project does, while the append is on its way
+      storage.appendRevision('song', text(p..bpm = 200.0 + round));
+    }
+    await storage.revisionsWritten();
+    expect([for (final r in await storage.revisions('song')) r.seq], [for (var i = 1; i <= 10; i++) i]);
+    expect((await ProjectStorage(root).load('song'))!.bpm, 204);
+  });
+
   test('a torn tail costs only the torn revision, and the next append cuts it', () async {
     final p = song();
     await storage.save(p);
