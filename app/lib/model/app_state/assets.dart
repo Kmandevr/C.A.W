@@ -89,7 +89,7 @@ extension AppStateAssets on AppState {
   /// named after [name] ([copied]: the caller deletes it when it isn't used). Null when this device holds no such
   /// content. The copy is hashed before it is used.
   Future<({String path, bool copied})?> _fileWithContent(String sha,
-      {required String name, Set<String> except = const {}}) async {
+      {required String name, Set<String> except = const {}, void Function(int bytes)? onRead}) async {
     final cache = assetCache;
     if (cache.knownPath(sha, except: except, allow: isProjectFile) case final own?) return (path: own, copied: false);
     final elsewhere = cache.knownPath(sha, except: except);
@@ -105,7 +105,7 @@ extension AppStateAssets on AppState {
       }
       made = true;
       await File(elsewhere).copy(out.path);
-      if (await cache.hashOf(out.path) == sha) return (path: out.path, copied: true);
+      if (await cache.hashOf(out.path, onRead: onRead) == sha) return (path: out.path, copied: true);
     } catch (_) {}
     try {
       if (made && await out.exists()) await out.delete();
@@ -145,9 +145,14 @@ extension AppStateAssets on AppState {
     if (left()) return changed;
     // A file that is gone here but known by its content to be somewhere else on this device.
     final gone = relink ? missingWithIds(project, (p) => File(p).existsSync()) : const <String, String>{};
+    // The bytes this run read (a copy hashed, a file hashed), against [budgetBytes].
+    var read = 0;
+    void counted(int bytes) => read += bytes;
+    bool spent() => budgetBytes != null && read >= budgetBytes;
     var moved = 0;
     for (final MapEntry(key: from, value: sha) in gone.entries) {
-      final found = await _fileWithContent(sha, name: from, except: gone.keys.toSet());
+      if (spent()) break;
+      final found = await _fileWithContent(sha, name: from, except: gone.keys.toSet(), onRead: counted);
       if (found == null) continue;
       final to = found.path;
       // Another project opened, or an undo took the reference away, while the file was found: a copy made for it
@@ -166,17 +171,10 @@ extension AppStateAssets on AppState {
       _bookkept(engine: true);
     }
     final found = <String, String>{};
-    var read = 0;
     for (final path in pathsWithoutId(project, isProjectFile)) {
       if (left()) return changed;
-      if (budgetBytes != null && read >= budgetBytes) break;
-      final misses = cache.misses;
-      if (await cache.hashOf(path) case final sha?) found[path] = sha;
-      if (cache.misses > misses) {
-        try {
-          read += (await FileStat.stat(path)).size;
-        } catch (_) {}
-      }
+      if (spent()) break;
+      if (await cache.hashOf(path, onRead: counted) case final sha?) found[path] = sha;
     }
     if (left()) return changed;
     var n = 0;

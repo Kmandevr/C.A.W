@@ -43,15 +43,16 @@ class AssetPathCache {
 
   /// The sha256 of the file at [path]: cached when its size and modification time still match, else read (a chunk
   /// at a time, off the UI isolate) and cached. Null when [path] is not a plain readable file or is over
-  /// [maxAssetBytes]; never throws.
-  Future<String?> hashOf(String path) {
+  /// [maxAssetBytes]; never throws. [onRead] hears the bytes read when this call reads the file (not when the
+  /// cache answers, or another call is already reading it).
+  Future<String?> hashOf(String path, {void Function(int bytes)? onRead}) {
     if (!isSafeLocalPath(path)) return Future.value();
-    return _inFlight[path] ??= _hash(path).whenComplete(() {
+    return _inFlight[path] ??= _hash(path, onRead).whenComplete(() {
       _inFlight.remove(path);
     });
   }
 
-  Future<String?> _hash(String path) async {
+  Future<String?> _hash(String path, void Function(int bytes)? onRead) async {
     try {
       final before = await FileStat.stat(path);
       if (before.type != FileSystemEntityType.file || before.size > maxAssetBytes) return null;
@@ -61,6 +62,7 @@ class AssetPathCache {
         return seen.sha;
       }
       misses++;
+      onRead?.call(before.size);
       final sha = await _hasher(path);
       // Written to while it was read: not trusted for the cache (the caller still gets what was read).
       final after = await FileStat.stat(path);

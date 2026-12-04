@@ -732,6 +732,27 @@ void main() {
       final second = await state.importAudioPath(b.path);
       expect(second.path.split('/').last, 'loop 2.wav');
     });
+
+    test('a copy found by content counts against the budget too, and only this run\'s own reads count', () async {
+      final bytes = _bytes(1000, 7);
+      final theirs = file('other-project/audio/loop.wav', bytes);
+      await state.assetCache.hashOf(theirs);
+      final own = [for (var i = 0; i < 2; i++) file('audio/f$i.wav', _bytes(1000, 10 + i))];
+      state.userPickedFiles.addAll(own);
+      state.project = ProjectDoc(id: 'bud-${tmp.path.split('/').last}', name: 'B', assets: [
+        AudioAssetDoc(id: 'g', path: '${tmp.path}/gone/loop.wav', name: 'loop', sha256: sha256Hex(bytes)),
+        for (var i = 0; i < 2; i++) AudioAssetDoc(id: 'a$i', path: own[i], name: 'f$i'),
+      ]);
+      final dir = state.audioDirectory;
+      // Another hash running at the same time reads a file of its own: not this run's bytes.
+      final other = state.assetCache.hashOf(file('elsewhere/big.bin', _bytes(5000, 3)));
+      await state.hashProjectFiles(budgetBytes: 1500);
+      await other;
+      expect(state.project.assets.first.path, isNot(contains('gone')), reason: 'the copy was made and linked');
+      expect(state.project.assets.skip(1).where((a) => a.sha256 != null), hasLength(1),
+          reason: 'the copy (1000 bytes) and one file (1000) reach the budget of 1500');
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
   });
 }
 
