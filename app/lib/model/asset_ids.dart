@@ -89,10 +89,11 @@ class AssetPathCache {
 
   /// A path on this device that holds [sha] right now (it is there and unchanged since it was hashed), else null.
   /// A file that is gone or changed is dropped from the cache.
-  String? knownPath(String sha, {Iterable<String> except = const []}) {
+  /// [allow] limits the answer (one it refuses is kept in the cache).
+  String? knownPath(String sha, {Iterable<String> except = const [], bool Function(String path)? allow}) {
     final skip = except.toSet();
     for (final e in _byPath.entries.toList().reversed) {
-      if (e.value.sha != sha || skip.contains(e.key)) continue;
+      if (e.value.sha != sha || skip.contains(e.key) || (allow != null && !allow(e.key))) continue;
       try {
         final stat = FileStat.statSync(e.key);
         if (stat.type == FileSystemEntityType.file && stat.size == e.value.size &&
@@ -221,21 +222,16 @@ List<String> pathsWithoutId(ProjectDoc p, bool Function(String path) mayRead) {
   return out.toList();
 }
 
-/// Points references that name a file missing on this device but carry a content id at where this device already
-/// holds that content ([where]: a path for an id, null for none). Returns how many paths moved.
-int relinkByContent(ProjectDoc p, bool Function(String path) exists, String? Function(String sha, Set<String> except) where) {
+/// The paths [p] names that are missing on this device ([exists]) but carry a content id, with that id: files that
+/// can be found again by their content.
+Map<String, String> missingWithIds(ProjectDoc p, bool Function(String path) exists) {
   final gone = <String, String>{};
   for (final r in projectAssetRefs(p)) {
     if (r.assetId != null && isSafeLocalPath(r.path) && !gone.containsKey(r.path) && !exists(r.path)) {
       gone[r.path] = r.assetId!;
     }
   }
-  var moved = 0;
-  for (final e in gone.entries) {
-    final to = where(e.value, gone.keys.toSet());
-    if (to != null) moved += relinkProjectPath(p, e.key, to, keepId: true);
-  }
-  return moved;
+  return gone;
 }
 
 /// The state the engine reported for [use] ([reported]) with the content ids the app keeps beside its paths: the

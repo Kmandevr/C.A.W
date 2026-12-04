@@ -42,6 +42,33 @@ extension AppStateAssets on AppState {
     notifyListeners();
   }
 
+  /// A file of this project's that holds [sha] (one the project may name: [isProjectFile]), else a copy in its
+  /// audio folder of one this device holds elsewhere (another project's folder, which goes when that project does),
+  /// named after [name]. Null when this device holds no such content. The copy is hashed before it is used.
+  Future<String?> _fileWithContent(String sha, {required String name, Set<String> except = const {}}) async {
+    final cache = assetCache;
+    if (cache.knownPath(sha, except: except, allow: isProjectFile) case final own?) return own;
+    final elsewhere = cache.knownPath(sha, except: except);
+    if (elsewhere == null) return null;
+    final dir = audioDirectory;
+    final base = safeAudioName(name.split(RegExp(r'[/\\]')).last);
+    var out = File('${dir.path}${Platform.pathSeparator}$base');
+    var made = false;  // only a file this made is deleted
+    try {
+      await dir.create(recursive: true);
+      for (var n = 2; await out.exists(); n++) {
+        out = File('${dir.path}${Platform.pathSeparator}${base.replaceFirst(RegExp(r'(\.[^.]*)?$'), ' $n\$1')}');
+      }
+      made = true;
+      await File(elsewhere).copy(out.path);
+      if (await cache.hashOf(out.path) == sha) return out.path;
+    } catch (_) {}
+    try {
+      if (made && await out.exists()) await out.delete();
+    } catch (_) {}
+    return null;
+  }
+
   /// An asset of the open project (other than the file at [except]) that holds the content [sha], or null. Its
   /// file is hashed again (from the cache while unchanged): the id it records may be stale, or from a project that
   /// came from elsewhere, and a match is about to stand in for another file.
@@ -61,7 +88,15 @@ extension AppStateAssets on AppState {
     await cache.load();
     var changed = 0;
     // A file that is gone here but known by its content to be somewhere else on this device.
-    if (relinkByContent(opened, (p) => File(p).existsSync(), (sha, except) => cache.knownPath(sha, except: except)) > 0) {
+    final gone = missingWithIds(opened, (p) => File(p).existsSync());
+    var moved = 0;
+    for (final MapEntry(key: from, value: sha) in gone.entries) {
+      final to = await _fileWithContent(sha, name: from, except: gone.keys.toSet());
+      if (_disposed || !identical(project, opened)) return changed;
+      if (to == null) continue;
+      moved += to == from ? 1 : relinkProjectPath(opened, from, to, keepId: true);
+    }
+    if (moved > 0) {
       changed++;
       _bookkept(engine: true);
     }

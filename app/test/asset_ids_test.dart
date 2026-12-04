@@ -449,6 +449,22 @@ void main() {
       expect(asset.sha256, sha256Hex(wav.readAsBytesSync()));
       expect(File(other).readAsBytesSync(), _bytes(500, 9));
     });
+
+    test('a file found by its content in another project\'s folder is copied in, never linked there', () async {
+      final bytes = _bytes(600, 7);
+      final theirs = file('other-project/audio/loop.wav', bytes);
+      await state.assetCache.hashOf(theirs);
+      final gone = '${state.audioDirectory.path}/loop.wav';
+      state.project.assets.add(AudioAssetDoc(id: 'a', path: gone, name: 'loop', sha256: sha256Hex(bytes)));
+      expect(await state.hashProjectFiles(), greaterThan(0));
+      final now = state.project.assets.single.path;
+      expect(now, isNot(theirs));
+      expect(state.isProjectFile(now), isTrue, reason: 'the copy is in this project\'s own folder');
+      expect(File(now).readAsBytesSync(), bytes);
+      expect(state.project.assets.single.sha256, sha256Hex(bytes));
+      File(theirs).deleteSync();  // the other project is deleted: this one still plays
+      expect(File(now).existsSync(), isTrue);
+    });
   });
 }
 
