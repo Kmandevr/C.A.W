@@ -38,8 +38,12 @@ abstract final class NsdLimits {
   static const maxTxtValueBytes = 255;
   static const maxTxtBytes = 1300;
 
-  /// How many sessions a discovery lists at once; more are ignored until one goes.
+  /// How many sessions a discovery lists at once; a new one pushes out the one heard from longest ago.
   static const maxSessions = 32;
+
+  /// How many of them one address may hold; a new one from that address pushes out its own oldest, so one device
+  /// advertising many names can't fill the list.
+  static const maxPerAddress = 4;
 }
 
 final _control = RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]');
@@ -237,7 +241,11 @@ class ChannelLanDiscovery implements LanDiscovery {
       case 'found':
         final s = parseDiscoveredSession(call.arguments);
         if (s == null) return null;
-        if (!_found.containsKey(s.serviceName) && _found.length >= NsdLimits.maxSessions) return null;
+        // Newest last: a session seen again moves to the end.
+        _found.remove(s.serviceName);
+        final same = _found.values.where((o) => o.address == s.address).toList();
+        if (same.length >= NsdLimits.maxPerAddress) _found.remove(same.first.serviceName);
+        if (_found.length >= NsdLimits.maxSessions) _found.remove(_found.keys.first);
         _found[s.serviceName] = s;
         _emit();
       case 'lost':

@@ -1,6 +1,7 @@
 // LAN discovery for live collaboration (lib/platform/nsd.dart) over "caw/nsd": NsdManager advertises this device's
 // hosted session as _caw._tcp with the TXT record the Dart side built (non-secret facts only), and discovers and
-// resolves others', one resolve at a time, calling back "found" and "lost". A Wi-Fi multicast lock is held while
+// resolves others', one resolve at a time (the queue holds each name once and drops its oldest past its bound),
+// calling back "found" and "lost". A Wi-Fi multicast lock is held while
 // discovering or advertising. The Dart side validates every record: they come from anyone on the network.
 //
 // developer.android.com, read 2026-12-04: NsdManager (registerService, discoverServices, resolveService: deprecated
@@ -119,7 +120,11 @@ class LanDiscovery(context: Context, private val channel: MethodChannel) : Metho
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
             override fun onServiceFound(info: NsdServiceInfo) {
                 main.post {
-                    if (discovery !== this || pending.size >= MAX_PENDING) return@post
+                    if (discovery !== this) return@post
+                    // One entry per name (the newest), and past the bound the oldest waiting one goes, so a flood
+                    // of names can't keep newer services out.
+                    pending.removeAll { it.serviceName == info.serviceName }
+                    if (pending.size >= MAX_PENDING) pending.removeFirst()
                     pending.addLast(info)
                     resolveNext()
                 }

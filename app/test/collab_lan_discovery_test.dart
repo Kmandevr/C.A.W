@@ -116,10 +116,10 @@ void main() {
       expect(s.displayName, 'Song');
       expect(s.protocol, collabProtocol);
       expect(s.compatible, isTrue);
-      // The same name again replaces its entry.
+      // The same name again replaces its entry, now the newest.
       await fromPlatform('found', record(port: 40124));
-      expect(d.current.length, 2);
-      expect(d.current.first.port, 40124);
+      expect(d.current.map((s) => s.serviceName), ['Other', 'Song']);
+      expect(d.current.last.port, 40124);
       await fromPlatform('lost', {'name': 'Song'});
       expect(d.current.map((s) => s.serviceName), ['Other']);
       await d.stopDiscovery();
@@ -138,16 +138,26 @@ void main() {
       expect(s.displayName, 'Song', reason: 'falls back to the service name');
     });
 
-    test('the list is bounded', () async {
+    test('the list is bounded: the oldest goes for a new one, and one address holds only a few', () async {
       final d = ChannelLanDiscovery(channel: _channel);
       await d.startDiscovery();
       for (var i = 0; i < NsdLimits.maxSessions + 10; i++) {
-        await fromPlatform('found', record(name: 'S$i'));
+        await fromPlatform('found', record(name: 'S$i', host: '10.0.${i ~/ 200}.${i % 200 + 1}'));
       }
       expect(d.current.length, NsdLimits.maxSessions);
-      await fromPlatform('lost', {'name': 'S0'});
-      await fromPlatform('found', record(name: 'late'));
-      expect(d.current.last.serviceName, 'late');
+      expect(d.current.first.serviceName, 'S10', reason: 'the ten oldest went');
+      expect(d.current.last.serviceName, 'S${NsdLimits.maxSessions + 9}');
+      // Seen again, a session counts as new.
+      await fromPlatform('found', record(name: 'S10', host: '10.0.0.11'));
+      expect(d.current.last.serviceName, 'S10');
+      expect(d.current.first.serviceName, 'S11');
+      // One device advertising many names keeps only its newest few, and pushes out no one else.
+      for (var i = 0; i < 20; i++) {
+        await fromPlatform('found', record(name: 'flood$i', host: '192.168.9.9'));
+      }
+      final flood = d.current.where((s) => s.address == '192.168.9.9').map((s) => s.serviceName).toList();
+      expect(flood, [for (var i = 20 - NsdLimits.maxPerAddress; i < 20; i++) 'flood$i']);
+      expect(d.current.length, NsdLimits.maxSessions);
     });
 
     test('malformed, oversized and hostile records are dropped', () async {
