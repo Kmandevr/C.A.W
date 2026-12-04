@@ -36,6 +36,7 @@ import 'video_preview.dart';
 import 'video_kit.dart';
 import 'video_render.dart';
 import 'video_shot_list.dart';
+import '../collab/copy_guard.dart';
 
 Color get _second => Neon.violet;
 
@@ -64,7 +65,8 @@ enum VideoTab {
 
 /// Opens the Music video sheet for [state]'s project. Tests pass an [encoder], an [audio] render and a [workDir].
 Future<void> showMusicVideoSheet(BuildContext context, AppState state,
-    {VideoEncoder? encoder, SongRenderStarter? audio, Directory? workDir}) {
+    {VideoEncoder? encoder, SongRenderStarter? audio, Directory? workDir}) async {
+  if (refuseSessionCopy(context, state)) return;
   return showGlassSheet<void>(
     context: context,
     isScrollControlled: true,

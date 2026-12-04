@@ -51,6 +51,7 @@ import 'templates.dart';
 import 'easter_eggs.dart';
 import 'project_names.dart';
 import 'collab/project_ops.dart';
+import 'collab/rights.dart' show SessionCopyGate;
 import 'play_ahead_intent.dart';
 
 part 'app_state/playback.dart';
@@ -235,6 +236,24 @@ class AppState extends ChangeNotifier implements StressHost {
   List<PatternTemplate> patternExamples = patternTemplates;
 
   ProjectDoc project = ProjectDoc(id: newId('p'), name: 'Untitled');
+
+  /// The live session's copy rule (collab/rights.dart), set while this device is in a session; null outside one.
+  SessionCopyGate? sessionCopy;
+
+  /// Whether the open project may be kept: saved, logged, duplicated, exported or made a template. Only a session's
+  /// song on a member the host gave no copy is held back; the app's own projects never are.
+  bool get mayKeepProject {
+    final g = sessionCopy;
+    return g == null || g.sessionProjectId != project.id || g.mayKeepCopy;
+  }
+
+  /// Leaves a session-only copy (the member left or was removed): it closes unsaved and the newest own project
+  /// opens, as after a delete.
+  Future<void> dropSessionCopy() async {
+    if (mayKeepProject) return;
+    _saveTimer?.cancel();
+    await _leaveGoneProject();
+  }
   Map<String, ModuleInfo> info = {};
   String? selectedModuleId;
   // The library's and the automation screen's own undo (projects.dart): their own buttons, the history's stacks.
@@ -834,7 +853,7 @@ class AppState extends ChangeNotifier implements StressHost {
     clearTimeSelection();
     previewOnly = false;
     missingFiles = const [];
-    await _storage?.setLastOpened(p.id);
+    if (mayKeepProject) await _storage?.setLastOpened(p.id);
     await flush();
     notifyListeners();
     if (savedArrangeView case final view?) applyArrangeView?.call(view);
