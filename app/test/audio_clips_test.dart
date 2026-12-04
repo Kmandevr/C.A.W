@@ -92,7 +92,8 @@ void main() {
     // A file the engine can't read is removed again and reported.
     io.failUnknown = true;
     io.seconds.clear();
-    await expectLater(s.importAudioPath(src.path), throwsA(isA<FormatException>()));
+    final unreadable = File('${tmp.path}/in3/broken.wav')..createSync(recursive: true)..writeAsBytesSync([1, 2, 3]);
+    await expectLater(s.importAudioPath(unreadable.path), throwsA(isA<FormatException>()));
     File(copyTo.path).deleteSync();
     File(second.path).deleteSync();
   });
