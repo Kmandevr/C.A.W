@@ -1,7 +1,7 @@
 // LAN discovery for live collaboration (lib/platform/nsd.dart) over "caw/nsd": NsdManager advertises this device's
 // hosted session as _caw._tcp with the TXT record the Dart side built (non-secret facts only), and discovers and
-// resolves others', one resolve at a time (the queue holds each name once and drops its oldest past its bound),
-// calling back "found" and "lost". A Wi-Fi multicast lock is held while
+// resolves others', one resolve at a time (the queue holds each name once, takes at most 8 new names per 10 s and
+// drops extras), calling back "found" and "lost". A Wi-Fi multicast lock is held while
 // discovering or advertising. The Dart side validates every record: they come from anyone on the network.
 //
 // developer.android.com, read 2026-12-04: NsdManager (registerService, discoverServices, resolveService: deprecated
@@ -19,6 +19,7 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.net.Inet4Address
@@ -30,6 +31,7 @@ class LanDiscovery(context: Context, private val channel: MethodChannel) : Metho
     private var registration: NsdManager.RegistrationListener? = null
     private var discovery: NsdManager.DiscoveryListener? = null
     private val pending = ArrayDeque<NsdServiceInfo>()
+    private val newNames = ArrayDeque<Long>()
     private var resolving = false
     private var lock: WifiManager.MulticastLock? = null
     private var closed = false
@@ -121,10 +123,16 @@ class LanDiscovery(context: Context, private val channel: MethodChannel) : Metho
             override fun onServiceFound(info: NsdServiceInfo) {
                 main.post {
                     if (discovery !== this) return@post
-                    // One entry per name (the newest), and past the bound the oldest waiting one goes, so a flood
-                    // of names can't keep newer services out.
-                    pending.removeAll { it.serviceName == info.serviceName }
-                    if (pending.size >= MAX_PENDING) pending.removeFirst()
+                    // One entry per name (the newest). Names not waiting already come at most NEW_PER_WINDOW per
+                    // WINDOW_MS and only while the queue has room, extras dropped, so a flood of fake names can't
+                    // push out what waits (the Dart side applies the same rate to the list).
+                    val waiting = pending.removeAll { it.serviceName == info.serviceName }
+                    if (!waiting) {
+                        val now = SystemClock.elapsedRealtime()
+                        while (newNames.isNotEmpty() && now - newNames.first() >= WINDOW_MS) newNames.removeFirst()
+                        if (newNames.size >= NEW_PER_WINDOW || pending.size >= MAX_PENDING) return@post
+                        newNames.addLast(now)
+                    }
                     pending.addLast(info)
                     resolveNext()
                 }
@@ -253,5 +261,7 @@ class LanDiscovery(context: Context, private val channel: MethodChannel) : Metho
         private const val MAX_NAME = 63
         private const val MAX_TXT = 16
         private const val MAX_PENDING = 32
+        private const val NEW_PER_WINDOW = 8
+        private const val WINDOW_MS = 10_000L
     }
 }

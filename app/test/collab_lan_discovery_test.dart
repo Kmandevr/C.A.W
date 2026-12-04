@@ -138,26 +138,66 @@ void main() {
       expect(s.displayName, 'Song', reason: 'falls back to the service name');
     });
 
-    test('the list is bounded: the oldest goes for a new one, and one address holds only a few', () async {
-      final d = ChannelLanDiscovery(channel: _channel);
+    test('the list is bounded: the oldest goes for a new one, but never one heard within the last minute', () async {
+      var now = DateTime(2026, 12, 4, 12);
+      final d = ChannelLanDiscovery(channel: _channel, clock: () => now);
       await d.startDiscovery();
-      for (var i = 0; i < NsdLimits.maxSessions + 10; i++) {
-        await fromPlatform('found', record(name: 'S$i', host: '10.0.${i ~/ 200}.${i % 200 + 1}'));
+      // 32 sessions from 32 addresses, 8 every 10 s (the rate allowed): the list fills by t = 30 s.
+      for (var i = 0; i < NsdLimits.maxSessions; i++) {
+        if (i > 0 && i % NsdLimits.newNamesPerWindow == 0) now = now.add(NsdLimits.newNamesWindow);
+        await fromPlatform('found', record(name: 'S$i', host: '10.0.0.${i + 1}'));
       }
       expect(d.current.length, NsdLimits.maxSessions);
-      expect(d.current.first.serviceName, 'S10', reason: 'the ten oldest went');
-      expect(d.current.last.serviceName, 'S${NsdLimits.maxSessions + 9}');
-      // Seen again, a session counts as new.
-      await fromPlatform('found', record(name: 'S10', host: '10.0.0.11'));
-      expect(d.current.last.serviceName, 'S10');
-      expect(d.current.first.serviceName, 'S11');
-      // One device advertising many names keeps only its newest few, and pushes out no one else.
-      for (var i = 0; i < 20; i++) {
+      // At t = 40 s everyone was heard within the minute: a newcomer pushes no one out.
+      now = now.add(NsdLimits.newNamesWindow);
+      await fromPlatform('found', record(name: 'late', host: '10.0.1.1'));
+      expect(d.current.map((s) => s.serviceName), isNot(contains('late')));
+      expect(d.current.first.serviceName, 'S0');
+      // Once the oldest is past the minute, a newcomer takes its place.
+      now = DateTime(2026, 12, 4, 12).add(NsdLimits.protectFor + const Duration(seconds: 1));
+      await fromPlatform('found', record(name: 'late', host: '10.0.1.1'));
+      expect(d.current.last.serviceName, 'late');
+      expect(d.current.map((s) => s.serviceName), isNot(contains('S0')));
+      expect(d.current.length, NsdLimits.maxSessions);
+      // Seen again, a session is fresh and moves to the end, whatever the rate.
+      await fromPlatform('found', record(name: 'S1', host: '10.0.0.2'));
+      expect(d.current.last.serviceName, 'S1');
+    });
+
+    test('new names are rate-limited, so a flood of fake records with fake addresses changes little', () async {
+      var now = DateTime(2026, 12, 4, 12);
+      final d = ChannelLanDiscovery(channel: _channel, clock: () => now);
+      await d.startDiscovery();
+      await fromPlatform('found', record(name: 'real', host: '192.168.1.20'));
+      // One device writes 100 names, each with an address of its own choosing, all at once.
+      for (var i = 0; i < 100; i++) {
+        await fromPlatform('found', record(name: 'fake$i', host: '10.9.${i ~/ 250}.${i % 250 + 1}'));
+      }
+      expect(d.current.length, NsdLimits.newNamesPerWindow, reason: 'the real one and the first 7 fakes');
+      expect(d.current.first.serviceName, 'real');
+      // Kept up for minutes, the flood still never pushes out a session heard again within the minute.
+      for (var round = 0; round < 30; round++) {
+        now = now.add(NsdLimits.newNamesWindow);
+        if (round % 5 == 0) await fromPlatform('found', record(name: 'real', host: '192.168.1.20'));
+        for (var i = 0; i < 20; i++) {
+          await fromPlatform('found', record(name: 'r${round}f$i', host: '10.8.$round.${i + 1}'));
+        }
+      }
+      expect(d.current.map((s) => s.serviceName), contains('real'));
+      expect(d.current.length, lessThanOrEqualTo(NsdLimits.maxSessions));
+    });
+
+    test('one address holds only a few, a new one pushing out its own oldest once past the minute', () async {
+      var now = DateTime(2026, 12, 4, 12);
+      final d = ChannelLanDiscovery(channel: _channel, clock: () => now);
+      await d.startDiscovery();
+      for (var i = 0; i < 6; i++) {
         await fromPlatform('found', record(name: 'flood$i', host: '192.168.9.9'));
       }
-      final flood = d.current.where((s) => s.address == '192.168.9.9').map((s) => s.serviceName).toList();
-      expect(flood, [for (var i = 20 - NsdLimits.maxPerAddress; i < 20; i++) 'flood$i']);
-      expect(d.current.length, NsdLimits.maxSessions);
+      expect(d.current.map((s) => s.serviceName), [for (var i = 0; i < NsdLimits.maxPerAddress; i++) 'flood$i']);
+      now = now.add(NsdLimits.protectFor + const Duration(seconds: 1));
+      await fromPlatform('found', record(name: 'flood9', host: '192.168.9.9'));
+      expect(d.current.map((s) => s.serviceName), ['flood1', 'flood2', 'flood3', 'flood9']);
     });
 
     test('malformed, oversized and hostile records are dropped', () async {

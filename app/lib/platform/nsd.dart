@@ -38,12 +38,21 @@ abstract final class NsdLimits {
   static const maxTxtValueBytes = 255;
   static const maxTxtBytes = 1300;
 
-  /// How many sessions a discovery lists at once; a new one pushes out the one heard from longest ago.
+  /// How many sessions a discovery lists at once; a new one pushes out the one heard from longest ago, but only
+  /// when that one was last heard over [protectFor] ago: else the new one is dropped.
   static const maxSessions = 32;
 
-  /// How many of them one address may hold; a new one from that address pushes out its own oldest, so one device
-  /// advertising many names can't fill the list.
+  /// How many of them one address may hold, under the same rule. The address is the one the advertiser's own
+  /// record names, so this alone stops no one; [protectFor] and the rate below do.
   static const maxPerAddress = 4;
+
+  /// A session heard within this long is never pushed out by a new one.
+  static const protectFor = Duration(seconds: 60);
+
+  /// At most [newNamesPerWindow] names not yet listed are taken per [newNamesWindow]; more are dropped, so a
+  /// device writing many fake records (with fake addresses) can't churn the list.
+  static const newNamesPerWindow = 8;
+  static const newNamesWindow = Duration(seconds: 10);
 }
 
 final _control = RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]');
@@ -226,12 +235,19 @@ class NoLanDiscovery implements LanDiscovery {
 /// Android's NsdManager over "caw/nsd": `register`, `unregister`, `startDiscovery` and `stopDiscovery` go to the
 /// platform, and it calls back `found` (a resolved record) and `lost` (`{name}`).
 class ChannelLanDiscovery implements LanDiscovery {
-  ChannelLanDiscovery({MethodChannel? channel}) : _channel = channel ?? const MethodChannel('caw/nsd') {
+  ChannelLanDiscovery({MethodChannel? channel, DateTime Function()? clock})
+      : _channel = channel ?? const MethodChannel('caw/nsd'),
+        _clock = clock ?? DateTime.now {
     _channel.setMethodCallHandler(_onCall);
   }
 
   final MethodChannel _channel;
+  final DateTime Function() _clock;
+
+  // Oldest heard first; each session's last hearing, and when recent new names came.
   final _found = <String, DiscoveredSession>{};
+  final _heard = <String, DateTime>{};
+  final _newNames = <DateTime>[];
   final _changes = StreamController<List<DiscoveredSession>>.broadcast();
   bool _discovering = false;
 
@@ -240,20 +256,47 @@ class ChannelLanDiscovery implements LanDiscovery {
     switch (call.method) {
       case 'found':
         final s = parseDiscoveredSession(call.arguments);
-        if (s == null) return null;
-        // Newest last: a session seen again moves to the end.
-        _found.remove(s.serviceName);
-        final same = _found.values.where((o) => o.address == s.address).toList();
-        if (same.length >= NsdLimits.maxPerAddress) _found.remove(same.first.serviceName);
-        if (_found.length >= NsdLimits.maxSessions) _found.remove(_found.keys.first);
-        _found[s.serviceName] = s;
-        _emit();
+        if (s != null && _take(s)) _emit();
       case 'lost':
         final a = call.arguments;
         final name = a is Map ? a['name'] : null;
-        if (name is String && _found.remove(name) != null) _emit();
+        if (name is String && _found.remove(name) != null) {
+          _heard.remove(name);
+          _emit();
+        }
     }
     return null;
+  }
+
+  /// Lists [s] (newest last), or drops it: a new name past the rate, or one that would push out a session heard
+  /// within [NsdLimits.protectFor].
+  bool _take(DiscoveredSession s) {
+    final now = _clock();
+    final name = s.serviceName;
+    final known = _found.containsKey(name);
+    if (!known) {
+      _newNames.removeWhere((t) => now.difference(t) >= NsdLimits.newNamesWindow);
+      if (_newNames.length >= NsdLimits.newNamesPerWindow) return false;
+    }
+    final others = [for (final e in _found.entries) if (e.key != name) e];
+    final evict = <String>{};
+    final same = others.where((e) => e.value.address == s.address).toList();
+    if (same.length >= NsdLimits.maxPerAddress) evict.add(same.first.key);
+    if (others.length - evict.length >= NsdLimits.maxSessions) {
+      evict.add(others.firstWhere((e) => !evict.contains(e.key)).key);
+    }
+    for (final e in evict) {
+      if (now.difference(_heard[e]!) < NsdLimits.protectFor) return false;
+    }
+    for (final e in evict) {
+      _found.remove(e);
+      _heard.remove(e);
+    }
+    if (!known) _newNames.add(now);
+    _found.remove(name);
+    _found[name] = s;
+    _heard[name] = now;
+    return true;
   }
 
   void _emit() => _changes.add(current);
@@ -286,6 +329,8 @@ class ChannelLanDiscovery implements LanDiscovery {
   Future<void> stopDiscovery() async {
     _discovering = false;
     await _call<void>('stopDiscovery');
+    _heard.clear();
+    _newNames.clear();
     if (_found.isNotEmpty) {
       _found.clear();
       _emit();
