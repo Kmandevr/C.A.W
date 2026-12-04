@@ -135,6 +135,17 @@ void main() {
     expect(s.project.assets, isEmpty);
   });
 
+  test('the toast\'s Undo keeps a recording\'s asset that a later clip plays (an import deduped onto it)', () {
+    final placed = rec.placeTakes([take('v', 1)]);
+    final asset = s.project.assets.single;
+    // The same content imported since is that asset (G8), placed as a clip of its own.
+    s.editProject((_) => layer('g').audioClips.add(AudioClipDoc(id: 'later', assetId: asset.id)));
+    rec.discard(placed);
+    expect(layer('v').audioClips, isEmpty, reason: 'the recording\'s own clip goes');
+    expect(layer('g').audioClips.single.id, 'later');
+    expect(s.project.assets.single, same(asset), reason: 'the later clip still plays it');
+  });
+
   test('the transport\'s Record starts and stops it', () async {
     await rec.arm(layer('v'), true);
     final transport = ValueNotifier(false);

@@ -537,13 +537,16 @@ class AudioRecorder extends ChangeNotifier {
         error: error, recovered: recovered);
   }
 
-  /// The toast's Undo: the recording's clips and assets go (their files stay until the project is deleted).
+  /// The toast's Undo: the recording's clips and assets go (their files stay until the project is deleted). An asset
+  /// something else plays since (the same content imported again is this asset, G8) stays.
   void discard(AudioRecording r) {
     state.editProject((p) {
       for (final l in p.layers) {
         l.audioClips.removeWhere((c) => r.clipIds.contains(c.id));
       }
-      p.assets.removeWhere((a) => r.assetIds.contains(a.id));
+      bool used(String id) => p.layers.any((l) => l.frozenAsset == id ||
+          l.audioClips.any((c) => c.assetId == id || c.takes.contains(id)));
+      p.assets.removeWhere((a) => r.assetIds.contains(a.id) && !used(a.id));
     });
     if (identical(lastRecording.value, r)) lastRecording.value = null;
   }
