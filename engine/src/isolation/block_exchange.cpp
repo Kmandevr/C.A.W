@@ -49,9 +49,14 @@ void AudioSide::bypass(const float* const* in, float* const* out, uint32_t chann
 }
 
 void AudioSide::take(const BlockView& b) noexcept {
-    // The sequence number must be one this side sent, recently, with the same frame count.
-    if (b.seq >= nextSeq_ || nextSeq_ - b.seq > kHistory) {
+    // The sequence number must be one this side sent, with the same frame count. One older than the history is the
+    // answer to a block sent before a long stall (input dropped since): far behind the playhead, so late.
+    if (b.seq >= nextSeq_) {
         bump(stats_.faults);
+        return;
+    }
+    if (nextSeq_ - b.seq > kHistory) {
+        bump(stats_.late);
         return;
     }
     const Sent& s = sent_[b.seq % kHistory];
