@@ -1,0 +1,247 @@
+// The in-app host (lib/model/collab/hosting.dart) with fake host-service and discovery platforms and a real
+// collab isolate on localhost sockets: start brings up the host, then the service, then the advertisement; the
+// owner's device joins over TLS; stop tears all three down and closes the port; a host that can't listen starts
+// nothing else; the notification's Stop button stops hosting; nothing secret is advertised.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:caw/model/collab/hosting.dart';
+import 'package:caw/platform/nsd.dart';
+import 'package:caw/platform/session_host_service.dart';
+import 'package:caw_collab/caw_collab.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const _ownerToken = 'hosting-owner-token-0123456789abcdefghij';
+const _hostApp = '1.1.4-alpha.1';
+const _fileVersion = 9;
+
+class FakeService implements SessionHostService {
+  final calls = <String>[];
+  final shows = <(String, int)>[];
+  bool allow = true;
+  final stops = StreamController<void>.broadcast();
+
+  @override
+  Future<bool> show({required String name, required int members}) async {
+    calls.add('show');
+    shows.add((name, members));
+    return allow;
+  }
+
+  @override
+  Future<void> hide() async => calls.add('hide');
+
+  @override
+  Stream<void> get stopRequests => stops.stream;
+}
+
+class FakeDiscovery implements LanDiscovery {
+  final calls = <String>[];
+  final adverts = <SessionAdvert>[];
+
+  @override
+  Future<bool> register(SessionAdvert advert) async {
+    calls.add('register');
+    adverts.add(advert);
+    return true;
+  }
+
+  @override
+  Future<void> unregister() async => calls.add('unregister');
+  @override
+  Future<bool> startDiscovery() async => false;
+  @override
+  Future<void> stopDiscovery() async {}
+  @override
+  Stream<List<DiscoveredSession>> get sessions => const Stream.empty();
+  @override
+  List<DiscoveredSession> get current => const [];
+}
+
+Future<void> until(bool Function() f, {Duration within = const Duration(seconds: 10), String what = 'condition'}) async {
+  final end = DateTime.now().add(within);
+  while (!f()) {
+    if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+}
+
+Future<bool> listening(int port) async {
+  try {
+    final s = await Socket.connect(InternetAddress.loopbackIPv4, port, timeout: const Duration(seconds: 2));
+    s.destroy();
+    return true;
+  } on SocketException {
+    return false;
+  }
+}
+
+void main() {
+  late Directory dir;
+  late HostCertificate cert;
+  late DeviceKey ownerKey;
+  late FakeService service;
+  late FakeDiscovery discovery;
+  late SessionHosting hosting;
+  final inviteSecret = randomSecret();
+
+  setUpAll(() async {
+    cert = HostCertificate.generate();
+    ownerKey = await DeviceKey.generate();
+  });
+
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('caw_hosting_');
+    service = FakeService();
+    discovery = FakeDiscovery();
+    hosting = SessionHosting(service: service, discovery: discovery, dataDir: dir);
+  });
+
+  tearDown(() async {
+    await hosting.stop();
+    dir.deleteSync(recursive: true);
+  });
+
+  HostingRequest request({int port = 0, String name = 'Song', bool advertise = true}) => HostingRequest(
+      sessionId: 'sess-host-1',
+      owner: ownerKey.memberId,
+      ownerToken: _ownerToken,
+      hostApp: _hostApp,
+      fileVersion: _fileVersion,
+      displayName: name,
+      invites: {inviteSecretHash(inviteSecret): Role.collaborator},
+      port: port,
+      advertise: advertise);
+
+  Future<SyncClient> joinAsOwner(int port) async {
+    final client = SyncClient.create(
+        schema: projectSchema,
+        member: ownerKey.memberId,
+        store: MemoryClientStore(),
+        version: VersionInfo(
+            appVersion: _hostApp,
+            format: ProjectFormat(fileVersion: _fileVersion, schemaHash: projectSchema.hash),
+            protocol: collabProtocol),
+        token: _ownerToken);
+    await NetClientLink.connect(
+        addresses: ['127.0.0.1'], port: port, sessionId: 'sess-host-1', fingerprint: cert.fingerprint, key: ownerKey, client: client);
+    return client;
+  }
+
+  test('start: the host listens, then the service shows, then the session is advertised; stop tears all down', () async {
+    final states = <HostingState>[];
+    hosting.changes.listen((_) => states.add(hosting.state));
+    await hosting.start(request(), cert);
+    expect(hosting.state, HostingState.running);
+    final port = hosting.port!;
+    expect(port, greaterThan(0));
+    expect(await listening(port), isTrue);
+    expect(service.calls, ['show']);
+    expect(service.shows.single, ('Song', 0));
+    expect(hosting.serviceRunning, isTrue);
+    expect(discovery.calls, ['register']);
+    expect(discovery.adverts.single.port, port);
+    expect(discovery.adverts.single.fingerprintPrefix, cert.fingerprint.substring(0, NsdLimits.fingerprintPrefixLength));
+    expect(hosting.advertised, isTrue);
+
+    // The owner's own device joins the running host over TLS and is counted in the notification.
+    final owner = await joinAsOwner(port);
+    await until(() => owner.joined, what: 'the owner\'s welcome');
+    await until(() => hosting.members == 1, what: 'the member count');
+    await until(() => service.shows.last == ('Song', 1), what: 'the notification update');
+
+    await hosting.stop();
+    expect(hosting.state, HostingState.idle);
+    expect(hosting.port, isNull);
+    expect(discovery.calls, ['register', 'unregister']);
+    expect(service.calls.last, 'hide');
+    expect(hosting.serviceRunning, isFalse);
+    expect(hosting.advertised, isFalse);
+    expect(await listening(port), isFalse);
+    expect(states, containsAllInOrder([HostingState.starting, HostingState.running, HostingState.stopping, HostingState.idle]));
+    // The session's storage stays for a later restart.
+    expect(Directory('${dir.path}${Platform.pathSeparator}sess-host-1').existsSync(), isTrue);
+  });
+
+  test('a restart recovers the stored session on the same port', () async {
+    await hosting.start(request(), cert);
+    final port = hosting.port!;
+    await hosting.stop();
+    await hosting.start(request(port: port), cert);
+    expect(hosting.port, port);
+    final owner = await joinAsOwner(port);
+    await until(() => owner.joined, what: 'the owner\'s welcome after a restart');
+  });
+
+  test('a host that cannot listen starts neither the service nor the advertisement', () async {
+    final taken = await ServerSocket.bind(InternetAddress.anyIPv4, 0);
+    try {
+      await expectLater(hosting.start(request(port: taken.port), cert), throwsA(isA<HostingError>()));
+    } finally {
+      await taken.close();
+    }
+    expect(hosting.state, HostingState.idle);
+    expect(service.calls, isEmpty);
+    expect(discovery.calls, isEmpty);
+    // It can start again afterwards.
+    await hosting.start(request(), cert);
+    expect(hosting.state, HostingState.running);
+  });
+
+  test('a second start while hosting is refused', () async {
+    await hosting.start(request(), cert);
+    await expectLater(hosting.start(request(), cert), throwsStateError);
+  });
+
+  test('the notification\'s Stop button stops hosting', () async {
+    await hosting.start(request(), cert);
+    final port = hosting.port!;
+    service.stops.add(null);
+    await until(() => hosting.state == HostingState.idle, what: 'the stop');
+    expect(service.calls.last, 'hide');
+    expect(discovery.calls.last, 'unregister');
+    expect(await listening(port), isFalse);
+  });
+
+  test('without advertising, nothing is registered; a refused service leaves the host running in front', () async {
+    service.allow = false;
+    await hosting.start(request(advertise: false), cert);
+    expect(hosting.state, HostingState.running);
+    expect(hosting.serviceRunning, isFalse);
+    expect(discovery.calls, isEmpty);
+    await hosting.stop();
+    expect(service.calls, ['show'], reason: 'a service that never ran is not hidden');
+  });
+
+  test('an invited device knocks and the owner admits it through the hosting controller', () async {
+    await hosting.start(request(), cert);
+    final key = await DeviceKey.generate();
+    final client = SyncClient.create(
+        schema: projectSchema,
+        member: key.memberId,
+        store: MemoryClientStore(),
+        version: VersionInfo(
+            appVersion: _hostApp,
+            format: ProjectFormat(fileVersion: _fileVersion, schemaHash: projectSchema.hash),
+            protocol: collabProtocol),
+        invite: inviteSecret);
+    final link = NetClientLink.connect(
+        addresses: ['127.0.0.1'], port: hosting.port!, sessionId: 'sess-host-1', fingerprint: cert.fingerprint, key: key,
+        client: client, inviteSecret: inviteSecret);
+    await until(() => hosting.knocks.isNotEmpty, what: 'the knock');
+    expect(hosting.knocks.single.member, key.memberId);
+    hosting.admit(hosting.knocks.single.id);
+    await link;
+    await until(() => client.joined, what: 'the invited member\'s welcome');
+    expect(hosting.knocks, isEmpty);
+  });
+
+  test('nothing secret is advertised', () async {
+    await hosting.start(request(name: 'Song'), cert);
+    final advert = discovery.adverts.single;
+    final sent = '${advert.toChannel()}';
+    for (final secret in [_ownerToken, inviteSecret, inviteSecretHash(inviteSecret), 'sess-host-1', cert.fingerprint]) {
+      expect(sent.contains(secret), isFalse, reason: 'the advertisement carries $secret');
+    }
+  });
+}
