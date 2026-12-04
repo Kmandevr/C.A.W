@@ -99,16 +99,25 @@ Future<int> run(
 
 /// Prints a fresh invite link per session to [err] (not the JSON log, which never holds a secret). The link carries
 /// the host's certificate fingerprint, so the invited device pins it.
+///
+/// Nobody is at a headless host to answer a knock, so a device that knocks with one of these links is admitted at
+/// once: the operator who printed the link chose to give it to that person. A knock with any other invite (a member's)
+/// is not answered here and expires.
 void _printInvites(CawHost host, HostOptions options, StringSink err) {
   final net = host.transport;
   if (net is! NetHost) {
     err.writeln('caw_host: invites need the network transport');
     return;
   }
+  final operatorInvites = <String>{};
+  net.onKnock = (k) {
+    if (operatorInvites.contains(k.inviteHash)) net.admit(k.id);
+  };
   for (final id in host.sessions.keys) {
     final link = InviteLink.create(
         addresses: [options.advertise ?? options.bind], port: net.port, sessionId: id, fingerprint: net.certificate.fingerprint);
     if (host.sessions[id]!.addInvite(link.secretHash)) {
+      operatorInvites.add(link.secretHash);
       err.writeln('caw_host: invite for session $id (a bearer credential: share it only with the person invited): ${link.encode()}');
     } else {
       err.writeln('caw_host: no invite could be made for session $id (too many live invites)');
