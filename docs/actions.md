@@ -2,7 +2,7 @@
 title: Actions, keys and macros
 summary: Implemented action routing, macros, keymap persistence and configurable toolbars, plus clearly identified UI gaps.
 covers: [app/lib/actions/, app/lib/ui/key_router.dart, app/lib/ui/key_bindings.dart, app/lib/ui/pattern_editor.dart, app/lib/ui/pattern_editor/, app/lib/ui/touch_quick_actions.dart]
-updated: 2026-12-01
+updated: 2026-12-04
 ---
 
 # Actions, keys and macros
@@ -226,6 +226,8 @@ Generators (buttons; no default keys):
 | Export now | Ctrl+E |
 | Next export kind (loop, free, one-shot, wavetable) | K |
 | Cancel the export | Esc |
+
+In a live session on a member the host gave no copy, Export now, and the pattern editor's MIDI export, say the session-only line instead of exporting ([app](app.md), "The live session UI").
 
 ## Keyboard focus
 
