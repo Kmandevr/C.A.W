@@ -100,7 +100,8 @@ class _Peer {
 /// carrying any other invite is refused. Every session message's hello must name the member id of the device that
 /// signed the join. All of this must finish within [NetSettings.handshakeTimeout] (a knock stops that clock, with
 /// [NetSettings.knockTimeout] of its own); the device's hello must then reach the host core within
-/// [NetSettings.helloTimeout], and the host core's welcome follow within [NetSettings.admissionTimeout]; until it,
+/// [NetSettings.helloTimeout], and the host core's welcome follow within [NetSettings.admissionTimeout] (extended
+/// while the host core is checking the hello's password: `HostCore.checkingPassword`); until it,
 /// the device may send only hello-sized messages and the host queues little for it. A connection silent for [NetSettings.idleTimeout] is dropped (pings count only after the welcome).
 ///
 /// Connection limits and the host core's admission limits count against the peer's address group
@@ -353,8 +354,7 @@ class NetHost implements HostTransport {
       if (m is Hello && !p.welcomed && !p.helloSeen) {
         // The hello reached the host core: from here the admission deadline runs instead of the hello one.
         p.helloSeen = true;
-        p.deadline?.cancel();
-        p.deadline = Timer(settings.admissionTimeout, () => _drop(p, 'no welcome from the host in time'));
+        _awaitWelcome(p, host);
       }
       try {
         await host.receive(p.id, m);
@@ -362,6 +362,18 @@ class NetHost implements HostTransport {
         // A failed host is the owner's to recover; this connection can't go on with it.
         _drop(p, 'the host stopped');
       }
+    });
+  }
+
+  /// From the hello reaching [host] to its welcome: [NetSettings.admissionTimeout], extended while the host core
+  /// is still checking (or has queued) the hello's password, since a flood of other tries must not push an honest
+  /// joiner out. The host core's own bounds (its password queue and tries per minute) bound that wait.
+  void _awaitWelcome(_Peer p, HostCore host) {
+    p.deadline?.cancel();
+    p.deadline = Timer(settings.admissionTimeout, () {
+      if (p.gone || p.welcomed) return;
+      if (identical(_hosts[p.session], host) && host.checkingPassword(p.id)) return _awaitWelcome(p, host);
+      _drop(p, 'no welcome from the host in time');
     });
   }
 

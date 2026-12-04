@@ -33,7 +33,9 @@ class NetRig {
   final HostCore host;
   final knocks = <Knock>[];
 
-  static Future<NetRig> start({Lobby lobby = Lobby.public, Map<String, Role> invites = const {}, NetSettings settings = _fast, String? password}) async {
+  static Future<NetRig> start(
+      {Lobby lobby = Lobby.public, Map<String, Role> invites = const {}, NetSettings settings = _fast, String? password,
+      PasswordCheck passwordCheck = inlineCheck}) async {
     useTestFloor();
     final net = NetHost(certificate: cert, address: InternetAddress.loopbackIPv4, settings: settings);
     final cfg = SessionConfig(
@@ -42,7 +44,7 @@ class NetRig {
         invites: {for (final e in invites.entries) e.key: Invite(role: e.value, usesLeft: 5)});
     final host = HostCore.create(
         config: cfg, schema: hostSchema, storage: MemoryHostStorage(), outbox: net.outboxFor('sess1'), ownerToken: ownerToken,
-        passwordCheck: inlineCheck);
+        passwordCheck: passwordCheck);
     net.attach('sess1', host);
     await net.start();
     final r = NetRig._(net, host);
@@ -444,6 +446,27 @@ void main() {
     final c = client(key);
     final link = await rig.connect(c, key);
     await until(() => c.joined, what: 'the welcome');
+    link.close();
+    await rig.net.stop();
+  });
+
+  test('a hello waiting on the host core\'s password check is not dropped at the admission deadline', () async {
+    // The check (or its place in the host core's bounded queue behind other tries) outlasts the admission deadline.
+    Future<bool> slowCheck(PasswordHash h, String p) async {
+      await Future<void>.delayed(const Duration(milliseconds: 1800));
+      return h.verify(p);
+    }
+
+    final rig = await NetRig.start(lobby: Lobby.private, password: 'sesame', passwordCheck: slowCheck, settings: const NetSettings(
+        handshakeTimeout: Duration(milliseconds: 1500), admissionTimeout: Duration(milliseconds: 600),
+        idleTimeout: Duration(seconds: 20), pingInterval: Duration(milliseconds: 100), maxHostInboundBytes: 256 * 1024,
+        maxUnjoinedPerAddress: 8));
+    final key = await DeviceKey.generate();
+    final c = SyncClient.create(schema: hostSchema, member: key.memberId, store: MemoryClientStore(), version: goodVersion(), password: 'sesame');
+    final link = await rig.connect(c, key);
+    await until(() => c.joined || link.isClosed, what: 'the welcome or the drop');
+    expect(c.joined, isTrue, reason: 'the password check, not the joiner, was slow');
+    expect(rig.host.connectedMembers, {key.memberId});
     link.close();
     await rig.net.stop();
   });

@@ -444,6 +444,11 @@ class HostCore {
     _lastActive = _now;
   }
 
+  /// Whether [connection]'s hello is waiting on its password check (running, or queued behind at most
+  /// [HostSettings.passwordChecksAtOnce] running and [HostSettings.passwordQueue] waiting checks), so a transport
+  /// does not count that wait against the device.
+  bool checkingPassword(String connection) => _conns[connection]?.pending ?? false;
+
   /// The transport lost [connection].
   void disconnect(String connection) {
     final c = _conns.remove(connection);
