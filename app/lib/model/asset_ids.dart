@@ -46,7 +46,9 @@ class AssetPathCache {
   /// [maxAssetBytes]; never throws.
   Future<String?> hashOf(String path) {
     if (!isSafeLocalPath(path)) return Future.value();
-    return _inFlight[path] ??= _hash(path).whenComplete(() => _inFlight.remove(path));
+    return _inFlight[path] ??= _hash(path).whenComplete(() {
+      _inFlight.remove(path);
+    });
   }
 
   Future<String?> _hash(String path) async {

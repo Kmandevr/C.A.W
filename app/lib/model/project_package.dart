@@ -12,6 +12,8 @@ import '../engine/engine.dart';
 import '../ui/theme.dart';
 import '../version.dart';
 import 'app_state.dart';
+import 'asset_ids.dart';
+import 'audio_clips.dart' show cleanAssetId;
 import 'arrange_fx.dart';
 import 'audio_edit.dart';
 import 'native_components.dart';
@@ -306,8 +308,6 @@ Future<void> _writeOffThread(String out, String projectJson, List<PackFile> file
         List<Map<String, Object?>> listed) =>
     Isolate.run(() => writeProjectPackage(out, projectJson, files, extras, hashOnly, listed));
 
-Future<String> _hashOffThread(String path) => Isolate.run(() => sha256OfFileSync(path));
-
 final Expando<Map<String, String>> _knownHashes = Expando('hashes of files a package listed');
 
 final Expando<Set<String>> _picked = Expando('files the user picked this session');
@@ -363,6 +363,8 @@ extension ProjectPackaging on AppState {
     final name = safeArchiveName(project.name.isEmpty ? 'Caw_Project' : project.name).replaceAll(' ', '_');
     final out = File('${dir.path}${Platform.pathSeparator}$name.$projectExtension');
     final pack = [for (final d in deps) if (selected.contains(d.key) && d.packageable) d];
+    // Every file the project names carries its content id in the file (G8), so the other side shares one identity.
+    await hashProjectFiles();
     final json = project.toJson();
     if (pack.isEmpty) {
       await out.writeAsString(const JsonEncoder.withIndent('  ').convert(json), flush: true);
@@ -403,7 +405,7 @@ extension ProjectPackaging on AppState {
           }
           final archive = unique('assets/${safeArchiveName(d.name)}');
           final reference = 'package:$archive';
-          relinkProjectPath(copy, path, reference);
+          relinkProjectPath(copy, path, reference, keepId: true);
           files.add((archivePath: archive, source: path, entry: {...entry, 'reference': reference}));
         case DependencyKind.binary:
           if (!picked) continue;
@@ -518,7 +520,12 @@ extension ProjectPackaging on AppState {
     knownFileHashes.addAll(unpacked.hashes);
     await importProject(project, id: id, prepare: (copy) {
       for (final (reference, file, _) in unpacked.files) {
-        relinkProjectPath(copy, reference, file);
+        relinkProjectPath(copy, reference, file, keepId: true);
+      }
+      // The package's own hashes were checked against the files as they were unpacked: they are the content ids,
+      // whatever the project.json claimed (it is untrusted).
+      for (final (_, file, sha) in unpacked.files) {
+        if (cleanAssetId(sha) case final id?) applyAssetId(copy, file, id);
       }
       // Network, device and URL paths become missing files before anything looks at them (a hash goes along).
       quarantineUnsafePaths(copy, '$audioDir${Platform.pathSeparator}missing', moved: (from, to) {
@@ -534,7 +541,7 @@ extension ProjectPackaging on AppState {
   Future<void> relinkMissingFile(ProjectDependency missing, String source, {bool verify = true}) async {
     final from = missing.path;
     if (from == null) return;
-    final expected = knownFileHashes[from];
+    final expected = knownFileHashes[from] ?? assetIdAt(project, from);
     final dir = audioDirectory;
     await dir.create(recursive: true);
     final base = safeAudioName(source.split(RegExp(r'[/\\]')).last);
@@ -546,11 +553,15 @@ extension ProjectPackaging on AppState {
     if (size > PackageLimits.audioBytes) throw const FormatException('The file is over 1 GB.');
     await File(source).copy(out.path);
     // The copy is what gets checked (the source could change between a check and a copy).
-    if (verify && expected != null && await _hashOffThread(out.path) != expected) {
+    final got = await assetCache.hashOf(out.path);
+    if (verify && expected != null && got != expected) {
       await out.delete();
       throw FormatException('${source.split(RegExp(r'[/\\]')).last} is not the file this project used.');
     }
-    editProject((p) => relinkProjectPath(p, from, out.path));
+    editProject((p) {
+      relinkProjectPath(p, from, out.path);
+      if (got != null) applyAssetId(p, out.path, got);
+    });
     knownFileHashes.remove(from);
     await checkMissingFiles();
   }

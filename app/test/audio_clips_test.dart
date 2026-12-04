@@ -84,8 +84,10 @@ void main() {
     expect(copyTo.bpm, 95, reason: 'the tempo read from the name');
     expect(copyTo.seconds, 2, reason: 'what the engine reported');
     expect(s.project.assets.map((a) => a.id), contains(copyTo.id));
-    // A second import of the same name gets its own file.
-    final second = await s.importAudioPath(src.path);
+    // The same content again is the same asset (G8); other content under the same name gets its own file.
+    expect(await s.importAudioPath(src.path), same(copyTo));
+    final other = writeTestWav('${tmp.path}/in2/My loop 95bpm.wav', seconds: 0.25);
+    final second = await s.importAudioPath(other.path);
     expect(second.path, isNot(copyTo.path));
     // A file the engine can't read is removed again and reported.
     io.failUnknown = true;

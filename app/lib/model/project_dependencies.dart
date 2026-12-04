@@ -112,7 +112,7 @@ int quarantineUnsafePaths(ProjectDoc p, String missingDir, {void Function(String
     for (var n = 2; !taken.add(to.toLowerCase()); n++) {
       to = '$missingDir${Platform.pathSeparator}${name.replaceFirst(RegExp(r'(\.[^.]*)?$'), ' $n\$1')}';
     }
-    relinkProjectPath(p, from, to);
+    relinkProjectPath(p, from, to, keepId: true);
     moved?.call(from, to);
   }
   return unsafe.length;

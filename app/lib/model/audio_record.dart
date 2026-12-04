@@ -513,6 +513,7 @@ class AudioRecorder extends ChangeNotifier {
               seconds: t.seconds > 0 ? t.seconds : (t.sampleRate > 0 ? t.frames / t.sampleRate : 0),
               channels: t.channels, sourceRate: t.sampleRate, recorded: true);
           p.assets.add(asset);
+          state.hashAsset(asset).ignore();
           assetIds.add(asset.id);
           made.add((t, asset));
         }

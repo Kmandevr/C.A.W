@@ -79,13 +79,24 @@ extension AudioEdit on AppState {
       if (await out.exists()) await out.delete();
       rethrow;
     }
+    // The copy's content id, off the UI isolate. The same content imported again is the asset the project already has
+    // (the new copy goes), so one file is one asset (G8).
+    await assetCache.load();
+    final sha = await assetCache.hashOf(out.path);
+    if (sha != null) {
+      if (assetWithContent(sha) case final same? when same.path != out.path) {
+        if (await out.exists()) await out.delete();
+        return same;
+      }
+    }
     final info = await audioIo.loadAsset(out.path);
     if (!info.ok) {
       if (await out.exists()) await out.delete();
       throw FormatException(info.error.isEmpty ? 'The engine could not read this file.' : info.error);
     }
     final asset = addAssetFor(out.path, name: name.replaceFirst(RegExp(r'\.[^.]*$'), ''), info: info,
-        bpm: bpm ?? guessBpm(name));
+        bpm: bpm ?? guessBpm(name), sha256: sha);
+    if (sha != null) unawaited(assetCache.save());
     // Batch 1.0.4: a file whose name gave no tempo has it estimated from its onsets (kept only when sure).
     if (asset.bpm == null) unawaited(detectAssetTempo(asset).catchError((_) => null));
     return asset;
@@ -97,15 +108,16 @@ extension AudioEdit on AppState {
 
   /// Adds (or finds) the asset for a file already in app storage (a recording, a sample pack's WAV): no copy.
   AudioAssetDoc addAssetFor(String path, {String? name, AssetInfo? info, double? bpm, bool recorded = false,
-      double seconds = 0}) {
+      double seconds = 0, String? sha256}) {
     final known = project.assets.where((a) => a.path == path).firstOrNull;
     if (known != null) {
       if (info != null && info.ok) _fill(known, info);
+      if (sha256 != null) known.sha256 = sha256;
       return known;
     }
     final asset = AudioAssetDoc(id: newId('a'), path: path,
         name: name ?? path.split(RegExp(r'[/\\]')).last.replaceFirst(RegExp(r'\.[^.]*$'), ''),
-        bpm: bpm, recorded: recorded, seconds: seconds);
+        bpm: bpm, recorded: recorded, seconds: seconds, sha256: sha256);
     if (info != null && info.ok) _fill(asset, info);
     final hint = linkedPathHint.remove(path);
     if (hint != null) {

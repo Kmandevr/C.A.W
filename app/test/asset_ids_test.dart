@@ -1,0 +1,356 @@
+// Content-hashed assets (G8): the sha256 id on audio assets, sample slots, sampler zones and Flock's sample; the
+// per-device path cache (hit, miss, changed file); hashing on import and record; dedupe; older projects gaining ids;
+// a missing file; and the package round trip carrying the ids.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:caw/model/app_state.dart';
+import 'package:caw/model/asset_ids.dart';
+import 'package:caw/model/audio_clips.dart';
+import 'package:caw/model/audio_edit.dart';
+import 'package:caw/model/flock.dart';
+import 'package:caw/model/project.dart';
+import 'package:caw/model/project_dependencies.dart';
+import 'package:caw/model/project_package.dart';
+import 'package:caw/model/sampler.dart';
+import 'package:caw/model/user_presets.dart';
+import 'package:caw/model/zip_archive.dart';
+import 'package:caw_services/sha256.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'audio_fake.dart';
+
+Uint8List _bytes(int n, int seed) => Uint8List.fromList([for (var i = 0; i < n; i++) (i * 31 + seed) & 0xFF]);
+
+void main() {
+  late Directory tmp;
+  late AppState state;
+  late FakeAudioIo io;
+  setUp(() {
+    tmp = Directory.systemTemp.createTempSync('caw-asset-test');
+    state = AppState()..starting = false;
+    state.userPresets = UserPresetStore(null);
+    io = FakeAudioIo();
+    state.audioIo = io;
+  });
+  tearDown(() {
+    state.dispose();
+    tmp.deleteSync(recursive: true);
+  });
+
+  String file(String name, List<int> bytes) {
+    final f = File('${tmp.path}/$name')..createSync(recursive: true);
+    f.writeAsBytesSync(bytes);
+    return f.path;
+  }
+
+  group('the id', () {
+    test('is 64 lower-case hex digits; anything else is not an id', () {
+      final good = sha256Hex([1, 2, 3]);
+      expect(cleanAssetId(good), good);
+      expect(cleanAssetId(good.toUpperCase()), good);
+      for (final bad in [null, 5, '', 'abc', '${good}0', good.substring(1), '${good.substring(2)}zz', '../$good']) {
+        expect(cleanAssetId(bad), isNull, reason: '$bad');
+      }
+    });
+
+    test('rides in the project file and is dropped when it is not well formed', () {
+      final sha = sha256Hex([9]);
+      final p = ProjectDoc(id: 'p', name: 'x', assets: [AudioAssetDoc(id: 'a', path: '/x/a.wav', name: 'a', sha256: sha)], layers: [
+        LayerDoc(id: 'l', name: 'Drums', color: 0,
+            instrument: ComponentUseDoc('org.caw.drums')..samples = [ComponentSampleDoc(0, path: '/x/k.wav', assetId: sha)]),
+        LayerDoc(id: 'm', name: 'Keys', color: 1,
+            instrument: ComponentUseDoc(samplerComponentId, {}, false, SamplerState([SamplerZone(path: '/x/z.wav', assetId: sha)]).toBase64())),
+        LayerDoc(id: 'f', name: 'Flock', color: 2,
+            instrument: ComponentUseDoc(flockComponentId, {}, false, flockStateFor('/x/f.wav', assetId: sha))),
+      ]);
+      final again = ProjectDoc.fromJson(jsonDecode(jsonEncode(p.toJson())) as Map<String, dynamic>);
+      expect(jsonEncode(again.toJson()), jsonEncode(p.toJson()));
+      expect(projectAssetRefs(again).map((r) => r.assetId), [sha, sha, sha, sha]);
+      expect(p.assets.single.toJson()['sha256'], sha);
+      // The engine is never told: it plays by id and path.
+      expect(p.assets.single.toEngineJson().containsKey('sha256'), isFalse);
+
+      final json = jsonDecode(jsonEncode(p.toJson())) as Map<String, dynamic>;
+      (json['assets'] as List).single['sha256'] = 'not-a-hash';
+      final bogus = ProjectDoc.fromJson(json);
+      expect(bogus.assets.single.sha256, isNull);
+      expect(bogus.assets.single.path, '/x/a.wav');
+    });
+
+    test('a project from before ids loads unchanged and writes none', () {
+      final old = {'id': 'p', 'name': 'Old', 'assets': [{'id': 'a', 'path': '/x/a.wav', 'name': 'a'}]};
+      final p = ProjectDoc.fromJson(old);
+      expect(p.assets.single.sha256, isNull);
+      expect((p.toJson()['assets'] as List).single.containsKey('sha256'), isFalse);
+    });
+
+    test('Flock states without an id read as before', () {
+      final use = ComponentUseDoc(flockComponentId, {}, false, flockStateFor('/x/f.wav'));
+      expect((flockSampleOf(use), flockAssetOf(use)), ('/x/f.wav', null));
+    });
+  });
+
+  group('the path cache', () {
+    test('hashes a file once while it is unchanged, and again when it changes', () async {
+      var reads = 0;
+      final cache = AssetPathCache(hasher: (p) async {
+        reads++;
+        return sha256OfFileSync(p);
+      });
+      final path = file('a.wav', _bytes(500, 1));
+      final sha = sha256Hex(_bytes(500, 1));
+      expect(await cache.hashOf(path), sha);
+      expect(await cache.hashOf(path), sha);
+      expect((reads, cache.hits, cache.misses), (1, 1, 1), reason: 'the second answer came from the cache');
+      File(path).writeAsBytesSync(_bytes(501, 2));
+      expect(await cache.hashOf(path), sha256Hex(_bytes(501, 2)), reason: 'a changed file is read again');
+      expect(reads, 2);
+    });
+
+    test('a missing file, a folder, a relative or device path give null, never an error', () async {
+      final cache = AssetPathCache();
+      expect(await cache.hashOf('${tmp.path}/nope.wav'), isNull);
+      expect(await cache.hashOf(tmp.path), isNull);
+      expect(await cache.hashOf('relative.wav'), isNull);
+      expect(await cache.hashOf('//host/share/a.wav'), isNull);
+    });
+
+    test('streams the file instead of reading it whole (a file bigger than one chunk gives the right digest)', () async {
+      final big = _bytes((1 << 16) * 5 + 123, 4);
+      final path = file('big.bin', big);
+      expect(await AssetPathCache().hashOf(path), sha256Hex(big));
+    });
+
+    test('finds where this device holds a content, and forgets a file that went or changed', () async {
+      final cache = AssetPathCache();
+      final a = file('a.wav', _bytes(100, 1)), b = file('b.wav', _bytes(100, 1)), c = file('c.wav', _bytes(100, 2));
+      final sha = (await cache.hashOf(a))!;
+      await cache.hashOf(b);
+      await cache.hashOf(c);
+      expect(cache.knownPath(sha, except: [b]), a);
+      File(a).deleteSync();
+      expect(cache.knownPath(sha, except: [b]), isNull, reason: 'a is gone, b is excluded');
+      expect(cache.knownPath(sha), b);
+      File(b).writeAsBytesSync(_bytes(100, 3));
+      expect(cache.knownPath(sha), isNull, reason: 'b changed since it was hashed');
+      expect(cache.knownPath(sha256Hex([0])), isNull);
+    });
+
+    test('is bounded', () async {
+      final cache = AssetPathCache(maxEntries: 3);
+      for (var i = 0; i < 6; i++) {
+        await cache.hashOf(file('f$i.bin', _bytes(10, i)));
+      }
+      expect(cache.length, 3);
+    });
+
+    test('is saved and read back; a damaged or oversized file is an empty cache', () async {
+      final f = File('${tmp.path}/cache.json');
+      final path = file('a.wav', _bytes(64, 1));
+      final one = AssetPathCache(file: f);
+      final sha = await one.hashOf(path);
+      await one.save();
+      final two = AssetPathCache(file: f);
+      await two.load();
+      expect(two.knownPath(sha!), path);
+      expect(await two.hashOf(path), sha);
+      expect((two.hits, two.misses), (1, 0), reason: 'a restart does not hash an unchanged file again');
+      f.writeAsStringSync('{"v":1,"files":[{"p":"/x","s":1,"m":1,"h":"bad"},{"p":"relative","s":1,"m":1,"h":"$sha"},7]}');
+      final three = AssetPathCache(file: f);
+      await three.load();
+      expect(three.length, 0);
+      f.writeAsStringSync('not json');
+      final four = AssetPathCache(file: f);
+      await four.load();
+      expect(four.length, 0);
+    });
+  });
+
+  group('importing and recording', () {
+    test('an import records the sha256 of the copy', () async {
+      final src = writeTestWav('${tmp.path}/in/loop.wav', seconds: 0.5);
+      final asset = await state.importAudioPath(src.path);
+      expect(asset.sha256, sha256Hex(src.readAsBytesSync()));
+      expect(state.assetCache.length, greaterThan(0));
+    });
+
+    test('the same content imported twice is one asset and one file; other content is its own', () async {
+      final a = writeTestWav('${tmp.path}/in/loop.wav', seconds: 0.5);
+      final copy = File(a.path.replaceFirst('loop.wav', 'same bytes.wav'))..writeAsBytesSync(a.readAsBytesSync());
+      final other = writeTestWav('${tmp.path}/in/other/loop.wav', seconds: 0.25);
+      final first = await state.importAudioPath(a.path);
+      final again = await state.importAudioPath(copy.path);
+      expect(again, same(first));
+      expect(state.project.assets.where((x) => x.sha256 == first.sha256), hasLength(1));
+      expect(state.audioDirectory.listSync().whereType<File>(), hasLength(1), reason: 'the second copy was removed');
+      final third = await state.importAudioPath(other.path);
+      expect(third.id, isNot(first.id));
+      expect(third.path, isNot(first.path), reason: 'same name, other bytes: its own file');
+      expect(third.sha256, isNot(first.sha256));
+    });
+
+    test('a content whose file went is imported again and found at its old place', () async {
+      final a = writeTestWav('${tmp.path}/in/loop.wav', seconds: 0.5);
+      final first = await state.importAudioPath(a.path);
+      File(first.path).deleteSync();
+      final again = await state.importAudioPath(a.path);
+      expect(File(again.path).existsSync(), isTrue);
+      expect(again.sha256, first.sha256);
+      expect(state.project.assets.where((x) => x.sha256 == first.sha256), hasLength(1),
+          reason: 'the copy lands on the old name, which the project already names: still one asset');
+    });
+
+    test('a recorded or rendered file is hashed after it is added', () async {
+      final path = file('rec/take.wav', _bytes(2000, 5));
+      final asset = AudioAssetDoc(id: 'r', path: path, name: 'take', recorded: true);
+      state.project.assets.add(asset);
+      await state.hashAsset(asset);
+      expect(asset.sha256, sha256Hex(_bytes(2000, 5)));
+      // A file that isn't there stays unhashed and nothing throws.
+      final gone = AudioAssetDoc(id: 'g', path: '${tmp.path}/gone.wav', name: 'gone');
+      state.project.assets.add(gone);
+      await state.hashAsset(gone);
+      expect(gone.sha256, isNull);
+    });
+  });
+
+  group('older projects', () {
+    test('gain ids for every file they name, once, and the project plays as before', () async {
+      final audio = file('audio/loop.wav', _bytes(900, 1)), kick = file('audio/kick.wav', _bytes(300, 2));
+      final zone = file('audio/zone.wav', _bytes(700, 3)), flock = file('audio/flock.wav', _bytes(400, 4));
+      state.userPickedFiles.addAll([audio, kick, zone, flock]);
+      state.project = ProjectDoc(id: 'old', name: 'Old', assets: [AudioAssetDoc(id: 'a', path: audio, name: 'loop')], layers: [
+        LayerDoc(id: 'l1', name: 'Drums', color: 0,
+            instrument: ComponentUseDoc('org.caw.drums')..samples = [ComponentSampleDoc(0, path: kick), ComponentSampleDoc(1, builtin: 'kick')]),
+        LayerDoc(id: 'l2', name: 'Keys', color: 1,
+            instrument: ComponentUseDoc(samplerComponentId, {}, false, SamplerState([SamplerZone(path: zone)]).toBase64())),
+        LayerDoc(id: 'l3', name: 'Flock', color: 2, instrument: ComponentUseDoc(flockComponentId, {}, false, flockStateFor(flock))),
+      ]);
+      final engineAssets = (jsonDecode(state.project.toEngineJson()) as Map)['assets'];
+      expect(await state.hashProjectFiles(), 4);
+      expect(state.project.assets.single.sha256, sha256Hex(_bytes(900, 1)));
+      final refs = {for (final r in projectAssetRefs(state.project)) r.path: r.assetId};
+      expect(refs, {
+        audio: sha256Hex(_bytes(900, 1)), kick: sha256Hex(_bytes(300, 2)),
+        zone: sha256Hex(_bytes(700, 3)), flock: sha256Hex(_bytes(400, 4)),
+      });
+      expect(state.project.layers[0].instrument!.samples[1].assetId, isNull, reason: 'a built-in sound has no file');
+      expect((jsonDecode(state.project.toEngineJson()) as Map)['assets'], engineAssets,
+          reason: 'the engine plays by id and path; the ids only ride beside them');
+      final misses = state.assetCache.misses;
+      expect(await state.hashProjectFiles(), 0, reason: 'nothing is left to do');
+      expect(state.assetCache.misses, misses);
+      // And it saves: the ids are in the project file.
+      final again = ProjectDoc.fromJson(jsonDecode(jsonEncode(state.project.toJson())) as Map<String, dynamic>);
+      expect(projectAssetRefs(again).every((r) => r.assetId != null), isTrue);
+    });
+
+    test('a missing file, or one outside the project, gets no id and nothing is read', () async {
+      state.project = ProjectDoc(id: 'old', name: 'Old', assets: [
+        AudioAssetDoc(id: 'a', path: '${tmp.path}/audio/gone.wav', name: 'gone'),
+        AudioAssetDoc(id: 'b', path: file('elsewhere/secret.wav', _bytes(10, 1)), name: 'outside'),
+      ]);
+      expect(await state.hashProjectFiles(), 0);
+      expect(state.project.assets.every((a) => a.sha256 == null), isTrue);
+    });
+
+    test('a file that moved is found by its content', () async {
+      final here = file('audio/loop.wav', _bytes(600, 7));
+      state.userPickedFiles.add(here);
+      state.project = ProjectDoc(id: 'p', name: 'P', assets: [AudioAssetDoc(id: 'a', path: here, name: 'loop')]);
+      await state.hashProjectFiles();
+      // The file is renamed: the project's path is stale, the cache knows the content at the new place.
+      final moved = file('audio/renamed.wav', _bytes(600, 7));
+      state.userPickedFiles.add(moved);
+      await state.assetCache.hashOf(moved);
+      File(here).deleteSync();
+      expect(await state.hashProjectFiles(), greaterThan(0));
+      expect(state.project.assets.single.path, moved);
+      expect(state.project.assets.single.sha256, sha256Hex(_bytes(600, 7)));
+    });
+
+    test('a relink to a file with other content drops the id; a verified one keeps it', () {
+      final sha = sha256Hex([1]);
+      final p = ProjectDoc(id: 'p', name: 'P', assets: [AudioAssetDoc(id: 'a', path: '/a.wav', name: 'a', sha256: sha)]);
+      relinkProjectPath(p, '/a.wav', '/b.wav', keepId: true);
+      expect(p.assets.single.sha256, sha);
+      relinkProjectPath(p, '/b.wav', '/c.wav');
+      expect((p.assets.single.path, p.assets.single.sha256), ('/c.wav', null));
+    });
+  });
+
+  group('export and import', () {
+    test('the ids travel in the package and come back on the other side, whatever project.json claimed', () async {
+      final loop = _bytes(3000, 1), kick = _bytes(300, 2), zone = _bytes(500, 3);
+      final audio = file('src/loop.wav', loop), kickPath = file('src/kick.wav', kick), zonePath = file('src/zone.wav', zone);
+      state.userPickedFiles.addAll([audio, kickPath, zonePath]);
+      state.project = ProjectDoc(id: 'p', name: 'Packed', assets: [AudioAssetDoc(id: 'a', path: audio, name: 'loop')], layers: [
+        LayerDoc(id: 'l1', name: 'Loop', color: 0, audioClips: [AudioClipDoc(id: 'c', assetId: 'a')]),
+        LayerDoc(id: 'l2', name: 'Drums', color: 1,
+            instrument: ComponentUseDoc('org.caw.drums')..samples = [ComponentSampleDoc(0, path: kickPath)]),
+        LayerDoc(id: 'l3', name: 'Keys', color: 2,
+            instrument: ComponentUseDoc(samplerComponentId, {}, false, SamplerState([SamplerZone(path: zonePath)]).toBase64())),
+      ]);
+      final deps = await state.projectDependencies();
+      final out = Directory('${tmp.path}/out')..createSync();
+      final caw = await state.writeProjectFile(deps, {for (final d in deps) d.key}, into: out);
+      // The exported project.json carries the ids and no device path.
+      final zip = ZipReader.open(caw.path);
+      final packed = utf8.decode(zip.readBytes(zip['project.json']!));
+      final manifest = jsonDecode(utf8.decode(zip.readBytes(zip['manifest.json']!))) as Map<String, dynamic>;
+      zip.close();
+      expect(packed, isNot(contains(tmp.path)));
+      final shas = {for (final d in manifest['dependencies'] as List) (d as Map)['name']: d['sha256']};
+      expect(shas['loop.wav'], sha256Hex(loop));
+      final inFile = ProjectDoc.fromJson(jsonDecode(packed) as Map<String, dynamic>);
+      expect({for (final r in projectAssetRefs(inFile)) r.path.split('/').last: r.assetId},
+          {'loop.wav': sha256Hex(loop), 'kick.wav': sha256Hex(kick), 'zone.wav': sha256Hex(zone)});
+
+      // The other device: the originals are gone.
+      for (final f in [audio, kickPath, zonePath]) {
+        File(f).deleteSync();
+      }
+      final result = await state.importProjectFile(caw.path);
+      expect(result!.filesUnpacked, 3);
+      final imported = state.project;
+      final refs = {for (final r in projectAssetRefs(imported)) r.path.split('/').last: r.assetId};
+      expect(refs, {'loop.wav': sha256Hex(loop), 'kick.wav': sha256Hex(kick), 'zone.wav': sha256Hex(zone)});
+      // The unpacked files really hold those contents.
+      for (final r in projectAssetRefs(imported)) {
+        expect(sha256OfFileSync(r.path), r.assetId);
+      }
+      expect(imported.assets.single.id, 'a', reason: 'the asset keeps its project id; its content id is the sha256');
+    });
+
+    test('a project.json that lies about an id is corrected by the hash the package verified', () async {
+      final loop = _bytes(1200, 8);
+      final audio = file('src/loop.wav', loop);
+      state.userPickedFiles.add(audio);
+      state.project = ProjectDoc(id: 'p', name: 'Lie', assets: [
+        AudioAssetDoc(id: 'a', path: audio, name: 'loop', sha256: sha256Hex([0, 0, 0])),
+      ]);
+      final deps = await state.projectDependencies();
+      final caw = await state.writeProjectFile(deps, {for (final d in deps) d.key}, into: Directory('${tmp.path}/out')..createSync());
+      File(audio).deleteSync();
+      await state.importProjectFile(caw.path);
+      expect(state.project.assets.single.sha256, sha256Hex(loop));
+    });
+
+    test('Locate… refuses a file that is not the content the project names, and accepts the right one', () async {
+      final good = _bytes(800, 3);
+      final gone = '${tmp.path}/elsewhere/kick.wav';
+      state.project = ProjectDoc(id: 'm', name: 'Missing', assets: [
+        AudioAssetDoc(id: 'a', path: gone, name: 'kick', sha256: sha256Hex(good)),
+      ]);
+      await state.checkMissingFiles();
+      final missing = state.missingFiles.single;
+      await expectLater(state.relinkMissingFile(missing, file('w/kick.wav', _bytes(800, 4))), throwsFormatException);
+      await state.relinkMissingFile(missing, file('r/kick.wav', good));
+      expect(state.project.assets.single.sha256, sha256Hex(good));
+      expect(File(state.project.assets.single.path).readAsBytesSync(), good);
+      expect(state.missingFiles, isEmpty);
+    });
+  });
+}

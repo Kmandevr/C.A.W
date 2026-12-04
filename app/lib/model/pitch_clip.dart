@@ -268,6 +268,7 @@ extension PitchClipEdit on AppState {
     endUndoStep();
     editProject((p) {
       p.assets.add(asset);
+      hashAsset(asset).ignore();
       if (target == PitchRenderTarget.newTake) {
         if (clip.takes.isEmpty) clip.takes.add(clip.assetId);
         clip.takes.add(asset.id);
