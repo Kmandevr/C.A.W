@@ -250,6 +250,33 @@ void main() {
     expect(service.calls, ['show', 'hide', 'show', 'hide']);
   });
 
+  test('where every interface is not allowed (Android), hosting needs a Wi-Fi or Ethernet address', () async {
+    final phone = SessionHosting(service: service, discovery: discovery, dataDir: dir, allowAnyInterface: false);
+    addTearDown(phone.stop);
+    expect(SessionHosting(service: service, discovery: discovery, dataDir: dir).allowAnyInterface, isTrue,
+        reason: 'desktop and tests keep every interface as the fallback');
+    // Mobile data, a VPN or a hotspot: no Wi-Fi or Ethernet address, so no host at all.
+    discovery.wifi = null;
+    await expectLater(phone.start(request(), cert),
+        throwsA(isA<HostingError>().having((e) => e.message, 'message', contains('Wi-Fi'))));
+    expect(phone.state, HostingState.idle);
+    expect(service.calls, isEmpty);
+    expect(discovery.calls, isEmpty);
+    // Nor by asking for every interface outright.
+    await expectLater(
+        phone.start(
+            HostingRequest(
+                sessionId: 'sess-host-1', owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp,
+                fileVersion: _fileVersion, bindAddress: '0.0.0.0'),
+            cert),
+        throwsA(isA<HostingError>()));
+    // On Wi-Fi it hosts there.
+    discovery.wifi = '127.0.0.1';
+    await phone.start(request(), cert);
+    expect(phone.bindAddress, '127.0.0.1');
+    await phone.stop();
+  });
+
   test('a host that cannot listen starts neither the service nor the advertisement', () async {
     final taken = await ServerSocket.bind(InternetAddress.anyIPv4, 0);
     try {

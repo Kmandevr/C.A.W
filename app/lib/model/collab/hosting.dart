@@ -91,8 +91,10 @@ enum HostingState { idle, starting, running, stopping }
 
 /// The in-app host: one session at a time.
 class SessionHosting {
-  SessionHosting({required this.service, required this.discovery, required this.dataDir, NetSettings? netSettings})
-      : netSettings = netSettings ?? const NetSettings();
+  SessionHosting(
+      {required this.service, required this.discovery, required this.dataDir, NetSettings? netSettings, bool? allowAnyInterface})
+      : netSettings = netSettings ?? const NetSettings(),
+        allowAnyInterface = allowAnyInterface ?? !Platform.isAndroid;
 
   final SessionHostService service;
   final LanDiscovery discovery;
@@ -100,6 +102,11 @@ class SessionHosting {
   /// Where hosted sessions keep their storage (one folder per session id).
   final Directory dataDir;
   final NetSettings netSettings;
+
+  /// Whether the host may listen on every IPv4 interface when the platform knows no Wi-Fi or Ethernet address
+  /// (desktop and tests). Off on Android: there, without one the phone is on mobile data, a VPN or its own hotspot,
+  /// where peers in private ranges are a carrier's or a VPN's, not the user's own network, so it does not host.
+  final bool allowAnyInterface;
 
   HostingState _state = HostingState.idle;
   HostingRequest? _request;
@@ -152,9 +159,13 @@ class SessionHosting {
     events.listen((m) => _onEvent(m, started));
     exit.listen((_) => _onExit(started));
     try {
-      final bind = request.bindAddress ?? await discovery.lanAddress() ?? InternetAddress.anyIPv4.address;
+      final any = InternetAddress.anyIPv4.address;
+      final bind = request.bindAddress ?? await discovery.lanAddress() ?? (allowAnyInterface ? any : null);
+      if (bind == null || (bind == any && !allowAnyInterface)) {
+        throw HostingError('Hosting needs Wi-Fi or Ethernet: connect to your local network and try again.');
+      }
       final a = InternetAddress.tryParse(bind);
-      if (a == null || (bind != InternetAddress.anyIPv4.address && !isLanAddress(a))) {
+      if (a == null || (bind != any && !isLanAddress(a))) {
         throw HostingError('$bind is not an address on this device\'s local network');
       }
       _bound = bind;
