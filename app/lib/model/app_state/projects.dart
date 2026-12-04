@@ -532,6 +532,7 @@ extension AppStateProjects on AppState {
     if (storage == null || ids.isEmpty) return null;
     final open = ids.contains(project.id);
     if (open) {
+      endUndoStep();  // its last burst is a revision now, in the log that goes with it, not a moment later
       await flush();
       _saveTimer?.cancel();
     }

@@ -233,7 +233,13 @@ final _batchPattern = RegExp(r'^t_[0-9]{1,20}_[0-9]{1,8}$');
 /// projects. Projects stay `projects/<id>.json` whatever folder they are in, so ids and paths never change; a
 /// project the index doesn't name (every project from before the index) is at the top level.
 class ProjectLibrary {
-  ProjectLibrary(this.root);
+  ProjectLibrary(this.root, {this.willTrash, this.onRestored});
+
+  /// Called before projects [ids] move to the trash (the storage lets their revisions land, then writes no more).
+  final Future<void> Function(List<String> ids)? willTrash;
+
+  /// Called once project [id] is back from the trash.
+  final void Function(String id)? onRestored;
 
   /// The projects folder.
   final Directory root;
@@ -500,6 +506,7 @@ class ProjectLibrary {
         final dir = Directory('${trashDirectory.path}$_sep$batchId');
         await dir.create(recursive: true);
         _liveBatches.add(batchId);
+        await willTrash?.call(safe);
         await writeFileAtomically(File('${dir.path}${_sep}manifest.json'), jsonEncode({
           'ids': safe,
           'folders': {for (final id in safe) if (_placement[id] != null) id: _placement[id]},
@@ -536,6 +543,7 @@ class ProjectLibrary {
         await _move('${dir.path}$_sep$rel', '${root.path}$_sep$rel');
       }
       if (await project.exists()) continue;
+      onRestored?.call(id);
       final folder = manifest.folders[id];
       if (folder != null && folders.containsKey(folder)) _placement[id] = folder;
       restored++;

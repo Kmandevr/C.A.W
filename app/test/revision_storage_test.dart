@@ -223,6 +223,22 @@ void main() {
     expect(points.where((x) => x.kind.thinned), hasLength(3));
   });
 
+  test('the trash waits for revisions on their way, and none lands in the projects folder after it', () async {
+    final p = song()..name = 'x' * (2 << 20);  // framed on another isolate: still on its way when Delete runs
+    await storage.save(p);
+    storage.appendRevision('song', text(p..bpm = 150));
+    final batch = await storage.library.trash(['song']);
+    storage.appendRevision('song', text(p..bpm = 160));  // a settle right after
+    await storage.revisionsWritten();
+    expect(await file('song.log').exists(), isFalse);
+    expect(await storage.library.restore(batch), 1);
+    expect([for (final r in await storage.revisions('song')) r.seq], [1], reason: 'the first went with it; the second had nowhere to go');
+    expect((await ProjectStorage(root).load('song'))!.bpm, 150);
+    storage.appendRevision('song', text(p..bpm = 170));  // back again: its revisions go on
+    await storage.revisionsWritten();
+    expect([for (final r in await storage.revisions('song')) r.seq], [1, 3]);
+  });
+
   test('the log goes to the trash and back with its project, counts in its size, and is never a project', () async {
     final p = song();
     await storage.save(p);

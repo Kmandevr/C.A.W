@@ -50,7 +50,7 @@ class ProjectStorage {
   File get _settings => File('${_root.path}${Platform.pathSeparator}settings.json');
 
   /// The project library (Files › Projects): folders, metadata and the trash, in `library.json` beside the projects.
-  late final ProjectLibrary library = ProjectLibrary(_root);
+  late final ProjectLibrary library = ProjectLibrary(_root, willTrash: _willTrash, onRestored: _gone.remove);
 
   /// The saved projects, newest first. The library's index keeps each project's details, so only files that changed
   /// since are read, off the UI isolate (at startup a full read would cost as much as opening every project, #174).
@@ -207,6 +207,21 @@ class ProjectStorage {
     _logging = previous.then((_) => work()).catchError((Object _) {}).whenComplete(() => _logQueued--);
   }
 
+  /// Projects moved to the trash: their revisions are numbered but not written (a log there would be no one's).
+  final Set<String> _gone = {};
+
+  /// Before projects [ids] go to the trash: the revisions on their way land first (in the log that goes with
+  /// them), and later ones are not written until they come back.
+  Future<void> _willTrash(List<String> ids) async {
+    while (_logQueued > 0) {
+      await _logging;
+    }
+    _gone.addAll(ids);
+    for (final id in ids) {
+      _logEnds.remove(id);
+    }
+  }
+
   /// The newest revision of project [id] this run knows of (0: none).
   int revisionOf(String id) => _revisions[id] ?? 0;
 
@@ -220,7 +235,7 @@ class ProjectStorage {
     final when = at ?? DateTime.now();
     final text = saveSessionPaths(state);
     _queueLog(() async {
-      if (!await _file(id).exists()) return;
+      if (_gone.contains(id) || !await _file(id).exists()) return;
       final record = text.length < 64 << 10
           ? RevisionLog.revisionRecord(seq, when, kind, author: author, label: label, state: text)
           : await _frameOffThread(seq, when, kind, author, label, text);
@@ -247,6 +262,8 @@ class ProjectStorage {
         if (ok && last < seq) end = valid;
       }
     }
+    // Checked again right before writing: the project may have gone to the trash while the record was framed.
+    if (_gone.contains(id) || !await _file(id).exists()) return;
     if (end == null) {
       final head = RevisionLog.frame(RevisionLog.headJson(id));
       final tmp = File('${f.path}.tmp');
