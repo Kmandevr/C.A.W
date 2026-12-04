@@ -2,7 +2,6 @@
 // platform, discovered records are validated and bounded as untrusted input, and an advertisement's TXT record
 // carries no secret.
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:caw/platform/nsd.dart';
 import 'package:caw_collab/caw_collab.dart';
@@ -76,7 +75,7 @@ void main() {
       expect(() => SessionAdvert(displayName: 'a', port: 65536, fingerprint: _fingerprint), throwsArgumentError);
       expect(() => SessionAdvert(displayName: 'a', port: 1, fingerprint: 'abc'), throwsArgumentError);
       expect(() => SessionAdvert(displayName: 'a', port: 1, fingerprint: 'zz' * 32), throwsArgumentError);
-      expect(SessionAdvert(displayName: '  My\n\tsong‮  ', port: 1, fingerprint: _fingerprint).displayName, 'My song');
+      expect(SessionAdvert(displayName: '  My\n\tsong\u202e  ', port: 1, fingerprint: _fingerprint).displayName, 'My song');
       expect(SessionAdvert(displayName: '\u0000', port: 1, fingerprint: _fingerprint).displayName, 'C.A.W session');
       final long = SessionAdvert(displayName: 'ü' * 100, port: 1, fingerprint: _fingerprint).displayName;
       expect(long.runes.length, lessThanOrEqualTo(NsdLimits.maxNameChars));
@@ -209,7 +208,7 @@ void main() {
       final s = parseDiscoveredSession(record(txt: {
         'v': '1.0',
         'f': 'abababababababab',
-        'n': 'Evil‮\u0007 name\n',
+        'n': 'Evil\u202e\u0007 name\n',
         'x': 'ignored',
         'k': null,
       }))!;
