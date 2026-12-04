@@ -29,8 +29,8 @@ import io.flutter.plugin.common.MethodChannel
 class SessionHostService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
-    // A start through startForegroundService must reach startForeground before the service stops, or Android ends
-    // the app (developer.android.com "Launch a foreground service", read 2026-12-04): so a command promotes first
+    // A start through startForegroundService must reach startForeground (developer.android.com "Launch a foreground
+    // service", read 2026-12-04), and [Assumption] stopping it before then crashes the app: so a command promotes first
     // when the service is not in front yet, and only then stops it; a hide asked while that start is still on its
     // way ([hide]) is carried out here, after the promotion.
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
