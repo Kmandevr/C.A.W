@@ -150,16 +150,20 @@ class PlaybackService : Service() {
             .build()
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Swiped away from Recents: the user closed the app, so playback stops with it.
-        listener?.invoke("stop")
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-        running = false
+        // Swiped away from Recents: the user closed the app, so it closes (AppClose.kt): playback and recording stop,
+        // the project is saved, and the service, its notification and the process end.
         super.onTaskRemoved(rootIntent)
+        AppClose.close(this)
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         running = false
         super.onDestroy()
     }
@@ -190,6 +194,16 @@ class PlaybackService : Service() {
             } catch (_: RuntimeException) {
                 false  // IllegalStateException / ForegroundServiceStartNotAllowedException: from the background
             }
+        }
+
+        /** The running service, for [end]; main thread. */
+        private var instance: PlaybackService? = null
+
+        /** The app is closing (AppClose.kt): the notification goes now, then the service. */
+        fun end(context: Context) {
+            instance?.stopForeground(Service.STOP_FOREGROUND_REMOVE)
+            listener = null
+            hide(context)
         }
 
         fun hide(context: Context) {
@@ -262,10 +276,11 @@ class PlaybackChannel(private val activity: Activity, private val channel: Metho
         return true
     }
 
-    /** The activity is going away for good: the buttons have nothing to drive, and playback stops with the app. */
+    /** The activity is going away for good: the buttons have nothing to drive, and playback stops with the app
+     *  (while the app closes, AppClose.kt ends the service once the last save is done). */
     fun close(finishing: Boolean) {
         PlaybackService.listener = null
-        if (finishing) PlaybackService.hide(activity.applicationContext)
+        if (finishing && !AppClose.closing) PlaybackService.hide(activity.applicationContext)
     }
 
     companion object {

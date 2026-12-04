@@ -1,7 +1,8 @@
 // The Android host: thermal and battery-saver signals for the resource adapter, the C++ compiler channel, MIDI
 // devices and the Bluetooth MIDI scan, saving exports, the music video's encoder, haptics, the display's refresh rate
 // (DisplayRate.kt), the microphone permission, the audio route (AudioRoute.kt), installing updates (UpdateInstaller.kt) and
-// background playback (PlaybackService.kt) with the audio focus and media buttons (MediaControls.kt).
+// background playback (PlaybackService.kt) with the audio focus and media buttons (MediaControls.kt), closing on a
+// swipe from Recents (AppClose.kt) and silencing notification sounds while in use (NotificationSilence.kt).
 package com.kmandevr.caw
 
 import android.app.ActivityManager
@@ -191,6 +192,13 @@ class MainActivity : FlutterActivity() {
         val pb = PlaybackChannel(this, playbackChannel)
         playback = pb
         playbackChannel.setMethodCallHandler(pb)
+        // Swiping C.A.W away from Recents closes it, after the Dart side's last save (AppClose.kt).
+        AppClose.channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "caw/app_close")
+        // Settings › Sound › Silence notification sounds (NotificationSilence.kt): first, whatever a run that crashed
+        // or was killed left silenced comes back; the Dart side silences again if it should.
+        NotificationSilence.restore(applicationContext)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "caw/notification_silence")
+            .setMethodCallHandler(NotificationSilence(this))
         // Other apps' audio and the media buttons: the audio focus and the media session (MediaControls.kt).
         val mediaChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "caw/media_controls")
         val media = MediaControls(this, mediaChannel)
@@ -393,7 +401,15 @@ class MainActivity : FlutterActivity() {
             contentResolver.openOutputStream(uri, "w")
         }
 
+    // While the app closes (AppClose.kt), the Flutter engine outlives this activity for the Dart side's last save;
+    // the process ends right after, engine and all.
+    override fun shouldDestroyEngineWithHost(): Boolean = !AppClose.closing && super.shouldDestroyEngineWithHost()
+
     override fun onDestroy() {
+        // Finishing (not a configuration change): the user swiped C.A.W away; Back never finishes it, it moves the
+        // task behind. The close starts before the engine would go, so the Dart side can still save.
+        if (isFinishing && !isChangingConfigurations) AppClose.close(this)
+        if (!AppClose.closing) AppClose.channel = null  // this engine goes with the activity
         stopMonitoring()
         bluetoothMidi?.close()
         bluetoothMidi = null

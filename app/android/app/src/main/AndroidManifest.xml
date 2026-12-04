@@ -15,6 +15,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Settings › Sound › Silence notification sounds while C.A.W is open (NotificationSilence.kt, off by default): lists
+         C.A.W in the system's Do Not Disturb access page, where the user grants it; a normal permission that grants
+         nothing by itself (developer.android.com Manifest.permission and NotificationManager, read 2026-12-04). -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <!-- Bluetooth MIDI (BluetoothMidi.kt), asked for only when the user starts a scan in Settings › MIDI. Android 12+:
          the Nearby devices permissions, and the scan never derives location. Android 11 and earlier: the legacy
          permissions and location, which a scan needed there (developer.android.com Bluetooth permissions, 2026-11-11). -->
@@ -78,10 +82,13 @@
         <receiver
             android:name=".UpdateStatusReceiver"
             android:exported="false" />
-        <!-- Background playback: not exported; its notification's buttons are explicit, immutable PendingIntents. -->
+        <!-- Background playback: not exported; its notification's buttons are explicit, immutable PendingIntents.
+             stopWithTask stays false (the default), so a swipe from Recents reaches onTaskRemoved and closes the app
+             after its last save (AppClose.kt). -->
         <service
             android:name=".PlaybackService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="mediaPlayback|microphone" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

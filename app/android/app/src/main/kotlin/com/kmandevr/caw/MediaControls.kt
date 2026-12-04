@@ -1,5 +1,5 @@
 // Other apps' audio and the media buttons: the audio focus (asked while the transport plays, so other apps' media pause;
-// a loss pauses C.A.W) and a MediaSession whose buttons (headset, car, watch, the playback notification) drive the transport.
+// a loss to media or a call pauses C.A.W, a notification's duck does nothing) and a MediaSession whose buttons (headset, car, watch, the playback notification) drive the transport.
 package com.kmandevr.caw
 
 import android.app.Activity
@@ -14,8 +14,9 @@ import android.os.Looper
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
-// developer.android.com, read 2026-12-02: "Manage audio focus" (API 26+: AudioFocusRequest, the same instance to request
-// and abandon; setWillPauseWhenDucked(true) with a listener gets the duck as a callback instead of automatic ducking;
+// developer.android.com, read 2026-12-02 and again 2026-12-04: "Manage audio focus" (API 26+: AudioFocusRequest, the same
+// instance to request and abandon; automatic ducking needs a holder that "did not set setWillPauseWhenDucked(true)", and
+// with it and a listener the system is told "to use your callback rather than perform automatic ducking";
 // Android 12+ fades out the holder when another app asks for AUDIOFOCUS_GAIN and keeps its players muted until it asks
 // again; apps targeting 15+ get AUDIOFOCUS_REQUEST_FAILED unless in front or running a foreground service), "Responding
 // to media buttons" (Android 8+: buttons go to the last app with a MediaSession that played audio locally, while its
@@ -32,7 +33,9 @@ class MediaControls(activity: Activity, private val channel: MethodChannel) : Me
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
             .build())
-        .setWillPauseWhenDucked(true)  // pause, not duck (owner, 2026-12-02)
+        // The duck comes as a callback instead of automatic ducking, so C.A.W neither ducks nor pauses for a
+        // notification sound (owner, 2026-12-04; onFocusChange). False would let the system duck it.
+        .setWillPauseWhenDucked(true)
         .setOnAudioFocusChangeListener({ change -> onFocusChange(change) }, main)
         .build()
     private var focus = false
@@ -53,21 +56,24 @@ class MediaControls(activity: Activity, private val channel: MethodChannel) : Me
         // active session that is stopped takes nothing from another app that played since.
         session.isActive = true
         token = session.sessionToken
+        live = this
     }
 
     private fun command(name: String) {
         channel.invokeMethod("command", name)
     }
 
-    // Every loss pauses (permanent, transient, or a duck the request turned into a callback) and gives the request up:
-    // there is no resume on a later gain (owner, 2026-12-02), and the next play asks again.
+    // A loss to another app's media or a call (permanent or transient) pauses and gives the request up: there is no
+    // resume on a later gain (owner, 2026-12-02), and the next play asks again. A duck (a notification sound, or
+    // anything else asking AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK) does nothing at all (owner, 2026-12-04): no pause, and
+    // no duck either, because setWillPauseWhenDucked(true) tells the system to call here instead of ducking.
     private fun onFocusChange(change: Int) {
         when (change) {
-            AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+            AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 abandon()
                 channel.invokeMethod("focusLost", change)
             }
+            // AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK: C.A.W plays on at full level, keeping the focus.
         }
     }
 
@@ -118,6 +124,8 @@ class MediaControls(activity: Activity, private val channel: MethodChannel) : Me
 
     /** The activity is going away: focus given back, the session released. */
     fun close() {
+        if (live !== this) return  // closed already
+        live = null
         abandon()
         token = null
         session.isActive = false
@@ -129,5 +137,8 @@ class MediaControls(activity: Activity, private val channel: MethodChannel) : Me
 
         /** The live session's token, for the playback notification's media style; null while there is none. */
         @Volatile var token: MediaSession.Token? = null
+
+        /** The live session's owner, for AppClose.kt; main thread. */
+        var live: MediaControls? = null
     }
 }
