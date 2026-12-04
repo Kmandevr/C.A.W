@@ -92,9 +92,16 @@ class NetSettings {
   final int maxHelloBytes;
 
   /// The most bytes the host queues for a connection the host core has not welcomed yet; past it the connection
-  /// is dropped (a welcomed member gets the channel's own, larger bound for its catch-up).
+  /// is dropped (a welcomed member gets [maxQueuedBytesAfterWelcome]).
   final int maxQueuedBytesBeforeWelcome;
+
+  /// The largest message a member accepts from the host: a catch-up holds a snapshot.
   final int maxClientInboundBytes;
+
+  /// The most bytes the host queues for a welcomed member that does not read; past it the connection is dropped
+  /// (the member catches up when it rejoins): its catch-up ([maxClientInboundBytes]) plus one member-sized message
+  /// ([maxHostInboundBytes]) of margin.
+  int get maxQueuedBytesAfterWelcome => maxClientInboundBytes + maxHostInboundBytes;
 
   /// The WebSocket path's prefix; a member asks for `<pathPrefix><session id>`, which names its session.
   static const pathPrefix = '/caw/$netProtocolVersion/';

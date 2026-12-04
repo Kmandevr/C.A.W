@@ -9,7 +9,8 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
-/// The most bytes a channel queues for a peer that does not read, by default; past it the channel is dropped.
+/// The most bytes a channel queues for a peer that does not read, by default; past it the channel is dropped. A
+/// host sets its own, smaller bounds (`NetSettings.maxQueuedBytesBeforeWelcome` and `maxQueuedBytesAfterWelcome`).
 const int maxQueuedBytes = 160 * 1024 * 1024;
 
 /// One connection's bytes in and out.
@@ -42,7 +43,7 @@ class ByteChannel {
   bool get isDone => _done;
 
   /// The most bytes this channel queues for a peer that does not read; past it the channel is dropped. A host
-  /// keeps it small until the peer is a welcomed member.
+  /// keeps it small until the peer is a welcomed member, and about a catch-up's size after.
   int maxQueued = maxQueuedBytes;
 
   /// The bytes queued and not yet handed to the socket.

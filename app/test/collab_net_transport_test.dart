@@ -1,6 +1,7 @@
 // caw_collab's TLS WebSocket transport over real localhost sockets: a host and two members converge, the pinned
 // certificate, wrong invites, knocks admitted and refused, signed joins, frame and message size caps, unknown
 // sessions, and slow-loris and idle connections timing out.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -82,9 +83,10 @@ Matcher refusedWith(String reason) => throwsA(isA<NetJoinError>().having((e) => 
 /// A hand-driven peer for hostile cases: TLS with the pin, then raw HTTP and WebSocket frames.
 class RawPeer {
   RawPeer._(this.socket) {
-    socket.listen(_in.addAll, onDone: () => done = true, onError: (Object _) => done = true);
+    _sub = socket.listen(_in.addAll, onDone: () => done = true, onError: (Object _) => done = true);
   }
   final Socket socket;
+  late final StreamSubscription<Uint8List> _sub;
   final _in = <int>[];
   bool done = false;
 
@@ -153,6 +155,12 @@ class RawPeer {
   }
 
   void destroy() => socket.destroy();
+
+  /// Stops reading, with a small receive buffer (on Linux), so what the host sends backs up at the host.
+  void stopReading() {
+    _sub.pause();
+    if (Platform.isLinux) socket.setRawOption(RawSocketOption.fromInt(RawSocketOption.levelSocket, 8, 4096));
+  }
 
   /// Upgrades, answers the challenge with a join signed by [key] (with [invite] when given) and returns the
   /// transport's answer.
@@ -467,6 +475,37 @@ void main() {
     await until(() => c.joined || link.isClosed, what: 'the welcome or the drop');
     expect(c.joined, isTrue, reason: 'the password check, not the joiner, was slow');
     expect(rig.host.connectedMembers, {key.memberId});
+    link.close();
+    await rig.net.stop();
+  });
+
+  test('a welcomed member that never reads is dropped once the host has queued about a catch-up for it', () async {
+    // The queue's bound: the largest message a member accepts (a catch-up) plus one member-sized message.
+    const s = NetSettings(
+        handshakeTimeout: Duration(milliseconds: 1500), idleTimeout: Duration(seconds: 30), pingInterval: Duration(milliseconds: 200),
+        maxHostInboundBytes: 256 * 1024, maxClientInboundBytes: 256 * 1024, maxUnjoinedPerAddress: 8);
+    final rig = await NetRig.start(settings: s);
+    final owner = client(ownerKey);
+    final link = await rig.connect(owner, ownerKey, settings: s);
+    await until(() => owner.joined, what: 'the owner joined');
+    owner.edit(track(nid(1)));
+    await until(() => rig.host.seq == 1);
+    // A member that joins by hand, then stops reading.
+    final lurkerKey = await DeviceKey.generate();
+    final p = await RawPeer.tls(rig.net.port);
+    expect((await p.join(lurkerKey))['t'], 'admitted');
+    p.text(encodeMessage(Hello(epoch: 1, member: lurkerKey.memberId, version: goodVersion(), token: 'lurker-token-0123456789abcdefghij')));
+    expect((await p.json())['t'], 'welcome');
+    await until(() => rig.host.connectedMembers.contains(lurkerKey.memberId), what: 'the lurker welcomed');
+    p.stopReading();
+    // Edits the owner makes are sent on to the lurker: 150 KB each, up to 12 MB, far past any kernel buffer.
+    for (var i = 0; i < 80 && rig.host.connectedMembers.contains(lurkerKey.memberId); i++) {
+      owner.edit(SetOp(node: nid(1), field: 'name', value: 'abcdefghij'[i % 10] * 150000, author: 'x', clientSeq: 0, baseSeq: 0));
+      await until(() => rig.host.seq == i + 2, what: 'edit $i confirmed');
+    }
+    expect(rig.host.connectedMembers, {ownerKey.memberId}, reason: 'the lurker is dropped, the owner stays');
+    expect(link.isClosed, isFalse);
+    p.destroy();
     link.close();
     await rig.net.stop();
   });

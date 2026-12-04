@@ -126,7 +126,7 @@ class NetHost implements HostTransport {
   final _outboxes = <String, _Outbox>{};
   final _peers = <String, _Peer>{};
   final _knocks = <String, Knock>{};
-  int _next = 0;
+  int _next = 0, _sending = 0;
   bool _closed = false;
 
   /// Called when a device knocks; answer with [admit] or [refuse].
@@ -395,9 +395,16 @@ class NetHost implements HostTransport {
       p.deadline?.cancel();
       p.deadline = null;
       p.ws?.maxMessageBytes = settings.maxHostInboundBytes;
-      p.channel?.maxQueued = maxQueuedBytes;
+      p.channel?.maxQueued = settings.maxQueuedBytesAfterWelcome;
     }
-    p.ws?.send(encodeMessage(message));
+    // A send can drop the connection (its queue is full): [_gone] then tells the host core later, not from inside
+    // the host core's own send.
+    _sending++;
+    try {
+      p.ws?.send(encodeMessage(message));
+    } finally {
+      _sending--;
+    }
   }
 
   void _close(String connection, String reason) {
@@ -439,7 +446,16 @@ class NetHost implements HostTransport {
     _peers.remove(p.id);
     final k = _knocks.remove(p.id);
     if (k != null && !answered) onKnockGone?.call(k);
-    if (p.stage == _Stage.admitted && identical(_hosts[p.session], p.host)) p.host?.disconnect(p.id);
+    final host = p.host;
+    if (p.stage == _Stage.admitted && host != null && identical(_hosts[p.session], host)) {
+      if (_sending == 0) {
+        host.disconnect(p.id);
+      } else {
+        scheduleMicrotask(() {
+          if (identical(_hosts[p.session], host)) host.disconnect(p.id);
+        });
+      }
+    }
     if (p.ws == null) p.raw?.close();
   }
 
