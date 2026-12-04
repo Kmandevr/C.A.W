@@ -38,7 +38,7 @@ const List<ActionDef> standardActions = [
   // Global.
   // The id stays from when Space stopped, so saved keymaps keep it.
   ActionDef('transport.playstop', 'Play / pause', _g, description: 'Resumes where it paused', defaultKeys: ['Space']),
-  ActionDef('transport.stop', 'Stop', _g, description: 'The next play starts from the beginning', defaultKeys: ['Shift+Space']),
+  ActionDef('transport.stop', 'Stop', _g, description: 'Stops where it is; the next play starts there', defaultKeys: ['Shift+Space']),
   // REAPER's Ctrl+R records and Alt+B shows its virtual MIDI keyboard (UG 3.31).
   ActionDef('transport.record', 'Record', _g,
       description: 'Records into the armed or selected track; again stops and keeps the take', defaultKeys: ['Ctrl+R']),

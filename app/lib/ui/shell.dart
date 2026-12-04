@@ -395,7 +395,7 @@ class _ShellState extends State<Shell> {
 
   /// What the transport shows from the app state: it rebuilds only when one of these changes (frame_widgets.dart,
   /// Selected), not on every app-state change.
-  Object _transportLook() => (s.transportOn, s.canUndo, s.canRedo, s.pausedStep, s.project, s.project.bpm,
+  Object _transportLook() => (s.transportOn, s.canUndo, s.canRedo, s.pausedStep, s.paused, s.project, s.project.bpm,
       s.project.name, LiveMidi.current, AutomationWriter.current, s.project.loopsRange, s.settings.leftHanded);
 
   Widget? _banner() {
@@ -743,7 +743,7 @@ class _TransportBar extends StatelessWidget {
                 return Align(alignment: Alignment.centerRight, child: Text(maxLines: 1, softWrap: false, m.playing
                     ? '${transportBarBeat(p, state.playheadStep)} · CPU $cpu%'
                     : state.pausedStep != null
-                        ? '${transportBarBeat(p, state.pausedStep!)} paused'
+                        ? '${transportBarBeat(p, state.pausedStep!)}${state.paused ? ' paused' : ''}'
                           ' · CPU $cpu%'
                     : 'CPU $cpu%',
                     style: Neon.code(size: 11, color: m.cpu > 0.85 ? Neon.pink : Neon.dim)));
@@ -779,9 +779,9 @@ class _TransportBar extends StatelessWidget {
           if (LiveMidi.current case final m?) KeysButton(midi: m),
           BackToStartButton(state: state),
           // Only while there is somewhere to stop from, so a phone's transport keeps room for the project name.
-          if (playing || state.pausedStep != null) Pressable(child: IconButton(
+          if (playing || state.paused) Pressable(child: IconButton(
             key: const ValueKey('transport-stop'),
-            tooltip: 'Stop, back to the start (Shift+Space)',
+            tooltip: 'Stop (Shift+Space)',
             color: Neon.green,
             visualDensity: VisualDensity.compact,
             constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
@@ -789,7 +789,7 @@ class _TransportBar extends StatelessWidget {
             onPressed: state.stopPlayback,
           )),
           Tooltip(
-            message: playing ? 'Pause (Space)' : state.pausedStep != null ? 'Resume (Space)' : 'Play (Space)',
+            message: playing ? 'Pause (Space)' : state.paused ? 'Resume (Space)' : 'Play (Space)',
             child: InkWell(
               borderRadius: BorderRadius.circular(28),
               onTap: () {

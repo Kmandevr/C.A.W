@@ -1265,7 +1265,18 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
       calloc.free(r);
     }
   }
+  /// Stops at the next audio block (API 55): the position stays where it stopped, and what still sounds rings out.
+  /// While paused it ends the pause silently.
   bool stop() => _b.stop(_handle) == 1;
+
+  /// Pause (API 55): a ~2 ms fade out, then the engine freezes (silence, every voice and effect held).
+  bool pause() => _b.pause(_handle) == 1;
+
+  /// Resumes a pause from its frozen sample; with nothing paused (a pause the engine never took), plays from [step].
+  bool resume(double step) => _b.resume(_handle, step) == 1;
+
+  /// Whether the engine is frozen by a pause (as of its last audio block).
+  bool get paused => _b.paused(_handle) == 1;
   bool clearOverload() => _b.clearOverload(_handle) == 1;
 
   EngineMeters meters() {

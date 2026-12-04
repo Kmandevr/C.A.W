@@ -341,16 +341,16 @@ class _BottomTransportState extends State<BottomTransport> {
           BackToStartButton(state: s, iconSize: 21, constraints: narrow),
           Pressable(child: IconButton(
             key: const ValueKey('transport-stop'),
-            tooltip: 'Stop, back to the start (Shift+Space)',
+            tooltip: 'Stop (Shift+Space)',
             iconSize: 21,
             constraints: small,
             color: Neon.green,
             icon: const Icon(Icons.stop),
-            onPressed: playing || s.pausedStep != null ? s.stopPlayback : null,
+            onPressed: playing || s.paused ? s.stopPlayback : null,
           )),
           const SizedBox(width: 4),
           Tooltip(
-            message: playing ? 'Pause (Space)' : s.pausedStep != null ? 'Resume (Space)' : 'Play (Space)',
+            message: playing ? 'Pause (Space)' : s.paused ? 'Resume (Space)' : 'Play (Space)',
             child: InkResponse(
               key: const ValueKey('transport-play'),
               radius: 24,
@@ -393,7 +393,7 @@ class _BottomTransportState extends State<BottomTransport> {
     final p = s.project;
     final step = s.playheadStep.floor().clamp(0, p.engineLoopSteps - 1);
     final text = '${step ~/ p.stepsPerBar + 1}.${(step % p.stepsPerBar) ~/ 4 + 1}';
-    return m.playing ? text : s.pausedStep != null ? '$text ‖' : text;
+    return m.playing ? text : s.paused ? '$text ‖' : text;
   }
 }
 

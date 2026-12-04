@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
-const int cawApiVersion = 54;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
+const int cawApiVersion = 55;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
 
 /// caw_engine_load_component_ex and caw_engine_scan_component flags (caw.h, API 37).
 const int cawLoadLegacyGrace = 1;
@@ -427,6 +427,10 @@ class Bindings {
         audioSetThermal = lib.lookupFunction<Void Function(Pointer<Void>, Int32), void Function(Pointer<Void>, int)>(
             'caw_audio_set_thermal'),
         stop = lib.lookupFunction<Int32 Function(Pointer<Void>), int Function(Pointer<Void>)>('caw_engine_stop'),
+        pause = lib.lookupFunction<Int32 Function(Pointer<Void>), int Function(Pointer<Void>)>('caw_engine_pause'),
+        resume = lib.lookupFunction<Int32 Function(Pointer<Void>, Double), int Function(Pointer<Void>, double)>(
+            'caw_engine_resume'),
+        paused = lib.lookupFunction<Int32 Function(Pointer<Void>), int Function(Pointer<Void>)>('caw_engine_paused'),
         clearOverload = lib.lookupFunction<Int32 Function(Pointer<Void>), int Function(Pointer<Void>)>(
             'caw_engine_clear_overload'),
         meters = lib.lookupFunction<Void Function(Pointer<Void>, Pointer<CawMetersStruct>),
@@ -737,6 +741,9 @@ class Bindings {
   final void Function(Pointer<Void>, int) audioSetThermal;
   final int Function(Pointer<Void>) releaseTouches;
   final int Function(Pointer<Void>) stop;
+  final int Function(Pointer<Void>) pause;  // API 55
+  final int Function(Pointer<Void>, double) resume;
+  final int Function(Pointer<Void>) paused;
   final int Function(Pointer<Void>) clearOverload;
   final void Function(Pointer<Void>, Pointer<CawMetersStruct>) meters;
   final int Function(Pointer<Void>, int, Pointer<CawLayerMeterStruct>) layerMeter;

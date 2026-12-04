@@ -111,7 +111,7 @@ void main() {
     t.media.focusLostIn.add(null);
     await settle(t.m);
     expect(t.s.transportOn, isFalse);
-    expect(t.s.pausedStep, isNotNull, reason: 'a pause, not a stop');
+    expect(t.s.paused, isTrue, reason: 'a pause, not a stop');
     expect(t.m.holdsFocus, isFalse);
     expect(t.media.state, MediaControlState.paused);
     t.media.focusLostIn.add(null);  // a second loss while paused does nothing
@@ -166,7 +166,7 @@ void main() {
     await press(PlaybackAction.play);
     await press(PlaybackAction.stop);
     expect(t.s.transportOn, isFalse);
-    expect(t.s.pausedStep, isNull);
+    expect(t.s.paused, isFalse, reason: 'a stop (it keeps the position: owner, 2026-12-04)');
     expect(t.media.calls.last, 'abandon');
   }, skip: noEngine);
 

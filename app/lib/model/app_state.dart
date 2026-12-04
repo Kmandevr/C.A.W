@@ -616,9 +616,16 @@ class AppState extends ChangeNotifier implements StressHost {
   /// The clock tap tempo reads (tests swap in a fake one so the result doesn't depend on machine load).
   DateTime Function() tapClock = DateTime.now;
 
-  /// Where a pause left the transport, in sixteenth steps of the engine's loop (so a tempo change while paused still
-  /// resumes on the same beat); null when stopped at the start.
+  /// Where the next play starts while the transport is not playing (a pause or a stop left it there, or a seek put
+  /// it there), in sixteenth steps of the engine's loop (so a tempo change meanwhile still starts on the same beat);
+  /// null at the start. Owner, 2026-12-04: Stop keeps it too; ⏮ is the way back to the start.
   double? pausedStep;
+
+  /// Whether the transport is paused (the engine frozen: Play resumes the same sample, voices and effects as they
+  /// were), as against stopped (what was sounding rang out). Owner, 2026-12-04.
+  bool get paused => _paused;
+  bool _paused = false;
+  double? _pausedAt;  // [pausedStep] when the pause began: a play from anywhere else lets the frozen sound go
 
   /// Whether the transport was last told to play. Play and stop reach the engine at its next audio block, so the
   /// meters lag; Space and Stop go by this, so a quick second press still pauses or stops.
@@ -629,17 +636,20 @@ class AppState extends ChangeNotifier implements StressHost {
   @visibleForTesting
   bool useAudioDevice = true;
 
-  /// Play and pause (Space, the transport's play button): a pause keeps the position and the next play resumes there.
-  /// [countInBars] (recording): starting from a stop, the engine clicks that many bars of the signature first.
+  /// Play and pause (Space, the transport's play button). A pause (owner, 2026-12-04) silences the output at once and
+  /// freezes the engine where it is; the next play resumes that exact sample, its voices and effects carrying on as if
+  /// never interrupted. [countInBars] (recording): the engine clicks that many bars of the signature first, from
+  /// where the transport stands (a pause is then let go: a count-in starts from silence).
   void togglePlay({int countInBars = 0}) {
     final e = engine;
     if (e == null) return;
     if (_transportOn) {
-      // Read now: the stop's short fade still moves the transport on.
+      // Where the engine renders now: the freeze lands at its next block, so play resumes from there.
       final m = e.meters();
-      // Paused where the ear is, so play resumes on what was last heard.
-      pausedStep = m.loopLength > 0 ? heardStep(meterStep(m)) : null;
-      e.stop();
+      pausedStep = m.loopLength > 0 ? meterStep(m) : pausedStep;
+      e.pause();
+      _paused = true;
+      _pausedAt = pausedStep;
       _transportOn = false;
     } else {
       if (useAudioDevice && !e.audioOn) {
@@ -647,12 +657,19 @@ class AppState extends ChangeNotifier implements StressHost {
       }
       final from = pausedStep;
       _markPlayStart(from ?? 0);
+      // Paused, play resumes the frozen sample, unless something moved the start meanwhile (a pre-roll, a seek) or
+      // a count-in comes first: the pause then ends silently and play starts from the step.
+      final resumes = _paused && countInBars <= 0 && from == _pausedAt;
+      if (_paused && !resumes) e.stop();
       if (countInBars > 0) {
         e.playCountInBars(from ?? 0, countInBars);
+      } else if (resumes) {
+        e.resume(from ?? 0); // the frozen sample; or from the step if the engine never took the pause
       } else {
         from == null ? e.play() : e.playAt(from);
       }
       pausedStep = null;
+      _paused = false;
       _transportOn = true;
     }
     meters = e.meters();
@@ -661,11 +678,18 @@ class AppState extends ChangeNotifier implements StressHost {
     notifyListeners();
   }
 
-  /// Stop (Shift+Space, the transport's stop button): the next play starts from the beginning.
+  /// Stop (Shift+Space, the transport's stop button; owner, 2026-12-04): the transport stops at once where it is and
+  /// stays there, so the next play starts there (⏮ goes back to the start); what still sounds (releases, reverb and
+  /// delay tails) rings out. A stop while paused ends the pause silently and keeps its position.
   void stopPlayback() {
     final e = engine;
-    pausedStep = null;
+    if (_transportOn && e != null) {
+      // Where the engine renders now: its stop lands at its next block, exactly there.
+      final m = e.meters();
+      if (m.loopLength > 0) pausedStep = meterStep(m);
+    }
     _transportOn = false;
+    _paused = false;
     if (e != null) {
       e.stop(); // the engine ignores a stop when it isn't playing
       meters = e.meters();
@@ -687,6 +711,9 @@ class AppState extends ChangeNotifier implements StressHost {
       _readPlayhead();
       _poller.wake();
     } else {
+      // Paused, the frozen sound is let go (silently) and play starts at the new step: the engine's resume plays from
+      // it, since nothing is frozen any more. The transport still reads paused.
+      if (_paused && e != null) e.stop();
       pausedStep = at;
     }
     notifyListeners();
@@ -739,7 +766,7 @@ class AppState extends ChangeNotifier implements StressHost {
   void suspendForStress() {
     if (_stressSuspended) return;
     final e = engine;
-    if (_transportOn) togglePlay(); // a pause: pausedStep keeps where it was heard
+    if (_transportOn || _paused) stopPlayback(); // pausedStep keeps where it stopped
     _stressPosition = pausedStep;
     _stressSuspended = true;
     e?.notesOff();
@@ -827,6 +854,7 @@ class AppState extends ChangeNotifier implements StressHost {
     engine?.stop();
     pausedStep = null;
     _transportOn = false;
+    _paused = false;
     _lastGoodRunSources.clear();
     _libraryUndo.clear();
     _automationUndo.clear();

@@ -53,7 +53,7 @@ class MediaTransport {
   /// Paused keeps the focus (the documented choice for a pause the user may resume); a stop gives it back.
   MediaControlState get _state {
     if (state.transportOn || (_recorder()?.recording ?? false)) return MediaControlState.playing;
-    return state.pausedStep != null ? MediaControlState.paused : MediaControlState.stopped;
+    return state.paused ? MediaControlState.paused : MediaControlState.stopped;
   }
 
   void _run(Future<void> Function() call) {
