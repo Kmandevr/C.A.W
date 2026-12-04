@@ -21,7 +21,7 @@ import 'websocket.dart';
 
 /// A device waiting at the door: it holds a live invite but is not a member yet.
 class Knock {
-  Knock._(this.id, this.sessionId, this.member, this.address, this.at);
+  Knock._(this.id, this.sessionId, this.member, this.address, this.at, this.inviteHash);
 
   /// The knock's id, for [NetHost.admit] and [NetHost.refuse].
   final String id;
@@ -37,6 +37,9 @@ class Knock {
 
   /// When it knocked.
   final DateTime at;
+
+  /// The hash of the invite secret it knocked with ([inviteSecretHash]), the key of the invite in the session.
+  final String inviteHash;
 }
 
 /// What a connection's address counts as for the per-address limits: an IPv4 address itself (an IPv4-mapped IPv6
@@ -323,7 +326,7 @@ class NetHost implements HostTransport {
     p.deadline = Timer(settings.knockTimeout, () => _refuseJoin(p, NetRefusal.knockExpired, 'Nobody answered your knock.'));
     p.stage = _Stage.knocking;
     p.invite = join.invite;
-    final k = Knock._(p.id, p.session!, member, p.address, DateTime.now());
+    final k = Knock._(p.id, p.session!, member, p.address, DateTime.now(), inviteSecretHash(join.invite!));
     _knocks[p.id] = k;
     ws.send(jsonEncode(knockMessage()));
     onKnock?.call(k);
