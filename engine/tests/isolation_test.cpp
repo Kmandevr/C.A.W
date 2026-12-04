@@ -1,15 +1,23 @@
 // The isolated host's shared-memory audio ring: two-process ping-pong, a producer that never waits, stress, bad input.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <random>
 #include <string>
 #include <thread>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include "child_process.h"
 #include "isolation/block_exchange.h"
@@ -54,7 +62,7 @@ struct Region {
         RingLayout layout;
         std::string error;
         if (!computeLayout(p, &layout, &error)) return;
-        shm = ShmRegion::create(layout.totalBytes, nullptr, &error);
+        shm = ShmRegion::createIsolated(layout.totalBytes, &error);
         if (!shm.valid()) {
             std::printf("  region: %s\n", error.c_str());
             return;
@@ -98,7 +106,33 @@ struct Stream {
     float expected(uint32_t c, uint64_t pos) const {
         return pos < latency ? 0.0f : hostOut(input[c][pos - latency]);
     }
+    float dry(uint32_t c, uint64_t pos) const { return pos < latency ? 0.0f : input[c][pos - latency]; }
 };
+
+// Checks the block the last process() call played at stream position `pos`: the host's output where it hit, the
+// input `latency` frames late (or silence) where it missed, bit for bit after the leading frames a fade changed;
+// those only bounded. Returns the samples that differ.
+int wrongSamples(const AudioSide& audio, const Stream& stream, const std::vector<std::vector<float>>& out,
+                 uint64_t pos, uint32_t frames, MissPolicy policy = MissPolicy::Dry) {
+    int wrong = 0;
+    const bool hit = audio.lastBlockHit();
+    for (uint32_t c = 0; c < stream.channels; ++c)
+        for (uint32_t i = 0; i < frames; ++i) {
+            const float got = out[c][i];
+            if (i < audio.lastFadedFrames()) {
+                // A ramp adds at most the step it removes (last sample played minus the bypass's first): with
+                // samples within +-1, at most 3.
+                if (!(got >= -3.0f && got <= 3.0f)) ++wrong;
+                continue;
+            }
+            const float want = hit ? stream.expected(c, pos + i)
+                                   : (policy == MissPolicy::Dry ? stream.dry(c, pos + i) : 0.0f);
+            if (!sameBits(got, want)) {
+                ++wrong;
+            }
+        }
+    return wrong;
+}
 
 struct Ptrs {
     std::vector<const float*> in;
@@ -198,8 +232,12 @@ void pingPong(WakeMode mode, bool randomSizes, int blocks) {
     Stream stream(2, 256, 7);
     std::vector<std::vector<float>> in(2), out(2, std::vector<float>(256));
     std::mt19937 sizes(11);
-    std::vector<std::vector<BlockEvent>> sentEvents;
-    std::vector<BlockEvent> received;
+    struct Timed {
+        uint64_t pos;
+        BlockEvent e;
+    };
+    std::vector<Timed> sentEvents;  // at their input positions
+    std::vector<Timed> received;    // at the positions they played
     uint64_t pos = 0;
     int badSamples = 0, badEvents = 0;
     bool timedOut = false;
@@ -216,14 +254,15 @@ void pingPong(WakeMode mode, bool randomSizes, int blocks) {
             e.bytes[2] = 100;
             ev.push_back(e);
         }
-        sentEvents.push_back(ev);
+        for (const BlockEvent& e : ev) sentEvents.push_back({pos + e.frame, e});
         Ptrs ptr(in, out);
         audio.process(ptr.in.data(), ptr.out.data(), 2, frames, ev.data(), static_cast<uint32_t>(ev.size()));
         for (uint32_t c = 0; c < 2; ++c)
             for (uint32_t i = 0; i < frames; ++i)
                 if (!sameBits(out[c][i], stream.expected(c, pos + i))) ++badSamples;
-        // The events of the answers taken (in block order), each with its first byte flipped by the host.
-        for (uint32_t k = 0; k < audio.eventCount(); ++k) received.push_back(audio.events()[k]);
+        // The host's events due in this block, each with its first byte flipped by the host.
+        for (uint32_t k = 0; k < audio.eventCount(); ++k)
+            received.push_back({pos + audio.events()[k].frame, audio.events()[k]});
         pos += frames;
         // Not the audio callback: the test waits for the host so that no block may miss.
         const auto deadline = Clock::now() + std::chrono::seconds(10);
@@ -237,19 +276,24 @@ void pingPong(WakeMode mode, bool randomSizes, int blocks) {
         }
     }
     CHECK(!timedOut);
-    // Every block's events came back, in order, except those of answers still waiting at the end.
-    std::size_t k = 0;
-    for (const auto& block : sentEvents)
-        for (const BlockEvent& want : block) {
-            if (k >= received.size()) break;
-            const BlockEvent& got = received[k++];
-            if (got.frame != want.frame || got.size != want.size || got.bytes[0] != hostEventByte(want.bytes[0]) ||
-                got.bytes[1] != want.bytes[1] || got.bytes[2] != want.bytes[2])
-                ++badEvents;
-        }
-    std::size_t allButLast = 0;
-    for (std::size_t i = 0; i + 1 < sentEvents.size(); ++i) allButLast += sentEvents[i].size();
-    CHECK(received.size() >= allButLast);
+    // Every event came back in order, playing exactly `latency` frames after it was sent (with its audio); those not
+    // yet due are still queued.
+    std::stable_sort(sentEvents.begin(), sentEvents.end(), [](const Timed& a, const Timed& b) { return a.pos < b.pos; });
+    std::size_t due = 0;
+    for (const Timed& t : sentEvents)
+        if (t.pos + 256 < pos) ++due;
+    CHECK(received.size() >= due);
+    if (received.size() < due)
+        std::printf("  events: %zu of %zu due; late %llu, bad %llu\n", received.size(), due,
+                    static_cast<unsigned long long>(audio.stats().late.load()),
+                    static_cast<unsigned long long>(audio.stats().badEvents.load()));
+    for (std::size_t k = 0; k < received.size() && k < sentEvents.size(); ++k) {
+        const Timed& got = received[k];
+        const Timed& want = sentEvents[k];
+        if (got.pos != want.pos + 256 || got.e.size != want.e.size || got.e.bytes[0] != hostEventByte(want.e.bytes[0]) ||
+            got.e.bytes[1] != want.e.bytes[1] || got.e.bytes[2] != want.e.bytes[2])
+            ++badEvents;
+    }
     CHECK_EQ(badSamples, 0);
     CHECK_EQ(badEvents, 0);
     CHECK_EQ(audio.stats().misses.load(), uint64_t{0});
@@ -297,11 +341,8 @@ TEST(isolation_producer_never_waits) {
                 audio.process(ptr.in.data(), ptr.out.data(), 2, 128, nullptr, 0);
                 const auto took = Clock::now() - t0;
                 if (took > worst) worst = took;
-                for (uint32_t c = 0; c < 2; ++c)
-                    for (uint32_t i = 0; i < 128; ++i) {
-                        const float want = n == 0 ? 0.0f : (policy == MissPolicy::Dry ? in[c][i] : 0.0f);
-                        if (!sameBits(out[c][i], want)) ++wrong;
-                    }
+                wrong += wrongSamples(audio, stream, out, static_cast<uint64_t>(n) * 128, 128, policy);
+                if (n > 0 && audio.lastBlockHit()) ++wrong;
             }
             CHECK_EQ(wrong, 0);
             // The first block plays the delay line's silence; every later one misses.
@@ -369,11 +410,8 @@ TEST(isolation_stress_random_block_sizes) {
             audio.process(ptr.in.data(), ptr.out.data(), 3, frames, ev.data(), static_cast<uint32_t>(ev.size()));
             const bool missed = audio.stats().misses.load() != before;
             (missed ? misses : hits) += 1;
-            for (uint32_t c = 0; c < 3; ++c)
-                for (uint32_t i = 0; i < frames; ++i) {
-                    const float want = missed ? in[c][i] : stream.expected(c, pos + i);
-                    if (!sameBits(out[c][i], want)) ++wrong;
-                }
+            if (missed == audio.lastBlockHit()) ++wrong;
+            wrong += wrongSamples(audio, stream, out, pos, frames);
             pos += frames;
             spinFor(std::chrono::microseconds(rng() % 200));  // a callback's pacing, roughly
         }
@@ -409,11 +447,8 @@ TEST(isolation_recovers_after_a_long_stall) {
         const uint64_t before = audio.stats().misses.load();
         audio.process(ptr.in.data(), ptr.out.data(), 1, 64, nullptr, 0);
         const bool missed = audio.stats().misses.load() != before;
-        int wrong = 0;
-        for (uint32_t i = 0; i < 64; ++i)
-            if (!sameBits(out[0][i], missed ? in[0][i] : stream.expected(0, pos + i))) ++wrong;
+        CHECK_EQ(wrongSamples(audio, stream, out, pos, 64), 0);
         pos += 64;
-        CHECK_EQ(wrong, 0);
         return missed;
     };
     for (int n = 0; n < 200; ++n) callback();  // the host stalls: ring 0 fills, later blocks are dropped
@@ -590,14 +625,20 @@ TEST(isolation_out_of_range_indices) {
     view.ring[1].control->writeSeq.store(1000);
     audio.process(ins, outs, 2, 64, nullptr, 0);
     CHECK(audio.stats().faults.load() > 3);
-    // Calls over the ring's maxima are bypassed, not sent.
-    float big[128] = {};
+    // Calls over the latency (here the ring's frames) or the ring's channels are configuration errors: silence out,
+    // nothing sent, not misses.
+    float big[128];
+    for (float& x : big) x = 1.0f;
     const float* bigIn[2] = {big, big};
     float bigOut0[128], bigOut1[128];
     float* bigOut[2] = {bigOut0, bigOut1};
     const uint64_t missesBefore = audio.stats().misses.load();
+    const uint64_t blocksSent = audio.answered();
     audio.process(bigIn, bigOut, 2, 128, nullptr, 0);
-    CHECK_EQ(audio.stats().misses.load(), missesBefore + 1);
+    CHECK_EQ(audio.stats().misses.load(), missesBefore);
+    CHECK_EQ(audio.stats().configErrors.load(), uint64_t{1});
+    CHECK(sameBits(bigOut0[0], 0.0f) && sameBits(bigOut1[127], 0.0f));
+    CHECK_EQ(audio.answered(), blocksSent);
 
     // The host side skips a malformed block from the engine.
     for (RingView& v : view.ring) {
@@ -719,4 +760,193 @@ TEST(isolation_wake_modes) {
     CHECK(woke.load());
     CHECK(waker.signals() == before + 1);
     CHECK(slept < std::chrono::seconds(2));
+}
+
+// The engine's region is sealed (Linux and Android) or a section (Windows): its size cannot change under the
+// engine's mapping, and the mapping is locked in memory where the system allows (not fatal otherwise).
+TEST(isolation_region_is_sealed_and_locked) {
+    std::string error;
+    ShmRegion r = ShmRegion::createIsolated(100000, &error);
+#if defined(__linux__) || defined(_WIN32)
+    CHECK(r.valid());
+    CHECK(r.sealed());
+    if (!r.locked()) std::printf("  not locked in memory (allowed): %s\n", r.lockError().c_str());
+#else
+    // Elsewhere there is no sealable shared memory: Isolated is refused, with a reason.
+    if (!r.valid()) CHECK(!error.empty());
+#endif
+}
+
+#if !defined(_WIN32)
+// A hostile host: tries to shrink the region to nothing and to grow it. Exit 0: both refused; 1: one worked.
+CAW_TEST_CHILD(isolation_truncate) {
+    if (argc != 1) return 2;
+    NativeHandle h = invalidHandle();
+    if (!parseHandle(argv[0], &h)) return 2;
+    std::string error;
+    ShmRegion region = ShmRegion::attach(h, 0, &error);
+    if (!region.valid()) return 3;
+    const bool shrank = ftruncate(region.handle(), 0) == 0;
+    const bool grew = ftruncate(region.handle(), static_cast<off_t>(region.size() * 2)) == 0;
+    return shrank || grew ? 1 : 0;
+}
+
+// The host process truncating the shared region fails, and the engine keeps reading every page and playing.
+TEST(isolation_host_cannot_truncate_the_region) {
+#if defined(__linux__)
+    const RingParams p{2, 256, 8, 4};
+    Region r(p);
+    CHECK(r.ok);
+    if (!r.ok) return;
+    std::string error;
+    AudioSide audio;
+    CHECK(audio.init(r.shm.data(), r.shm.size(), 256, nullptr, &error));
+    CHECK(r.shm.setInheritable(true));
+    cawtest::ChildProcess child;
+    const bool started = child.start({"isolation_truncate", handleToText(r.shm.handle())}, {r.shm.handle()}, &error);
+    r.shm.setInheritable(false);
+    CHECK(started);
+    if (!started) return;
+    const int code = child.wait(20000);
+    CHECK_EQ(code, 0);
+    if (code != 0) return;  // reading on would raise SIGBUS
+    struct stat st {};
+    CHECK(fstat(r.shm.handle(), &st) == 0);
+    CHECK_EQ(static_cast<std::size_t>(st.st_size), r.shm.size());
+    // Every page still readable, and the callback still plays.
+    unsigned sum = 0;
+    const auto* bytes = static_cast<const volatile unsigned char*>(r.shm.data());
+    for (std::size_t i = 0; i < r.shm.size(); i += 64) sum += bytes[i];
+    (void)sum;
+    std::vector<float> a(256, 0.5f), o0(256), o1(256);
+    const float* in[2] = {a.data(), a.data()};
+    float* out[2] = {o0.data(), o1.data()};
+    for (int n = 0; n < 10; ++n) audio.process(in, out, 2, 256, nullptr, 0);
+    CHECK_EQ(audio.stats().blocks.load(), uint64_t{10});
+#endif
+}
+#endif
+
+// Forced host, bypass, host changes on a smooth signal: no step in the output larger than the signal's own steps
+// (plus the ramp's share), for the dry bypass and for silence. Without the smoothing a change jumps by up to 0.75.
+TEST(isolation_no_click_between_host_and_bypass) {
+    for (const MissPolicy policy : {MissPolicy::Dry, MissPolicy::Silence}) {
+        const RingParams p{1, 128, 0, 4};
+        Region r(p);
+        CHECK(r.ok);
+        if (!r.ok) return;
+        std::string error;
+        AudioSide audio;
+        CHECK(audio.init(r.shm.data(), r.shm.size(), 128, nullptr, &error));
+        audio.setMissPolicy(policy);
+        HostSide host;
+        CHECK(host.init(r.shm.data(), r.shm.size(), nullptr, &error));
+        const double w = 2.0 * 3.141592653589793 * 200.0 / 48000.0;
+        std::vector<float> in(128), out(128);
+        const float* ip[1] = {in.data()};
+        float* op[1] = {out.data()};
+        float prev = 0.0f, worst = 0.0f;
+        uint64_t pos = 0;
+        int changes = 0;
+        bool lastHit = true;
+        for (int n = 0; n < 60; ++n) {
+            for (uint32_t i = 0; i < 128; ++i) in[i] = static_cast<float>(0.5 * std::sin(w * static_cast<double>(pos + i)));
+            audio.process(ip, op, 1, 128, nullptr, 0);
+            if (n < 10 || n >= 14) {  // the host stalls for blocks 10 to 13, then catches up
+                while (host.step(echo) == HostSide::Step::Processed) {}
+            }
+            if (audio.lastBlockHit() != lastHit) ++changes;
+            lastHit = audio.lastBlockHit();
+            for (uint32_t i = 0; i < 128; ++i) {
+                worst = std::max(worst, std::fabs(out[i] - prev));
+                prev = out[i];
+            }
+            pos += 128;
+        }
+        CHECK(changes >= 2);  // host to bypass and back
+        // The sine's own largest step is 0.5 * w = 0.013; a full-size jump is 0.75 / 64 per sample over the ramp.
+        const float ownStep = static_cast<float>(0.5 * w);
+        if (!(worst <= 3.0f * ownStep)) {
+            std::printf("  policy %d: largest step %g, the signal's own %g\n", static_cast<int>(policy), worst, ownStep);
+            CHECK(worst <= 3.0f * ownStep);
+        }
+    }
+}
+
+// Host samples are made safe as they arrive: NaN and infinities to 0, subnormals flushed, the rest clamped to +-8.
+TEST(isolation_host_samples_sanitised) {
+    const RingParams p{1, 16, 0, 4};
+    Region r(p);
+    CHECK(r.ok);
+    if (!r.ok) return;
+    std::string error;
+    RegionView view;
+    CHECK(attachRegion(r.shm.data(), r.shm.size(), &view, &error));
+    AudioSide audio;
+    CHECK(audio.init(r.shm.data(), r.shm.size(), 16, nullptr, &error));
+    BlockProducer hostile;
+    hostile.bind(view.ring[1]);
+    std::vector<float> in(16, 0.0f), out(16);
+    const float* ip[1] = {in.data()};
+    float* op[1] = {out.data()};
+    audio.process(ip, op, 1, 16, nullptr, 0);  // block 0 sent
+    const float inf = std::numeric_limits<float>::infinity();
+    const float bad[16] = {std::numeric_limits<float>::quiet_NaN(), inf, -inf, 1e-40f, -1e-42f, 100.0f, -100.0f, 0.25f,
+                           -0.0f, 8.0f, -8.5f, std::numeric_limits<float>::denorm_min(), 1e-30f, 3.0f, -1.0f, 0.0f};
+    const float want[16] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 8.0f, -8.0f, 0.25f, 0.0f, 8.0f, -8.0f, 0.0f, 1e-30f, 3.0f, -1.0f, 0.0f};
+    const float* bp[1] = {bad};
+    CHECK(hostile.push(0, bp, 1, 16, nullptr, 0));
+    audio.process(ip, op, 1, 16, nullptr, 0);  // plays block 0's answer
+    CHECK(audio.lastBlockHit());
+    for (int i = 0; i < 16; ++i)
+        if (!sameBits(out[static_cast<std::size_t>(i)], want[i])) {
+            std::printf("  sample %d: %g, want %g\n", i, out[static_cast<std::size_t>(i)], want[i]);
+            CHECK(false);
+        }
+}
+
+// Host events leave with their audio: an event at input position P plays at P + latency, at its frame in the
+// callback block holding that position, whatever the block sizes.
+TEST(isolation_host_events_play_with_their_audio) {
+    const RingParams p{1, 128, 8, 8};
+    Region r(p);
+    CHECK(r.ok);
+    if (!r.ok) return;
+    std::string error;
+    AudioSide audio;
+    const uint32_t latency = 100;
+    CHECK(audio.init(r.shm.data(), r.shm.size(), latency, nullptr, &error));
+    HostSide host;
+    CHECK(host.init(r.shm.data(), r.shm.size(), nullptr, &error));
+    std::vector<float> in(100, 0.0f), out(100);
+    const float* ip[1] = {in.data()};
+    float* op[1] = {out.data()};
+    // Block 0 (30 frames, positions 0..29) carries an event at frame 10: position 10, plays at 110, which is in
+    // block 3 (positions 90..119) at frame 20. Block 1 (positions 30..59) carries one at frame 29: plays at 159.
+    const uint32_t sizes[] = {30, 30, 30, 30, 30, 30, 30};
+    uint64_t pos = 0;
+    std::vector<std::pair<uint64_t, uint8_t>> played;
+    for (int n = 0; n < 7; ++n) {
+        BlockEvent e;
+        e.size = 1;
+        e.frame = n == 0 ? 10 : 29;
+        e.bytes[0] = static_cast<uint8_t>(n);
+        audio.process(ip, op, 1, sizes[n], &e, n < 2 ? 1 : 0);
+        for (uint32_t k = 0; k < audio.eventCount(); ++k)
+            played.push_back({pos + audio.events()[k].frame, audio.events()[k].bytes[0]});
+        if (n == 3) {
+            CHECK_EQ(audio.eventCount(), 1u);
+            if (audio.eventCount() == 1) CHECK_EQ(audio.events()[0].frame, 20u);
+        }
+        host.step(echo);
+        pos += sizes[n];
+    }
+    CHECK_EQ(played.size(), std::size_t{2});
+    if (played.size() == 2) {
+        CHECK_EQ(played[0].first, uint64_t{110});
+        CHECK_EQ(played[0].second, hostEventByte(0));
+        CHECK_EQ(played[1].first, uint64_t{159});
+        CHECK_EQ(played[1].second, hostEventByte(1));
+    }
+    CHECK_EQ(audio.stats().misses.load(), uint64_t{0});
 }

@@ -22,7 +22,7 @@ void Waker::notify() noexcept {
     control_->wakeWord.fetch_add(1, std::memory_order_seq_cst);
     if (control_->consumerWaiting.load(std::memory_order_seq_cst) != 0) {
         event_->signal(&control_->wakeWord);
-        ++signals_;
+        signals_.store(signals_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     }
 }
 

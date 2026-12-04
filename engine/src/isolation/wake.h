@@ -65,13 +65,13 @@ public:
     void setMode(WakeMode mode) noexcept { mode_.store(mode, std::memory_order_relaxed); }  // default Poll
     WakeMode mode() const noexcept { return mode_.load(std::memory_order_relaxed); }
     void notify() noexcept;
-    uint64_t signals() const noexcept { return signals_; }  // system calls made
+    uint64_t signals() const noexcept { return signals_.load(std::memory_order_relaxed); }  // system calls made
 
 private:
     RingControl* control_ = nullptr;
     WakeEvent* event_ = nullptr;
     std::atomic<WakeMode> mode_{WakeMode::Poll};
-    uint64_t signals_ = 0;
+    std::atomic<uint64_t> signals_{0};  // written by the audio side only; read from any thread
 };
 
 // The consumer's (host) side, off the audio thread. Use: token = prepare(); check the ring; if it was empty,

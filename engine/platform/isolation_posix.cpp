@@ -8,6 +8,7 @@
 #include <climits>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <thread>
 
 #include <fcntl.h>
@@ -24,6 +25,21 @@
 namespace caw::isolation {
 
 namespace {
+
+// memfd seals (linux/fcntl.h), spelled out for C libraries whose headers predate them.
+#if defined(F_ADD_SEALS)
+constexpr int kAddSeals = F_ADD_SEALS;
+constexpr int kGetSeals = F_GET_SEALS;
+constexpr int kSealSeal = F_SEAL_SEAL;
+constexpr int kSealShrink = F_SEAL_SHRINK;
+constexpr int kSealGrow = F_SEAL_GROW;
+#else
+constexpr int kAddSeals = 1024 + 9;
+constexpr int kGetSeals = 1024 + 10;
+constexpr int kSealSeal = 0x1;
+constexpr int kSealShrink = 0x2;
+constexpr int kSealGrow = 0x4;
+#endif
 
 bool fail(std::string* error, const char* what) {
     if (error) {
@@ -90,25 +106,18 @@ int anonymousFd() {
 
 ShmRegion::~ShmRegion() { reset(); }
 
-ShmRegion::ShmRegion(ShmRegion&& o) noexcept
-    : data_(o.data_), size_(o.size_), handle_(o.handle_), unlinkName_(std::move(o.unlinkName_)) {
-    o.data_ = nullptr;
-    o.size_ = 0;
-    o.handle_ = invalidHandle();
-    o.unlinkName_.clear();
-}
+ShmRegion::ShmRegion(ShmRegion&& o) noexcept { *this = std::move(o); }
 
 ShmRegion& ShmRegion::operator=(ShmRegion&& o) noexcept {
     if (this != &o) {
         reset();
-        data_ = o.data_;
-        size_ = o.size_;
-        handle_ = o.handle_;
-        unlinkName_ = std::move(o.unlinkName_);
-        o.data_ = nullptr;
-        o.size_ = 0;
-        o.handle_ = invalidHandle();
-        o.unlinkName_.clear();
+        std::swap(data_, o.data_);
+        std::swap(size_, o.size_);
+        std::swap(handle_, o.handle_);
+        unlinkName_.swap(o.unlinkName_);
+        lockError_.swap(o.lockError_);
+        std::swap(sealed_, o.sealed_);
+        std::swap(locked_, o.locked_);
     }
     return *this;
 }
@@ -123,6 +132,9 @@ void ShmRegion::reset() noexcept {
     size_ = 0;
     handle_ = invalidHandle();
     unlinkName_.clear();
+    lockError_.clear();
+    sealed_ = false;
+    locked_ = false;
 }
 
 ShmRegion ShmRegion::create(std::size_t bytes, const char* name, std::string* error) {
@@ -168,6 +180,57 @@ ShmRegion ShmRegion::create(std::size_t bytes, const char* name, std::string* er
     r.size_ = size;
     touchPages(p, size, true);
     return r;
+}
+
+ShmRegion ShmRegion::createIsolated(std::size_t bytes, std::string* error) {
+    errno = 0;
+    ShmRegion r;
+#if defined(SYS_memfd_create)
+    const std::size_t page = pageSize();
+    if (bytes == 0 || bytes > kMaxRegionBytes) {
+        fail(error, "shared region: size out of range");
+        return r;
+    }
+    const std::size_t size = (bytes + page - 1) / page * page;
+    // MFD_CLOEXEC | MFD_ALLOW_SEALING (the raw call: older Android API levels have no libc wrapper).
+    const long fd = syscall(SYS_memfd_create, "caw-isolation", 0x1u | 0x2u);
+    if (fd < 0) {
+        fail(error, "shared region: memfd_create with sealing");
+        return r;
+    }
+    r.handle_ = static_cast<int>(fd);
+    if (ftruncate(r.handle_, static_cast<off_t>(size)) != 0) {
+        fail(error, "shared region: ftruncate");
+        r.reset();
+        return r;
+    }
+    // Sealed before it is shared: nobody (the host included) can shrink or grow it, or remove the seals.
+    constexpr int kSeals = kSealShrink | kSealGrow | kSealSeal;
+    if (fcntl(r.handle_, kAddSeals, kSeals) != 0 || (fcntl(r.handle_, kGetSeals) & kSeals) != kSeals) {
+        fail(error, "shared region: sealing the memfd");
+        r.reset();
+        return r;
+    }
+    void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, mapFlags(), r.handle_, 0);
+    if (p == MAP_FAILED) {
+        fail(error, "shared region: mmap");
+        r.reset();
+        return r;
+    }
+    r.data_ = p;
+    r.size_ = size;
+    r.sealed_ = true;
+    touchPages(p, size, true);
+    // Locked so the callback never waits on a page brought back from swap or compressed memory; not fatal.
+    errno = 0;
+    r.locked_ = mlock(p, size) == 0;
+    if (!r.locked_) r.lockError_ = std::string("mlock: ") + std::strerror(errno);
+    return r;
+#else
+    (void)bytes;
+    fail(error, "shared region: no sealable shared memory on this system (memfd_create): Isolated is unavailable");
+    return r;
+#endif
 }
 
 ShmRegion ShmRegion::attach(NativeHandle handle, std::size_t maxBytes, std::string* error) {

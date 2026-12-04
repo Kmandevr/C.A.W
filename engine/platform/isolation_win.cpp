@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <utility>
 
 namespace caw::isolation {
 
@@ -59,23 +60,18 @@ std::wstring wide(const char* utf8) {
 
 ShmRegion::~ShmRegion() { reset(); }
 
-ShmRegion::ShmRegion(ShmRegion&& o) noexcept
-    : data_(o.data_), size_(o.size_), handle_(o.handle_), unlinkName_(std::move(o.unlinkName_)) {
-    o.data_ = nullptr;
-    o.size_ = 0;
-    o.handle_ = invalidHandle();
-}
+ShmRegion::ShmRegion(ShmRegion&& o) noexcept { *this = std::move(o); }
 
 ShmRegion& ShmRegion::operator=(ShmRegion&& o) noexcept {
     if (this != &o) {
         reset();
-        data_ = o.data_;
-        size_ = o.size_;
-        handle_ = o.handle_;
-        unlinkName_ = std::move(o.unlinkName_);
-        o.data_ = nullptr;
-        o.size_ = 0;
-        o.handle_ = invalidHandle();
+        std::swap(data_, o.data_);
+        std::swap(size_, o.size_);
+        std::swap(handle_, o.handle_);
+        unlinkName_.swap(o.unlinkName_);
+        lockError_.swap(o.lockError_);
+        std::swap(sealed_, o.sealed_);
+        std::swap(locked_, o.locked_);
     }
     return *this;
 }
@@ -87,6 +83,9 @@ void ShmRegion::reset() noexcept {
     size_ = 0;
     handle_ = invalidHandle();
     unlinkName_.clear();
+    lockError_.clear();
+    sealed_ = false;
+    locked_ = false;
 }
 
 ShmRegion ShmRegion::create(std::size_t bytes, const char* name, std::string* error) {
@@ -129,6 +128,19 @@ ShmRegion ShmRegion::create(std::size_t bytes, const char* name, std::string* er
     r.data_ = p;
     r.size_ = size;
     touchPages(p, size, true);
+    return r;
+}
+
+ShmRegion ShmRegion::createIsolated(std::size_t bytes, std::string* error) {
+    // A paging-file section cannot be resized by anyone holding it, so the host cannot pull pages from under the
+    // engine's view.
+    ShmRegion r = create(bytes, nullptr, error);
+    if (!r.valid()) return r;
+    r.sealed_ = true;
+    // Locked so the callback never waits on a page brought back from the paging file; not fatal (VirtualLock is
+    // limited by the process's minimum working set).
+    r.locked_ = VirtualLock(r.data_, r.size_) != 0;
+    if (!r.locked_) r.lockError_ = "VirtualLock: error " + std::to_string(GetLastError());
     return r;
 }
 
@@ -186,8 +198,9 @@ bool ShmRegion::setInheritable(bool inheritable) noexcept {
 bool ShmRegion::duplicateInto(void* process, NativeHandle* out) const noexcept {
     if (!handle_ || !process || !out) return false;
     HANDLE dup = nullptr;
-    if (!DuplicateHandle(GetCurrentProcess(), handle_, static_cast<HANDLE>(process), &dup, 0, FALSE,
-                         DUPLICATE_SAME_ACCESS))
+    // Read and write views only: no FILE_MAP_EXECUTE, and none of the section's other rights.
+    if (!DuplicateHandle(GetCurrentProcess(), handle_, static_cast<HANDLE>(process), &dup,
+                         FILE_MAP_READ | FILE_MAP_WRITE, FALSE, 0))
         return false;
     *out = dup;
     return true;

@@ -1,6 +1,7 @@
 // The isolated audio exchange's engine side (the callback's step, its output FIFO) and host side setup.
 #include "isolation/block_exchange.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace caw::isolation {
@@ -10,6 +11,18 @@ namespace {
 bool fail(std::string* error, const char* text) {
     if (error) *error = text;
     return false;
+}
+
+// A host sample made safe to play: NaN, infinities, zeros and subnormals to 0 (by the exponent bits, so no
+// floating-point flag can change it), the rest clamped to +-kMaxHostSample.
+float sanitize(float x) noexcept {
+    uint32_t bits;
+    std::memcpy(&bits, &x, sizeof bits);
+    const uint32_t exponent = (bits >> 23) & 0xffu;
+    if (exponent == 0xffu || exponent == 0) return 0.0f;
+    if (x > kMaxHostSample) return kMaxHostSample;
+    if (x < -kMaxHostSample) return -kMaxHostSample;
+    return x;
 }
 
 }  // namespace
@@ -23,7 +36,12 @@ bool AudioSide::init(void* memory, std::size_t bytes, uint32_t latencyFrames, Wa
     cap_ = 1;
     while (cap_ < uint64_t{latency_} + 2u * params_.frames) cap_ <<= 1;
     fifo_.assign(std::size_t{params_.channels} * cap_, 0.0f);
-    outEvents_.assign(params_.events ? params_.events : 1, BlockEvent{});
+    dry_.assign(std::size_t{params_.channels} * cap_, 0.0f);
+    // Room for every event of the blocks in flight (both rings and the host's) at the ring's maximum, at least 256.
+    const uint32_t queueCap = std::max<uint32_t>(256, params_.events * (2 * params_.slots + 2));
+    queue_.assign(queueCap, QueuedEvent{});
+    outEvents_.assign(queueCap, BlockEvent{});
+    queueHead_ = queueSize_ = 0;
     toHost_.bind(view_.ring[0]);
     fromHost_.bind(view_.ring[1]);
     waker_.bind(view_.ring[0].control, wake);
@@ -34,18 +52,21 @@ bool AudioSide::init(void* memory, std::size_t bytes, uint32_t latencyFrames, Wa
     answered_ = 0;
     for (Sent& s : sent_) s = Sent{};
     outEventCount_ = 0;
+    for (uint32_t c = 0; c < kMaxRingChannels; ++c) lastOut_[c] = offset_[c] = 0.0f;
+    offsetLeft_ = 0;
+    xfade_ = kFadeFrames;
+    lastHit_ = true;
+    faded_ = 0;
     ready_ = true;
     return true;
 }
 
-void AudioSide::bypass(const float* const* in, float* const* out, uint32_t channels, uint32_t frames) noexcept {
-    for (uint32_t c = 0; c < channels; ++c) {
-        if (policy_ == MissPolicy::Dry) {
-            if (out[c] != in[c]) std::memmove(out[c], in[c], frames * sizeof(float));
-        } else {
-            std::memset(out[c], 0, frames * sizeof(float));
-        }
-    }
+void AudioSide::silence(float* const* out, uint32_t channels, uint32_t frames) noexcept {
+    for (uint32_t c = 0; c < channels; ++c) std::memset(out[c], 0, frames * sizeof(float));
+}
+
+float AudioSide::drySample(uint32_t c, uint64_t outPos) noexcept {
+    return outPos < latency_ ? 0.0f : dry(c)[(outPos - latency_) & (cap_ - 1)];
 }
 
 void AudioSide::take(const BlockView& b) noexcept {
@@ -87,21 +108,41 @@ void AudioSide::take(const BlockView& b) noexcept {
         float* dst = fifo(c);
         if (c < b.channels) {
             const float* src = b.channel(c);
-            for (uint64_t p = from; p < outEnd; ++p) dst[p & mask] = src[p - outStart];
+            for (uint64_t p = from; p < outEnd; ++p) dst[p & mask] = sanitize(src[p - outStart]);
         } else {
             for (uint64_t p = from; p < outEnd; ++p) dst[p & mask] = 0.0f;
         }
     }
     writePos_ = outEnd;
     if (b.seq + 1 > answered_) answered_ = b.seq + 1;
-    const uint32_t cap = static_cast<uint32_t>(outEvents_.size());
+    // Events wait for their audio: stream position = the block's output start + their frame.
+    const auto queueCap = static_cast<uint32_t>(queue_.size());
     for (uint32_t i = 0; i < b.eventCount; ++i) {
         BlockEvent e;
-        if (!b.event(i, &e) || outEventCount_ >= cap) {
+        if (!b.event(i, &e)) {
             bump(stats_.badEvents);
             continue;
         }
-        outEvents_[outEventCount_++] = e;
+        const uint64_t at = outStart + e.frame;
+        if (at < from) {  // its audio was already played (or skipped)
+            bump(stats_.late);
+            continue;
+        }
+        if (queueSize_ >= queueCap) {
+            bump(stats_.badEvents);
+            continue;
+        }
+        // In position order (a block's events need not be sorted): back from the tail past later ones, keeping the
+        // arrival order of equal positions. Bounded by the queue's size.
+        uint32_t i2 = queueSize_;
+        while (i2 > 0 && queue_[(queueHead_ + i2 - 1) % queueCap].pos > at) {
+            queue_[(queueHead_ + i2) % queueCap] = queue_[(queueHead_ + i2 - 1) % queueCap];
+            --i2;
+        }
+        QueuedEvent& q = queue_[(queueHead_ + i2) % queueCap];
+        q.pos = at;
+        q.event = e;
+        ++queueSize_;
     }
 }
 
@@ -109,12 +150,23 @@ void AudioSide::process(const float* const* in, float* const* out, uint32_t chan
                         const BlockEvent* events, uint32_t eventCount) noexcept {
     bump(stats_.blocks);
     outEventCount_ = 0;
-    if (!ready_ || channels == 0 || channels > params_.channels || frames == 0 || frames > params_.frames) {
-        bypass(in, out, channels, frames);  // the caller's buffers, whatever the ring's maxima
-        bump(stats_.misses);
+    faded_ = 0;
+    if (!ready_ || channels == 0 || channels > params_.channels || frames == 0 || frames > latency_) {
+        silence(out, channels, frames);  // the caller's buffers; nothing sent, the stream does not move
+        bump(stats_.configErrors);
         return;
     }
-    // 1. Send this block.
+    const uint64_t mask = cap_ - 1;
+    // 1. The input into the dry delay line (before `out` is written: it may be `in`).
+    for (uint32_t c = 0; c < params_.channels; ++c) {
+        float* line = dry(c);
+        if (c < channels) {
+            for (uint32_t i = 0; i < frames; ++i) line[(pos_ + i) & mask] = in[c][i];
+        } else {
+            for (uint32_t i = 0; i < frames; ++i) line[(pos_ + i) & mask] = 0.0f;
+        }
+    }
+    // 2. Send this block.
     const uint64_t seq = nextSeq_++;
     Sent& s = sent_[seq % kHistory];
     s.seq = seq;
@@ -122,15 +174,14 @@ void AudioSide::process(const float* const* in, float* const* out, uint32_t chan
     s.frames = frames;
     if (!events) eventCount = 0;
     if (eventCount > params_.events) {
-        stats_.badEvents.store(stats_.badEvents.load(std::memory_order_relaxed) + (eventCount - params_.events),
-                               std::memory_order_relaxed);
+        bump(stats_.badEvents, eventCount - params_.events);
         eventCount = params_.events;
     }
     const uint64_t producerFaults = toHost_.faults();
     s.sent = toHost_.push(seq, in, channels, frames, events, eventCount);
     if (!s.sent) bump(toHost_.faults() != producerFaults ? stats_.faults : stats_.dropped);
     if (s.sent) waker_.notify();  // nothing new for a host that has not kept up
-    // 2. Take whatever the host has finished (at most a ring's worth: bounded).
+    // 3. Take whatever the host has finished (at most a ring's worth: bounded).
     for (uint32_t i = 0; i < params_.slots; ++i) {
         BlockView b;
         const auto status = fromHost_.front(&b);
@@ -143,17 +194,64 @@ void AudioSide::process(const float* const* in, float* const* out, uint32_t chan
         take(b);
         fromHost_.pop();
     }
-    // 3. Play this block's span from the FIFO, or bypass it.
-    if (writePos_ >= pos_ + frames && validFrom_ <= pos_) {
-        const uint64_t mask = cap_ - 1;
-        for (uint32_t c = 0; c < channels; ++c) {
+    // 4. This block's span: the host's output, or the bypass (the input `latency_` frames late, or silence).
+    const bool hit = writePos_ >= pos_ + frames && validFrom_ <= pos_;
+    const bool dryBypass = policy_.load(std::memory_order_relaxed) == MissPolicy::Dry;
+    if (hit && !lastHit_) xfade_ = 0;  // bypass to host: crossfade, both sides are here
+    if (!hit) xfade_ = kFadeFrames;
+    for (uint32_t c = 0; c < channels; ++c) {
+        float* dst = out[c];
+        if (hit) {
             const float* src = fifo(c);
-            float* dst = out[c];
             for (uint32_t i = 0; i < frames; ++i) dst[i] = src[(pos_ + i) & mask];
+            for (uint32_t i = 0; xfade_ + i < kFadeFrames && i < frames; ++i) {
+                const float g = static_cast<float>(xfade_ + i + 1) / static_cast<float>(kFadeFrames + 1);
+                const float bypass = dryBypass ? drySample(c, pos_ + i) : 0.0f;
+                dst[i] = bypass + (dst[i] - bypass) * g;
+            }
+        } else if (dryBypass) {
+            for (uint32_t i = 0; i < frames; ++i) dst[i] = drySample(c, pos_ + i);
+        } else {
+            std::memset(dst, 0, frames * sizeof(float));
         }
-    } else {
-        bypass(in, out, channels, frames);
-        bump(stats_.misses);
+    }
+    if (hit && xfade_ < kFadeFrames) {
+        const uint32_t n = std::min(kFadeFrames - xfade_, frames);
+        xfade_ += n;
+        faded_ = n;
+    }
+    if (!hit) bump(stats_.misses);
+    // Host to bypass: the host's next samples are gone, so ramp from the last sample played to the bypass.
+    if (!hit && lastHit_) {
+        for (uint32_t c = 0; c < channels; ++c) offset_[c] = lastOut_[c] - out[c][0];
+        offsetLeft_ = kFadeFrames;
+    }
+    if (offsetLeft_) {
+        const uint32_t n = std::min(offsetLeft_, frames);
+        for (uint32_t c = 0; c < channels; ++c)
+            for (uint32_t i = 0; i < n; ++i)
+                out[c][i] += offset_[c] * (static_cast<float>(offsetLeft_ - i) / static_cast<float>(kFadeFrames));
+        offsetLeft_ -= n;
+        faded_ = std::max(faded_, n);
+    }
+    for (uint32_t c = 0; c < channels; ++c) lastOut_[c] = out[c][frames - 1];
+    lastHit_ = hit;
+    // 5. Host events due in this span, at their frame within it.
+    const auto queueCap = static_cast<uint32_t>(queue_.size());
+    const auto outCap = static_cast<uint32_t>(outEvents_.size());
+    while (queueSize_ && queue_[queueHead_].pos < pos_ + frames) {
+        const QueuedEvent& q = queue_[queueHead_];
+        if (q.pos < pos_) {
+            bump(stats_.late);
+        } else if (outEventCount_ < outCap) {
+            outEvents_[outEventCount_] = q.event;
+            outEvents_[outEventCount_].frame = static_cast<uint32_t>(q.pos - pos_);
+            ++outEventCount_;
+        } else {
+            bump(stats_.badEvents);
+        }
+        queueHead_ = (queueHead_ + 1) % queueCap;
+        --queueSize_;
     }
     pos_ += frames;
     if (writePos_ < pos_) writePos_ = pos_;  // output that never came for this span is skipped, not played late

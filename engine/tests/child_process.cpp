@@ -103,7 +103,12 @@ ChildProcess::~ChildProcess() {
 
 bool ChildProcess::start(const std::vector<std::string>& args, const std::vector<caw::isolation::NativeHandle>&,
                          std::string* error) {
-    // Descriptors are inherited when their close-on-exec flag is clear (ShmRegion::setInheritable).
+    // Descriptors are inherited when their close-on-exec flag is clear (ShmRegion::setInheritable): good enough for a
+    // test, not for the plug-in host, since any descriptor another thread opens without close-on-exec meanwhile leaks
+    // into the child too.
+    // TODO(B3, the host launcher): pass exactly the region and wake descriptors with posix_spawn_file_actions_adddup2
+    // onto fixed numbers and close the rest (posix_spawn_file_actions_addclosefrom_np or close_range in the child, or
+    // POSIX_SPAWN_CLOEXEC_DEFAULT where the platform has it), never by clearing FD_CLOEXEC in the parent.
     // Linux: the running image itself, even if a rebuild has replaced the file on disk since it started.
     std::string path;
 #if defined(__linux__)
