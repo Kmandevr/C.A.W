@@ -231,6 +231,9 @@ class SyncClient {
   /// The session this member joined (from the first welcome), kept with the queue.
   String? sessionId;
 
+  /// The project owner's member id, as the latest welcome named it.
+  String? owner;
+
   /// The member's grants: from the latest welcome, then from confirmed `access` ops naming it.
   List<Grant> grants = const [];
 
@@ -586,6 +589,7 @@ class SyncClient {
       return;
     }
     sessionId = m.sessionId;
+    owner = m.owner;
     if (t != null) token = t;
     fence = m.fence ?? fence;
     grants = m.grants;

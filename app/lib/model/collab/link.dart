@@ -1,0 +1,197 @@
+// What the session sheet drives: the link to one live session (hosting it here, or joining one), as an interface
+// with plain values, so the screens and their tests don't need sockets. LiveCollabLink (live_link.dart) is the real
+// one over the in-app host, discovery and the TLS transport.
+import 'package:caw_collab/caw_collab.dart';
+
+import '../../platform/nsd.dart';
+import 'assets.dart';
+import 'rights.dart';
+
+/// Where this device stands with a session.
+enum SessionPhase {
+  /// In no session.
+  idle,
+
+  /// The host is starting.
+  starting,
+
+  /// Hosting a session.
+  hosting,
+
+  /// Reaching the host of an invite.
+  connecting,
+
+  /// Waiting for the host to let this device in.
+  knocking,
+
+  /// In someone else's session.
+  joined,
+
+  /// Leaving, or ending the hosted session.
+  leaving,
+}
+
+/// What a session is hosted with: every setting, each with a working default (owner, 2026-11-27: hosting needs no
+/// choices).
+class HostDraft {
+  HostDraft({
+    this.name = '',
+    this.lobby = Lobby.private,
+    this.password = '',
+    this.rights = ContributionRights.ownerReserved,
+    this.advertise = true,
+    this.inviteRole = Role.collaborator,
+    this.inviteUses = 1,
+    this.openRole = Role.collaborator,
+    this.maxMembers = 8,
+  });
+
+  /// The name shown nearby and in the notification; empty: [defaultSessionName], never the project's name.
+  String name;
+  Lobby lobby;
+
+  /// A private lobby's password; empty: invites only.
+  String password;
+  ContributionRights rights;
+
+  /// Whether nearby devices see the session listed (its name only; joining still needs an invite).
+  bool advertise;
+
+  /// The role a new invite gives, and how many devices may join with it.
+  Role inviteRole;
+  int inviteUses;
+
+  /// The role someone joining without an invite gets (a public lobby, or the password).
+  Role openRole;
+
+  /// The most members connected at once.
+  int maxMembers;
+}
+
+/// A member of the session as this device sees it.
+class SessionMember {
+  const SessionMember({
+    required this.id,
+    this.name,
+    this.grants,
+    this.connected = true,
+    this.isOwner = false,
+    this.isSelf = false,
+    this.locks = const [],
+    this.recording,
+    this.selection = const [],
+  });
+
+  /// The member id: the first 128 bits of the device key's hash, which the device proved when it joined.
+  final String id;
+
+  /// The name the member chose (not checked by anyone); null until its presence arrives.
+  final String? name;
+
+  /// The member's grants, when this device knows them (the host knows everyone's; a member its own).
+  final List<Grant>? grants;
+  final bool connected, isOwner, isSelf;
+
+  /// Nodes it holds a soft lock on, the track it records on, and what it has selected.
+  final List<String> locks;
+  final String? recording;
+  final List<String> selection;
+
+  /// The colour the host gives it (the same on every device: no one chooses another's).
+  int get color => presenceColorOf(id);
+
+  /// The authenticated handle: the member id's first eight hex digits, which a name can't fake.
+  String get handle => memberHandle(id);
+}
+
+/// A member id's short handle, `@` and its first eight hex digits in two groups.
+String memberHandle(String id) => id.length < 8 ? '@$id' : '@${id.substring(0, 4)}-${id.substring(4, 8)}';
+
+/// An invite this device made.
+class SessionInvite {
+  const SessionInvite({required this.link, required this.role, required this.uses, required this.made, this.revoked = false});
+  final InviteLink link;
+  final Role role;
+  final int uses;
+  final DateTime made;
+  final bool revoked;
+
+  /// The text to share (a bearer credential: only with the person invited).
+  String get text => link.encode();
+  String get hash => link.secretHash;
+
+  SessionInvite revoke() => SessionInvite(link: link, role: role, uses: uses, made: made, revoked: true);
+}
+
+/// A device waiting at the door.
+class SessionKnock {
+  const SessionKnock({required this.id, required this.member, required this.address});
+  final String id, member, address;
+  String get handle => memberHandle(member);
+}
+
+/// Why hosting or joining failed, in one line for the sheet.
+class CollabLinkError implements Exception {
+  const CollabLinkError(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+/// The link to one session. Every call that changes something says so through [changes].
+abstract class CollabLink {
+  Stream<void> get changes;
+  SessionPhase get phase;
+
+  /// This device's member id (null until its identity is open).
+  String? get self;
+
+  /// Why the last session ended or a join failed, if it did; cleared by the next start.
+  String? get problem;
+
+  /// The session's contribution rights: the host's choice, or, as a member, what the invite said (null: it didn't).
+  ContributionRights? get rights;
+
+  // Hosting.
+
+  /// Starts hosting with [draft]; throws [CollabLinkError].
+  Future<void> host(HostDraft draft);
+  List<SessionInvite> get invites;
+  Future<SessionInvite> makeInvite({required Role role, required int uses});
+  Future<bool> revokeInvite(SessionInvite invite);
+  List<SessionKnock> get knocks;
+  void admit(String knockId);
+  void refuse(String knockId);
+
+  /// The session's members (the host's own device first).
+  List<SessionMember> get members;
+
+  /// Changes [member]'s grants (an `access` op from the owner); an empty list removes it.
+  Future<bool> setAccess(String member, List<Grant> grants);
+
+  /// Breaks another member's soft lock on [node] (the owner and managers may).
+  void breakLock(String node);
+
+  /// The LAN address and port the session listens on, while hosting.
+  String? get address;
+  bool get advertised;
+
+  // Joining.
+
+  /// Nearby sessions (their names come from anyone on the network: never trusted).
+  List<DiscoveredSession> get nearby;
+  Future<bool> startDiscovery();
+  Future<void> stopDiscovery();
+
+  /// Joins [invite] as [name], with [password] when the host asks for one; throws [CollabLinkError].
+  Future<void> join(InviteLink invite, {required String name, String? password});
+
+  /// This member's own grants (as a member), or the owner's (as the host).
+  List<Grant> get myGrants;
+
+  /// The session's assets on this device, by content id (empty while hosting: the host has them all).
+  Map<String, CollabAssetStatus> get assets;
+
+  /// Leaves the session, or ends it when hosting: a member's session-only copy and fetched files are deleted.
+  Future<void> leave();
+}

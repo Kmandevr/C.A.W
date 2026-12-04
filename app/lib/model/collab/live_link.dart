@@ -1,0 +1,370 @@
+// The real CollabLink: hosting through the in-app host (hosting.dart) with this device's own client joined to it as
+// the owner (its access changes and lock breaks go through that client), joining someone's invite over the pinned
+// TLS transport, presence both ways, the member's fetched sounds (assets.dart) and LAN discovery (nsd.dart).
+//
+// Not built yet: carrying the open project into the session and the session's song into the editor (the AppState
+// bridge); until then a hosted session starts empty and a member sees the session's people, not its song.
+import 'dart:async';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math';
+
+import 'package:caw_collab/caw_collab.dart';
+
+import '../../platform/nsd.dart';
+import '../project.dart' show ProjectDoc;
+import 'assets.dart';
+import 'hosting.dart';
+import 'identity.dart';
+import 'link.dart';
+import 'rights.dart';
+
+class LiveCollabLink implements CollabLink {
+  LiveCollabLink({
+    required this.hosting,
+    required this.discovery,
+    required this.identity,
+    required this.cacheRoot,
+    required this.appVersion,
+    this.net = const NetSettings(),
+    this.passwordIterations = PasswordHash.defaultIterations,
+  }) {
+    _hostingSub = hosting.changes.listen((_) => _changed());
+    _nearbySub = discovery.sessions.listen((_) => _changed());
+  }
+
+  final SessionHosting hosting;
+  final LanDiscovery discovery;
+  final Future<CollabIdentity> Function() identity;
+
+  /// Where a member's fetched sounds live, one folder per session (deleted on leave).
+  final Directory cacheRoot;
+  final String appVersion;
+  final NetSettings net;
+  final int passwordIterations;
+
+  late final StreamSubscription<void> _hostingSub, _nearbySub;
+  final _changes = StreamController<void>.broadcast();
+  SessionPhase _phase = SessionPhase.idle;
+  CollabIdentity? _id;
+  String? _problem, _sessionId, _ownerId;
+  ContributionRights? _rights;
+  final _invites = <SessionInvite>[];
+  SyncClient? _client;
+  NetClientLink? _link;
+  Timer? _ticker;
+  PresenceView _presence = PresenceView();
+  final _sender = PresenceSender();
+  CollabAssets? _assets;
+  HostCertificate? _cert;
+
+  void _changed() {
+    if (!_changes.isClosed) _changes.add(null);
+  }
+
+  @override
+  Stream<void> get changes => _changes.stream;
+  @override
+  SessionPhase get phase => _phase;
+  @override
+  String? get self => _id?.memberId;
+  @override
+  String? get problem => _problem;
+  @override
+  ContributionRights? get rights => _rights;
+  @override
+  List<SessionInvite> get invites => List.unmodifiable(_invites);
+  @override
+  List<SessionKnock> get knocks =>
+      [for (final k in hosting.knocks) SessionKnock(id: k.id, member: k.member, address: k.address)];
+  @override
+  String? get address => hosting.port == null ? null : '${hosting.bindAddress}:${hosting.port}';
+  @override
+  bool get advertised => hosting.advertised;
+  @override
+  List<DiscoveredSession> get nearby => discovery.current;
+  @override
+  List<Grant> get myGrants => _client?.grants ?? const [];
+  @override
+  Map<String, CollabAssetStatus> get assets {
+    final a = _assets, c = _client;
+    if (a == null || c == null || !c.hasState) return const {};
+    return {for (final id in c.confirmed.blobs.keys) id: a.statusOf(id)};
+  }
+
+  @override
+  List<SessionMember> get members {
+    final me = self;
+    if (me == null || _phase == SessionPhase.idle) return const [];
+    final out = <SessionMember>[
+      SessionMember(id: me, name: _myName, grants: myGrants, isOwner: me == _ownerId, isSelf: true),
+    ];
+    final seen = {me};
+    final p = _presence.members;
+    if (_phase == SessionPhase.hosting) {
+      for (final r in hosting.roster) {
+        if (!seen.add(r.id) || r.grants.isEmpty) continue;
+        out.add(_member(r.id, p[r.id], grants: r.grants, connected: r.connected));
+      }
+    }
+    for (final e in p.entries) {
+      if (seen.add(e.key)) out.add(_member(e.key, e.value));
+    }
+    return out;
+  }
+
+  SessionMember _member(String id, MemberPresence? p, {List<Grant>? grants, bool connected = true}) => SessionMember(
+      id: id, name: p?.avatar?.name, grants: grants, connected: connected, isOwner: id == _ownerId,
+      locks: p?.locks ?? const [], recording: p?.recording, selection: p?.selection ?? const []);
+
+  String _myName = '';
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Hosting
+
+  @override
+  Future<void> host(HostDraft draft) async {
+    if (_phase != SessionPhase.idle) throw const CollabLinkError('Already in a session.');
+    _phase = SessionPhase.starting;
+    _problem = null;
+    _changed();
+    try {
+      final id = _id ??= await identity();
+      final cert = _cert = await id.hostCertificate();
+      final sessionId = _randomSessionId();
+      final ownerToken = randomSecret();
+      final pw = draft.lobby == Lobby.private && draft.password.isNotEmpty ? draft.password : null;
+      final iterations = passwordIterations;
+      final hash = pw == null ? null : await Isolate.run(() => PasswordHash.create(pw, iterations: iterations));
+      await hosting.start(
+          HostingRequest(
+            sessionId: sessionId,
+            owner: id.memberId,
+            ownerToken: ownerToken,
+            hostApp: appVersion,
+            fileVersion: ProjectDoc.fileVersion,
+            displayName: cleanSessionName(draft.name),
+            lobby: draft.lobby,
+            password: hash,
+            advertise: draft.advertise,
+            memberCopies: draft.rights.membersKeepCopy,
+            maxMembers: draft.maxMembers,
+            defaultRole: draft.openRole,
+          ),
+          cert);
+      _sessionId = sessionId;
+      _ownerId = id.memberId;
+      _rights = draft.rights;
+      _myName = cleanSessionName(draft.name) ?? '';
+      final bound = hosting.bindAddress!;
+      final client = _newClient(id, token: ownerToken);
+      _link = await NetClientLink.connect(
+          addresses: [bound == InternetAddress.anyIPv4.address ? InternetAddress.loopbackIPv4.address : bound],
+          port: hosting.port!, sessionId: sessionId, fingerprint: cert.fingerprint, key: id.deviceKey, client: client,
+          settings: net);
+      _phase = SessionPhase.hosting;
+      _changed();
+    } on Object catch (e) {
+      await _reset();
+      await hosting.stop();
+      _problem = e is HostingError ? e.message : e is NetJoinError ? e.message : 'Hosting failed: $e';
+      _changed();
+      throw CollabLinkError(_problem!);
+    }
+  }
+
+  static String _randomSessionId() {
+    const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+    final r = Random.secure();
+    return List.generate(16, (_) => alphabet[r.nextInt(alphabet.length)]).join();
+  }
+
+  /// The addresses an invite names: the one the host listens on, or this device's LAN addresses when it listens on
+  /// every interface (desktop).
+  Future<List<String>> _inviteAddresses() async {
+    final bound = hosting.bindAddress!;
+    if (bound != InternetAddress.anyIPv4.address) return [bound];
+    final out = <String>[];
+    for (final i in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
+      for (final a in i.addresses) {
+        if (isLanAddress(a) && !a.isLoopback) out.add(a.address);
+      }
+    }
+    return out.isEmpty ? [InternetAddress.loopbackIPv4.address] : out.take(InviteLink.maxAddresses).toList();
+  }
+
+  @override
+  Future<SessionInvite> makeInvite({required Role role, required int uses}) async {
+    final cert = _cert, session = _sessionId;
+    if (_phase != SessionPhase.hosting || cert == null || session == null) throw const CollabLinkError('Not hosting.');
+    final link = InviteLink.create(
+        addresses: await _inviteAddresses(), port: hosting.port!, sessionId: session, fingerprint: cert.fingerprint,
+        terms: _rights?.wire);
+    if (!await hosting.addInvite(link.secretHash, role: role, uses: uses)) {
+      throw const CollabLinkError('The host has too many live invites: revoke one first.');
+    }
+    final inv = SessionInvite(link: link, role: role, uses: uses, made: DateTime.now());
+    _invites.insert(0, inv);
+    _changed();
+    return inv;
+  }
+
+  @override
+  Future<bool> revokeInvite(SessionInvite invite) async {
+    final i = _invites.indexWhere((x) => x.hash == invite.hash);
+    if (i < 0) return false;
+    // Used up or expired is gone already: marked revoked either way.
+    await hosting.revokeInvite(invite.hash);
+    _invites[i] = _invites[i].revoke();
+    _changed();
+    return true;
+  }
+
+  @override
+  void admit(String knockId) => hosting.admit(knockId);
+  @override
+  void refuse(String knockId) => hosting.refuse(knockId);
+
+  @override
+  Future<bool> setAccess(String member, List<Grant> grants) async {
+    final c = _client, me = self;
+    if (c == null || me == null || !c.hasState) return false;
+    try {
+      c.edit(AccessOp(member: member, grants: grants, author: me, clientSeq: 0, baseSeq: 0));
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  @override
+  void breakLock(String node) {
+    final c = _client;
+    if (c == null) return;
+    c.sendSide((epoch) => _sender.take(epoch, node, force: true));
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Joining
+
+  @override
+  Future<bool> startDiscovery() => discovery.startDiscovery();
+  @override
+  Future<void> stopDiscovery() => discovery.stopDiscovery();
+
+  @override
+  Future<void> join(InviteLink invite, {required String name, String? password}) async {
+    if (_phase != SessionPhase.idle) throw const CollabLinkError('Already in a session.');
+    _phase = SessionPhase.connecting;
+    _problem = null;
+    _rights = ContributionRights.byWire(invite.terms);
+    _changed();
+    try {
+      final id = _id ??= await identity();
+      _myName = name;
+      final client = _newClient(id, invite: invite.secret, password: password);
+      _sessionId = invite.sessionId;
+      final cache = SessionBlobCache.forSession(cacheRoot, invite.sessionId);
+      _assets = CollabAssets(
+          cache: cache,
+          fetcher: BlobFetcher(cache: cache, send: client.sendSide),
+          declared: () => client.hasState ? client.confirmed.blobs : const {});
+      _assets!.onChange = (_, _) => _changed();
+      _link = await NetClientLink.join(invite, key: id.deviceKey, client: client, settings: net, onKnocking: () {
+        _phase = SessionPhase.knocking;
+        _changed();
+      });
+      _phase = SessionPhase.joined;
+      _changed();
+    } on Object catch (e) {
+      _problem = e is NetJoinError ? e.message : 'Joining failed: $e';
+      await _reset(purge: true);
+      _changed();
+      throw CollabLinkError(_problem!);
+    }
+  }
+
+  SyncClient _newClient(CollabIdentity id, {String? token, String? invite, String? password}) {
+    final client = _client = SyncClient.create(
+        schema: projectSchema,
+        member: id.memberId,
+        store: MemoryClientStore(),
+        version: VersionInfo(
+            appVersion: appVersion,
+            format: ProjectFormat(fileVersion: ProjectDoc.fileVersion, schemaHash: projectSchema.hash),
+            protocol: collabProtocol),
+        token: token,
+        invite: invite,
+        password: password);
+    _presence = PresenceView(self: id.memberId);
+    _presence.onChange = (_) => _changed();
+    client.onJoined = () {
+      _ownerId = client.owner;
+      if (_myName.isNotEmpty) _sender.setAvatar(_myName);
+      _changed();
+    };
+    client.onSideMessage = (m) {
+      if (m is PresenceNotice) _presence.apply(m);
+      if (m is LockAnswer) _sender.answer(m);
+      _assets?.fetcher.receive(m);
+    };
+    client.onChange = (_) => _changed();
+    _ticker?.cancel();
+    _ticker = Timer.periodic(const Duration(milliseconds: 100), (_) => _tick());
+    return client;
+  }
+
+  void _tick() {
+    final c = _client;
+    if (c == null) return;
+    c.tick();
+    _assets?.fetcher.tick();
+    if (c.joined) {
+      final m = _sender.next(c.epoch);
+      if (m != null) c.sendSide((_) => m);
+    }
+    // The host ended the session or removed this member.
+    if (_phase == SessionPhase.joined && _link != null && _link!.isClosed && !c.connected) {
+      _problem = 'The session ended, or the host removed you.';
+      unawaited(leave());
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Leaving
+
+  @override
+  Future<void> leave() async {
+    if (_phase == SessionPhase.idle || _phase == SessionPhase.leaving) return;
+    final wasHosting = _phase == SessionPhase.hosting;
+    _phase = SessionPhase.leaving;
+    _changed();
+    await _reset(purge: !wasHosting);
+    if (wasHosting) await hosting.stop();
+    _phase = SessionPhase.idle;
+    _changed();
+  }
+
+  /// Closes the connection and forgets the session; with [purge], a member's fetched sounds are deleted.
+  Future<void> _reset({bool purge = false}) async {
+    _ticker?.cancel();
+    _ticker = null;
+    _link?.close();
+    _link = null;
+    _client = null;
+    if (purge) _assets?.leave();
+    _assets = null;
+    _presence.clear();
+    _invites.clear();
+    _sessionId = null;
+    _ownerId = null;
+    if (_phase != SessionPhase.leaving) _phase = SessionPhase.idle;
+  }
+
+  Future<void> dispose() async {
+    await leave();
+    await _hostingSub.cancel();
+    await _nearbySub.cancel();
+    await _changes.close();
+  }
+}
