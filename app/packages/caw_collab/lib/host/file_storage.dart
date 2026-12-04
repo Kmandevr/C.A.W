@@ -91,9 +91,61 @@ class FileBlobStore extends BlobStore {
 
   static final _hash = RegExp(r'^[0-9a-f]{64}$');
 
-  File _file(String hash) {
+  // The hash is checked to be 64 hex digits before it names a file, so no id reaches outside [dir].
+  File _file(String hash, [String suffix = '']) {
     if (!_hash.hasMatch(hash)) throw ArgumentError.value(hash, 'hash', 'not a SHA-256 in lowercase hex');
-    return File('${dir.path}${Platform.pathSeparator}$hash');
+    return File('${dir.path}${Platform.pathSeparator}$hash$suffix');
+  }
+
+  static final _part = RegExp(r'^([0-9a-f]{64})\.part$');
+
+  @override
+  Uint8List? read(String hash, int offset, int length) {
+    final f = _file(hash);
+    if (!f.existsSync() || offset < 0 || length < 0) return null;
+    final raf = f.openSync();
+    try {
+      if (offset > raf.lengthSync()) return null;
+      raf.setPositionSync(offset);
+      return raf.readSync(length);
+    } finally {
+      raf.closeSync();
+    }
+  }
+
+  @override
+  Iterable<String> get partials => dir.existsSync()
+      ? [for (final e in dir.listSync()) if (e is File) ?_part.firstMatch(e.uri.pathSegments.last)?.group(1)]
+      : const [];
+
+  @override
+  int get partialBytes => partials.fold(0, (a, h) => a + partialLength(h));
+
+  @override
+  int partialLength(String hash) {
+    final f = _file(hash, '.part');
+    return f.existsSync() ? f.lengthSync() : 0;
+  }
+
+  @override
+  void writePartial(String hash, Uint8List bytes) {
+    dir.createSync(recursive: true);
+    final raf = _file(hash, '.part').openSync(mode: FileMode.append);
+    try {
+      raf.writeFromSync(bytes);
+      raf.flushSync();
+    } finally {
+      raf.closeSync();
+    }
+  }
+
+  @override
+  void movePartial(String hash) => _file(hash, '.part').renameSync(_file(hash).path);
+
+  @override
+  void removePartial(String hash) {
+    final f = _file(hash, '.part');
+    if (f.existsSync()) f.deleteSync();
   }
 
   @override

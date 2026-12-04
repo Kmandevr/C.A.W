@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../blobs.dart' show HostBacklog;
 import '../host/host_core.dart';
 import '../host/host_transport.dart';
 import '../host/messages.dart';
@@ -521,9 +522,12 @@ class NetHost implements HostTransport {
   }
 }
 
-class _Outbox implements HostOutbox {
+class _Outbox implements HostOutbox, HostBacklog {
   _Outbox(this._net);
   final NetHost _net;
+
+  @override
+  int queuedBytes(String connection) => _net._peers[connection]?.channel?.queued ?? 0;
 
   @override
   void send(String connection, HostMessage message) => _net._send(connection, message);

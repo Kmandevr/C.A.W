@@ -250,6 +250,20 @@ class SyncClient {
   /// Called whenever a change moves on (made, sent again as a draft, confirmed, rejected, discarded).
   void Function(Change change)? onChange;
 
+  /// Called with each presence and blob message from the host (for a PresenceView, a BlobFetcher, a BlobUploader).
+  void Function(HostMessage message)? onSideMessage;
+
+  /// Called after each welcome, when presence and blob transfers may (re)start.
+  void Function()? onJoined;
+
+  /// Sends a presence or blob message built for the current epoch; false when not joined.
+  bool sendSide(ClientMessage Function(int epoch) build) {
+    final t = _transport;
+    if (t == null || !_joined) return false;
+    t.send(build(_epoch));
+    return true;
+  }
+
   CollabTree? _shadow;
   int _applied = 0, _shadowEpoch = 0, _epoch = 0;
   bool _acceptSnapshot = false, _fullResync = false, _gap = false;
@@ -538,7 +552,9 @@ class SyncClient {
     if (m.epoch < _epoch) return;
     switch (m) {
       case Welcome():
+        final was = _joined;
         _welcome(m);
+        if (!was && _joined) onJoined?.call();
       case Catchup():
         _catchup(m);
       case Ops():
@@ -553,6 +569,8 @@ class SyncClient {
         successors = m.successors;
       case Refused():
         break;
+      case PresenceNotice() || LockAnswer() || BlobStatus() || BlobData() || BlobError():
+        if (_joined) onSideMessage?.call(m);
     }
     if (m.epoch > _epoch) _epoch = m.epoch;
     if (_inFlight.isEmpty) _pump();

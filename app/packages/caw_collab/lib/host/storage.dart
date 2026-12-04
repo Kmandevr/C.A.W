@@ -79,6 +79,7 @@ class BlobRefused implements Exception {
   static const hashMismatch = 'hash_mismatch';
   static const tooLarge = 'too_large';
   static const quota = 'quota';
+  static const restart = 'restart';
 
   @override
   String toString() => 'BlobRefused($reason): $message';
@@ -110,6 +111,66 @@ abstract class BlobStore {
 
   /// Writes a checked blob (the implementation's part).
   void writeBlob(String hash, Uint8List bytes);
+
+  /// [length] bytes of [hash] from [offset] (fewer at its end), or null when it isn't stored.
+  Uint8List? read(String hash, int offset, int length);
+
+  /// The hashes with an unfinished upload, and how many bytes those hold in all (counted against the quota).
+  Iterable<String> get partials;
+  int get partialBytes;
+
+  /// How many bytes of [hash]'s unfinished upload are stored (0 when none).
+  int partialLength(String hash);
+
+  // The running SHA-256 of each unfinished upload and how many bytes it has taken, so a commit never reads the
+  // whole file again (1 GiB would stall the host's isolate).
+  final _running = <String, (Sha256, int)>{};
+
+  /// Appends [bytes] to [hash]'s unfinished upload at [offset], which must be where it ends, and adds them to its
+  /// running hash.
+  void appendPartial(String hash, int offset, Uint8List bytes) {
+    if (offset != partialLength(hash)) throw StateError('the offset is not where the upload ends');
+    var r = _running[hash];
+    if (offset == 0) r = (Sha256(), 0);
+    writePartial(hash, bytes);
+    if (r != null && r.$2 == offset) {
+      r.$1.add(bytes);
+      _running[hash] = (r.$1, offset + bytes.length);
+    } else {
+      _running.remove(hash);
+    }
+  }
+
+  /// Moves [hash]'s finished upload into the store once its running SHA-256 is [hash] (atomically, never half
+  /// there). A mismatch deletes it and throws [BlobRefused.hashMismatch]; an upload whose running hash was lost
+  /// (one from before this store was opened) is deleted and refused with [BlobRefused.restart], to be sent again.
+  void commitPartial(String hash) {
+    final r = _running.remove(hash);
+    if (r == null || r.$2 != partialLength(hash)) {
+      deletePartial(hash);
+      throw const BlobRefused(BlobRefused.restart, 'the upload\'s check was lost: send it again from the start');
+    }
+    if (r.$1.hex() != hash) {
+      deletePartial(hash);
+      throw const BlobRefused(BlobRefused.hashMismatch, 'the bytes do not have the declared hash');
+    }
+    movePartial(hash);
+  }
+
+  /// Drops [hash]'s unfinished upload.
+  void deletePartial(String hash) {
+    _running.remove(hash);
+    removePartial(hash);
+  }
+
+  /// Appends to the unfinished file (the implementation's part).
+  void writePartial(String hash, Uint8List bytes);
+
+  /// Moves the checked unfinished file into place (the implementation's part).
+  void movePartial(String hash);
+
+  /// Deletes the unfinished file (the implementation's part).
+  void removePartial(String hash);
 }
 
 /// Everything one session's host keeps: a cache of the session, never the owner's project (hosting is not
@@ -201,6 +262,7 @@ class MemorySnapshotStore implements SnapshotStore {
 class MemoryBlobStore extends BlobStore {
   MemoryBlobStore({super.maxBlobBytes = 1 << 30, super.quotaBytes = 4 << 30});
   final _blobs = <String, Uint8List>{};
+  final _parts = <String, BytesBuilder>{};
 
   @override
   bool has(String hash) => _blobs.containsKey(hash);
@@ -214,6 +276,29 @@ class MemoryBlobStore extends BlobStore {
   void delete(String hash) => _blobs.remove(hash);
   @override
   void writeBlob(String hash, Uint8List bytes) => _blobs[hash] = Uint8List.fromList(bytes);
+
+  @override
+  Uint8List? read(String hash, int offset, int length) {
+    final b = _blobs[hash];
+    if (b == null || offset < 0 || length < 0 || offset > b.length) return null;
+    return Uint8List.fromList(Uint8List.sublistView(b, offset, offset + length > b.length ? b.length : offset + length));
+  }
+
+  @override
+  Iterable<String> get partials => _parts.keys;
+  @override
+  int get partialBytes => _parts.values.fold(0, (a, b) => a + b.length);
+  @override
+  int partialLength(String hash) => _parts[hash]?.length ?? 0;
+
+  @override
+  void writePartial(String hash, Uint8List bytes) => (_parts[hash] ??= BytesBuilder()).add(bytes);
+
+  @override
+  void movePartial(String hash) => _blobs[hash] = _parts.remove(hash)!.takeBytes();
+
+  @override
+  void removePartial(String hash) => _parts.remove(hash);
 }
 
 /// A session's storage in memory: it survives a [HostCore] being thrown away, as a disk would.
@@ -242,6 +327,9 @@ class MemoryHostStorage implements HostStorage {
     snapshots.framed = null;
     for (final h in blobs.hashes.toList()) {
       blobs.delete(h);
+    }
+    for (final h in blobs.partials.toList()) {
+      blobs.deletePartial(h);
     }
     purged = true;
   }

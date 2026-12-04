@@ -1,11 +1,14 @@
 // The session messages between members and the host, each carrying the sender's epoch, and their JSON codec
 // (decoders treat their input as untrusted and throw nothing but CollabDecodeError).
 import 'dart:convert';
+import 'dart:typed_data';
 
+import '../blobs.dart';
 import '../codec.dart';
 import '../ids.dart';
 import '../limits.dart';
 import '../ops.dart';
+import '../presence.dart';
 import 'permissions.dart';
 import 'session.dart';
 import 'versions.dart';
@@ -112,6 +115,77 @@ final class Bye extends ClientMessage {
   String get type => 'bye';
   @override
   Map<String, Object?> body() => const {};
+}
+
+/// This member's presence ([PresenceSender]): [counter] grows with each one (older ones are dropped); absent parts
+/// are unchanged, [selection] replaces the last, [recording] applies when [setsRecording] (null: stopped), and
+/// [knobs] are live values.
+final class PresenceSend extends ClientMessage {
+  const PresenceSend(
+      {required int epoch, required this.counter, this.avatar, this.selection, this.setsRecording = false, this.recording, this.knobs = const []})
+      : super(epoch);
+  final int counter;
+  final Avatar? avatar;
+  final List<String>? selection;
+  final bool setsRecording;
+  final String? recording;
+  final List<KnobValue> knobs;
+  @override
+  String get type => 'presence';
+  @override
+  Map<String, Object?> body() => {
+        'n': counter,
+        if (avatar != null) 'avatar': avatar!.toJson(),
+        if (selection != null) 'selection': selection,
+        if (setsRecording) 'rec': recording,
+        if (knobs.isNotEmpty) 'knobs': [for (final k in knobs) k.toJson()],
+      };
+}
+
+/// Take (or renew) the soft lock on [node], or give it back. With [force] a take breaks another member's lock,
+/// which only the owner or a member who manages access may do.
+final class LockRequest extends ClientMessage {
+  const LockRequest({required int epoch, required this.node, required this.take, this.force = false}) : super(epoch);
+  final String node;
+  final bool take;
+  final bool force;
+  @override
+  String get type => 'lock';
+  @override
+  Map<String, Object?> body() => {'node': node, 'take': take, if (force) 'force': true};
+}
+
+/// How far the host has blob [hash] (before an upload, or to resume one).
+final class BlobQuery extends ClientMessage {
+  const BlobQuery({required int epoch, required this.hash}) : super(epoch);
+  final String hash;
+  @override
+  String get type => 'blob_query';
+  @override
+  Map<String, Object?> body() => {'hash': hash};
+}
+
+/// One chunk of an upload: [data] (at most [blobChunkBytes]) at [offset].
+final class BlobPut extends ClientMessage {
+  const BlobPut({required int epoch, required this.hash, required this.offset, required this.data}) : super(epoch);
+  final String hash;
+  final int offset;
+  final Uint8List data;
+  @override
+  String get type => 'blob_put';
+  @override
+  Map<String, Object?> body() => {'hash': hash, 'offset': offset, 'data': encodeChunk(data)};
+}
+
+/// Asks for the chunk of blob [hash] that starts at [offset].
+final class BlobGet extends ClientMessage {
+  const BlobGet({required int epoch, required this.hash, required this.offset}) : super(epoch);
+  final String hash;
+  final int offset;
+  @override
+  String get type => 'blob_get';
+  @override
+  Map<String, Object?> body() => {'hash': hash, 'offset': offset};
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -252,6 +326,117 @@ final class Refused extends HostMessage {
   Map<String, Object?> body() => {'reason': reason, 'message': message};
 }
 
+/// Another member's presence: its whole state (avatar, selection, recording, the soft locks it holds) and the live
+/// knob values since the last notice; [gone] when it left. [counter] grows per member (older ones are dropped).
+final class PresenceNotice extends HostMessage {
+  const PresenceNotice(
+      {required int epoch, required this.member, required this.counter, this.avatar, this.selection = const [], this.recording,
+      this.locks = const [], this.knobs = const [], this.gone = false})
+      : super(epoch);
+  final String member;
+  final int counter;
+  final Avatar? avatar;
+  final List<String> selection;
+  final String? recording;
+  final List<String> locks;
+  final List<KnobValue> knobs;
+  final bool gone;
+  @override
+  String get type => 'presence';
+  @override
+  Map<String, Object?> body() => {
+        'member': member,
+        'n': counter,
+        if (gone) 'gone': true,
+        if (avatar != null) 'avatar': avatar!.toJson(),
+        if (selection.isNotEmpty) 'selection': selection,
+        if (recording != null) 'rec': recording,
+        if (locks.isNotEmpty) 'locks': locks,
+        if (knobs.isNotEmpty) 'knobs': [for (final k in knobs) k.toJson()],
+      };
+}
+
+/// The answer to a [LockRequest]: [granted] for [leaseMs] at [lockEpoch] (which `text` ops on the node carry), or
+/// why not ([reason]) and who holds it ([holder]).
+final class LockAnswer extends HostMessage {
+  const LockAnswer(
+      {required int epoch, required this.node, required this.granted, this.holder, required this.lockEpoch, required this.leaseMs, this.reason})
+      : super(epoch);
+  final String node;
+  final bool granted;
+  final String? holder;
+  final int lockEpoch;
+  final int leaseMs;
+  final String? reason;
+
+  static const held = 'held';
+  static const released = 'released';
+  static const notHeld = 'not_held';
+  static const unknownNode = 'unknown_node';
+  static const permission = 'permission';
+  static const tooMany = 'too_many';
+
+  /// The owner or a manager took it from this member.
+  static const broken = 'broken';
+
+  /// This member held it for the longest time one may ([PresenceSettings.maxLockHoldMs]).
+  static const tooLong = 'too_long';
+
+  /// This member held it for the longest time and must wait before taking it again.
+  static const cooldown = 'cooldown';
+
+  @override
+  String get type => 'lock';
+  @override
+  Map<String, Object?> body() => {
+        'node': node,
+        'granted': granted,
+        if (holder != null) 'holder': holder,
+        'lockEpoch': lockEpoch,
+        'leaseMs': leaseMs,
+        if (reason != null) 'reason': reason,
+      };
+}
+
+/// How far the host has blob [hash] of [size] bytes: [offset] bytes so far, or all of it ([complete]). Sent to the
+/// uploader after each chunk, and to everyone when a blob completes.
+final class BlobStatus extends HostMessage {
+  const BlobStatus({required int epoch, required this.hash, required this.offset, required this.size, required this.complete}) : super(epoch);
+  final String hash;
+  final int offset;
+  final int size;
+  final bool complete;
+  @override
+  String get type => 'blob_status';
+  @override
+  Map<String, Object?> body() => {'hash': hash, 'offset': offset, 'size': size, 'complete': complete};
+}
+
+/// One chunk of blob [hash] (of [size] bytes in all) at [offset].
+final class BlobData extends HostMessage {
+  const BlobData({required int epoch, required this.hash, required this.offset, required this.size, required this.data}) : super(epoch);
+  final String hash;
+  final int offset;
+  final int size;
+  final Uint8List data;
+  @override
+  String get type => 'blob_data';
+  @override
+  Map<String, Object?> body() => {'hash': hash, 'offset': offset, 'size': size, 'data': encodeChunk(data)};
+}
+
+/// A blob request refused, with a stable [reason] (`BlobReason`).
+final class BlobError extends HostMessage {
+  const BlobError({required int epoch, required this.hash, required this.reason, required this.message}) : super(epoch);
+  final String hash;
+  final String reason;
+  final String message;
+  @override
+  String get type => 'blob_error';
+  @override
+  Map<String, Object?> body() => {'hash': hash, 'reason': reason, 'message': message};
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Codec
 
@@ -312,6 +497,40 @@ List<Op> _ops(Map m, CollabLimits limits) {
   return [for (final o in l) opFromJson(o, limits)];
 }
 
+String _hashField(Map m) {
+  final h = _f<String>(m, 'hash');
+  if (!isBlobHash(h)) _bad('hash is not a SHA-256');
+  return h;
+}
+
+String _nodeField(Map m, String k) {
+  final n = _f<String>(m, k);
+  if (!NodeIds.isValid(n)) _bad('$k is not a node id');
+  return n;
+}
+
+List<String> _nodeList(Map m, String k) {
+  final l = _opt<List>(m, k) ?? const [];
+  if (l.length > maxSelection) _bad('$k names over $maxSelection nodes');
+  return [
+    for (final n in l)
+      if (n is String && NodeIds.isValid(n)) n else _bad('$k holds a malformed node id'),
+  ];
+}
+
+List<KnobValue> _knobs(Map m) {
+  final l = _opt<List>(m, 'knobs') ?? const [];
+  if (l.length > maxKnobsPerMessage) _bad('over $maxKnobsPerMessage knob values');
+  return [for (final k in l) KnobValue.fromJson(k)];
+}
+
+String? _recField(Map m) {
+  final r = m['rec'];
+  if (r == null) return null;
+  if (r is! String || !NodeIds.isValid(r)) _bad('rec is not a node id');
+  return r;
+}
+
 ClientMessage _client(Object? v, CollabLimits limits) {
   if (v is! Map) _bad('a message is not an object');
   final epoch = _seqField(v, 'epoch');
@@ -362,6 +581,20 @@ ClientMessage _client(Object? v, CollabLimits limits) {
       return FenceNotice(epoch: epoch, proof: proof);
     case 'bye':
       return Bye(epoch: epoch);
+    case 'presence':
+      final avatar = v['avatar'];
+      final sel = v.containsKey('selection') ? _nodeList(v, 'selection') : null;
+      return PresenceSend(
+          epoch: epoch, counter: _seqField(v, 'n'), avatar: avatar == null ? null : Avatar.fromJson(avatar), selection: sel,
+          setsRecording: v.containsKey('rec'), recording: _recField(v), knobs: _knobs(v));
+    case 'lock':
+      return LockRequest(epoch: epoch, node: _nodeField(v, 'node'), take: _f<bool>(v, 'take'), force: _opt<bool>(v, 'force') ?? false);
+    case 'blob_query':
+      return BlobQuery(epoch: epoch, hash: _hashField(v));
+    case 'blob_put':
+      return BlobPut(epoch: epoch, hash: _hashField(v), offset: _seqField(v, 'offset'), data: decodeChunk(_f<String>(v, 'data')));
+    case 'blob_get':
+      return BlobGet(epoch: epoch, hash: _hashField(v), offset: _seqField(v, 'offset'));
     default:
       _bad('unknown message ${v['t']}');
   }
@@ -404,6 +637,34 @@ HostMessage _host(Object? v, CollabLimits limits) {
       ], state: s == null ? null : SessionState.fromJson(s));
     case 'refused':
       return Refused(epoch: epoch, reason: _f<String>(v, 'reason'), message: _f<String>(v, 'message'));
+    case 'presence':
+      final member = _f<String>(v, 'member');
+      if (!AuthorIds.isValid(member)) _bad('member is not an author id');
+      final avatar = v['avatar'];
+      return PresenceNotice(
+          epoch: epoch, member: member, counter: _seqField(v, 'n'), gone: _opt<bool>(v, 'gone') ?? false,
+          avatar: avatar == null ? null : Avatar.fromJson(avatar), selection: _nodeList(v, 'selection'), recording: _recField(v),
+          locks: _nodeList(v, 'locks'), knobs: _knobs(v));
+    case 'lock':
+      final holder = _opt<String>(v, 'holder');
+      if (holder != null && !AuthorIds.isValid(holder)) _bad('holder is not an author id');
+      final reason = _opt<String>(v, 'reason');
+      if ((reason?.length ?? 0) > 64) _bad('reason is too long');
+      return LockAnswer(
+          epoch: epoch, node: _nodeField(v, 'node'), granted: _f<bool>(v, 'granted'), holder: holder,
+          lockEpoch: _seqField(v, 'lockEpoch'), leaseMs: _seqField(v, 'leaseMs'), reason: reason);
+    case 'blob_status':
+      final size = _seqField(v, 'size'), offset = _seqField(v, 'offset');
+      if (size > maxBlobBytes || offset > size) _bad('a blob status is out of range');
+      return BlobStatus(epoch: epoch, hash: _hashField(v), offset: offset, size: size, complete: _f<bool>(v, 'complete'));
+    case 'blob_data':
+      final size = _seqField(v, 'size'), offset = _seqField(v, 'offset');
+      if (size > maxBlobBytes || offset > size) _bad('a blob chunk is out of range');
+      return BlobData(epoch: epoch, hash: _hashField(v), offset: offset, size: size, data: decodeChunk(_f<String>(v, 'data')));
+    case 'blob_error':
+      final reason = _f<String>(v, 'reason'), message = _f<String>(v, 'message');
+      if (reason.length > 64 || message.length > 1024) _bad('a blob error is too long');
+      return BlobError(epoch: epoch, hash: _hashField(v), reason: reason, message: message);
     default:
       _bad('unknown message ${v['t']}');
   }
