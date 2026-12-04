@@ -554,6 +554,10 @@ class AppState extends ChangeNotifier implements StressHost {
   /// The most project JSON an op step is checked for before it is kept (larger: the burst keeps the whole project).
   static const verifyMaxChars = 1 << 20;
 
+  /// The most bytes of files read to give content ids each time a project opens (G8; files the cache knows are
+  /// free): a project with more is given the rest over its next opens, so an open never reads gigabytes.
+  static int openHashBudgetBytes = 256 << 20;
+
   /// Time with the project open and the app in front (the card's "time spent" in Files), counted from here.
   final Stopwatch _spent = Stopwatch();
 
@@ -806,7 +810,8 @@ class AppState extends ChangeNotifier implements StressHost {
     // Linked sample files first (their paths on this device), then what is still missing (sample_use.dart).
     unawaited(resolveLinkedSamples().catchError((_) {}).then((_) => checkMissingFiles()));
     unawaited(purgeFrozenAudio());
-    // Older projects (paths only) gain their content ids here, once; a file that moved is found by its content.
-    unawaited(hashProjectFiles().then((n) => n > 0 ? checkMissingFiles() : null).catchError((_) {}));
+    // Older projects (paths only) gain their content ids here, a budget per open (it stops when another opens); a
+    // file that moved is found by its content.
+    unawaited(hashProjectFiles(budgetBytes: openHashBudgetBytes).then((n) => n > 0 ? checkMissingFiles() : null).catchError((_) {}));
   }
 }

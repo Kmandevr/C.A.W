@@ -79,10 +79,12 @@ extension AppStateAssets on AppState {
     return null;
   }
 
-  /// Gives every file the open project names a content id, and finds files that moved by their content. Runs when a
-  /// project opens and before it is exported; old projects (paths only) gain ids here, once. Only the project's own
-  /// files are read ([isProjectFile]). Returns how many references changed.
-  Future<int> hashProjectFiles() async {
+  /// Gives every file the open project names a content id, and finds files that moved by their content ([relink]).
+  /// Runs in the background when a project opens (and before a plain project file is exported); old projects
+  /// (paths only) gain ids here. Only the project's own files are read ([isProjectFile]), and at most [budgetBytes]
+  /// of them that the cache doesn't know (the first file always): the rest wait for the next run. It stops when
+  /// another project opens. Returns how many references changed.
+  Future<int> hashProjectFiles({int? budgetBytes, bool relink = true}) async {
     final opened = project;
     final cache = assetCache;
     await cache.load();
@@ -90,7 +92,7 @@ extension AppStateAssets on AppState {
     // Another project opened while the cache loaded: its folder and files are not this one's.
     if (_disposed || !identical(project, opened)) return changed;
     // A file that is gone here but known by its content to be somewhere else on this device.
-    final gone = missingWithIds(opened, (p) => File(p).existsSync());
+    final gone = relink ? missingWithIds(opened, (p) => File(p).existsSync()) : const <String, String>{};
     var moved = 0;
     for (final MapEntry(key: from, value: sha) in gone.entries) {
       final to = await _fileWithContent(sha, name: from, except: gone.keys.toSet());
@@ -103,9 +105,17 @@ extension AppStateAssets on AppState {
       _bookkept(engine: true);
     }
     final found = <String, String>{};
+    var read = 0;
     for (final path in pathsWithoutId(opened, isProjectFile)) {
       if (_disposed || !identical(project, opened)) return changed;
+      if (budgetBytes != null && read >= budgetBytes) break;
+      final misses = cache.misses;
       if (await cache.hashOf(path) case final sha?) found[path] = sha;
+      if (cache.misses > misses) {
+        try {
+          read += (await FileStat.stat(path)).size;
+        } catch (_) {}
+      }
     }
     if (_disposed || !identical(project, opened)) return changed;
     var n = 0;

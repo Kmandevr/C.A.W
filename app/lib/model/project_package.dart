@@ -83,21 +83,37 @@ void writeProjectPackage(String out, String projectJson, List<PackFile> files, L
   final zip = ZipWriter.create(out);
   try {
     final entries = <Map<String, Object?>>[...listed];
-    zip.addBytes('project.json', utf8.encode(projectJson));
-    for (final f in files) {
+    // The files' hashes first: they are the manifest's and, by each file's reference, the content ids in
+    // project.json (G8), so an export reads no file only to give it an id, and a stale id is corrected.
+    final fileShas = [for (final f in files) sha256OfFileSync(f.source)];
+    final listedShas = [
+      for (final (source, _) in hashOnly)
+        () {
+          try {
+            return sha256OfFileSync(source);
+          } catch (_) {
+            return '';
+          }
+        }(),
+    ];
+    final ids = <String, String>{
+      for (final (i, f) in files.indexed)
+        if (f.entry['reference'] case final String reference) reference: fileShas[i],
+      for (final (i, (_, entry)) in hashOnly.indexed)
+        if ((entry['reference'], listedShas[i]) case (final String reference, final sha) when sha.isNotEmpty) reference: sha,
+    };
+    zip.addBytes('project.json', utf8.encode(projectJsonWithIds(projectJson, ids)));
+    for (final (i, f) in files.indexed) {
       zip.addFile(f.archivePath, f.source);
       entries.add({...f.entry, 'path': f.archivePath, 'packaged': true, 'size': File(f.source).lengthSync(),
-          'sha256': sha256OfFileSync(f.source)});
+          'sha256': fileShas[i]});
     }
     for (final (path, bytes, entry) in extras) {
       zip.addBytes(path, bytes);
       entries.add({...entry, 'path': path, 'packaged': true, 'size': bytes.length, 'sha256': sha256Hex(bytes)});
     }
-    for (final (source, entry) in hashOnly) {
-      var sha = '';
-      try {
-        sha = sha256OfFileSync(source);
-      } catch (_) {}
+    for (final (i, (_, entry)) in hashOnly.indexed) {
+      final sha = listedShas[i];
       entries.add({...entry, 'packaged': false, if (sha.isNotEmpty) 'sha256': sha});
     }
     zip.addBytes('manifest.json', utf8.encode(const JsonEncoder.withIndent('  ').convert({
@@ -363,8 +379,11 @@ extension ProjectPackaging on AppState {
     final name = safeArchiveName(project.name.isEmpty ? 'Caw_Project' : project.name).replaceAll(' ', '_');
     final out = File('${dir.path}${Platform.pathSeparator}$name.$projectExtension');
     final pack = [for (final d in deps) if (selected.contains(d.key) && d.packageable) d];
-    // Every file the project names carries its content id in the file (G8), so the other side shares one identity.
-    await hashProjectFiles();
+    final opened = project;
+    // The files carry their content ids (G8), so the other side shares one identity. A package's are the hashes
+    // its writer makes anyway ([writeProjectPackage]); a plain project file gets what the open's budget allows.
+    if (pack.isEmpty) await hashProjectFiles(budgetBytes: AppState.openHashBudgetBytes, relink: false);
+    if (!identical(project, opened)) throw const FormatException('Another project was opened during the export.');
     final json = project.toJson();
     if (pack.isEmpty) {
       await out.writeAsString(const JsonEncoder.withIndent('  ').convert(json), flush: true);

@@ -534,6 +534,53 @@ void main() {
       await six.load();
       expect(six.knownPath(sha), path);
     });
+
+    test('opening a project hashes at most a budget of its files; the next open goes on', () async {
+      final paths = [for (var i = 0; i < 3; i++) file('audio/f$i.wav', _bytes(1000, i))];
+      state.userPickedFiles.addAll(paths);
+      ProjectDoc old() => ProjectDoc(id: 'old', name: 'Old',
+          assets: [for (var i = 0; i < 3; i++) AudioAssetDoc(id: 'a$i', path: paths[i], name: 'f$i')]);
+      final budget = AppState.openHashBudgetBytes;
+      AppState.openHashBudgetBytes = 1500;
+      addTearDown(() => AppState.openHashBudgetBytes = budget);
+      Future<int> hashed() async {
+        // The hashing runs in the background after the open: wait until it has settled.
+        var n = -1;
+        for (var tries = 0; tries < 100; tries++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          final now = state.project.assets.where((a) => a.sha256 != null).length;
+          if (now == n && n > 0) break;
+          n = now;
+        }
+        return n;
+      }
+      await state.importProject(old());
+      expect(await hashed(), 2, reason: 'two files read reach the budget of 1500 bytes');
+      await state.importProject(old());
+      expect(await hashed(), 3, reason: 'the two known files come from the cache; the third is read now');
+    });
+
+    test('an export reads no file to give ids: the package\'s own hashes go into its project.json', () async {
+      final loop = _bytes(3000, 1), kick = _bytes(300, 2);
+      final audio = file('src/loop.wav', loop), kickPath = file('src/kick.wav', kick);
+      state.userPickedFiles.addAll([audio, kickPath]);
+      state.project = ProjectDoc(id: 'p', name: 'Packed', assets: [
+        AudioAssetDoc(id: 'a', path: audio, name: 'loop', sha256: sha256Hex([0, 0, 0])),  // stale
+      ], layers: [
+        LayerDoc(id: 'l1', name: 'Loop', color: 0, audioClips: [AudioClipDoc(id: 'c', assetId: 'a')]),
+        LayerDoc(id: 'l2', name: 'Drums', color: 1,
+            instrument: ComponentUseDoc('org.caw.drums')..samples = [ComponentSampleDoc(0, path: kickPath)]),
+      ]);
+      final deps = await state.projectDependencies();
+      final misses = state.assetCache.misses;
+      final caw = await state.writeProjectFile(deps, {for (final d in deps) d.key}, into: Directory('${tmp.path}/out')..createSync());
+      expect(state.assetCache.misses, misses, reason: 'nothing was hashed beside what the package writer reads');
+      final zip = ZipReader.open(caw.path);
+      final packed = ProjectDoc.fromJson(jsonDecode(utf8.decode(zip.readBytes(zip['project.json']!))) as Map<String, dynamic>);
+      zip.close();
+      expect({for (final r in projectAssetRefs(packed)) r.path.split('/').last: r.assetId},
+          {'loop.wav': sha256Hex(loop), 'kick.wav': sha256Hex(kick)}, reason: 'the stale id is corrected too');
+    });
   });
 }
 

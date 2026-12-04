@@ -263,3 +263,16 @@ String? keepAssetIds(ComponentUseDoc use, String? reported) {
   }
   return reported;
 }
+
+/// [projectJson] (a package's project.json) with [ids] (content ids by the path or reference the project names a
+/// file by) given to its references, those with another id included: the caller hashed the files. Unchanged text
+/// when nothing changes. Platform-free, so a package writer's isolate runs it.
+String projectJsonWithIds(String projectJson, Map<String, String> ids) {
+  if (ids.isEmpty) return projectJson;
+  final p = ProjectDoc.fromJson(jsonDecode(projectJson) as Map<String, dynamic>);
+  var n = 0;
+  for (final MapEntry(key: path, value: sha) in ids.entries) {
+    if (cleanAssetId(sha) case final id?) n += applyAssetId(p, path, id);
+  }
+  return n == 0 ? projectJson : const JsonEncoder.withIndent('  ').convert(p.toJson());
+}
