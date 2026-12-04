@@ -19,6 +19,8 @@ const _fast = NetSettings(
   knockTimeout: Duration(seconds: 3),
   maxJoinBytes: 4096,
   maxHostInboundBytes: 256 * 1024,
+  // Every test peer comes from 127.0.0.1; the per-address unjoined cap has a test of its own.
+  maxUnjoinedPerAddress: 8,
 );
 
 late HostCertificate cert;
@@ -366,7 +368,7 @@ void main() {
   });
 
   test('the connection caps hold per address and in all', () async {
-    const s = NetSettings(handshakeTimeout: Duration(seconds: 2), maxConnectionsPerAddress: 2);
+    const s = NetSettings(handshakeTimeout: Duration(seconds: 2), maxConnectionsPerAddress: 2, maxUnjoinedPerAddress: 10);
     final rig = await NetRig.start(settings: s);
     final peers = [for (var i = 0; i < 3; i++) await RawPeer.tcp(rig.net.port)];
     await until(() => peers[2].done, what: 'the third from one address refused');
@@ -388,7 +390,7 @@ void main() {
   });
 
   test('connections not yet joined have a smaller cap of their own, and a member can still join once one goes', () async {
-    const s = NetSettings(handshakeTimeout: Duration(seconds: 8), maxConnectionsPerAddress: 10, maxUnjoined: 2);
+    const s = NetSettings(handshakeTimeout: Duration(seconds: 8), maxConnectionsPerAddress: 10, maxUnjoined: 2, maxUnjoinedPerAddress: 10);
     final rig = await NetRig.start(settings: s);
     final peers = [for (var i = 0; i < 3; i++) await RawPeer.tcp(rig.net.port)];
     await until(() => peers[2].done, within: const Duration(seconds: 2), what: 'the third unjoined connection refused at once');
@@ -406,6 +408,42 @@ void main() {
     for (final p in [...peers, more]) {
       p.destroy();
     }
+    link.close();
+    await rig.net.stop();
+  });
+
+  test('one address group can hold only a few of the unjoined slots, so it can\'t lock out everyone else', () async {
+    const s = NetSettings(handshakeTimeout: Duration(seconds: 8), maxConnectionsPerAddress: 10, maxUnjoined: 8, maxUnjoinedPerAddress: 2);
+    final rig = await NetRig.start(settings: s);
+    final peers = [for (var i = 0; i < 3; i++) await RawPeer.tcp(rig.net.port)];
+    await until(() => peers[2].done, within: const Duration(seconds: 2), what: 'the third unjoined connection from one address refused');
+    expect(peers[0].done || peers[1].done, isFalse);
+    expect(rig.net.connectionCount, 2);
+    for (final p in peers) {
+      p.destroy();
+    }
+    await rig.net.stop();
+  });
+
+  test('a device let in at the door that never says hello is dropped at the hello deadline, not the admission one', () async {
+    final rig = await NetRig.start(settings: const NetSettings(
+        handshakeTimeout: Duration(milliseconds: 800), helloTimeout: Duration(milliseconds: 600), admissionTimeout: Duration(seconds: 20),
+        idleTimeout: Duration(seconds: 20), pingInterval: Duration(milliseconds: 100), maxHostInboundBytes: 256 * 1024));
+    final p = await RawPeer.tls(rig.net.port);
+    expect((await p.join(await DeviceKey.generate()))['t'], 'admitted');
+    final watch = Stopwatch()..start();
+    while (!p.done && watch.elapsed < const Duration(seconds: 6)) {
+      p.frame(9, const []);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(p.done, isTrue);
+    expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+    await until(() => rig.net.connectionCount == 0, what: 'the slot freed');
+    // A device that does say hello in time is welcomed as usual.
+    final key = await DeviceKey.generate();
+    final c = client(key);
+    final link = await rig.connect(c, key);
+    await until(() => c.joined, what: 'the welcome');
     link.close();
     await rig.net.stop();
   });

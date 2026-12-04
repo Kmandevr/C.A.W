@@ -81,6 +81,9 @@ class _Peer {
 
   /// The host core sent its welcome: the device is a member, not just let in by the transport.
   bool welcomed = false;
+
+  /// Its first hello reached the host core.
+  bool helloSeen = false;
 }
 
 /// The network listener for one or more sessions' hosts. As a [HostTransport]: give each session's [HostCore]
@@ -96,13 +99,14 @@ class _Peer {
 /// asks for its password). An invite counts only from the signed join, through a knock the owner admitted: a hello
 /// carrying any other invite is refused. Every session message's hello must name the member id of the device that
 /// signed the join. All of this must finish within [NetSettings.handshakeTimeout] (a knock stops that clock, with
-/// [NetSettings.knockTimeout] of its own), and the host core's welcome must follow within
-/// [NetSettings.admissionTimeout]; until it, the device may send only hello-sized messages and the host queues
-/// little for it. A connection silent for [NetSettings.idleTimeout] is dropped (pings count only after the welcome).
+/// [NetSettings.knockTimeout] of its own); the device's hello must then reach the host core within
+/// [NetSettings.helloTimeout], and the host core's welcome follow within [NetSettings.admissionTimeout]; until it,
+/// the device may send only hello-sized messages and the host queues little for it. A connection silent for [NetSettings.idleTimeout] is dropped (pings count only after the welcome).
 ///
 /// Connection limits and the host core's admission limits count against the peer's address group
 /// ([netAddressGroup]), not the device id, since a device id costs nothing to make. Connections that are neither
-/// welcomed members nor knocks are held to [NetSettings.maxUnjoined] in all.
+/// welcomed members nor knocks are held to [NetSettings.maxUnjoined] in all and [NetSettings.maxUnjoinedPerAddress]
+/// per address group.
 class NetHost implements HostTransport {
   /// A listener on [address] (every IPv4 interface by default) and [port] (0: any free one), presenting
   /// [certificate]; it listens from [start].
@@ -191,7 +195,8 @@ class NetHost implements HostTransport {
     final group = netAddressGroup(address);
     if (_closed || _peers.length >= settings.maxConnections ||
         _peers.values.where((p) => p.group == group).length >= settings.maxConnectionsPerAddress ||
-        _peers.values.where(_unjoined).length >= settings.maxUnjoined) {
+        _peers.values.where(_unjoined).length >= settings.maxUnjoined ||
+        _peers.values.where((p) => p.group == group && _unjoined(p)).length >= settings.maxUnjoinedPerAddress) {
       socket.close();
       return;
     }
@@ -292,7 +297,8 @@ class NetHost implements HostTransport {
     // Until the host core's welcome the device is still a stranger: a deadline, a hello-sized message cap and a
     // small send queue ([_send] lifts them).
     p.deadline?.cancel();
-    p.deadline = Timer(settings.admissionTimeout, () => _drop(p, 'no welcome from the host in time'));
+    final hello = settings.helloTimeout < settings.admissionTimeout ? settings.helloTimeout : settings.admissionTimeout;
+    p.deadline = Timer(hello, () => _drop(p, 'no hello in time'));
     _knocks.remove(p.id);
     p.stage = _Stage.admitted;
     ws.maxMessageBytes = settings.maxHelloBytes;
@@ -344,6 +350,12 @@ class NetHost implements HostTransport {
     p.chain = p.chain.then((_) async {
       p.queued--;
       if (p.gone || !identical(_hosts[p.session], host)) return;
+      if (m is Hello && !p.welcomed && !p.helloSeen) {
+        // The hello reached the host core: from here the admission deadline runs instead of the hello one.
+        p.helloSeen = true;
+        p.deadline?.cancel();
+        p.deadline = Timer(settings.admissionTimeout, () => _drop(p, 'no welcome from the host in time'));
+      }
       try {
         await host.receive(p.id, m);
       } catch (_) {

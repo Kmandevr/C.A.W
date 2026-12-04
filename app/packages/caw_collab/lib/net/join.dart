@@ -21,9 +21,11 @@ class NetSettings {
     this.pingInterval = const Duration(seconds: 15),
     this.knockTimeout = const Duration(minutes: 5),
     this.admissionTimeout = const Duration(seconds: 30),
+    this.helloTimeout = const Duration(seconds: 10),
     this.maxConnections = 32,
     this.maxConnectionsPerAddress = 4,
     this.maxUnjoined = 8,
+    this.maxUnjoinedPerAddress = 2,
     this.maxKnocks = 8,
     this.maxKnocksPerInvite = 2,
     this.maxKnocksPerAddress = 2,
@@ -50,9 +52,15 @@ class NetSettings {
   /// How long a knock waits for the owner before it is refused.
   final Duration knockTimeout;
 
-  /// From the transport letting a device in (at once, or when its knock is admitted) to the host core's welcome:
-  /// the hello and any password check. A device that never gets a welcome is dropped when it passes.
+  /// From the device's hello reaching the host core to the host core's welcome (a password check that is still
+  /// running or queued in the host core holds it: `NetHost`). A device that never gets a welcome is dropped when it
+  /// passes.
   final Duration admissionTimeout;
+
+  /// From the transport letting a device in (at once, or when its knock is admitted) to its hello reaching the
+  /// host core, at most [admissionTimeout]: a device that says nothing loses its slot well before the admission
+  /// deadline.
+  final Duration helloTimeout;
 
   /// The most connections the host holds at once, and from one address group (an IPv4 address, or an IPv6 /64,
   /// since one device can hold a whole /64: `netAddressGroup`).
@@ -60,8 +68,10 @@ class NetSettings {
   final int maxConnectionsPerAddress;
 
   /// The most connections at once that are neither welcomed members nor knocks (still opening, or let in by the
-  /// transport and waiting for the host core), so they can't fill every slot.
+  /// transport and waiting for the host core), so they can't fill every slot, in all and from one address group
+  /// (so a few addresses can't hold every unjoined slot and lock out everyone else).
   final int maxUnjoined;
+  final int maxUnjoinedPerAddress;
 
   /// The most knocks waiting at once, in all, for one invite and from one address group.
   final int maxKnocks;
