@@ -537,11 +537,14 @@ extension ProjectPackaging on AppState {
   }
 
   /// Re-links the missing file [missing] to a copy of [source] in the project's audio folder (Locate… and
-  /// Replace…). With [verify] and a hash the package recorded, a different file is refused (FormatException).
-  Future<void> relinkMissingFile(ProjectDependency missing, String source, {bool verify = true}) async {
+  /// Replace…). With [verify] and a hash the package recorded (and verified), a different file is refused
+  /// (FormatException). A content id only the project records (G8) may be stale, or from a project file that came
+  /// from elsewhere: a different file is linked, and the warning to show is returned (null: nothing to say).
+  Future<String?> relinkMissingFile(ProjectDependency missing, String source, {bool verify = true}) async {
     final from = missing.path;
-    if (from == null) return;
-    final expected = knownFileHashes[from] ?? assetIdAt(project, from);
+    if (from == null) return null;
+    final expected = knownFileHashes[from];
+    final recorded = assetIdAt(project, from);
     final dir = audioDirectory;
     await dir.create(recursive: true);
     final base = safeAudioName(source.split(RegExp(r'[/\\]')).last);
@@ -564,5 +567,8 @@ extension ProjectPackaging on AppState {
     });
     knownFileHashes.remove(from);
     await checkMissingFiles();
+    return verify && expected == null && recorded != null && got != recorded
+        ? '${source.split(RegExp(r'[/\\]')).last} is not the same content this project recorded.'
+        : null;
   }
 }

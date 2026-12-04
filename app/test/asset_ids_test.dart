@@ -342,19 +342,27 @@ void main() {
       expect(state.project.assets.single.sha256, sha256Hex(loop));
     });
 
-    test('Locate… refuses a file that is not the content the project names, and accepts the right one', () async {
+    test('Locate… accepts the right file quietly, and a file other than the id the project recorded with a warning', () async {
       final good = _bytes(800, 3);
       final gone = '${tmp.path}/elsewhere/kick.wav';
-      state.project = ProjectDoc(id: 'm', name: 'Missing', assets: [
+      state.project = ProjectDoc(id: 'm-${tmp.path.split('/').last}', name: 'Missing', assets: [
         AudioAssetDoc(id: 'a', path: gone, name: 'kick', sha256: sha256Hex(good)),
+        AudioAssetDoc(id: 'b', path: '${tmp.path}/elsewhere/snare.wav', name: 'snare', sha256: sha256Hex(good)),
       ]);
       await state.checkMissingFiles();
-      final missing = state.missingFiles.single;
-      await expectLater(state.relinkMissingFile(missing, file('w/kick.wav', _bytes(800, 4))), throwsFormatException);
-      await state.relinkMissingFile(missing, file('r/kick.wav', good));
-      expect(state.project.assets.single.sha256, sha256Hex(good));
-      expect(File(state.project.assets.single.path).readAsBytesSync(), good);
+      final kick = state.missingFiles.firstWhere((m) => m.name == 'kick.wav');
+      expect(await state.relinkMissingFile(kick, file('r/kick.wav', good)), isNull);
+      expect(state.project.assets.first.sha256, sha256Hex(good));
+      expect(File(state.project.assets.first.path).readAsBytesSync(), good);
+      // The id a project file records may be stale or come from elsewhere: it warns, never refuses (only a hash a
+      // package verified refuses, project_package_test.dart).
+      final snare = state.missingFiles.single;
+      final other = _bytes(800, 4);
+      expect(await state.relinkMissingFile(snare, file('w/snare.wav', other)), isNotNull);
+      expect(File(state.project.assets.last.path).readAsBytesSync(), other);
+      expect(state.project.assets.last.sha256, sha256Hex(other), reason: 'the id is the content it has now');
       expect(state.missingFiles, isEmpty);
+      if (state.audioDirectory.existsSync()) state.audioDirectory.deleteSync(recursive: true);
     });
   });
 
