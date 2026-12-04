@@ -108,6 +108,9 @@ class SessionHosting {
   /// where peers in private ranges are a carrier's or a VPN's, not the user's own network, so it does not host.
   final bool allowAnyInterface;
 
+  /// Counts a started session for anonymous telemetry (nothing else leaves the host isolate yet); null: nowhere.
+  CollabDiagnostics? diagnostics;
+
   HostingState _state = HostingState.idle;
   HostingRequest? _request;
   Isolate? _isolate;
@@ -216,7 +219,10 @@ class SessionHosting {
       case 'ready':
         _commands = m['commands'] as SendPort?;
       case 'started':
-        if (!started.isCompleted) started.complete(m['port'] as int);
+        if (!started.isCompleted) {
+          started.complete(m['port'] as int);
+          notifyDiagnostics(diagnostics, (d) => d.sessionHosted());
+        }
       case 'failed':
         if (!started.isCompleted) started.completeError(HostingError(m['error'] as String? ?? 'unknown'));
       case 'knock':

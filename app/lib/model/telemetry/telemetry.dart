@@ -11,6 +11,9 @@ import 'package:flutter/foundation.dart';
 
 import '../atomic_file.dart';
 import 'package:caw_services/sha256.dart';
+import 'package:caw_collab/caw_collab.dart' show CollabDiagnostics;
+
+import 'collab_stats.dart';
 import 'day_stats.dart';
 import 'device_probe.dart';
 import 'package:caw_services/telemetry/relay_client.dart';
@@ -582,6 +585,10 @@ class Telemetry extends ChangeNotifier {
 
   void onError(String type, String where) => _collecting?.error(type, where);
 
+  /// Where the collaboration layer's counts go (SyncClient.diagnostics, SessionHosting.diagnostics): today's
+  /// [CollabDayStats] while telemetry is on and accepted, else nowhere. Counting is synchronous and never waits.
+  late final CollabDiagnostics collabDiagnostics = TelemetryCollabSink(() => _collecting?.collab);
+
   /// The minute tick: [seconds] of time passed with the app in front when [foreground]. Rolls the day over, saves,
   /// and sends what is due.
   Future<void> tick({required double seconds, required bool foreground}) async {
@@ -653,6 +660,8 @@ class Telemetry extends ChangeNotifier {
       'perf': stats.perf(),
       'usage': stats.usage(),
       'stress': stress,
+      // Collaboration counts go in the daily report only, so a Benchmark run never repeats them.
+      'collab': kind == ReportKind.daily ? stats.collab.report() : null,
       'errors': stats.errorList(),
     };
     var report = allowList.report(raw);

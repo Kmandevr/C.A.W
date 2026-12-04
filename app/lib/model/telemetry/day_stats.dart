@@ -4,6 +4,8 @@ import 'dart:math' as math;
 
 import 'package:caw_services/telemetry/report_schema.dart';
 
+import 'collab_stats.dart';
+
 /// The day's counts. Kept in the telemetry file so a restart the same day carries on.
 class DayStats {
   DayStats(this.day);
@@ -33,6 +35,9 @@ class DayStats {
   /// was on, else "off" once a platform that has one ran without it; null before any sample.
   final Map<String, int> coreKinds = {};
   String? schedHint;
+
+  /// Live collaboration counts (owner, 2026-12-03); null in the report when none happened.
+  CollabDayStats collab = CollabDayStats();
 
   /// (type, where) → count, as H2's `errors`.
   final Map<String, int> errors = {};
@@ -143,6 +148,7 @@ class DayStats {
         'slow': slowFrames, 'startupMs': startupMs, 'thermal': thermalEvents, 'saver': batterySaverSeconds,
         'open': openSeconds, 'playing': playingSeconds, 'screens': screenSeconds, 'builtins': builtins,
         'tracks': maxTracks, 'clips': maxClips, 'errors': errors, 'coreKinds': coreKinds, 'hint': schedHint,
+        'collab': collab.toJson(),
       };
 
   /// Null when [j] has no day; a wrong-typed field reads as empty, so one bad value never loses the rest.
@@ -158,6 +164,7 @@ class DayStats {
       }
     }
 
+    s.collab = CollabDayStats.fromJson(j['collab']);
     ints(j['cpu'], s.cpuBuckets);
     ints(j['frames'], s.frameBins);
     s
