@@ -139,18 +139,26 @@ void main() {
     expect(t.n.silenced, isFalse);
   });
 
-  test('one deadline covers the whole close: a take that will not stop and a save that hangs end within it',
-      () async {
+  testWidgets('one deadline covers the whole close: a take that will not stop and a save that hangs end within it',
+      (tester) async {
     final s = bare();
-    final t = silencer(s);
-    await settle(t.n);
+    final p = FakeSilence();
+    final n = NotificationSilencer(s, p, recorder: () => null);
+    addTearDown(n.dispose);
     Future<void> hangs() => Completer<void>().future;
     AppClose.savers.add(hangs);
     addTearDown(() => AppClose.savers.remove(hangs));
-    final sw = Stopwatch()..start();
-    await AppClose.run(s,
-        silencer: t.n, limit: const Duration(milliseconds: 200), stopTake: () => Completer<void>().future);
-    expect(sw.elapsed, lessThan(const Duration(milliseconds: 600)), reason: 'stop, saves and the rest share one budget');
+    var done = false;
+    unawaited(AppClose.run(s,
+            silencer: n,
+            limit: const Duration(milliseconds: 200),
+            stopTake: () => Completer<void>().future,
+            flush: () => Completer<void>().future)
+        .then((_) => done = true));
+    await tester.pump(const Duration(milliseconds: 199));
+    expect(done, isFalse);
+    await tester.pump(const Duration(milliseconds: 2));
+    expect(done, isTrue, reason: 'the stop, the saves and the rest share one budget, not one each');
     expect(AppClose.limit + const Duration(milliseconds: 500), lessThanOrEqualTo(AppClose.nativeLimit),
         reason: 'the native side ends the process only after the whole Dart budget, with a margin');
   });

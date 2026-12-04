@@ -17,41 +17,44 @@ class AppClose {
   /// When the native side ends the processes whatever this side is doing (AppClose.kt's LIMIT_MS; kept equal).
   static const nativeLimit = Duration(milliseconds: 2500);
 
-  /// Runs the close for [state] within [limit]. Never throws. Order: the take stops and is placed (or is given up at
-  /// the deadline: its file stays in the recordings folder), then the savers, then the project, then the notification
-  /// silence and the device. [stopTake] and [flush] replace the recorder's stop and the project's save (tests).
+  /// Runs the close for [state] within [limit]. Never throws. Order: the take stops and is placed (given up after
+  /// half the budget: its file stays in the recordings folder), then the savers, then the project, then the
+  /// notification silence and the device; once the deadline has passed, each remaining step is skipped. [stopTake] and [flush] replace the recorder's stop and the project's save (tests).
   static Future<void> run(AppState state,
       {NotificationSilencer? silencer,
       Duration limit = limit,
       Future<void> Function()? stopTake,
       Future<void> Function()? flush}) async {
-    final clock = Stopwatch()..start();
-    Duration left() {
-      final d = limit - clock.elapsed;
-      return d.isNegative ? Duration.zero : d;
-    }
-
-    Future<bool> within(Future<void> Function() step) async {
+    // One deadline for every step: once it has passed, each remaining step is given up at once.
+    final deadline = Completer<void>();
+    final timer = Timer(limit, deadline.complete);
+    Future<void> within(Future<void> Function() step, [Future<void>? sooner]) async {
+      if (deadline.isCompleted) return;
       try {
-        await step().timeout(left());
-        return true;
+        await Future.any([step().catchError((Object _) {}), deadline.future, ?sooner]);
       } catch (_) {
-        return false;  // failed or out of time: the close goes on
+        // a step that threw synchronously: the close goes on
       }
     }
 
+    // The take gets at most half the budget, so the saves always have the rest.
     final rec = AudioRecorder.current;
     final stop = stopTake ?? (rec != null && rec.recording ? () => rec.stop() : null);
-    if (stop != null) await within(stop);
+    if (stop != null) {
+      final half = Completer<void>();
+      final t = Timer(limit ~/ 2, half.complete);
+      await within(stop, half.future);
+      t.cancel();
+    }
     state.stopPlayback();
     // Each saver in turn, then the project, which the savers may have changed (Build's code goes into it).
     for (final s in savers.toList()) {
-      if (left() == Duration.zero) break;
       await within(s);
     }
     await within(flush ?? state.flush);
     final n = silencer ?? NotificationSilencer.current;
-    if (n != null) await within(n.release);  // the native side gives it back too, whatever happens here
+    if (n != null) await within(n.release);  // the native side turns it off too, whatever happens here
+    timer.cancel();
     state.engine?.stopAudio();
   }
 }
