@@ -39,6 +39,7 @@ class MediaControls(activity: Activity, private val channel: MethodChannel) : Me
         .setOnAudioFocusChangeListener({ change -> onFocusChange(change) }, main)
         .build()
     private var focus = false
+    private var closed = false
 
     init {
         session.setCallback(object : MediaSession.Callback() {
@@ -124,10 +125,13 @@ class MediaControls(activity: Activity, private val channel: MethodChannel) : Me
 
     /** The activity is going away: focus given back, the session released. */
     fun close() {
-        if (live !== this) return  // closed already
-        live = null
+        if (closed) return
+        closed = true
+        if (live === this) {
+            live = null
+            token = null
+        }
         abandon()
-        token = null
         session.isActive = false
         session.release()
     }
