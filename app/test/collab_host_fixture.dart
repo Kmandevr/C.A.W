@@ -47,8 +47,9 @@ SessionConfig config({Lobby lobby = Lobby.public, String? password, Map<String, 
 
 /// A host, its storage, its network and its clock; [crash] throws the host away and [recover] rebuilds it.
 class HostRig {
-  HostRig({SessionConfig? cfg, this.settings = const HostSettings(), int seed = 1, NetworkFaults faults = NetworkFaults.none, this.faultHook})
-      : net = MemoryNetwork(seed: seed, faults: faults) {
+  HostRig({SessionConfig? cfg, this.settings = const HostSettings(), int seed = 1, NetworkFaults faults = NetworkFaults.none, this.faultHook, MemoryHostStorage? hostStorage})
+      : net = MemoryNetwork(seed: seed, faults: faults),
+        storage = hostStorage ?? MemoryHostStorage() {
     host = HostCore.create(
         config: cfg ?? config(), schema: hostSchema, storage: storage, outbox: net, settings: settings, clock: clock.call,
         ownerToken: ownerToken, passwordCheck: inlineCheck, faults: _hook);
@@ -56,7 +57,7 @@ class HostRig {
     net.onCrash = (_) => crashed = true;
   }
 
-  final storage = MemoryHostStorage();
+  final MemoryHostStorage storage;
   final clock = FakeClock();
   final MemoryNetwork net;
   final HostSettings settings;
@@ -105,8 +106,9 @@ class TestMember implements MemoryEndpoint {
   final _buffer = <int, Op>{};
   final refusals = <String>[];
 
-  /// Presence and blob messages, in order.
+  /// Presence and blob messages, in order, each also handed to [onSide].
   final side = <HostMessage>[];
+  void Function(HostMessage message)? onSide;
   final refusalMessages = <String>[];
   final closes = <String>[];
   List<Successor> successors = const [];
@@ -201,6 +203,7 @@ class TestMember implements MemoryEndpoint {
       case Refused():
       case PresenceNotice() || LockAnswer() || BlobStatus() || BlobData() || BlobError():
         side.add(m);
+        onSide?.call(m);
     }
   }
 

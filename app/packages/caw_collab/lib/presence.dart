@@ -47,16 +47,15 @@ class Avatar {
 /// [name] without control, format or direction characters, trimmed and cut to [maxAvatarName] characters.
 String cleanAvatarName(String name) {
   final out = StringBuffer();
-  var n = 0;
   for (final r in name.runes) {
     if (r < 0x20 || (r >= 0x7f && r < 0xa0) || (r >= 0x200b && r <= 0x200f) || (r >= 0x202a && r <= 0x202e) ||
         (r >= 0x2066 && r <= 0x2069) || r == 0xfeff) {
       continue;
     }
-    if (n++ >= maxAvatarName) break;
     out.writeCharCode(r);
   }
-  return out.toString().trim();
+  final runes = out.toString().trim().runes;
+  return String.fromCharCodes(runes.take(maxAvatarName)).trim();
 }
 
 /// A live value of one field while someone turns it: never stored; the gesture's end commits a `set` op.
