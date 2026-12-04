@@ -3,6 +3,17 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.4-alpha.2 (2026-12-04)
+
+Swiping C.A.W away closes it; notification sounds no longer pause playback, with an option to silence them; C.A.W's sound plays as music on Android; plus collaboration groundwork (project history log with crash recovery, content-identified samples).
+
+### Changed
+- **Android audio:** C.A.W's sound now plays as music, not game audio, on Android, and recordings ask for the unprocessed microphone.
+  - The route diagnostics include the phone's audio mode.
+- **Closing C.A.W on Android:** swiping it away from Recents now really closes it: playback and recording stop, your project is saved, and the sound and the playback notification go with it.
+  - Notification sounds no longer pause or lower C.A.W's playback; calls and other music apps still pause it.
+  - New in Settings › Sound (Quality and buffer, More): **Silence notification sounds while C.A.W is open**. Notifications still show but make no sound while C.A.W is in front or playing, through a Do Not Disturb rule of C.A.W's own that goes off when you leave; your own Do Not Disturb settings are never changed. Off by default; it asks for Do Not Disturb access the first time, and needs Android 10 or newer.
+
 ## 1.1.4-alpha.1 (2026-12-04)
 
 Groundwork for live collaboration: a per-person view file beside each project, the standalone session host and an encrypted network link (not switched on yet).
