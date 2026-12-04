@@ -12,7 +12,8 @@ updated: 2026-12-04
 - **Before:** Stop and the app's pause were the same engine command: the song played on for 10 ms under a fade, the tails were faded to silence and back in over 10 ms, and the app sent the next Play to the song start (Stop) or replayed from the heard step with a 10 ms fade in, instruments reset (pause).
 - **Chosen:** C API 55 ([engine](engine.md#stop-and-pause-api-55), [app](app.md)). Stop applies at the next callback's first sample and keeps the position (the app keeps it as `pausedStep`; ⏮ is the way back to the start). Pause is its own command: the engine stops running the song and writes silence, holding every state; resume goes on from that sample.
 - **[Assumption]** Pause and resume each fade over whole 64-frame blocks of about 2 ms (2.7 ms at 48 kHz): a freeze from mid-waveform to silence, and back, clicks, and whole blocks keep the chunks on their grid, so after the fade in the output is bit-identical to an unpaused render.
-- **[Assumption]** while tracks play ahead, Stop fades the song out over 3 ms before the tails ring: an ahead track's producer has rendered past the stop, so its state there cannot be handed back without a click (the open item in [engine](engine.md), Play-ahead).
+- **Audio review (2026-12-04, same day):** a Stop resets nothing that still sounds (a track's or bus's inserts, latency delays, feedback rings and the master chain run on until nothing previews, or into the next Play); with tracks ahead only their rings fade (5 ms, the drain's fade) and their tails fade in at the track, the master and live tracks at full level (it was a 3 ms fade of the whole song); a Play mid-loop fades each track in at its source, before its inserts, not at the master; a pause keeps parked edits for ahead tracks (only a full inbox takes them back), keeps only each controller's latest value from a MIDI device, resets lazily when a Stop or Play ends it, and keeps the limiter's envelope for the resume; the app takes the stopped or frozen cursor from the engine's position once the command has landed.
+- **[Assumption]** an ahead track's stopped tail fades in over 5 ms after its ring's 5 ms fade out: its producer has rendered past the stop, so its state there cannot be handed back without a click (the open item in [engine](engine.md), Play-ahead).
 - **Chosen (Claude, small):** a Stop or a seek while paused lets the frozen sound go silently; a preview's or a MIDI device's note on is dropped while frozen; the Stop button shows while playing or paused (it was also shown while paused to send the cursor home).
 ## 2026-12-04: The live session UI, behind a hidden flag (owner's decisions of 2026-12-03, Claude's choices)
 
@@ -1986,7 +1987,7 @@ Built (engine pass, 2026-11-10):
   - a click-free bypass that stops processing;
   - state saved into the project, read on every save.
 - Also built: tails after Stop and latency compensation.
-  - Effects with a declared tail ring out until quiet. They reuse the note-preview path; since 2026-12-04 a Stop is at once, with no fade dipping the tail (3 ms while tracks play ahead).
+  - Effects with a declared tail ring out until quiet. They reuse the note-preview path; since 2026-12-04 a Stop is at once, with no fade dipping the tail and no effect reset under it (a track playing ahead fades only its own ring).
   - The other tracks are delayed to match the most-delayed track, up to 32,768 frames.
     - A bypassed effect adds no latency.
     - A delay change while playing continues from the old line and crossfades.
