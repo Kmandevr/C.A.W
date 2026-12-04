@@ -155,7 +155,7 @@ extension AppStateProjects on AppState {
     final (k, label) = kind != null ? (kind, null) : (_nextRevision ?? (RevisionLog.edit, null));
     _nextRevision = null;
     final now = _wallClock();
-    storage.appendRevision(project.id, current, kind: k, author: revisionAuthor, label: label, at: now);
+    final seq = storage.appendRevision(project.id, current, kind: k, author: revisionAuthor, label: label, at: now);
     final last = _lastCheckpoint;
     if (last != null && now.difference(last) < RevisionLog.autoCheckpointEvery) return;
     _lastCheckpoint = now;
@@ -164,7 +164,8 @@ extension AppStateProjects on AppState {
     late final Future<void> mine;
     mine = previous
         .then((_) => storage.createRestorePoint(doc,
-            keep: settings.restorePointsKept, kind: CheckpointKind.auto, author: revisionAuthor, json: current, now: now))
+            keep: settings.restorePointsKept, kind: CheckpointKind.auto, author: revisionAuthor, json: current, now: now,
+            seq: seq))
         .then<void>((_) {}, onError: (Object _) {})
         // Once written it is forgotten, so a later flush never waits on a future from another zone.
         .whenComplete(() {

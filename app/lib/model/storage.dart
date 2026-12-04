@@ -321,11 +321,14 @@ class ProjectStorage {
   static const checkpointKey = 'checkpoint';
 
   /// Creates a restore point (a checkpoint of the revision log) atomically: the project as [json] (its JSON text,
-  /// when the caller has it) or [project], with the revision it holds, its [kind], [author] and [label]. Manual
+  /// when the caller has it) or [project], with the revision it holds ([seq]), its [kind], [author] and [label]. Manual
   /// ones (and those before an update or a restore) beyond the newest [keep] go (Settings › Projects and files; 20
   /// by default); automatic ones are thinned by age ([RevisionLog.checkpointsToDrop]).
   Future<String> createRestorePoint(ProjectDoc project, {int keep = 20, CheckpointKind kind = CheckpointKind.manual,
-      String? author, String? label, String? json, DateTime? now}) async {
+      String? author, String? label, String? json, DateTime? now, int? seq}) async {
+    // The revision the state holds: [seq] when the caller knows it (a checkpoint made later of an earlier state),
+    // else the newest now, before any write lets another revision in.
+    final holds = seq ?? revisionOf(project.id);
     final directory = _restoreDirectory(project.id);
     await directory.create(recursive: true);
     final at = now ?? DateTime.now();
@@ -334,7 +337,7 @@ class ProjectStorage {
     final file = File('${directory.path}${Platform.pathSeparator}$id.json');
     final temporary = File('${file.path}.tmp');
     final meta = jsonEncode({
-      'seq': revisionOf(project.id),
+      'seq': holds,
       'kind': kind.label,
       'by': ?author,
       if (label != null) 'label': label.length > RevisionLog.maxLabel ? label.substring(0, RevisionLog.maxLabel) : label,

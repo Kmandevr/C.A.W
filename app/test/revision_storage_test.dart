@@ -178,6 +178,20 @@ void main() {
     expect(await storage.loadRestorePoint('song', '${manual}_x/'), isNull);
   });
 
+  test('a checkpoint records the revision of the state it holds, not a later one', () async {
+    final p = song();
+    await storage.save(p);
+    final first = storage.appendRevision('song', text(p..bpm = 130));
+    final state = text(p);
+    final made = storage.createRestorePoint(p, json: state);  // its writes still to come
+    storage.appendRevision('song', text(p..bpm = 140));
+    final later = storage.createRestorePoint(p, json: state, seq: first);  // made later, of the earlier state
+    storage.appendRevision('song', text(p..bpm = 150));
+    final ids = [await made, await later];
+    final points = {for (final x in await storage.listRestorePoints('song')) x.id: x.seq};
+    expect(points, {ids[0]: 1, ids[1]: 1});
+  });
+
   test('a checkpoint names a session handle by what it stands for, as a save does', () async {
     sessionPathNames['/proc/self/fd/57'] = '/caw-linked/lf1/Pads/Warm.wav';
     addTearDown(sessionPathNames.clear);
