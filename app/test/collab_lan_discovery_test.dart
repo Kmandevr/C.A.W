@@ -153,6 +153,9 @@ void main() {
     test('malformed, oversized and hostile records are dropped', () async {
       final good = record();
       expect(parseDiscoveredSession(good), isNotNull);
+      for (final a in ['10.1.2.3', '172.20.0.5', '169.254.1.1', 'fe80::1', 'fd00::5', '::ffff:192.168.0.9']) {
+        expect(parseDiscoveredSession({...good, 'host': a}), isNotNull, reason: a);
+      }
       final bad = <Object?>[
         null,
         'text',
@@ -164,6 +167,14 @@ void main() {
         {...good, 'host': '0.0.0.0'},
         {...good, 'host': '255.255.255.255'},
         {...good, 'host': '::'},
+        // Only this network's addresses: not loopback, the internet, carrier NAT or a public IPv6 address.
+        {...good, 'host': '127.0.0.1'},
+        {...good, 'host': '::1'},
+        {...good, 'host': '::ffff:127.0.0.1'},
+        {...good, 'host': '8.8.8.8'},
+        {...good, 'host': '100.64.0.1'},
+        {...good, 'host': '2001:db8::1'},
+        {...good, 'host': '::ffff:8.8.8.8'},
         {...good, 'port': 0},
         {...good, 'port': 70000},
         {...good, 'port': '80'},
