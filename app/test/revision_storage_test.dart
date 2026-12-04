@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:caw/model/audio_clips.dart' show AudioAssetDoc, sessionPathNames;
 import 'package:caw/model/project.dart';
 import 'package:caw/model/project_library.dart';
 import 'package:caw/model/revision_log.dart';
@@ -162,6 +163,20 @@ void main() {
     expect((await storage.loadRestorePoint('song', auto))!.bpm, 135);
     expect((await storage.loadRestorePoint('song', manual))!.bpm, 130);
     expect(await storage.loadRestorePoint('song', '${manual}_x/'), isNull);
+  });
+
+  test('a checkpoint names a session handle by what it stands for, as a save does', () async {
+    sessionPathNames['/proc/self/fd/57'] = '/caw-linked/lf1/Pads/Warm.wav';
+    addTearDown(sessionPathNames.clear);
+    final p = song()..assets.add(AudioAssetDoc(id: 'a', path: '/proc/self/fd/57', name: 'Warm'));
+    final made = await storage.createRestorePoint(p);
+    final viaText = await storage.createRestorePoint(p, kind: CheckpointKind.auto, json: text(p));
+    final dir = '${root.path}${sep}restore-points${sep}song$sep';
+    for (final id in [made, viaText]) {
+      final saved = await File('$dir$id.json').readAsString();
+      expect(saved, isNot(contains('/proc/self/fd/57')), reason: id);
+      expect(saved, contains('/caw-linked/lf1/Pads/Warm.wav'), reason: id);
+    }
   });
 
   test('automatic checkpoints are thinned by age and do not count against the manual ones kept', () async {

@@ -362,12 +362,18 @@ extension AppStateProjects on AppState {
     snapshot
       ..timeSpentSeconds = project.timeSpentSeconds
       ..lastExport = project.lastExport;
+    // Opened as a project is: a checkpoint is a project file, maybe from an older version or naming a stale handle.
+    _normalizeOpened(snapshot);
     _nextRevision = (RevisionLog.restore, restorePointId);
     project = snapshot;
+    // Content ids and files found by their content are no edits (G8): the restore keeps them, so its step and its
+    // revision hold them.
+    _reapplyBookkeeping();
     _afterHistoryMove();  // a whole-project edit: sent, saved and redrawn, its burst open
     endUndoStep();
     _nextRevision = null;
     await flush();
+    unawaited(checkMissingFiles().catchError((Object _) {}));
     return true;
   }
 

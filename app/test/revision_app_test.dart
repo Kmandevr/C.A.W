@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:caw/model/app_state.dart';
+import 'package:caw/model/audio_clips.dart' show AudioAssetDoc;
 import 'package:caw/model/project.dart';
 import 'package:caw/model/revision_log.dart';
 import 'package:caw/model/settings.dart';
@@ -103,5 +104,45 @@ void main() {
     expect(s.project.bpm, 150);
     await s.flush();
     expect((await ProjectStorage(root).load('p'))!.bpm, 150);
+  });
+
+  test('a restored checkpoint is opened as a project is: unsafe paths become missing files', () async {
+    final (s, storage) = await open();
+    // A checkpoint written raw (as one before an update is, from the file) naming a device path.
+    final raw = ProjectDoc(id: 'p', name: 'Song', bpm: 100, layers: [LayerDoc(id: 'l', name: 'Lead', color: 0)],
+        assets: [AudioAssetDoc(id: 'a', path: '/dev/zero', name: 'zero')]);
+    final id = await storage.createRestorePoint(raw, kind: CheckpointKind.preUpdate);
+    expect(await s.restoreProjectVersion(id), isTrue);
+    expect(s.project.bpm, 100);
+    expect(s.project.assets.single.path, isNot('/dev/zero'));
+    expect(s.project.assets.single.path, contains('missing'));
+    await s.flush();
+  });
+
+  test('a restore keeps the content ids this device gave since, and logs them', () async {
+    final storage = ProjectStorage(root);
+    final dir = storage.audioDirectory('p')..createSync(recursive: true);
+    final wav = File('${dir.path}${Platform.pathSeparator}loop.wav')..writeAsBytesSync(List.generate(900, (i) => i * 7 & 255));
+    final plain = ProjectDoc(id: 'p', name: 'Song', bpm: 120, layers: [LayerDoc(id: 'l', name: 'Lead', color: 0)],
+        assets: [AudioAssetDoc(id: 'a', path: wav.path, name: 'loop')]);
+    await storage.save(plain);
+    final point = await storage.createRestorePoint(plain);  // from before the ids
+    await storage.setLastOpened('p');
+    final s = AppState(settings: Settings()..autosaveMs = 30000, wallClock: () => now);
+    addTearDown(s.dispose);
+    await s.openStorage(storage);
+    await s.hashProjectFiles();
+    final sha = s.project.assets.single.sha256;
+    expect(sha, isNotNull);
+    s.editProject((p) => p.bpm = 150);
+    await settled(s);
+
+    expect(await s.restoreProjectVersion(point), isTrue);
+    expect(s.project.bpm, 120);
+    expect(s.project.assets.single.sha256, sha, reason: 'bookkeeping is no edit: a restore keeps it');
+    await storage.revisionsWritten();
+    // The restore's revision holds them: a crash now recovers the project with its ids.
+    expect((await ProjectStorage(root).load('p'))!.assets.single.sha256, sha);
+    await s.flush();
   });
 }

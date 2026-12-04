@@ -337,7 +337,8 @@ class ProjectStorage {
       'by': ?author,
       if (label != null) 'label': label.length > RevisionLog.maxLabel ? label.substring(0, RevisionLog.maxLabel) : label,
     });
-    final text = json ?? jsonEncode(project.toJson());
+    // Session handles named by what they stand for, as a save names them ([saveSessionPaths]).
+    final text = saveSessionPaths(json ?? jsonEncode(project.toJson()));
     await temporary.writeAsString(
       text.length > 2 && text.startsWith('{') ? '{"$checkpointKey":$meta,${text.substring(1)}' : text,
       flush: true,
