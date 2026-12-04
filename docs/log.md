@@ -6,6 +6,7 @@ updated: 2026-12-04
 
 # Log
 
+- 2026-12-04: LAN discovery and the in-app host (G15, hidden groundwork): `SessionHosting` runs a session's host on a collab isolate, Android keeps it alive with a `connectedDevice` foreground service ("Hosting" notification with Stop) and advertises it over NsdManager as `_caw._tcp` with non-secret TXT facts only; discovered records are validated and bounded; manifest gains `FOREGROUND_SERVICE_CONNECTED_DEVICE` and `CHANGE_WIFI_MULTICAST_STATE`; Windows DNS-SD is a follow-up ([app](app.md), [decisions](decisions.md)).
 - 2026-12-04: Android: swiping C.A.W from Recents closes it (last save, audio and notification off, processes ended); a notification's duck no longer pauses or ducks playback; Settings › Sound › Silence notification sounds while C.A.W is open (a Do Not Disturb rule of C.A.W's own, Android 10+, off by default).
 - 2026-12-04: Android audio attributes (branch `rook-echo`, owner's echo report): the output opens as `AAUDIO_USAGE_MEDIA`/`CONTENT_TYPE_MUSIC` (was GAME), the input as `INPUT_PRESET_UNPROCESSED`, and the route snapshot carries `AudioManager.getMode()`; see [decisions](decisions.md).
 - 2026-12-04: Each project keeps a revision log (`<id>.log`, CRC-framed lines) of its edits, undos, redos and restores; a crash before the autosave recovers the newest from it, restore points record their revision, kind, author and label, activity makes automatic ones (thinned by age), and restoring one is a new change that Undo takes back ([app](app.md), [decisions](decisions.md)).
