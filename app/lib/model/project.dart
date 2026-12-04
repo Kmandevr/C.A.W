@@ -1287,8 +1287,10 @@ class ProjectDoc {
 
   /// Stores what [states] reports (Engine.componentStates, per layer id; null for the master) into the
   /// component entries, so the saved project carries each effect's state. Entries it doesn't name keep theirs.
-  /// Returns whether any entry changed.
-  bool storeComponentStates(Map<int, ({String state, int version})> Function(String? layerId) states) {
+  /// Returns whether any entry changed. [keep] gets each entry and the state the engine reported, and returns the
+  /// state to store (the app's own notes the engine doesn't keep, such as content ids: asset_ids.dart).
+  bool storeComponentStates(Map<int, ({String state, int version})> Function(String? layerId) states,
+      {String? Function(ComponentUseDoc use, String? state)? keep}) {
     var changed = false;
     void store(List<ComponentUseDoc> chain, String? layerId, [ComponentUseDoc? instrument]) {
       if (chain.isEmpty && instrument == null) return;
@@ -1296,7 +1298,8 @@ class ProjectDoc {
         final use = index == instrumentIndex ? instrument : (index >= 0 && index < chain.length ? chain[index] : null);
         if (use == null) return;
         // An empty state is no state: the component keeps nothing beyond its parameters.
-        final state = s.state.isEmpty ? null : s.state;
+        final reported = s.state.isEmpty ? null : s.state;
+        final state = keep == null ? reported : keep(use, reported);
         if (use.state != state || use.stateVersion != s.version) changed = true;
         use.state = state;
         use.stateVersion = s.version;

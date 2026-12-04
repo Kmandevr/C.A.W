@@ -237,3 +237,30 @@ int relinkByContent(ProjectDoc p, bool Function(String path) exists, String? Fun
   }
   return moved;
 }
+
+/// The state the engine reported for [use] ([reported]) with the content ids the app keeps beside its paths: the
+/// engine's Sampler reports the text it loaded and Flock its path only, so an id the app gave a file since would go
+/// at the next save (ProjectDoc.storeComponentStates). An id is carried over only to the same path.
+String? keepAssetIds(ComponentUseDoc use, String? reported) {
+  if (reported == null || reported == use.state) return reported;
+  if (use.id == samplerComponentId) {
+    final had = {for (final z in SamplerState.fromBase64(use.state).zones) if (z.assetId != null) z.path: z.assetId!};
+    if (had.isEmpty) return reported;
+    final next = SamplerState.fromBase64(reported);
+    var changed = false;
+    for (final z in next.zones) {
+      if (z.assetId == null && had[z.path] != null) {
+        z.assetId = had[z.path];
+        changed = true;
+      }
+    }
+    return changed ? next.toBase64() : reported;
+  }
+  if (use.id == flockComponentId) {
+    final id = flockAssetOf(use), path = flockSampleOf(use);
+    if (id == null || path == null) return reported;
+    final now = ComponentUseDoc(flockComponentId, {}, false, reported);
+    return flockSampleOf(now) == path && flockAssetOf(now) == null ? flockStateFor(path, assetId: id) : reported;
+  }
+  return reported;
+}

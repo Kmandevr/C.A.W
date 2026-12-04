@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:caw/engine/engine.dart';
 import 'package:caw/model/app_state.dart';
 import 'package:caw/model/asset_ids.dart';
 import 'package:caw/model/audio_clips.dart';
@@ -353,4 +354,41 @@ void main() {
       expect(state.missingFiles, isEmpty);
     });
   });
+
+  group('review fixes', () {
+    test('an autosave keeps the ids although the engine reports its states without them', () async {
+      final zone = file('audio/zone.wav', _bytes(700, 3)), flock = file('audio/flock.wav', _bytes(400, 4));
+      state.userPickedFiles.addAll([zone, flock]);
+      final samplerOld = SamplerState([SamplerZone(path: zone)]).toBase64(), flockOld = flockStateFor(flock);
+      state.project = ProjectDoc(id: 'old', name: 'Old', layers: [
+        LayerDoc(id: 'l2', name: 'Keys', color: 1, instrument: ComponentUseDoc(samplerComponentId, {}, false, samplerOld)),
+        LayerDoc(id: 'l3', name: 'Flock', color: 2, instrument: ComponentUseDoc(flockComponentId, {}, false, flockOld)),
+      ]);
+      // The engine still holds what it loaded (Sampler) or writes the path only (Flock, builtin_flock.cpp).
+      state.engine = _StatesEngine({
+        'l2': {ProjectDoc.instrumentIndex: (state: samplerOld, version: 0)},
+        'l3': {ProjectDoc.instrumentIndex: (state: flockOld, version: 0)},
+      });
+      await state.hashProjectFiles();
+      await state.flush();
+      final refs = {for (final r in projectAssetRefs(state.project)) r.path: r.assetId};
+      expect(refs, {zone: sha256Hex(_bytes(700, 3)), flock: sha256Hex(_bytes(400, 4))});
+      final misses = state.assetCache.misses;
+      expect(await state.hashProjectFiles(), 0, reason: 'nothing is hashed again on the next open');
+      expect(state.assetCache.misses, misses);
+      state.engine = null;
+    });
+  });
+}
+
+/// An engine that reports the component states it is given (the rest is never called here).
+class _StatesEngine implements Engine {
+  _StatesEngine(this.states);
+  final Map<String, Map<int, ({String state, int version})>> states;
+
+  @override
+  Map<int, ({String state, int version})> componentStates(String? layerId) => states[layerId] ?? const {};
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }

@@ -235,7 +235,7 @@ extension AppStateProjects on AppState {
     // Native effects' running state (save_state) goes into the project, so a reload or an export starts from it.
     final e = engine;
     if (e != null) {
-      if (project.storeComponentStates(e.componentStates)) changedOutsideOps();
+      if (project.storeComponentStates(e.componentStates, keep: keepAssetIds)) changedOutsideOps();
       _docGen++;
     }
     _foldTimeSpent();
