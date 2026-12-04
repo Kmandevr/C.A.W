@@ -1,10 +1,22 @@
 ---
 title: Decisions
 summary: Dated record of what was chosen and why, newest first.
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # Decisions
+
+## 2026-12-04: Content-hashed assets: a file's id is the sha256 of its bytes (collaboration groundwork, not yet used)
+
+- **Chosen:** every file a project names can carry a content id, the sha256 of its bytes (64 lower-case hex digits; `cleanAssetId` in `app/lib/model/audio_clips.dart` refuses anything else). `AudioAssetDoc.sha256` is saved as `sha256`; sample slots (`ComponentSampleDoc.assetId`), sampler zones (`SamplerZone.assetId`) and Flock's sample (`flockAssetOf`, beside `path` in its state) save it as `asset`. Frozen, bounced, pitch-rendered and recorded files are `AudioAssetDoc`s and so carry it too. `path` stays on every reference as this device's cache entry: the engine is still told ids and paths only (the sample and zone entries it reads ignore the extra key, checked in `engine/src/project.cpp`, `builtin_sampler.cpp` and `builtin_flock.cpp`). Built-in sounds have no file and no id.
+- **Chosen:** no new dependency. The hash is `caw_services/sha256.dart` (the app's own, as the package and update code already use); `sha256OfFileSync` reads 64 KiB at a time and runs in `Isolate.run`, so no file is held whole in memory and the UI isolate never reads one. A file over 1 GiB (the package limit), a folder, a relative, UNC or device path is never hashed.
+- **Chosen:** `AssetPathCache` (`app/lib/model/asset_ids.dart`) is the per-device path cache: path to size, modification time and sha256, so an unchanged file is not hashed twice (also across restarts: `asset-hashes.json` beside the projects folder, at most 20,000 entries, 8 MiB read, a damaged file is an empty cache) and a changed file is hashed again. It also answers where this device holds a content (`knownPath`), checked against the file's size and time each time. A file written to while it was read is not cached.
+- **Chosen:** hashing happens on import (the copy is hashed before the engine decodes it), on record and on render (`AppState.hashAsset`, after the asset is added), and lazily for everything else: when a project opens, `hashProjectFiles` gives every reference without an id one, for the project's own files only (`isProjectFile`: files outside it are never read), and a reference whose file is gone is pointed at another file this device is known to hold with the same content. Older projects (paths only) load unchanged and gain ids once; the change is not an undo step and does not resend the project to the engine. Nothing is migrated backwards: an older C.A.W reads a project with ids and ignores them.
+- **Chosen:** dedupe on import: the same content imported again is the asset the project already has (its new copy is deleted), when that asset's file is here. Recorded and rendered files are not deduplicated (each take keeps its own asset, as comping needs). Dedupe is within the project; reuse across projects and the shared store wait for the session's transfer step.
+- **Chosen:** a relink drops the id unless the file has the same content (`relinkProjectPath(keepId:)`): Locate… checks the copy against the project's own id as well as the package's (a different file is refused; Replace… keeps it and takes the new file's id), and a path moved while its file is missing keeps its id.
+- **Chosen:** export hashes the project's files first, so `project.json` carries the ids and the manifest's `sha256` is the same value; on import, the hashes the package verified as it unpacked (the archive's own, checked against the manifest) replace whatever `project.json` claimed, since a downloaded project is untrusted.
+- **[Assumption]** the id of a sample or zone saved in an engine-written state could be dropped if the engine ever rewrites a Flock or sampler state without it (the engine's own writer keeps `path` only); the next open gives it back, so nothing depends on it yet.
+- **[Open]** `assetId` for samples is the bare sha256; whether the live session wants a kind prefix (audio, sample, impulse) is for the transfer step.
 
 ## 2026-12-03: No built-in AI; a user's own AI may connect (owner)
 
