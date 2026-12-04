@@ -34,7 +34,7 @@ class AssetPathCache {
   final Future<String> Function(String path) _hasher;
   final Map<String, _Seen> _byPath = {};
   final Map<String, Future<String?>> _inFlight = {};
-  bool _loaded = false;
+  Future<void>? _loading;
 
   /// Hash lookups answered from the cache, and those that read the file (for tests and the log).
   int hits = 0, misses = 0;
@@ -106,10 +106,11 @@ class AssetPathCache {
     return null;
   }
 
-  /// Reads the cache file (once); a missing, oversized or damaged file is an empty cache.
-  Future<void> load() async {
-    if (_loaded) return;
-    _loaded = true;
+  /// Reads the cache file (once: a caller while it is read waits for the same read); a missing, oversized or
+  /// damaged file is an empty cache.
+  Future<void> load() => _loading ??= _load();
+
+  Future<void> _load() async {
     final f = file;
     if (f == null) return;
     try {
@@ -126,9 +127,11 @@ class AssetPathCache {
     } catch (_) {}
   }
 
+  /// Writes the cache file, after it was read ([load]), so a save never replaces it with a part of what it held.
   Future<void> save() async {
     final f = file;
     if (f == null) return;
+    await load();
     try {
       await f.parent.create(recursive: true);
       await writeFileAtomically(f, jsonEncode({

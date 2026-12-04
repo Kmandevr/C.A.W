@@ -501,6 +501,31 @@ void main() {
       expect(state.audioDirectory.existsSync() && state.audioDirectory.listSync().isNotEmpty, isFalse);
       if (firstDir.existsSync()) firstDir.deleteSync(recursive: true);
     });
+
+    test('the cache file is read once; callers meanwhile wait for it, and a save never writes a part of it', () async {
+      final f = File('${tmp.path}/cache.json');
+      final path = file('a.wav', _bytes(64, 1));
+      final one = AssetPathCache(file: f);
+      final sha = (await one.hashOf(path))!;
+      await one.save();
+      final two = AssetPathCache(file: f);
+      final first = two.load();
+      await two.load();  // a second caller while the first reads
+      expect(two.knownPath(sha), path, reason: 'the second caller waited for the read');
+      await first;
+      final three = AssetPathCache(file: f);
+      final loading = three.load();
+      await three.save();  // saved while the read is still going
+      await loading;
+      final four = AssetPathCache(file: f);
+      await four.load();
+      expect(four.knownPath(sha), path, reason: 'the file still has what it had');
+      final five = AssetPathCache(file: f);
+      await five.save();  // saved before anything read the file
+      final six = AssetPathCache(file: f);
+      await six.load();
+      expect(six.knownPath(sha), path);
+    });
   });
 }
 
