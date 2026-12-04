@@ -29,33 +29,39 @@ import io.flutter.plugin.common.MethodChannel
 class SessionHostService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
+    // A start through startForegroundService must reach startForeground before the service stops, or Android ends
+    // the app (developer.android.com "Launch a foreground service", read 2026-12-04): so a command promotes first
+    // when the service is not in front yet, and only then stops it; a hide asked while that start is still on its
+    // way ([hide]) is carried out here, after the promotion.
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_SHOW -> {
+                pendingStart = false
                 val name = (intent.getStringExtra(EXTRA_NAME) ?: "").take(MAX_NAME)
                 val members = intent.getIntExtra(EXTRA_MEMBERS, 0).coerceIn(0, 999)
-                if (!promote(name, members)) {
-                    stopSelf()
-                    running = false
-                }
+                if (!promote(name, members) || hideRequested) finish()
             }
             ACTION_STOP -> {
+                if (!foreground) promote("", 0)
                 val l = listener
-                if (l == null) {
-                    // The app's engine, and with it the host, is gone: nothing to stop but the notification.
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                    running = false
-                } else {
-                    l()
-                }
+                // The app's engine, and with it the host, is gone: nothing to stop but the notification.
+                if (l == null) finish() else l()
             }
             else -> {
-                stopSelf()
-                running = false
+                pendingStart = false
+                if (!foreground) promote("", 0)
+                finish()
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun finish() {
+        hideRequested = false
+        foreground = false
+        running = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun promote(name: String, members: Int): Boolean {
@@ -66,6 +72,7 @@ class SessionHostService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, n)
             }
+            foreground = true
             true
         } catch (_: RuntimeException) {
             false  // ForegroundServiceStartNotAllowedException (Android 12+, from the background) or SecurityException
@@ -120,6 +127,7 @@ class SessionHostService : Service() {
     override fun onDestroy() {
         if (instance === this) instance = null
         running = false
+        foreground = false
         super.onDestroy()
     }
 
@@ -137,12 +145,24 @@ class SessionHostService : Service() {
         @Volatile var running = false
         private var instance: SessionHostService? = null
 
+        // Main thread only: in front ([promote] succeeded); a startForegroundService whose onStartCommand hasn't run
+        // yet; a hide asked meanwhile, done once it has.
+        private var foreground = false
+        private var pendingStart = false
+        private var hideRequested = false
+
         /** Starts (while the app is in front) or updates the service. False when Android refused. */
         fun show(context: Context, name: String, members: Int): Boolean {
             val intent = Intent(context, SessionHostService::class.java).setAction(ACTION_SHOW)
                 .putExtra(EXTRA_NAME, name).putExtra(EXTRA_MEMBERS, members)
             return try {
-                if (running) context.startService(intent) else context.startForegroundService(intent)
+                hideRequested = false
+                if (running) {
+                    context.startService(intent)
+                } else {
+                    context.startForegroundService(intent)
+                    pendingStart = true
+                }
                 running = true
                 true
             } catch (_: RuntimeException) {
@@ -150,10 +170,16 @@ class SessionHostService : Service() {
             }
         }
 
+        /** Stops the service; while its start is still on its way, once that start has promoted it ([onStartCommand]),
+         *  never with stopService before startForeground. */
         fun hide(context: Context) {
             if (!running) return
             running = false
-            context.stopService(Intent(context, SessionHostService::class.java))
+            if (pendingStart) {
+                hideRequested = true
+            } else {
+                context.stopService(Intent(context, SessionHostService::class.java))
+            }
         }
 
         /** The app is closing (AppClose.kt): the notification goes now, then the service. */
