@@ -14,6 +14,7 @@ import 'dart:typed_data';
 
 import 'package:caw/model/collab/project_ops.dart';
 import 'package:caw/model/collab/project_tree.dart';
+import 'package:caw/model/collab/tree_diff.dart';
 import 'package:caw/model/instance_ids.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw_collab/caw_collab.dart';
@@ -167,7 +168,7 @@ class Device {
 
   /// Sends the doc's difference from the view; returns how many ops.
   int push() {
-    final ops = diff(client.view, ProjectTree.toTree(doc), id);
+    final ops = treeDiff(client.view, ProjectTree.toTree(doc), author: id);
     for (final op in ops) {
       client.edit(op);
     }
@@ -211,51 +212,6 @@ class Device {
 
 /// The project [doc] holds, as a file would save it without the view-only fields (the order of its lists counts).
 String savedOf(ProjectDoc doc) => jsonEncode(ProjectTree.fromTree(ProjectTree.toTree(doc)).toJson());
-
-/// The ops that turn [view] into [want] (two trees of the project schema): sets for the fields that differ, inserts
-/// for nodes view lacks (a new node last in its list, its subtree with the keys [want] gave it), deletes for nodes
-/// [want] lacks. Parents come before their children.
-List<Op> diff(CollabTree view, CollabTree want, String author) {
-  final ops = <Op>[];
-  Op header(Op Function(String author, int cs, int base) make) => make(author, 0, 0);
-  void insertTree(String id, String parent, String list, String key) {
-    final n = want.node(id)!;
-    ops.add(header((a, c, b) => InsertOp(
-        parent: parent, list: list, node: id, key: key, kind: n.kind, fields: n.fields, author: a, clientSeq: c, baseSeq: b)));
-    for (final l in projectSchema.kinds[n.kind]!.lists.keys) {
-      for (final child in want.children(id, l)) {
-        insertTree(child, id, l, want.node(child)!.key);
-      }
-    }
-  }
-
-  void walk(String id) {
-    final w = want.node(id)!, h = view.node(id)!;
-    for (final f in {...w.fields.keys, ...h.fields.keys}) {
-      if (canonicalJson(w.fields[f]) != canonicalJson(h.fields[f])) {
-        ops.add(header((a, c, b) => SetOp(node: id, field: f, value: w.fields[f], author: a, clientSeq: c, baseSeq: b)));
-      }
-    }
-    for (final l in projectSchema.kinds[w.kind]!.lists.keys) {
-      final have = view.children(id, l), wanted = want.children(id, l);
-      for (final c in have) {
-        if (!wanted.contains(c)) ops.add(header((a, cs, b) => DeleteOp(node: c, author: a, clientSeq: cs, baseSeq: b)));
-      }
-      String? last = have.isEmpty ? null : view.node(have.last)!.key;
-      for (final c in wanted) {
-        if (view.node(c) == null) {
-          last = FractionalKeys.between(last, null);
-          insertTree(c, id, l, last);
-        } else {
-          walk(c);
-        }
-      }
-    }
-  }
-
-  walk(rootId);
-  return ops;
-}
 
 /// The project with one track: a drums track with a device, a clip and a pattern.
 ProjectDoc seedProject() {
