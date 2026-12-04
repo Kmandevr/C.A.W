@@ -502,7 +502,8 @@ jobs:
           flutter --disable-analytics
           flutter build windows --release --dart-define=CAW_CHANNEL="$env:CAW_CHANNEL" `
             --dart-define=CAW_RELAY_URL="$env:CAW_RELAY_URL" --dart-define=CAW_APP_KEY="$env:CAW_APP_KEY" `
-            --dart-define=CAW_BUILD="$($env:GITHUB_SHA.Substring(0, 12))"
+            --dart-define=CAW_BUILD="$($env:GITHUB_SHA.Substring(0, 12))" `
+            --dart-define=CAW_COLLAB=true
       - uses: actions/upload-artifact@v7
         with:
           name: caw-windows
