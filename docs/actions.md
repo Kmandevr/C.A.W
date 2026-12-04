@@ -88,7 +88,7 @@ Keys marked † are the owner's own scheme (2026-10-28). The rest are proposals 
 | Action | Default keys |
 | --- | --- |
 | Play / pause (resumes where it paused; the id `transport.playstop` stays, so saved keymaps keep it) | Space |
-| Stop: the next play starts from the beginning | Shift+Space |
+| Stop: stops where it is; the next play starts there | Shift+Space |
 | Record into the armed or selected track; again stops and keeps the take (REAPER's key) | Ctrl+R |
 | Automate on or off (the transport's button; its mode is on the button's long-press) | — |
 | On-screen keys and pads (REAPER's virtual MIDI keyboard key; `view.liveKeys`) | Alt+B |
