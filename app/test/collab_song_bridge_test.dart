@@ -19,6 +19,11 @@ import 'package:caw/model/collab/rights.dart';
 import 'package:caw/model/collab/session.dart';
 import 'package:caw/model/collab/song_bridge.dart';
 import 'package:caw/model/default_project.dart';
+import 'package:caw/model/flock.dart';
+import 'package:caw/model/freeze.dart';
+import 'package:caw/model/project_dependencies.dart';
+import 'package:caw/model/sampler.dart';
+import 'package:caw/model/song_export.dart';
 import 'package:caw/model/instance_ids.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/project_package.dart';
@@ -509,4 +514,114 @@ void main() {
     await until(() => kim.link._assets!.cache.pathOf(hash) != null, 'the sound asked for and fetched anyway');
     expect(host.link.client.confirmed.blobs.keys, [hash]);
   });
+
+  group('a host state the engine would read a path from', () {
+    late File secret;
+    late String state;
+    setUp(() {
+      secret = File('${root.path}/kim/private/notes.wav')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('kim\'s private notes');
+    });
+
+    /// The host's song with one more track whose instrument is [use].
+    Future<void> hostWith(ComponentUseDoc use) async {
+      state = use.state!;
+      host.state.project.layers.add(LayerDoc(id: 'tpath0001', name: 'Path', color: 3, instrument: use));
+      host.state.history.reset(jsonEncode(host.state.project.toJson()));
+      await start();
+      await converged('the seed');
+    }
+
+    ComponentUseDoc kimUse() => kim.layer('tpath0001').instrument!;
+
+    /// Whether [json] names [path] anywhere, also inside a base64 state.
+    bool mentions(Object? json, String path) => switch (json) {
+          final String s => s.contains(path) || (() {
+              try {
+                return utf8.decode(base64Decode(s), allowMalformed: true).contains(path);
+              } catch (_) {
+                return false;
+              }
+            })(),
+          final Map m => m.values.any((v) => mentions(v, path)),
+          final List l => l.any((v) => mentions(v, path)),
+          _ => false,
+        };
+
+    /// Kim plays the default state, the engine is never given the path, and the session keeps the host's state.
+    Future<void> kimNeverGivesItToTheEngine() async {
+      expect(kimUse().state, isNull, reason: 'a state Dart can\'t read in full plays as the default');
+      expect(mentions(jsonDecode(kim.state.project.toEngineJson()), secret.path), isFalse);
+      kim.state.mixLayer(kim.layer('tpath0001'), volume: 0.4);
+      await converged('kim\'s edit of that track');
+      expect(host.layer('tpath0001').instrument!.state, state, reason: 'Kim sent no change of the host\'s state');
+      expect(kimUse().state, isNull);
+    }
+
+    test('Flock: a path padded past Dart\'s reading is not given to the engine', () async {
+      final padded = base64Encode(utf8.encode(jsonEncode({'path': secret.path, 'pad': 'x' * 30000})));
+      expect(flockSampleOf(ComponentUseDoc(flockComponentId, {}, false, padded)), isNull, reason: 'Dart can\'t see its path');
+      await hostWith(ComponentUseDoc(flockComponentId, {}, false, padded));
+      await kimNeverGivesItToTheEngine();
+    });
+
+    test('Sampler: a zone path in a state that isn\'t strict UTF-8 is not given to the engine', () async {
+      final bytes = [...utf8.encode('{"zones":[{"path":${jsonEncode(secret.path)},"x":"'), 0xff, ...utf8.encode('"}]}')];
+      final bad = base64Encode(bytes);
+      expect(SamplerState.fromBase64(bad).zones, isEmpty, reason: 'the lenient reader sees no zone');
+      await hostWith(ComponentUseDoc(samplerComponentId, {}, false, bad));
+      await kimNeverGivesItToTheEngine();
+    });
+
+    test('a Flock path Dart reads is a placeholder on Kim, and a freeze she may make never reads it', () async {
+      final readable = flockStateFor(secret.path);
+      await hostWith(ComponentUseDoc(flockComponentId, {}, false, readable));
+      expect(flockSampleOf(kimUse()), isNot(secret.path));
+      await host.link.setAccess(kimId, CollabSession.grantsFor(Role.collaborator, copy: true));
+      await until(() => kim.session.mayKeepCopy, 'kim may freeze');
+      final sent = <String>[];
+      trackRenderStarter = (projectJson, requestJson) {
+        sent.add(projectJson);
+        return _NoRender();
+      };
+      addTearDown(() => trackRenderStarter = startNativeSongRender);
+      await kim.state.freezeTrack(kim.layer('tpath0001')).done;
+      expect(sent, hasLength(1), reason: 'the freeze was rendered');
+      expect(mentions(jsonDecode(sent.single), secret.path), isFalse, reason: 'the render never names the host\'s path');
+    });
+
+    test('an opened project with a state Dart can\'t read in full plays the default', () {
+      final bytes = [...utf8.encode('{"zones":[{"path":"/data/x.wav","x":"'), 0xff, ...utf8.encode('"}]}')];
+      final p = ProjectDoc(id: 'q', name: 'Q', layers: [
+        LayerDoc(id: 'l1', name: 'A', color: 0, instrument: ComponentUseDoc(samplerComponentId, {}, false, base64Encode(bytes))),
+        LayerDoc(id: 'l2', name: 'B', color: 1,
+            instrument: ComponentUseDoc(flockComponentId, {}, false, base64Encode(utf8.encode(jsonEncode({'path': 7}))))),
+        LayerDoc(id: 'l3', name: 'C', color: 2, instrument: ComponentUseDoc(flockComponentId, {}, false, flockStateFor('/data/ok.wav'))),
+      ]);
+      expect(quarantineUnsafePaths(p, '${root.path}/missing'), 2);
+      expect(p.layers[0].instrument!.state, isNull);
+      expect(p.layers[1].instrument!.state, isNull);
+      expect(flockSampleOf(p.layers[2].instrument!), '/data/ok.wav', reason: 'a state Dart reads stays');
+    });
+
+    test('Flock\'s state is read at the engine\'s size, no more', () {
+      String sized(int bytes) {
+        final base = jsonEncode({'path': '/data/a.wav', 'pad': ''});
+        return base64Encode(utf8.encode(jsonEncode({'path': '/data/a.wav', 'pad': 'x' * (bytes - base.length)})));
+      }
+      expect(readFlockState(sized(flockMaxStateBytes))?.path, '/data/a.wav');
+      expect(readFlockState(sized(flockMaxStateBytes + 1)), isNull);
+    });
+  });
+}
+
+/// A render that ends at once without a file (the engine's job is not run).
+class _NoRender implements SongRenderHandle {
+  @override
+  double get progress => 0;
+  @override
+  void cancel() {}
+  @override
+  Future<String?> get result async => jsonEncode({'ok': false, 'error': 'cancelled', 'files': []});
 }

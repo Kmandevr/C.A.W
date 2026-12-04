@@ -13,29 +13,39 @@ const flockTones = ['Strings', 'Glass', 'Breath', 'Choir'];
 /// The engine's limit on the path (bytes of UTF-8).
 const flockMaxPath = 4096;
 
-/// The sample a Flock entry's state names, or null (none, or a state the engine would refuse).
-String? flockSampleOf(ComponentUseDoc use) {
-  if (use.id != flockComponentId) return null;
-  final s = use.state;
-  if (s == null || s.isEmpty || s.length > 32768) return null;
+/// The engine's limit on Flock's state (bytes of JSON; `kMaxStateBytes` in engine/src/builtin_flock.h).
+const flockMaxStateBytes = 16384;
+
+/// A Flock state (base64 of the engine's JSON) read as the engine reads it, at the engine's sizes: the sample's path
+/// (null: none) and its content id; null when Dart can't read all of it (not base64, over the engine's limit, not
+/// strict UTF-8, not a JSON object, or a path that isn't a string the engine takes), so its path is unknown.
+({String? path, String? asset})? readFlockState(String? state) {
+  if (state == null || state.isEmpty) return (path: null, asset: null);
+  if (state.length > (flockMaxStateBytes + 2) ~/ 3 * 4) return null;
   try {
-    final j = jsonDecode(utf8.decode(base64Decode(s)));
-    final p = j is Map ? j['path'] : null;
-    return p is String && p.isNotEmpty && utf8.encode(p).length <= flockMaxPath ? p : null;
+    final bytes = base64Decode(state);
+    if (bytes.length > flockMaxStateBytes) return null;
+    final j = jsonDecode(utf8.decode(bytes));
+    if (j is! Map) return null;
+    final p = j['path'];
+    if (p != null && (p is! String || utf8.encode(p).length > flockMaxPath)) return null;
+    return (path: p is String && p.isNotEmpty ? p : null, asset: cleanAssetId(j['asset']));
   } catch (_) {
     return null;
   }
 }
 
+/// The sample a Flock entry's state names, or null (none, or a state Dart can't read: [readFlockState]).
+String? flockSampleOf(ComponentUseDoc use) => use.id == flockComponentId ? readFlockState(use.state)?.path : null;
+
+/// Whether a Flock entry's state may name a file Dart can't see (a state [readFlockState] can't read).
+bool flockStateUnknown(ComponentUseDoc use) => use.id == flockComponentId && readFlockState(use.state) == null;
+
 /// The sha256 a Flock entry's state records for its sample (G8), or null (none, or not hashed yet).
 String? flockAssetOf(ComponentUseDoc use) {
-  if (flockSampleOf(use) == null) return null;
-  try {
-    final j = jsonDecode(utf8.decode(base64Decode(use.state!)));
-    return j is Map ? cleanAssetId(j['asset']) : null;
-  } catch (_) {
-    return null;
-  }
+  if (use.id != flockComponentId) return null;
+  final s = readFlockState(use.state);
+  return s?.path == null ? null : s!.asset;
 }
 
 /// The state naming [path] (null: none), base64 of the engine's JSON, with [assetId] (the file's sha256) beside the

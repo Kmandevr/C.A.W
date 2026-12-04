@@ -69,6 +69,11 @@ class SongBridge extends ChangeNotifier {
   final _declaring = <String>{};
   // The content ids the session's song names (a member asks for every one).
   final _songIds = <String>{};
+  // On the host: the paths its own project brought or its own edits added (only those are its files to share).
+  final _hostOwn = <String>{};
+  // Flock and Sampler states as the session has them, by device uid, where this device plays them as Dart writes
+  // them ([pathStateAsDartWrites]); and the state it plays, to tell an edit of its own from the session's.
+  Map<String, String?> _stateShared = {}, _stateLocal = {};
   final _uploads = <String, String>{};
 
   /// Whether the open project is the session's song and goes both ways.
@@ -161,6 +166,9 @@ class SongBridge extends ChangeNotifier {
       // The open project seeds the session: everything it holds goes up as ops, its sounds declared.
       _client = c;
       session.sessionProjectId = state.project.id;
+      _hostOwn
+        ..clear()
+        ..addAll([for (final r in projectAssetRefs(state.project)) r.path]);
       if (_hasSong(c.view)) {
         _schedulePull();
       } else {
@@ -174,15 +182,15 @@ class SongBridge extends ChangeNotifier {
     _opening = true;
     try {
       final id = newId('p');
+      // Its paths are the host's: nothing of opening a file reads them, from before they are first looked at.
+      state.foreignSongId = id;
       final doc = ProjectTree.fromTree(c.view, id: id)
         ..created = null
         ..timeSpentSeconds = 0
         ..lastExport = null;
       _localize(doc);
-      // The copy rule holds from the moment the copy opens: its id is the session's before it is open. Its paths
-      // are the host's: nothing of opening a file reads them.
+      // The copy rule holds from the moment the copy opens: its id is the session's before it is open.
       session.sessionProjectId = id;
-      state.foreignSongId = id;
       await state.openSessionSong(doc);
       if (!identical(_link?.songClient, c)) {
         // The session ended while the copy opened: a copy this device may not keep goes now.
@@ -237,6 +245,12 @@ class SongBridge extends ChangeNotifier {
     _pushTimer = null;
     if (c == null || !c.hasState || !bridging) return;
     _dirty = false;
+    if (session.isHosting) {
+      // What the host's project names that the session didn't give it came from its own edits.
+      for (final r in projectAssetRefs(state.project)) {
+        if (!_toShared.containsKey(r.path) && !_missing.containsKey(r.path)) _hostOwn.add(r.path);
+      }
+    }
     final CollabTree want;
     try {
       want = _shared(state.project, c.view);
@@ -264,11 +278,12 @@ class SongBridge extends ChangeNotifier {
   /// [p] as the session's tree: its sounds named by the session's paths, its own fields as the session has them.
   CollabTree _shared(ProjectDoc p, CollabTree view) {
     var doc = p;
-    if (_toShared.isNotEmpty) {
+    if (_toShared.isNotEmpty || _stateShared.isNotEmpty) {
       doc = ProjectDoc.fromJson(jsonDecode(jsonEncode(p.toJson())) as Map<String, dynamic>);
       for (final MapEntry(key: local, value: shared) in _toShared.entries) {
         relinkProjectPath(doc, local, shared, keepId: true);
       }
+      _sharedStates(doc);
     }
     final t = ProjectTree.toTree(doc);
     if (_hasSong(view)) {
@@ -431,6 +446,18 @@ class SongBridge extends ChangeNotifier {
     _songIds.clear();
     final hosting = session.isHosting;
     final assets = _link?.songAssets;
+    // Every state the engine reads a file from is one Dart wrote, so the engine never sees a path Dart doesn't (a
+    // state Dart can't read in full plays as the default); the session keeps its own.
+    final stateShared = <String, String?>{}, stateLocal = <String, String?>{};
+    for (final (_, use) in projectComponentUses(doc)) {
+      final clean = pathStateAsDartWrites(use);
+      if (clean == use.state) continue;
+      stateShared[use.uid] = use.state;
+      stateLocal[use.uid] = clean;
+      use.state = clean;
+    }
+    _stateShared = stateShared;
+    _stateLocal = stateLocal;
     for (final r in projectAssetRefs(doc)) {
       final shared = r.path;
       if (toLocal.containsKey(shared)) continue;
@@ -438,7 +465,9 @@ class SongBridge extends ChangeNotifier {
       if (id != null && isBlobHash(id)) _songIds.add(id);
       String? found = _found(id, assets);
       // Only the host's own project names its own files; a member never takes a path the session named for one.
-      if (found == null && hosting && state.isProjectFile(shared) && File(shared).existsSync()) found = shared;
+      if (found == null && hosting && _hostOwn.contains(shared) && state.isProjectFile(shared) && File(shared).existsSync()) {
+        found = shared;
+      }
       var local = found ?? _placeholder(shared, id);
       // One file of this device stands for one path of the session's (two paths of one content: the second waits).
       if (local != shared && toShared.containsKey(local)) local = _placeholder(shared, id);
@@ -451,6 +480,16 @@ class SongBridge extends ChangeNotifier {
     }
     _toShared = toShared;
     _toLocal = toLocal;
+  }
+
+  /// [doc] (the session's form of the open project) with each state this device cleaned back as the session has
+  /// it, unless this user changed it since.
+  void _sharedStates(ProjectDoc doc) {
+    if (_stateShared.isEmpty) return;
+    for (final (_, use) in projectComponentUses(doc)) {
+      final uid = use.uid;
+      if (_stateShared.containsKey(uid) && use.state == _stateLocal[uid]) use.state = _stateShared[uid];
+    }
   }
 
   String? _found(String? id, CollabAssets? assets) {
@@ -512,7 +551,7 @@ class SongBridge extends ChangeNotifier {
     } on FileSystemException {
       return false;
     }
-    if (session.isHosting) return state.isProjectFile(path);
+    if (session.isHosting) return _hostOwn.contains(path) && state.isProjectFile(path);
     return state.foreignSongOpen && isInsideFolders(path, [state.audioDirectory.path]);
   }
 
