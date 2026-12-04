@@ -4,6 +4,7 @@
 // (a session-only copy is purged), the presence marks and the downloading chip, the copy rule at save and export,
 // the hidden flag, and the sheet's goldens.
 import 'dart:async';
+import 'dart:math';
 
 import 'package:caw/model/app_state.dart';
 import 'package:caw/model/collab/assets.dart';
@@ -85,7 +86,8 @@ class FakeLink implements CollabLink {
   Future<SessionInvite> makeInvite({required Role role, required int uses}) async {
     final inv = SessionInvite(
         link: InviteLink.create(
-            addresses: ['192.168.1.20'], port: 47100, sessionId: 'sess1', fingerprint: 'ab' * 32, terms: rights?.wire),
+            addresses: ['192.168.1.20'], port: 47100, sessionId: 'sess1', fingerprint: 'ab' * 32, terms: rights?.wire,
+            random: Random(invites.length + 7)),
         role: role, uses: uses, made: DateTime(2026, 12, 4, 10, 30));
     invites = [inv, ...invites];
     changed();
