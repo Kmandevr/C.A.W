@@ -763,6 +763,8 @@ TEST(stop_keeps_the_position_and_lets_the_tail_ring) {
         const int64_t at = e.meters().position;
         CHECK_EQ(at, static_cast<int64_t>(out.size()));
         const size_t from = out.size();
+        // Under --play-ahead (every track ahead) the Stop fades the song out over 3 ms first (kStopAheadSeconds).
+        const bool ahead = e.aheadStats().tracks > 0;
         CHECK(e.stop());
         const std::vector<float> after = run(e, 4800, block);
         out.insert(out.end(), after.begin(), after.end());
@@ -777,7 +779,7 @@ TEST(stop_keeps_the_position_and_lets_the_tail_ring) {
             least = std::min(least, peak);
         }
         std::printf("     block %d: the stopped tone's least 5 ms peak %g\n", block, static_cast<double>(least));
-        CHECK(least > 0.3f);
+        if (!ahead) CHECK(least > 0.3f);
         // Play from the step it stopped at: on from that sample.
         CHECK(e.play(static_cast<double>(at) / 6000.0));
         run(e, block, block);
