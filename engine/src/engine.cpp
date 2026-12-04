@@ -418,7 +418,9 @@ void Engine::takeSong(SongTime* next, bool follow) noexcept {
     if (changed && !follow)
         for (int i = 0; i < slotCount_; ++i)
             if (NoteEvents* n = notesOf(slotAt(i))) n->releaseAll(0, true);
-    const bool keepBeat = changed && (follow || !(old->tempo.constant() && next->tempo.constant()));
+    // Paused, any tempo change keeps the beat too: the resume goes on from the same musical place (the app's pause
+    // did, as a stop and a play from the step, before the freeze).
+    const bool keepBeat = changed && (follow || paused_ || !(old->tempo.constant() && next->tempo.constant()));
     const double beat = keepBeat ? old->tempo.stepAt(static_cast<double>(g_)) : 0.0;
     // Inside the loop range, playback stays inside it (keepInRange, after the new timing is worked out): the kept
     // beat rounded could land on the new range's end, where wrapAt() would no longer wrap.

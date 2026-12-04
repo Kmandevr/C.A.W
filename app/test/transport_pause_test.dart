@@ -140,7 +140,9 @@ void main() {
     await send(s);
     s.togglePlay();
     e.pullForTest(64);
-    expect(e.meters().position / stepLen(s), closeTo(paused, 64 / stepLen(s) + 1e-6));
+    // The freeze lands after the pause's ~2 ms fade (128 frames), then 64 frames play: the same beat within those,
+    // where keeping the sample would be at about half the step.
+    expect(e.meters().position / stepLen(s), closeTo(paused, 0.05));
   }, skip: skip);
 
   testWidgets('Space plays and pauses, Shift+Space stops', (tester) async {
