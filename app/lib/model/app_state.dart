@@ -15,7 +15,7 @@ import '../engine/execution.dart';
 import '../platform/audio_route.dart';
 import '../platform/resource_signals.dart';
 import 'asset_ids.dart';
-import 'audio_clips.dart' show AudioAssetDoc;
+import 'audio_clips.dart' show AudioAssetDoc, numberedName;
 import 'audio_edit.dart' show AudioEdit, safeAudioName;
 import 'project_package.dart' show ProjectPackaging;
 import 'audio_devices.dart';

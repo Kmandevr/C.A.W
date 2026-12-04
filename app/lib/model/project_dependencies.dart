@@ -6,7 +6,7 @@ import 'dart:io';
 import '../ui/theme.dart';
 import 'cpp_component.dart';
 import 'flock.dart';
-import 'audio_clips.dart' show isSessionPath;
+import 'audio_clips.dart' show isSessionPath, numberedName;
 import 'project.dart';
 import 'sampler.dart';
 import 'user_presets.dart';
@@ -110,7 +110,7 @@ int quarantineUnsafePaths(ProjectDoc p, String missingDir, {void Function(String
     if (name.isEmpty || name.startsWith('.')) name = 'file$name';
     var to = '$missingDir${Platform.pathSeparator}$name';
     for (var n = 2; !taken.add(to.toLowerCase()); n++) {
-      to = '$missingDir${Platform.pathSeparator}${name.replaceFirst(RegExp(r'(\.[^.]*)?$'), ' $n\$1')}';
+      to = '$missingDir${Platform.pathSeparator}${numberedName(name, n)}';
     }
     relinkProjectPath(p, from, to, keepId: true);
     moved?.call(from, to);

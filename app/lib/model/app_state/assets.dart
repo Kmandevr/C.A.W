@@ -101,7 +101,7 @@ extension AppStateAssets on AppState {
     try {
       await dir.create(recursive: true);
       for (var n = 2; await out.exists(); n++) {
-        out = File('${dir.path}${Platform.pathSeparator}${base.replaceFirst(RegExp(r'(\.[^.]*)?$'), ' $n\$1')}');
+        out = File('${dir.path}${Platform.pathSeparator}${numberedName(base, n)}');
       }
       made = true;
       await File(elsewhere).copy(out.path);

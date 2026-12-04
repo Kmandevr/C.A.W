@@ -601,3 +601,8 @@ double _num(Object? v, double or, double lo, double hi) =>
     v is num && v.isFinite ? v.toDouble().clamp(lo, hi).toDouble() : or;
 
 String _baseName(String path) => path.split(RegExp(r'[/\\]')).last;
+
+/// [name] (a file name or archive path) with ` n` before its extension: `kick.wav` → `kick 2.wav`, `noext` →
+/// `noext 2`; a dot in a folder name is no extension. For a name already taken in a folder.
+String numberedName(String name, int n) =>
+    name.replaceFirstMapped(RegExp(r'(\.[^./\\]*)?$'), (m) => ' $n${m[1] ?? ''}');

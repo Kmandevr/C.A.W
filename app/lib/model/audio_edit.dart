@@ -69,7 +69,7 @@ extension AudioEdit on AppState {
     final base = safeAudioName(name);
     var out = File('${dir.path}${Platform.pathSeparator}$base');
     for (var n = 2; await out.exists(); n++) {
-      out = File('${dir.path}${Platform.pathSeparator}${base.replaceFirst(RegExp(r'(\.[^.]*)?$'), ' $n\$1')}');
+      out = File('${dir.path}${Platform.pathSeparator}${numberedName(base, n)}');
     }
     final sink = out.openWrite();
     var copied = 0;

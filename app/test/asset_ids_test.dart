@@ -720,6 +720,18 @@ void main() {
         expect(state.project.assets.single.path, '${tmp.path}/gone/loop.wav', reason: 'no relink was kept for it');
       });
     });
+
+    test('a name taken in the folder gets a number before its extension', () async {
+      expect(numberedName('kick.wav', 2), 'kick 2.wav');
+      expect(numberedName('noext', 3), 'noext 3');
+      expect(numberedName('assets/kit.v1/kick', 2), 'assets/kit.v1/kick 2');
+      expect(numberedName('assets/kick.wav', 4), 'assets/kick 4.wav');
+      final a = writeTestWav('${tmp.path}/in/loop.wav', seconds: 0.5);
+      final b = writeTestWav('${tmp.path}/in/other/loop.wav', seconds: 0.25);
+      await state.importAudioPath(a.path);
+      final second = await state.importAudioPath(b.path);
+      expect(second.path.split('/').last, 'loop 2.wav');
+    });
   });
 }
 

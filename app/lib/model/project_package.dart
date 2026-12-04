@@ -13,7 +13,7 @@ import '../ui/theme.dart';
 import '../version.dart';
 import 'app_state.dart';
 import 'asset_ids.dart';
-import 'audio_clips.dart' show cleanAssetId;
+import 'audio_clips.dart' show cleanAssetId, numberedName;
 import 'arrange_fx.dart';
 import 'audio_edit.dart';
 import 'native_components.dart';
@@ -214,7 +214,7 @@ Future<_Unpacked> _unpack(String path, String audioDir, String binaryDir, String
       final base = safeArchiveName(name);
       var candidate = '$dir${Platform.pathSeparator}$base';
       for (var n = 2; File(candidate).existsSync() || taken.contains(candidate.toLowerCase()); n++) {
-        candidate = '$dir${Platform.pathSeparator}${base.replaceFirst(RegExp(r'(\.[^.]*)?$'), ' $n\$1')}';
+        candidate = '$dir${Platform.pathSeparator}${numberedName(base, n)}';
       }
       taken.add(candidate.toLowerCase());
       return candidate;
@@ -399,7 +399,7 @@ extension ProjectPackaging on AppState {
     String unique(String path) {
       var p = path;
       for (var n = 2; !used.add(p.toLowerCase()); n++) {
-        p = path.replaceFirst(RegExp(r'(\.[^./]*)?$'), ' $n\$1');
+        p = numberedName(path, n);
       }
       return p;
     }
@@ -569,7 +569,7 @@ extension ProjectPackaging on AppState {
     final base = safeAudioName(source.split(RegExp(r'[/\\]')).last);
     var out = File('${dir.path}${Platform.pathSeparator}$base');
     for (var n = 2; await out.exists(); n++) {
-      out = File('${dir.path}${Platform.pathSeparator}${base.replaceFirst(RegExp(r'(\.[^.]*)?$'), ' $n\$1')}');
+      out = File('${dir.path}${Platform.pathSeparator}${numberedName(base, n)}');
     }
     final size = await File(source).length();
     if (size > PackageLimits.audioBytes) throw const FormatException('The file is over 1 GB.');

@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../../model/audio_clips.dart' show numberedName;
 import '../../../model/device_target.dart';
 import '../../../model/drums.dart';
 import '../../../model/project.dart';
@@ -31,7 +32,7 @@ class DrumSampleImport {
     final name = f.name.replaceAll(RegExp(r'[^A-Za-z0-9 ._-]'), '_');
     var out = File('${dir.path}${Platform.pathSeparator}$name');
     for (var n = 2; await out.exists(); n++) {
-      out = File('${dir.path}${Platform.pathSeparator}${name.replaceFirst(RegExp(r'(\.[^.]*)?$'), ' $n\$1')}');
+      out = File('${dir.path}${Platform.pathSeparator}${numberedName(name, n)}');
     }
     await out.writeAsBytes(await f.xFile.readAsBytes(), flush: true);
     return out.path;
