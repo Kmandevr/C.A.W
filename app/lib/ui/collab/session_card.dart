@@ -143,7 +143,7 @@ Widget sessionSwitch(String id, String title, String subtitle, bool value, Value
 
 /// A few choices side by side under a title; [defaultLabel] is named under it.
 Widget sessionChoice<T>(String id, String title, String? subtitle, T value, List<(T, String)> choices, ValueChanged<T>? onChanged,
-        {required String defaultLabel}) =>
+        {required String defaultLabel, bool wrap = false}) =>
     ListTile(
       dense: true,
       contentPadding: const EdgeInsets.symmetric(horizontal: 8),
@@ -151,22 +151,38 @@ Widget sessionChoice<T>(String id, String title, String? subtitle, T value, List
       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text('${subtitle == null ? '' : '$subtitle '}Default: $defaultLabel.', style: _sub),
         const SizedBox(height: 6),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: SegmentedButton<T>(
-            key: ValueKey('session-choice-$id'),
-            showSelectedIcon: false,
-            style: const ButtonStyle(visualDensity: VisualDensity.compact, tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-            segments: [for (final (v, label) in choices) ButtonSegment(value: v, label: Text(label))],
-            selected: {value},
-            onSelectionChanged: onChanged == null
-                ? null
-                : (v) {
-                    Haptics.tap();
-                    onChanged(v.first);
-                  },
+        if (wrap)
+          // Long labels (the rights) wrap onto lines of their own on a phone instead of scrolling sideways.
+          Wrap(key: ValueKey('session-choice-$id'), spacing: 6, runSpacing: 4, children: [
+            for (final (v, label) in choices)
+              ChoiceChip(
+                label: Text(label),
+                selected: v == value,
+                onSelected: onChanged == null
+                    ? null
+                    : (_) {
+                        Haptics.tap();
+                        onChanged(v);
+                      },
+              ),
+          ])
+        else
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SegmentedButton<T>(
+              key: ValueKey('session-choice-$id'),
+              showSelectedIcon: false,
+              style: const ButtonStyle(visualDensity: VisualDensity.compact, tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+              segments: [for (final (v, label) in choices) ButtonSegment(value: v, label: Text(label))],
+              selected: {value},
+              onSelectionChanged: onChanged == null
+                  ? null
+                  : (v) {
+                      Haptics.tap();
+                      onChanged(v.first);
+                    },
+            ),
           ),
-        ),
       ]),
     );
 

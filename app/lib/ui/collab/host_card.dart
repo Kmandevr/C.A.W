@@ -66,6 +66,7 @@ class _HostCardState extends State<HostCard> {
             maxLength: NsdLimits.maxNameChars,
             decoration: const InputDecoration(
                 labelText: 'Session name', hintText: defaultSessionName, counterText: '',
+                helperMaxLines: 2,
                 helperText: 'Shown nearby and in the notification. Default: "$defaultSessionName", never the project\'s name.'),
             onChanged: (v) => d.name = v,
           ),
@@ -82,13 +83,14 @@ class _HostCardState extends State<HostCard> {
               obscureText: true,
               decoration: const InputDecoration(
                   labelText: 'Password (optional)',
+                  helperMaxLines: 2,
                   helperText: 'Lets people join without an invite. Default: none (invites only).'),
               onChanged: (v) => d.password = v,
             ),
           ),
         sessionChoice<ContributionRights>('rights', 'Contribution rights', d.rights.notice, d.rights,
             [for (final r in ContributionRights.values) (r, r.label)], (v) => _set(() => d.rights = v),
-            defaultLabel: ContributionRights.ownerReserved.label.toLowerCase()),
+            defaultLabel: ContributionRights.ownerReserved.label.toLowerCase(), wrap: true),
         sessionSwitch('advertise', 'List it nearby', 'Devices on this Wi-Fi see its name; joining still needs an invite.',
             d.advertise, (v) => _set(() => d.advertise = v), defaultOn: defaults.advertise),
         const CardNote(
