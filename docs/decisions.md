@@ -6,6 +6,13 @@ updated: 2026-12-04
 
 # Decisions
 
+## 2026-12-04: The isolation ring: shared memory, a fixed delay, polling by default (Claude's choices)
+
+- **Chosen:** the plug-in host's audio exchange is two single-producer single-consumer rings in one shared region (engine to host, host to engine), with a fixed, versioned layout that each side checks on attach and copies into its own memory; counters and slot headers from the other process are read once and bounded, never followed. Each side keeps its own counter locally, so a peer that scribbles on the region can garble audio but cannot steer reads or writes outside it.
+- **Chosen:** the engine plays the host's output a fixed number of frames late (one nominal block) through an output FIFO in its own memory, so a callback of any size up to that delay keeps the same latency for delay compensation. A block whose output is not there plays dry (or silent) and counts a miss; output that comes after its time is dropped, never played late.
+- **Chosen:** the host polls by default and the audio side makes no system call; the optional wake (a futex on the shared wake word on Linux and Android, so no extra handle; an auto-reset event on Windows) is behind a runtime switch, off, and signals only when the host has said it sleeps. Whether the callback may make that call stays open for the owner.
+- **Chosen:** the OS parts live in `engine/platform/isolation_*.cpp` (the portable-core rule), and the two-process tests relaunch caw_tests itself (`--child NAME`), which no other test needed before. No new dependency.
+
 ## 2026-12-04: The song bridge and reconnecting (Claude's choices)
 
 - **Chosen:** the bridge works on whole trees, not on each edit: after a burst (40 ms) it sends the ops between the session's view and the open project as `ProjectTree.toTree` sees it (`treeDiff`: sets, inserts, moves outside the longest kept order, revives, deletes last; linear in a list's length apart from the longest-run search, n log n), and a remote change is the ops between the device's shared form and the view. Quick ops that all land are trusted without building the tree again. Simple, and every edit path of the app is covered without touching it; the cost is a whole-tree rebuild per push and pull (fine for project sizes so far; **[Assumption]** to measure on a large project).
