@@ -12,6 +12,12 @@ std::vector<Case>& cases() {
     return c;
 }
 
+std::vector<Child>& children() {
+    static std::vector<Child> c;
+    return c;
+}
+
+const char* argv0 = nullptr;
 bool updateGolden = false;
 void (*mixThreadsHook)(int workers) = nullptr;
 void (*playAheadHook)(int extraFrames) = nullptr;
@@ -45,6 +51,13 @@ int main(int argc, char** argv) {
     // Unbuffered, so a crash still shows the last test that finished (Windows buffers a piped stdout fully).
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
+    cawtest::argv0 = argc > 0 ? argv[0] : nullptr;
+    if (argc >= 3 && std::strcmp(argv[1], "--child") == 0) {
+        for (const auto& c : cawtest::children())
+            if (std::strcmp(c.name, argv[2]) == 0) return c.fn(argc - 3, argv + 3);
+        std::fprintf(stderr, "--child: no child entry named %s\n", argv[2]);
+        return 2;
+    }
     const char* only = nullptr;
     unsigned int shardIndex = 0;
     unsigned int shardCount = 1;

@@ -28,6 +28,18 @@ struct Reg {
     Reg(const char* n, std::function<void()> f) { cases().push_back({n, std::move(f)}); }
 };
 
+// Child entry points: `<test binary> --child NAME ARGS...` runs NAME's function with ARGS instead of the tests and
+// exits with its return value (tests/child_process.h starts one).
+struct Child {
+    const char* name;
+    int (*fn)(int argc, char** argv);
+};
+std::vector<Child>& children();
+extern const char* argv0;  // this binary's argv[0]
+struct ChildReg {
+    ChildReg(const char* n, int (*f)(int, char**)) { children().push_back({n, f}); }
+};
+
 template <class A, class B>
 std::string show(const A& a, const B& b) {
     std::ostringstream s;
@@ -44,6 +56,11 @@ std::string show(const A& a, const B& b) {
     static void CAW_CAT(test_, name)();                                   \
     static cawtest::Reg CAW_CAT(reg_, name)(#name, CAW_CAT(test_, name)); \
     static void CAW_CAT(test_, name)()
+
+#define CAW_TEST_CHILD(name)                                                       \
+    static int CAW_CAT(child_, name)(int argc, char** argv);                       \
+    static cawtest::ChildReg CAW_CAT(childreg_, name)(#name, CAW_CAT(child_, name)); \
+    static int CAW_CAT(child_, name)(int argc, char** argv)
 
 #define CHECK(c) \
     do { if (!(c)) cawtest::fail(__FILE__, __LINE__, "CHECK(" #c ")"); } while (0)
