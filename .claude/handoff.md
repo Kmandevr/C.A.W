@@ -1,6 +1,6 @@
 # Handoff
 
-Commit: 39f24b9 (session branch = Main 6a3ec73 + handoff + G13/G14/G6 + caw_host wiring, pushed; no PR yet)
+Commit: c787c18 (PR #337 open: G7, swipe-close, notification silence, MEDIA audio; Main 2505259 has #334, #335 1.1.4-alpha.1 released, #336 G8)
 Branch: ccr-bd7ac4df-86w0bh (the only branch this session may push, in both repositories; restart it from Main after each merge, never force-push)
 
 ## Goal
@@ -13,8 +13,8 @@ The main session coordinates only: plan, merge, record decisions, keep this file
 - Sub-agents: routine work (docs, merges, version bumps, CI fixes) on Sonnet; engine, real-time, design and risky reviews on the strongest model.
 
 ## Done and verified
-- Main: 1.1.3-alpha.22 released; #333 (G5, G9, G12), G1-G4, G11.
-- Session branch (pushed): G13 caw_host, G14 TLS WebSocket transport, G6 view sidecar, caw_host serving over NetHost with a persisted HostCertificate identity (full app suite 3208 passed, analyze clean, docs strict pass).
+- Main: 1.1.3-alpha.22; #333 (G5, G9, G12); #334 (G6, G13, G14 + 10 security fixes); 1.1.4-alpha.1 released; #336 (G8, 15 review fixes).
+- PR #337 (session branch): G7 revision log (7 review fixes), swipe-away closes, ducks ignored, Silence notification sounds via own AutomaticZenRule (7 security fixes), output MEDIA/MUSIC + input UNPROCESSED (owner chose music), audio mode in route snapshot. Kotlin compiled by an app.yml installables dispatch.
 
 ## Owner decisions 2026-12-03 (recorded in AutoStacc-Hub docs/caw/decisions.md, ad23a10 / c4c61e9 on its ccr branch)
 - UI: no mockup; fit the theme, all settings visible but digestible. Bring-your-own AI = a prompt the user pastes into their own AI.
@@ -22,17 +22,15 @@ The main session coordinates only: plan, merge, record decisions, keep this file
 - Telemetry: nothing of the song; session counts, device types, collaboration diagnostics (change C.A.W-Telemetry PLAN.md in the same session).
 - Away (owner): raise Arm64 cost ceilings only (overshoot + margin, documented); release 1.1.4-alpha.N after each merged batch (collab UI hidden until done); if usage runs low, merge what's built first, then G15, then UI.
 
-## In flight (worktrees under .claude/worktrees/, all from 39f24b9; agents commit as they go)
-- integ-114b: fixes for the security review's 7 findings on G14 (knock bypass via Hello.invite, unauthenticated slot hold, pong queue memory, IPv6 /64 limits, knock slots per invite, collab/ keys excluded from Android backup, caw_collab pubspec.lock + --enforce-lockfile).
-- g7-log: G7 revision log and checkpoints; g8-assets: G8 content-hashed assets.
+## In flight
+- g15-host worktree (from c787c18): G15 LAN discovery + SessionHostService (agent running).
 
 ## Next
-1. When the fixes land: security re-review of the diff, fast-forward the session branch to integ-114b, push, open the PR (G6/G13/G14 + fixes), CI wake-up ~7 min app / ~60 min engine, merge, release 1.1.4-alpha.1.
-2. Merge G7 and G8 onto the branch (after reviews), PR, release.
-3. G15 phone hosting, G16, G17, the AI prompt bridge, then the session UI (consent/rights notice, session sheet, copy grants) and the telemetry change.
+1. #337 green (engine ~60 min, plus the APK dispatch) → merge → version PR 1.1.4-alpha.2 → release dispatch.
+2. Review G15, PR; then G16 presence/blobs, G17 end-to-end test, the AI prompt, the session UI, the telemetry change.
 
 ## Open
-- Echo (owner, Rook drums, low end lost): engine live output = offline export = alpha.7 (scratchpad/echo/). Candidate: the project's drum EQ (+24 dB at 37 Hz) into a fast compressor; owner to test when back.
+- Echo: appears after voice typing in another app, fades out by itself, survives swipe-away, not always force-stop; Rook measured clean. Likely phone audio processing; #337 switches to MEDIA and logs the audio mode. Owner to try: Sound → Battery and back while it echoes.
 
 "allowed_warning", resets 2026-12-08 10:00 UTC (get_session rate_limit_info).
 
