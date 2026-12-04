@@ -193,6 +193,9 @@ const List<SettingEntry> settingEntries = [
   _E.more('audio.background', _C.quality, 'Background playback', 'Whether Android restricts C.A.W\'s battery behind other apps (Android). On a Samsung Galaxy, also add C.A.W '
       'to Never sleeping apps (Battery › Background usage limits)',
       ['battery', 'unrestricted', 'background', 'optimization', 'samsung', 'sleep', 'never sleeping', 'sleeping apps']),
+  _E.more('audio.silenceNotifications', _C.quality, 'Silence notification sounds while C.A.W is open',
+      'Notifications still show but make no sound while C.A.W is in front or playing; needs Do Not Disturb access (Android)',
+      ['notification', 'notifications', 'do not disturb', 'dnd', 'silent', 'mute', 'quiet', 'sound', 'ding', 'interrupt']),
   _E('audio.outputLatency', _C.latency, 'Latency', 'How late Bluetooth, USB or HDMI output and the microphone are, per device',
       ['bluetooth', 'delay', 'late', 'offset', 'compensation', 'a2dp', 'headphones', 'calibrate', 'tap along',
        'loopback', 'microphone', 'sync', 'playhead', 'meters']),
@@ -402,7 +405,7 @@ const Map<String, String> mergedSettings = {
 };
 
 /// Settings that exist only on Android (their rows hide elsewhere, so search leaves them out there).
-const androidOnlySettings = {'audio.background', 'audio.bufferTuning'};
+const androidOnlySettings = {'audio.background', 'audio.bufferTuning', 'audio.silenceNotifications'};
 
 /// Whether [e]'s row is on its page on this platform and build (the Play build has no Updates rows).
 bool settingAvailable(SettingEntry e) =>

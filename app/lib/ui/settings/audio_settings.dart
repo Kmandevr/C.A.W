@@ -10,6 +10,7 @@ import '../../model/audio_record.dart';
 import '../../model/settings.dart';
 import '../theme.dart';
 import '../background_playback_ui.dart';
+import '../silence_notifications_ui.dart';
 import 'audio_input_settings.dart';
 import 'latency_settings.dart';
 import 'midi_settings.dart';
@@ -262,6 +263,7 @@ class _SoundSettingsState extends State<SoundSettings> {
     final rec = AudioRecorder.current;
     Widget input(Set<String> ids) => rec == null ? AudioInputSettingsOff(only: ids) : AudioInputSettings(recorder: rec, only: ids);
     final tuning = settingEntry('audio.bufferTuning')!;
+    final silence = settingEntry('audio.silenceNotifications')!;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       // Audio devices: the output, the input and its channels, and the rate, together (owner, 2026-11-18).
       SettingsCardView(card: SettingsCard.devices, rows: [
@@ -306,6 +308,7 @@ class _SoundSettingsState extends State<SoundSettings> {
                 : 'Hear the mix in mono to check what cancels; for listening only'),
         exclusive,
         BackgroundPlaybackRow(state: widget.deps.state),
+        if (settingAvailable(silence)) SilenceNotificationsRow(settings: s2, state: widget.deps.state),
       ]),
       SettingsCardView(card: SettingsCard.latency, rows: [
         LatencySettingsRow(state: widget.deps.state),

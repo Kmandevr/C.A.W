@@ -511,6 +511,10 @@ class Settings extends ChangeNotifier {
   /// (Android's "becoming noisy" broadcast; a removed output on desktop). On by default.
   bool pauseOnUnplug = true;
 
+  /// Settings › Sound (owner, 2026-12-04, Android): notification sounds silenced through Do Not Disturb while C.A.W is
+  /// in front or playing, the notifications still shown (model/notification_silencer.dart). Off by default.
+  bool silenceNotifications = false;
+
   /// The live output's safety limiter (API 35, #244): on by default; never in exports.
   bool safetyLimiter = true;
   /// Play-ahead (docs/engine.md "Play-ahead"): on by default; the Performance page's CPU section switches it
@@ -844,6 +848,7 @@ class Settings extends ChangeNotifier {
         'export_seconds': exportSeconds,
         'export_naming': exportNaming.name,
         'pause_on_unplug': pauseOnUnplug,
+        'silence_notifications': silenceNotifications,
         'safety_limiter': safetyLimiter,
         'play_ahead': playAhead,
         if (memory != null) 'memory': memory!.toJson(),
@@ -1055,6 +1060,7 @@ class Settings extends ChangeNotifier {
     exportSeconds = num_('export_seconds', 1, 120) ?? exportSeconds;
     exportNaming = pick(ExportNaming.values, j['export_naming'], exportNaming);
     pauseOnUnplug = flag('pause_on_unplug') ?? pauseOnUnplug;
+    silenceNotifications = flag('silence_notifications') ?? silenceNotifications;
     safetyLimiter = flag('safety_limiter') ?? safetyLimiter;
     playAhead = flag('play_ahead') ?? playAhead;
     if (j.containsKey('memory')) memory = MemoryBudget.fromJson(j['memory']);
