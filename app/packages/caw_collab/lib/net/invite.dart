@@ -17,6 +17,7 @@ class InviteFormatError implements Exception {
 
 final _label = RegExp(r'^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$');
 final _value = RegExp(r'^[A-Za-z0-9._:,-]*$');
+final _terms = RegExp(r'^[a-z]{1,16}$');
 
 /// Whether [a] is an IP literal (no zone) or a DNS name of at most 253 characters.
 bool isValidInviteAddress(String a) {
@@ -28,24 +29,28 @@ bool isValidInviteAddress(String a) {
 
 /// One invite: where the host listens, which session, the secret that lets a device knock, and the certificate
 /// fingerprint the device pins. The string form is
-/// `caw://join?v=1&s=<session>&a=<address>[,<address>...]&p=<port>&k=<secret>&f=<fingerprint>`, the secret (16
-/// bytes) and the fingerprint (32 bytes) in unpadded base64url. It is also the QR code's payload.
+/// `caw://join?v=1&s=<session>&a=<address>[,<address>...]&p=<port>&k=<secret>&f=<fingerprint>[&t=<terms>]`, the
+/// secret (16 bytes) and the fingerprint (32 bytes) in unpadded base64url. It is also the QR code's payload. The
+/// optional [terms] is the host's word for the session's contribution rights, shown to the person invited before
+/// they join; it is the host's statement only (what a member may keep comes from its grants).
 ///
 /// Assumption: the scheme, the field letters and the limits ([maxLength], [maxAddresses]) are this package's own
 /// choices. The secret is a bearer credential until the invite is used or expires: share the string only with
 /// the person invited, and never log it.
 class InviteLink {
-  InviteLink({required List<String> addresses, required this.port, required this.sessionId, required this.secret, required this.fingerprint})
+  InviteLink(
+      {required List<String> addresses, required this.port, required this.sessionId, required this.secret, required this.fingerprint, this.terms})
       : addresses = List.unmodifiable(addresses) {
     final p = _problem();
     if (p != null) throw ArgumentError('invite: $p');
   }
 
   /// A new invite with a fresh secret from a secure random source.
-  factory InviteLink.create({required List<String> addresses, required int port, required String sessionId, required String fingerprint, Random? random}) {
+  factory InviteLink.create(
+      {required List<String> addresses, required int port, required String sessionId, required String fingerprint, String? terms, Random? random}) {
     final r = random ?? Random.secure();
     return InviteLink(
-        addresses: addresses, port: port, sessionId: sessionId, fingerprint: fingerprint,
+        addresses: addresses, port: port, sessionId: sessionId, fingerprint: fingerprint, terms: terms,
         secret: b64u(Uint8List.fromList(List.generate(16, (_) => r.nextInt(256)))));
   }
 
@@ -66,6 +71,9 @@ class InviteLink {
   /// The host certificate's SHA-256 as 64 lowercase hex digits ([certificateFingerprint]).
   final String fingerprint;
 
+  /// The host's contribution-rights word (1 to 16 lowercase letters), or null when the invite names none.
+  final String? terms;
+
   /// The hash the host registers the invite under ([inviteSecretHash]).
   String get secretHash => inviteSecretHash(secret);
 
@@ -77,6 +85,7 @@ class InviteLink {
     final s = fromB64u(secret);
     if (s == null || s.length != 16 || secret.length != 22) return 'the secret is not 16 bytes of base64url';
     if (fromHex(fingerprint)?.length != 32) return 'the fingerprint is not 64 hex digits';
+    if (terms != null && !_terms.hasMatch(terms!)) return 'the terms are not 1 to 16 lowercase letters';
     return null;
   }
 
@@ -85,7 +94,8 @@ class InviteLink {
 
   /// The string form (the QR payload).
   String encode() =>
-      '${prefix}v=$version&s=$sessionId&a=${addresses.join(',')}&p=$port&k=$secret&f=${b64u(fromHex(fingerprint)!)}';
+      '${prefix}v=$version&s=$sessionId&a=${addresses.join(',')}&p=$port&k=$secret&f=${b64u(fromHex(fingerprint)!)}'
+      '${terms == null ? '' : '&t=$terms'}';
 
   /// Parses an untrusted invite string, refusing anything over [maxLength], with an unknown, missing or repeated
   /// field, another version, or a malformed value; throws [InviteFormatError] and nothing else.
@@ -98,12 +108,12 @@ class InviteLink {
       final eq = part.indexOf('=');
       if (eq <= 0) bad('a field is malformed');
       final k = part.substring(0, eq), v = part.substring(eq + 1);
-      if (!const {'v', 's', 'a', 'p', 'k', 'f'}.contains(k)) bad('unknown field');
+      if (!const {'v', 's', 'a', 'p', 'k', 'f', 't'}.contains(k)) bad('unknown field');
       if (fields.containsKey(k)) bad('a repeated field');
       if (!_value.hasMatch(v)) bad('a value has characters an invite never uses');
       fields[k] = v;
     }
-    if (fields.length != 6) bad('a field is missing');
+    if (fields.length != (fields.containsKey('t') ? 7 : 6)) bad('a field is missing');
     if (fields['v'] != '$version') bad('an invite of another version: update C.A.W');
     final port = RegExp(r'^[0-9]{1,5}$').hasMatch(fields['p']!) ? int.parse(fields['p']!) : -1;
     final f = fields['f']!.length == 43 ? fromB64u(fields['f']!) : null;
@@ -111,7 +121,8 @@ class InviteLink {
     final addresses = fields['a']!.split(',');
     if (addresses.length > maxAddresses) bad('too many addresses');
     try {
-      return InviteLink(addresses: addresses, port: port, sessionId: fields['s']!, secret: fields['k']!, fingerprint: hexOf(f));
+      return InviteLink(
+          addresses: addresses, port: port, sessionId: fields['s']!, secret: fields['k']!, fingerprint: hexOf(f), terms: fields['t']);
     } on ArgumentError catch (e) {
       bad('${e.message}');
     }

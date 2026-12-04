@@ -732,7 +732,9 @@ class HostCore {
       } else {
         token = issued = randomSecret(random);
       }
-      final grants = role.grants;
+      final grants = settings.memberCopies || m == config.owner
+          ? role.grants
+          : [for (final g in role.grants) if (g.capability != Capability.renderExport) g];
       permissions.set(m, grants);
       _tokens[m] = secretHash(token);
       _lastSeen[m] = _now;

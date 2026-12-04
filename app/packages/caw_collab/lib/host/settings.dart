@@ -43,6 +43,7 @@ class HostSettings {
     this.whoMayHost = HostEligibility.editors,
     this.maxScore = 1000,
     this.defaultRole = Role.collaborator,
+    this.memberCopies = true,
     this.passwordTriesPerMinute = 5,
     this.passwordTriesPerMinuteGlobal = 30,
     this.passwordChecksAtOnce = 1,
@@ -110,6 +111,12 @@ class HostSettings {
   /// Assumption: the design doesn't say; collaborator lets a "click Host and it just works" session edit at once,
   /// and the owner can narrow it with an access change.
   final Role defaultRole;
+
+  /// Whether a member's role brings its `render_export` (the copy grant: keeping, saving and exporting a copy of the
+  /// song) when the member is admitted. Off, a member joins without it whatever the role, and only the owner's access
+  /// change gives it, one member at a time (the app's "all rights reserved" sessions; owner, 2026-12-03: only the
+  /// host and those it gives a copy keep the song). The owner always keeps it.
+  final bool memberCopies;
 
   /// Password tries one address (or transport identity) may make in any 60 seconds, and all addresses together.
   final int passwordTriesPerMinute;
