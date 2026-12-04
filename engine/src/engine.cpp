@@ -151,7 +151,7 @@ int64_t Engine::midiClockNs() noexcept {
 // song plays past any count-in; a loop's wrap before the beat is not looked at: the start then lands off the beat).
 void Engine::takePreview() noexcept {
     SamplePreview::SongClock clock;
-    if (playing_ && countInLeft_ == 0 && stopFade_ == 0 && !jumpWait_) {  // (a jump's old position is not the clock)
+    if (playing_ && !paused_ && countInLeft_ == 0 && stopFade_ == 0 && !jumpWait_) {  // (a jump's old position is not the clock)
         const double step = songStep(g_);
         const double beat = step / 4.0;
         const double nextBeat = std::ceil(beat - 1e-9);
@@ -267,8 +267,13 @@ void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp)
         const double at = std::isfinite(fromStep) && fromStep > 0 ? song_->tempo.roundFrame(fromStep) : 0.0;
         g_ = at > 0 && at < static_cast<double>(loopLen_) ? static_cast<int64_t>(at) : 0;
     }
-    playRampIn_ = g_ > 0 || stopFade_ > 0 || jumpWait_ ? std::max(1, static_cast<int>(kStopSeconds * sr_)) : 0;
+    playRampLen_ = std::max(1, static_cast<int>(kStopSeconds * sr_));
+    playRampIn_ = g_ > 0 || stopFade_ > 0 || jumpWait_ ? playRampLen_ : 0;
     stopFade_ = 0;
+    stopAt_ = -1;
+    pauseFade_ = 0;
+    paused_ = false;
+    silentEnd_ = false;
     jumpWait_ = false;
     jumpFade_ = 0;
     lanesOff(midiFrame_, true);  // MIDI-out layers: what sounds ends, and each one's program goes out (API 47)
@@ -620,6 +625,11 @@ void Engine::applyCommands() noexcept {
         AheadRoute route = AheadRoute::Apply;
         if (aheadTracks_.load(std::memory_order_relaxed) > 0) {
             route = aheadRoute(c);
+            // Paused, no ring plays on to where a parked or offered edit would apply, so it would wait for the
+            // resume (and a full inbox would hold every command behind it, the resume's too): every track comes back
+            // live now instead (nothing of a ring is heard while frozen) and the edit applies.
+            if (paused_ && (route == AheadRoute::Park || route == AheadRoute::Offer))
+                route = aheadDropAll(aheadCauseOf(c)) ? AheadRoute::Apply : AheadRoute::Wait;
             if (route == AheadRoute::Wait) break;
             if (route == AheadRoute::Taken) {  // its producer took it (a staged track's automation)
                 cmds_->pop(c);
@@ -662,14 +672,14 @@ void Engine::applyCommands() noexcept {
 // (finishSample) from the level it has (a jump during the last one's fade in, from where that got to) while the Play is
 // held (applyCommands). Before, the old position stopped dead under the new one's fade in.
 bool Engine::jumpStart(const Cmd& c) noexcept {
-    if (!playing_ || stopFade_ > 0 || countInLeft_ > 0) return false;
+    if (!playing_ || paused_ || stopFade_ > 0 || countInLeft_ > 0) return false;  // frozen: Play ends the pause (applyCommand)
     jumpWait_ = true;
     const int len = std::max(1, static_cast<int>(std::llround(kJumpFadeSeconds * sr_)));
-    const int in = std::max(1, static_cast<int>(kStopSeconds * sr_));
-    const double level = playRampIn_ > 0 ? 1.0 - static_cast<double>(playRampIn_) / in : 1.0;
+    const double level = playLevel();
     jumpLen_ = len;
     jumpFade_ = std::max(1, static_cast<int>(std::lround(level * len)));
     playRampIn_ = 0;
+    pauseFade_ = 0;  // a Play during a pause's fade out: the jump fades out from where that got to
     // MIDI out (API 47), as at a Stop: what it played ends and the clock stops now; the Play starts it again.
     lanesOff(midiFrame_, false);
     if (clockPorts_) clockSend(clockPorts_, midiFrame_, midibyte::kStop);
@@ -1064,6 +1074,7 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 break;
             }
             case Cmd::Play:
+                if (paused_) endPauseSilently();  // what was frozen never sounds: the Play starts as from a stop
                 countInLeft_ = 0;
                 if (c.countInBeats > 0 && stepLen_ > 0 && !playing_) {
                     // Count-in: clicks first; process() starts the playback when they end. Its beats are the
@@ -1091,23 +1102,72 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 touchPlayStamp_ = c.touchStamp;
                 break;
             case Cmd::Stop:
+                countInLeft_ = 0;  // a Stop during the count-in cancels it
+                if (paused_) {  // frozen: it ends silently (the pause already took the song to silence)
+                    endPauseSilently();
+                    break;
+                }
                 if (playing_ && stopFade_ == 0) {  // MIDI out (API 47): notes end and the clock stops at once
                     lanesOff(midiFrame_, false);
                     if (clockPorts_) clockSend(clockPorts_, midiFrame_, midibyte::kStop);
                     clockPorts_ = 0;
                 }
-                countInLeft_ = 0;  // a Stop during the count-in cancels it
                 if (playing_ && stopFade_ == 0) {
-                    // From the level a fade in has reached (a Stop just after Play or a jump): no step up to full level.
-                    const int len = std::max(1, static_cast<int>(kStopSeconds * sr_));
-                    stopFade_ = playRampIn_ > 0 ? std::max(1, len - playRampIn_) : len;
+                    // Owner, 2026-12-04: the transport stops here, at this callback's first sample, and stays there.
+                    // From the level a fade in (or a pause's fade out) has reached: no step up to full level.
+                    const double level = playLevel();
+                    stopAt_ = g_;
+                    if (aheadTracks_.load(std::memory_order_relaxed) > 0) {
+                        // Tracks ahead cannot hand back their state at this sample (their producers ran past it):
+                        // their rings play on under a short fade, as live tracks do, then everything comes back.
+                        stopLen_ = std::max(1, static_cast<int>(std::lround(kStopAheadSeconds * sr_)));
+                        stopFade_ = std::max(1, static_cast<int>(std::lround(level * stopLen_)));
+                    } else {
+                        // Nothing plays on: notes are released now and the instruments and effects ring out at full
+                        // level (or on up from the level a fade in had reached).
+                        playing_ = false;
+                        const int len = std::max(1, static_cast<int>(kStopSeconds * sr_));
+                        endPlayback(static_cast<int>(std::lround((1.0 - level) * len)), len);
+                        stopAt_ = -1;
+                    }
                 }
                 playRampIn_ = 0;
+                pauseFade_ = 0;
+                break;
+            case Cmd::Pause:
+                if (c.flag) {
+                    if (countInLeft_ > 0) {  // during a count-in: it is cancelled, as by a Stop
+                        countInLeft_ = 0;
+                        break;
+                    }
+                    if (!playing_ || paused_ || pauseFade_ > 0 || stopFade_ > 0 || jumpWait_) break;
+                    // The output fades out over kPauseFadeSeconds (from the level a fade in reached), then freezes.
+                    // Whole engine blocks (128 frames at 48 kHz, 2.7 ms; 64 at 44.1 kHz), so the freeze, and the resume's
+                    // fade in, keep the chunks on the grid they had: the bits after the resume are the unpaused ones.
+                    pauseLen_ = kBlock * std::max(1, static_cast<int>(std::lround(kPauseFadeSeconds * sr_ / kBlock)));
+                    pauseFade_ = std::max(1, static_cast<int>(std::lround(playLevel() * pauseLen_)));
+                    playRampIn_ = 0;
+                } else if (paused_) {
+                    // Resume: on from the frozen sample, fading in as the pause faded out.
+                    paused_ = false;
+                    playRampLen_ = pauseLen_;
+                    playRampIn_ = pauseLen_;
+                    clockStart(midiFrame_);  // MIDI clock out: Song Position and Continue
+                } else if (pauseFade_ > 0) {
+                    // Resumed before the fade out ended: back up from the level it reached.
+                    playRampLen_ = pauseLen_;
+                    playRampIn_ = std::max(0, pauseLen_ - pauseFade_);
+                    pauseFade_ = 0;
+                } else if (!playing_ && countInLeft_ == 0) {
+                    startPlay(c.fromStep, c.playCount, c.touchStamp);  // nothing was paused: a Play from the step
+                }
                 break;
             case Cmd::AuditionOnly:
                 auditionOnly_ = c.flag;
                 break;
             case Cmd::Preview:
+                // Frozen: a note started now would only sound at the resume; its glides and note offs still apply.
+                if (paused_ && c.previewOp == 0) break;
                 previewCommand(c);
                 break;
             case Cmd::SetOrder:
@@ -1509,6 +1569,39 @@ void Engine::endSlotPlayback(Slot& s) noexcept {
             if (s.sends->routes[j].ring) s.sends->routes[j].ring->clear();
     s.delayStale = true;  // the next play starts from silence, as an export does, not the song's last frames
     s.routesStale = true;
+    if (silentEnd_) {  // a pause ended by Stop or Play: nothing frozen rings out
+        if (s.inserts) s.inserts->reset();
+        s.insertTail = false;
+        s.tailFade = 0;
+        s.insertsIdle = true;
+        s.previewing = false;
+        if (!s.track) return;
+        if (s.midiOut) {
+            s.midiOut->notes().releaseAll(0, true);
+            if (!s.midiOut->notes().holdsPreview()) {
+                s.midiOut->notes().forget(false);
+                s.midiOut->notes().clearEvents();
+            }
+        }
+        bool holds = false;
+        if (s.instrument) {
+            NoteEvents& notes = *s.instrument->notes();
+            notes.releaseAll(0, true);
+            holds = notes.holdsPreview();
+            if (!holds) {  // a held preview keeps its instrument (as at Play)
+                s.instrument->reset();
+                notes.forget(false);
+                notes.clearEvents();
+                s.instrumentIdle = true;
+            }
+        }
+        s.previewing = holds;
+        if (holds) previewing_ = true;
+        s.previewTail = 0;
+        s.previewN = s.lastN + 1;
+        s.previewQuiet = 0;
+        return;
+    }
     if (s.inserts) {
         s.tailCap = tailCapOf(*s.inserts);
         if (s.tailCap > 0 && s.active && !(slotTarget(s) == 0.0 && s.gain == 0.0)) {  // a bus's reverb rings out too
@@ -1541,8 +1634,12 @@ void Engine::endSlotPlayback(Slot& s) noexcept {
     s.previewQuiet = 0;
 }
 
-void Engine::endPlayback() noexcept {
-    if (masterChain_) {
+void Engine::endPlayback(int rampFrames, int rampLen) noexcept {
+    if (masterChain_ && silentEnd_) {
+        masterTailLeft_ = 0;
+        masterTailFade_ = 0;
+        masterChain_->reset();
+    } else if (masterChain_) {
         masterTailLeft_ = tailCapOf(*masterChain_);
         masterQuiet_ = 0;
         masterTailFade_ = 0;
@@ -1555,7 +1652,51 @@ void Engine::endPlayback() noexcept {
     }
     // Play-ahead: the ahead tracks come back now (or once their producer lets go) and end the same way there.
     if (ahead_) aheadStopped();
-    previewRampIn_ = previewing_ ? std::max(1, static_cast<int>(kStopSeconds * sr_)) : 0;
+    previewRampLen_ = std::max(1, rampLen);
+    previewRampIn_ = previewing_ ? std::clamp(rampFrames, 0, previewRampLen_) : 0;
+}
+
+double Engine::playLevel() const noexcept {
+    if (pauseFade_ > 0) return static_cast<double>(pauseFade_) / pauseLen_;
+    if (playRampIn_ > 0) return 1.0 - static_cast<double>(playRampIn_) / playRampLen_;
+    return 1.0;
+}
+
+// The pause's fade out has ended at a chunk's end: from here nothing in the song runs until the resume (process()).
+// MIDI out cannot freeze a synth it drives: its notes end and the clock stops, and the resume sends Continue.
+void Engine::beginPause() noexcept {
+    paused_ = true;
+    pauseFade_ = 0;
+    lanesOff(midiFrame_, false);
+    if (clockPorts_) clockSend(clockPorts_, midiFrame_, midibyte::kStop);
+    clockPorts_ = 0;
+}
+
+// A Stop or a Play while frozen: the transport is stopped where it froze and every slot starts from silence (no
+// tails: the pause took the song to silence and nothing of it sounds again). Tracks still ahead come back the same
+// way (aheadStopped, endSlotPlayback with silentEnd_, until the next Play).
+void Engine::endPauseSilently() noexcept {
+    paused_ = false;
+    pauseFade_ = 0;
+    playing_ = false;
+    stopAt_ = -1;
+    silentEnd_ = true;
+    endPlayback(0, 1);
+}
+
+// Paused: the device's notes on are dropped (they would only sound at the resume, late); everything else (notes off,
+// controllers, the pedal) waits in the list for the resume's first callback, as for a callback with no room.
+void Engine::holdDeviceMidi() noexcept {
+    const int64_t test = midiClockTest_.load(std::memory_order_relaxed);
+    cbTimeNs_.store(test >= 0 ? test : midiClockNs(), std::memory_order_relaxed);
+    cbPos_.store(-1, std::memory_order_release);
+    Midi2Event e;
+    while (midiPendingCount_ < Midi2InputQueue::kCapacity && midiIn_.pop(e)) {
+        if (e.type == Midi2EventType::NoteOn) continue;
+        PendingMidi& p = midiPending_[midiPendingCount_++];
+        p.e = e;
+        p.done = false;
+    }
 }
 
 bool Engine::playsNotes(const Slot& s) noexcept { return s.track; }
@@ -3106,7 +3247,7 @@ void Engine::runMasterNode(const float* inL, const float* inR, float* outL, floa
             yr += v;
         }
         if (stopFade_ > 0) {
-            fade = static_cast<double>(stopFade_) / (kStopSeconds * sr_);
+            fade = static_cast<double>(stopFade_) / stopLen_;
             if (--stopFade_ == 0) {
                 playing_ = false;
                 stopEnded_ = true;
@@ -3115,12 +3256,12 @@ void Engine::runMasterNode(const float* inL, const float* inR, float* outL, floa
             fade = 0.0;
         } else if (jumpWait_) {  // a jump: the old position fades out over 5 ms, then silence until it lands
             fade = jumpFade_ > 0 ? static_cast<double>(jumpFade_--) / jumpLen_ : 0.0;
+        } else if (pauseFade_ > 0) {  // a pause: out to exactly 0 on its last sample, where everything freezes
+            fade = static_cast<double>(--pauseFade_) / pauseLen_;
         } else if (previewChunk_ && previewRampIn_ > 0) {
-            const int len = std::max(1, static_cast<int>(kStopSeconds * sr_));
-            fade = 1.0 - static_cast<double>(previewRampIn_--) / len;
+            fade = 1.0 - static_cast<double>(previewRampIn_--) / previewRampLen_;
         } else if (playing_ && playRampIn_ > 0) {
-            const int len = std::max(1, static_cast<int>(kStopSeconds * sr_));
-            fade = 1.0 - static_cast<double>(playRampIn_--) / len;
+            fade = 1.0 - static_cast<double>(playRampIn_--) / playRampLen_;
         } else {
             fade = 1.0;  // a fade in that ended earlier in this chunk is done: the rest is at full level
         }
@@ -3371,114 +3512,145 @@ void Engine::process(float* left, float* right, int frames) noexcept {
     mixOn_.store(mixParallel_, std::memory_order_relaxed);
     if (pool_) {
         const PartScope pool(parts(), Part::MixPool);
-        const bool idle = !mixParallel_ || (!playing_ && !previewing_ && countInLeft_ == 0);
+        const bool idle = !mixParallel_ || paused_ || (!playing_ && !previewing_ && countInLeft_ == 0);
         pool_->park(idle);
         // Only when the last callback handed the pool a level: a project whose levels have one busy node each
         // (one heavy instrument) never has idle workers spinning beside the callback (on a hyperthreaded core they
         // slow it). Otherwise the first level published wakes them.
         pool_->beginCallback(!idle && poolUsedLast_);
     }
-    takeDeviceMidi(frames);
+    if (paused_) holdDeviceMidi();
+    else takeDeviceMidi(frames);
     takeToneRequest();
     takePreview();
-    if (!playing_ && monitorWanted_.load(std::memory_order_relaxed)) wakeMonitors();
-    // A device (re)start or the app going to the background: a throttled stretch must not thin the song for good.
-    if (sheddingReset_.exchange(false, std::memory_order_acq_rel)) resetShedding();
-    if (overloadPending_) {
-        overloadPending_ = false;
-        if (shedding_.load(std::memory_order_relaxed)) pickOverloadVictim();  // off: the Benchmark's engine (setShedding)
-    }
-    if (restorePending_) {
-        restorePending_ = false;
-        restoreOne();
-    }
-    aheadBegin(frames);  // play-ahead: untouched tracks go ahead (engine_ahead.cpp)
-    int i = 0;
-    while (i < frames) {
-        if (countInLeft_ > 0) {
-            // Count-in: the transport waits while the clicks play (previews play over them), then starts on the
-            // sample after the last beat, once the retire queue has room for a Play (else a chunk later).
-            const int m = static_cast<int>(std::min<int64_t>({static_cast<int64_t>(frames - i), kBlock, countInLeft_}));
-            int done = m;
-            if (previewing_) {
+    // Paused (owner, 2026-12-04): frozen. Nothing in the song runs, so every instrument, effect, modulator, ring and
+    // the position hold where they were; the output is silence, with the test tone and the sample preview on it. The
+    // commands above still applied (a Stop or Play ends the freeze; an edit waits in its slot for the resume).
+    if (paused_) {
+        std::fill(left, left + frames, 0.0f);
+        std::fill(right, right + frames, 0.0f);
+        mixToneOnly(left, right, frames);
+        if (PlayAhead* a = aheadPtr_.load(std::memory_order_acquire)) a->hot.store(false, std::memory_order_relaxed);
+    } else {
+        if (!playing_ && monitorWanted_.load(std::memory_order_relaxed)) wakeMonitors();
+        // A device (re)start or the app going to the background: a throttled stretch must not thin the song for good.
+        if (sheddingReset_.exchange(false, std::memory_order_acq_rel)) resetShedding();
+        if (overloadPending_) {
+            overloadPending_ = false;
+            if (shedding_.load(std::memory_order_relaxed)) pickOverloadVictim();  // off: the Benchmark's engine (setShedding)
+        }
+        if (restorePending_) {
+            restorePending_ = false;
+            restoreOne();
+        }
+        aheadBegin(frames);  // play-ahead: untouched tracks go ahead (engine_ahead.cpp)
+        int i = 0;
+        while (i < frames) {
+            if (countInLeft_ > 0) {
+                // Count-in: the transport waits while the clicks play (previews play over them), then starts on the
+                // sample after the last beat, once the retire queue has room for a Play (else a chunk later).
+                const int m = static_cast<int>(std::min<int64_t>({static_cast<int64_t>(frames - i), kBlock, countInLeft_}));
+                int done = m;
+                if (previewing_) {
+                    previewChunk_ = true;
+                    midiChunkFrom_ = i;
+                    tapAt_ = i;
+                    aheadCallbackLeft_ = frames - i;
+                    done = processChunk(left + i, right + i, m);
+                    previewChunk_ = false;
+                } else {
+                    std::fill(left + i, left + i + m, 0.0f);
+                    std::fill(right + i, right + i + m, 0.0f);
+                    mixToneOnly(left + i, right + i, m);
+                }
+                for (int j = 0; j < done; ++j) {
+                    if (countInAt_ % countInBeat_ == 0) startClick((countInAt_ / countInBeat_) % std::max(1, countInBar_) == 0);
+                    ++countInAt_;
+                    const float v = static_cast<float>(nextClick());
+                    left[i + j] = std::clamp(left[i + j] + v, -1.0f, 1.0f);
+                    right[i + j] = std::clamp(right[i + j] + v, -1.0f, 1.0f);
+                }
+                countInLeft_ -= done;
+                i += done;
+                midiFrame_ = i;  // a Play here sends its clock and programs from this frame
+                if (countInLeft_ == 0) {
+                    if (canRetire(static_cast<size_t>(2 * slotCount_))) startPlay(countInFrom_, countInPlayCount_, countInTouchStamp_);
+                    else countInLeft_ = 1;  // [Assumption] a full retire queue is rare; the start slips by a sample
+                }
+                continue;
+            }
+            if (!playing_) {
+                if (!previewing_) {
+                    std::fill(left + i, left + frames, 0.0f);
+                    std::fill(right + i, right + frames, 0.0f);
+                    mixToneOnly(left + i, right + i, frames - i);
+                    break;
+                }
+                // Stopped with previews: they play, the transport stays where it is.
                 previewChunk_ = true;
                 midiChunkFrom_ = i;
                 tapAt_ = i;
                 aheadCallbackLeft_ = frames - i;
-                done = processChunk(left + i, right + i, m);
+                const int m = processChunk(left + i, right + i, std::min(frames - i, kBlock));
                 previewChunk_ = false;
-            } else {
-                std::fill(left + i, left + i + m, 0.0f);
-                std::fill(right + i, right + i + m, 0.0f);
-                mixToneOnly(left + i, right + i, m);
+                i += m;
+                continue;
             }
-            for (int j = 0; j < done; ++j) {
-                if (countInAt_ % countInBeat_ == 0) startClick((countInAt_ / countInBeat_) % std::max(1, countInBar_) == 0);
-                ++countInAt_;
-                const float v = static_cast<float>(nextClick());
-                left[i + j] = std::clamp(left[i + j] + v, -1.0f, 1.0f);
-                right[i + j] = std::clamp(right[i + j] + v, -1.0f, 1.0f);
+            // The song loops at its end, or at the loop range's end while that is on (and before it).
+            const int64_t wrap = wrapAt();
+            // A jump's fade out ends on a chunk's end, where it lands.
+            const int jumpLeft = jumpFade_;
+            // ... and a pause's, where everything freezes.
+            const int pauseLeft = pauseFade_;
+            const int maxM = static_cast<int>(std::min<int64_t>({static_cast<int64_t>(frames - i), kBlock, wrap - g_,
+                                                                 jumpLeft > 0 ? jumpLeft : kBlock,
+                                                                 pauseLeft > 0 ? pauseLeft : kBlock}));
+            midiChunkFrom_ = i;
+            tapAt_ = i;
+            aheadCallbackLeft_ = frames - i;
+            const int m = processChunk(left + i, right + i, maxM);
+            if (jumpLeft > 0 && jumpFade_ == jumpLeft) jumpFade_ = std::max(0, jumpFade_ - m);  // a chunk with no master stage
+            if (pauseLeft > 0 && pauseFade_ == pauseLeft) pauseFade_ = std::max(0, pauseFade_ - m);  // (likewise)
+            if (clockPorts_) clockChunk(i, m);  // MIDI clock out (API 47): this chunk's ticks
+            bool stopped = false;
+            if (stopEnded_) {
+                stopEnded_ = false;
+                stopped = true;
+                const int len = std::max(1, static_cast<int>(std::lround(kStopAheadSeconds * sr_)));
+                endPlayback(len, len);  // the tails come back in as the song went out
             }
-            countInLeft_ -= done;
-            i += done;
-            midiFrame_ = i;  // a Play here sends its clock and programs from this frame
-            if (countInLeft_ == 0) {
-                if (canRetire(static_cast<size_t>(2 * slotCount_))) startPlay(countInFrom_, countInPlayCount_, countInTouchStamp_);
-                else countInLeft_ = 1;  // [Assumption] a full retire queue is rare; the start slips by a sample
+            g_ += m;
+            if (g_ >= wrap) {
+                g_ = loopRange_ ? loopFrom_ : 0;
+                ++epoch_;
+                if (clockPorts_) clockLoop(i + m);
             }
-            continue;
-        }
-        if (!playing_) {
-            if (!previewing_) {
+            if (stopped && stopAt_ >= 0) {  // the position stays where the Stop came, not where its fade ended
+                g_ = stopAt_;
+                stopAt_ = -1;
+            }
+            i += m;
+            if (jumpLeft > 0 && jumpFade_ == 0) {  // the jump lands at the end of the chunk where its fade ended
+                midiFrame_ = i;  // its Play sends its clock and programs from this frame
+                landJump();
+            }
+            if (pauseLeft > 0 && pauseFade_ == 0 && playing_) {  // faded out: frozen from the next sample
+                midiFrame_ = i;
+                beginPause();
                 std::fill(left + i, left + frames, 0.0f);
                 std::fill(right + i, right + frames, 0.0f);
                 mixToneOnly(left + i, right + i, frames - i);
                 break;
             }
-            // Stopped with previews: they play, the transport stays where it is.
-            previewChunk_ = true;
-            midiChunkFrom_ = i;
-            tapAt_ = i;
-            aheadCallbackLeft_ = frames - i;
-            const int m = processChunk(left + i, right + i, std::min(frames - i, kBlock));
-            previewChunk_ = false;
-            i += m;
-            continue;
         }
-        // The song loops at its end, or at the loop range's end while that is on (and before it).
-        const int64_t wrap = wrapAt();
-        // A jump's fade out ends on a chunk's end, where it lands.
-        const int jumpLeft = jumpFade_;
-        const int maxM = static_cast<int>(std::min<int64_t>({static_cast<int64_t>(frames - i), kBlock, wrap - g_,
-                                                             jumpLeft > 0 ? jumpLeft : kBlock}));
-        midiChunkFrom_ = i;
-        tapAt_ = i;
-        aheadCallbackLeft_ = frames - i;
-        const int m = processChunk(left + i, right + i, maxM);
-        if (jumpLeft > 0 && jumpFade_ == jumpLeft) jumpFade_ = std::max(0, jumpFade_ - m);  // a chunk with no master stage
-        if (clockPorts_) clockChunk(i, m);  // MIDI clock out (API 47): this chunk's ticks
-        if (stopEnded_) {
-            stopEnded_ = false;
-            endPlayback();
-        }
-        g_ += m;
-        if (g_ >= wrap) {
-            g_ = loopRange_ ? loopFrom_ : 0;
-            ++epoch_;
-            if (clockPorts_) clockLoop(i + m);
-        }
-        i += m;
-        if (jumpLeft > 0 && jumpFade_ == 0) {  // the jump lands at the end of the chunk where its fade ended
-            midiFrame_ = i;  // its Play sends its clock and programs from this frame
-            landJump();
-        }
+        aheadEnd();  // play-ahead: groups go ahead at a callback's end, so the thread renders their first frames
+        if (midiPendingCount_ > 0) endDeviceMidi(frames);
+        if (previewing_) updatePreviewing(frames);
     }
-    aheadEnd();  // play-ahead: groups go ahead at a callback's end, so the thread renders their first frames
-    if (midiPendingCount_ > 0) endDeviceMidi(frames);
-    if (previewing_) updatePreviewing(frames);
     toneActive_.store(toneLeft_ > 0, std::memory_order_release);
     samplePreview_->publish();
-    playingFlag_.store(playing_, std::memory_order_relaxed);
+    playingFlag_.store(playing_ && !paused_, std::memory_order_relaxed);
+    pausedFlag_.store(paused_, std::memory_order_relaxed);
     posFlag_.store(g_, std::memory_order_relaxed);
     publishSongPos();
     if (pool_) {

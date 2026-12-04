@@ -345,6 +345,12 @@ int32_t caw_engine_stop(CawEngine* e) {
     return e && e->engine->stop() ? 1 : 0;
 }
 
+int32_t caw_engine_pause(CawEngine* e) { return e && e->engine->pause() ? 1 : 0; }
+
+int32_t caw_engine_resume(CawEngine* e, double step) { return e && e->engine->resume(step) ? 1 : 0; }
+
+int32_t caw_engine_paused(CawEngine* e) { return e && e->engine->paused() ? 1 : 0; }
+
 int32_t caw_engine_clear_overload(CawEngine* e) {
     return e && e->engine->clearOverload() ? 1 : 0;
 }

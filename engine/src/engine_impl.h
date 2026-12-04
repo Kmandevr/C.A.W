@@ -372,7 +372,7 @@ static_assert(VcaTable::kFrames == kBlock, "VCA groups work out a chunk's gains 
 
 struct Engine::Cmd {
     // Install: the slot becomes a track (steps, order); its instrument and inserts come by their own commands.
-    enum Type { Install, SetSteps, SetPattern, Remove, Transport, SetSong, SetMaster, SetMasterChain, SetInserts, SetInstrument, SetComponentAutomation, SetDelay, SetSends, SetSendLevel, SetMidiOut, Play, Stop, AuditionOnly, ClearOverload, SetOrder, SetRouting, ConfigureBus, SetAutomation, Grow, Preview, Metronome, ReleaseTouches, SetVca, SetValue } type = Play;
+    enum Type { Install, SetSteps, SetPattern, Remove, Transport, SetSong, SetMaster, SetMasterChain, SetInserts, SetInstrument, SetComponentAutomation, SetDelay, SetSends, SetSendLevel, SetMidiOut, Play, Stop, AuditionOnly, ClearOverload, SetOrder, SetRouting, ConfigureBus, SetAutomation, Grow, Preview, Metronome, ReleaseTouches, SetVca, SetValue, Pause } type = Play;
     // SetValue (play-ahead): component `order` of chain `valueChain` (the slot's) gets parameter `param` = `master`
     // (valueKind 0), its bypass (1) or its auto gain (2) = `flag`, once the slot's ahead ring has played out.
     int valueKind = 0, param = -1;

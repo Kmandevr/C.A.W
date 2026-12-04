@@ -362,7 +362,8 @@ TEST(play_ahead_thread_drop_fades_instead_of_cutting) {
     const size_t stopAt = out.size();
     CHECK(e.stop());
     play(100);
-    CHECK(maxStep(out, stopAt - 1, out.size()) <= level / 240.0f * 1.05f);
+    // A Stop with tracks ahead fades the song out over 3 ms (144 frames; Engine::kStopAheadSeconds, owner 2026-12-04).
+    CHECK(maxStep(out, stopAt - 1, out.size()) <= level / 144.0f * 1.05f);
     CHECK(out.back() == 0.0f);
     Engine::setAheadMemoryBudgetForTest(-1);
 }
@@ -717,8 +718,9 @@ TEST(play_ahead_intent_held_before_the_layer_exists) {
     CHECK_EQ(e.aheadStats().tracks, 3);
 }
 
-// (k) Stop while tracks are ahead: they play their rings under the stop fade, as a live track plays through it, so
-// the stop has the live render's bits (no 5 ms dip, no misaligned hand-back mid-fade); once stopped they come back.
+// (k) Stop while tracks are ahead: they play their rings under a 3 ms fade (their producers ran past the stop, so they
+// cannot hand back the state there), then come back; with every track live the Stop is at once (owner, 2026-12-04).
+// The bits are the live render's up to the stop, and the stopped tail stays close to the live one, with no dip.
 TEST(play_ahead_stop_plays_the_rings_under_the_fade) {
     const ProjectSpec p = heavyProject();
     auto renderWith = [&](int extra) {
@@ -740,11 +742,12 @@ TEST(play_ahead_stop_plays_the_rings_under_the_fade) {
         return out;
     };
     const std::vector<float> live = renderWith(-1), ahead = renderWith(3000);
-    // Through the stop's 10 ms fade (480 frames, interleaved here): the live bits.
-    const size_t fadeEnd = (150 * 256 + 480) * 2;
+    // Up to the stop (interleaved here): the live bits. Then the ahead render's 3 ms fade (144 frames).
+    const size_t stopAt = 150 * 256 * 2;
+    const size_t fadeEnd = (150 * 256 + 144) * 2;
     const size_t d = firstDiff(live, ahead);
-    if (d < fadeEnd) std::printf("     first differing sample %zu (stop at %d, fade end %zu)\n", d, 150 * 512, fadeEnd);
-    CHECK(d >= fadeEnd);
+    if (d < stopAt) std::printf("     first differing sample %zu (stop at %zu)\n", d, stopAt);
+    CHECK(d >= stopAt);
     // The stopped tail (its notes released, its effects ringing from where the producer had got to, up to a ring
     // ahead, so not the live bits: docs/engine.md): within 3 dB of the live one over its first 0.5 s (+1.9 dB here,
     // a note the ring had already started), and never a dip to silence after the fade.

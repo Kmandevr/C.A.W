@@ -224,7 +224,7 @@ TEST(the_test_tone_goes_through_the_safety_limiter) {
     for (size_t i = 0; i < left.size(); ++i) peak = std::max({peak, std::fabs(left[i]), std::fabs(right[i])});
     CHECK(peak <= 0.9771f);
     CHECK(peak > 0.9f);
-    // The tone carries on through the stop's fade and after it, at its own level.
+    // The tone carries on through the stop and after it, at its own level.
     e.stop();
     const std::vector<float> after = run(e, 4800);
     float tail = 0;
@@ -232,7 +232,7 @@ TEST(the_test_tone_goes_through_the_safety_limiter) {
     CHECK(std::fabs(tail - 0.25f) < 0.02f);
 }
 
-TEST(stop_fades_to_silence_and_layers_can_be_removed) {
+TEST(stop_releases_held_notes_to_silence_and_layers_can_be_removed) {
     ProjectSpec p = heldProject(dc(0.5));
     Engine e(48000);
     e.setMasterBypass(true);  // the master's DC blocker would ring on after the DC ends
@@ -369,23 +369,6 @@ TEST(play_from_a_position_resumes_mid_loop) {
     out = run(e, 2000);
     CHECK_NEAR(out[1000], 2.0 / 12.0 * g, 1e-4);  // it fades in over 10 ms (480 samples), so the jump doesn't click
     CHECK(std::fabs(out[100]) < std::fabs(out[1000]));
-}
-
-TEST(play_during_a_stop_fade_fades_back_in) {
-    ProjectSpec p = project({dc(0.5)});
-    Engine e(48000);
-    e.setMasterBypass(true);
-    e.setProject(p);
-    e.play();
-    run(e, 4800);
-    e.stop();
-    std::vector<float> out = run(e, 240);  // halfway through the 480-sample stop fade
-    const float half = out.back();
-    e.play();
-    out = run(e, 1000);
-    CHECK(std::fabs(out[0]) <= std::fabs(half) + 1e-6f);  // no jump back to full level
-    CHECK(maxStep(out, 0, 1000) < 0.01f);
-    CHECK_NEAR(out[999], 0.5 * std::cos(kPi / 4.0), 1e-5);
 }
 
 // #317: a jump (Play at another position while playing) fades the old position out over 5 ms before the new one fades
@@ -762,4 +745,249 @@ TEST(every_live_control_reports_a_full_command_queue) {
     CHECK(e.releaseTouches());
     CHECK(e.clearOverload());
     CHECK(e.setMaster(1.0));
+}
+
+// Owner, 2026-12-04: Stop stops the transport at the press (the next callback's first sample) and the position stays
+// there; nothing plays on, and what still sounds rings on at full level, with no fade dip. Play from that step goes on
+// from the same sample. (Before: the song played on under a 10 ms fade, the tails were faded to silence and back in,
+// and the app sent the next Play to the song start.)
+TEST(stop_keeps_the_position_and_lets_the_tail_ring) {
+    // A free-running tone: it ignores notes, so after the Stop it rings on as any instrument still sounding does.
+    const ProjectSpec p = project({sine(110, 0.5)}, 4);
+    const float own = static_cast<float>(0.5 * std::cos(kPi / 4.0) * 2.0 * kPi * 110.0 / 48000.0);
+    for (int block : {64, 512}) {
+        Engine e(48000);
+        e.setProject(p);
+        e.play();
+        std::vector<float> out = run(e, (48000 + 109) / block * block, block);
+        const int64_t at = e.meters().position;
+        CHECK_EQ(at, static_cast<int64_t>(out.size()));
+        const size_t from = out.size();
+        CHECK(e.stop());
+        const std::vector<float> after = run(e, 4800, block);
+        out.insert(out.end(), after.begin(), after.end());
+        CHECK(!e.meters().playing);
+        CHECK_EQ(e.meters().position, at);  // stopped where it was, not 10 ms on
+        CHECK(maxStep(out, from - 1000, out.size()) < 2.0f * own);  // no step
+        // No dip: the old stop faded to 0 by 480 frames in and back in by 960.
+        float least = 1;
+        for (size_t i = 0; i + 240 < after.size(); i += 240) {
+            float peak = 0;
+            for (size_t k = i; k < i + 240; ++k) peak = std::max(peak, std::fabs(after[k]));
+            least = std::min(least, peak);
+        }
+        std::printf("     block %d: the stopped tone's least 5 ms peak %g\n", block, static_cast<double>(least));
+        CHECK(least > 0.3f);
+        // Play from the step it stopped at: on from that sample.
+        CHECK(e.play(static_cast<double>(at) / 6000.0));
+        run(e, block, block);
+        CHECK_EQ(e.meters().position, at + block);
+    }
+    {
+        // A held note on a built-in synth into a delay: the Stop releases the note at the stop sample and the echo
+        // rings on after it.
+        CawEngine* c = caw_engine_create(48000);
+        CHECK(c != nullptr);
+        if (!c) return;
+        char* result = caw_engine_set_project(c,
+            R"({"caw_project":1,"bpm":120,"modules":[{"id":"p","source":"---\nkind: pattern\nlength: 16\n---\n0 C4 16 1\n"}],
+                "layers":[{"id":"t","pattern":"p","instrument":{"id":"org.caw.synth.flagship"},
+                           "components":[{"id":"org.caw.delay"}]}]})");
+        CHECK(result && std::string(result).find("\"ok\":true") != std::string::npos);
+        caw_free(result);
+        CHECK_EQ(caw_engine_play(c), 1);
+        std::vector<float> l(512), r(512);
+        for (int k = 0; k < 48; ++k) caw_engine_process(c, l.data(), r.data(), 512);
+        CawPosition before{};
+        before.struct_size = sizeof(CawPosition);
+        CHECK_EQ(caw_engine_position(c, &before), 0);
+        CHECK_EQ(caw_engine_stop(c), 1);
+        float tail = 0;
+        for (int k = 0; k < 40; ++k) {  // 0.43 s after the stop
+            caw_engine_process(c, l.data(), r.data(), 512);
+            if (k >= 20)
+                for (float v : l) tail = std::max(tail, std::fabs(v));
+        }
+        CawPosition now{};
+        now.struct_size = sizeof(CawPosition);
+        CHECK_EQ(caw_engine_position(c, &now), 0);
+        CHECK_EQ(now.playing, 0);
+        CHECK_EQ(now.frame, before.frame);
+        std::printf("     the delay's tail 0.2-0.4 s after the stop: peak %g\n", static_cast<double>(tail));
+        CHECK(tail > 1e-3f);
+        caw_engine_destroy(c);
+    }
+}
+
+// Owner, 2026-12-04: Pause fades out over whole blocks of about 2 ms, then freezes: zeros from there, the position
+// held, meters at zero; Resume goes on from the frozen sample with a fade in of the same length, after which the output
+// has the bits of a render never paused, shifted by the pause. Built-in synth notes, a delay, a reverb and a
+// song-locked LFO, all mid-sound at the pause.
+TEST(pause_freezes_at_its_sample_and_resume_is_bit_identical) {
+    const char* project = R"({"caw_project":1,"bpm":120,"loop_bars":2,
+        "modules":[{"id":"p","source":"---\nkind: pattern\nlength: 32\n---\n0 C4 3 1\n4 E4 6 0.8\n12 G4 10 0.9\n24 C5 6 0.7\n"}],
+        "layers":[{"id":"t","pattern":"p","instrument":{"id":"org.caw.synth.flagship"},
+                   "components":[{"id":"org.caw.delay"},{"id":"org.caw.reverb"}]},
+                  {"id":"s","instrument":{"id":"org.caw.test.osc","params":{"shape":0,"freq":110,"level":0.2}}}]})";
+    const int block = 256;
+    const int64_t before = 256 * 150;  // 0.8 s: notes and tails sounding
+    const int64_t total = 48000 * 5;
+    auto make = [&] {
+        CawEngine* c = caw_engine_create(48000);
+        char* result = caw_engine_set_project(c, project);
+        CHECK(result && std::string(result).find("\"ok\":true") != std::string::npos);
+        caw_free(result);
+        CHECK_EQ(caw_engine_play(c), 1);
+        return c;
+    };
+    auto render = [&](CawEngine* c, int64_t frames, std::vector<float>& into) {
+        std::vector<float> r(static_cast<size_t>(block));
+        for (int64_t i = 0; i < frames; i += block) {
+            const size_t at = into.size();
+            into.resize(at + static_cast<size_t>(block));
+            caw_engine_process(c, into.data() + at, r.data(), block);
+        }
+    };
+    CawEngine* ref = make();
+    std::vector<float> want;
+    render(ref, total, want);
+    caw_engine_destroy(ref);
+
+    CawEngine* c = make();
+    CHECK_EQ(caw_engine_paused(c), 0);
+    std::vector<float> got;
+    render(c, before, got);
+    CHECK_EQ(caw_engine_pause(c), 1);
+    const int fade = 128;  // 2 ms in whole 64-frame blocks at 48 kHz
+    const size_t at = got.size();
+    render(c, block * 40, got);  // 0.2 s paused
+    CHECK_EQ(caw_engine_paused(c), 1);
+    CawMeters m{};
+    caw_engine_meters(c, &m);
+    CHECK_EQ(m.playing, 0);
+    CHECK_EQ(m.position, before + fade);  // frozen at the fade's end
+    render(c, block, got);
+    caw_engine_meters(c, &m);  // the meters fall: nothing ran since the last read
+    CHECK_EQ(m.peak_l, 0.0f);
+    CHECK_EQ(m.peak_r, 0.0f);
+    CHECK_EQ(m.position, before + fade);
+    for (size_t i = 0; i < at; ++i) CHECK_EQ(got[i], want[i]);  // the same up to the pause
+    bool faded = true, silent = true;
+    for (size_t i = at; i < at + static_cast<size_t>(fade); ++i) faded = faded && std::fabs(got[i]) <= std::fabs(want[i]) + 1e-7f;
+    for (size_t i = at + static_cast<size_t>(fade); i < got.size(); ++i) silent = silent && got[i] == 0.0f;
+    CHECK(faded);
+    CHECK(silent);
+    CHECK(std::fabs(got[at + static_cast<size_t>(fade) - 1]) < 0.01f);  // into silence from a level near 0: no click
+    CHECK(std::fabs(want[at + static_cast<size_t>(fade)]) > 1e-3f);    // (it was sounding there)
+
+    CHECK_EQ(caw_engine_resume(c, 0.0), 1);
+    const size_t from = got.size();
+    render(c, total - before - fade - block, got);
+    CHECK_EQ(caw_engine_paused(c), 0);
+    caw_engine_meters(c, &m);
+    CHECK_EQ(m.playing, 1);
+    const size_t shift = from - static_cast<size_t>(before + fade);  // where the unpaused render's sample lands
+    size_t differ = 0;
+    bool rampOk = true;
+    for (size_t i = from; i < got.size() && i - shift < want.size(); ++i) {
+        const float w = want[i - shift];
+        if (i < from + static_cast<size_t>(fade)) rampOk = rampOk && std::fabs(got[i]) <= std::fabs(w) + 1e-7f;
+        else if (got[i] != w) ++differ;
+    }
+    std::printf("     after the resume's fade in: %zu samples differ from the unpaused render\n", differ);
+    CHECK(rampOk);
+    CHECK_EQ(differ, size_t{0});
+    // A pause while stopped does nothing; a resume with nothing paused plays from its step.
+    CHECK_EQ(caw_engine_stop(c), 1);
+    render(c, block, got);
+    CHECK_EQ(caw_engine_pause(c), 1);
+    render(c, block, got);
+    CHECK_EQ(caw_engine_paused(c), 0);
+    CHECK_EQ(caw_engine_resume(c, 8.0), 1);  // step 8: 48000 frames
+    render(c, block, got);
+    caw_engine_meters(c, &m);
+    CHECK_EQ(m.playing, 1);
+    CHECK_EQ(m.position, int64_t{48000} + block);
+    caw_engine_destroy(c);
+}
+
+// A Stop while paused ends it silently (nothing frozen sounds again, not even a tail) and keeps the position; the
+// next Play from there starts as from any stop. A Play while paused does the same, then plays. A pause during a
+// count-in cancels it. A quick pause and resume (before the fade out ends) goes back up from where it got to.
+TEST(stop_or_play_while_paused_ends_it_silently) {
+    for (bool viaPlay : {false, true}) {
+        CawEngine* c = caw_engine_create(48000);
+        CHECK(c != nullptr);
+        if (!c) return;
+        char* result = caw_engine_set_project(c,
+            R"({"caw_project":1,"bpm":120,"modules":[{"id":"p","source":"---\nkind: pattern\nlength: 16\n---\n0 C4 16 1\n"}],
+                "layers":[{"id":"t","pattern":"p","instrument":{"id":"org.caw.synth.flagship"},
+                           "components":[{"id":"org.caw.delay"},{"id":"org.caw.reverb"}]}]})");
+        CHECK(result && std::string(result).find("\"ok\":true") != std::string::npos);
+        caw_free(result);
+        std::vector<float> l(64), r(64);
+        auto calls = [&](int n, float* peak) {
+            for (int k = 0; k < n; ++k) {
+                caw_engine_process(c, l.data(), r.data(), 64);
+                if (peak)
+                    for (int i = 0; i < 64; ++i) *peak = std::max({*peak, std::fabs(l[i]), std::fabs(r[i])});
+            }
+        };
+        CHECK_EQ(caw_engine_play(c), 1);
+        float playing = 0;
+        calls(400, &playing);
+        CHECK(playing > 0.01f);
+        CHECK_EQ(caw_engine_pause(c), 1);
+        calls(15, nullptr);
+        CHECK_EQ(caw_engine_paused(c), 1);
+        CawMeters m{};
+        caw_engine_meters(c, &m);
+        const int64_t at = m.position;
+        if (viaPlay) {
+            CHECK_EQ(caw_engine_play_at(c, static_cast<double>(at) / 6000.0), 1);
+            calls(1, nullptr);
+            caw_engine_meters(c, &m);
+            CHECK_EQ(caw_engine_paused(c), 0);
+            CHECK_EQ(m.playing, 1);
+            CHECK_EQ(m.position, at + 64);
+        } else {
+            CHECK_EQ(caw_engine_stop(c), 1);
+            float peak = 0;
+            calls(150, &peak);  // 0.2 s: no tail from the frozen notes, delay or reverb
+            caw_engine_meters(c, &m);
+            CHECK_EQ(peak, 0.0f);
+            CHECK_EQ(caw_engine_paused(c), 0);
+            CHECK_EQ(m.playing, 0);
+            CHECK_EQ(m.position, at);
+        }
+        caw_engine_destroy(c);
+    }
+    {
+        Engine e(48000);
+        e.setProject(project({sine(110, 0.5)}));
+        CHECK(e.playCountIn(0, 4));
+        run(e, 4800, 64);
+        CHECK(e.pause());
+        run(e, 48000, 64);
+        CHECK(!e.meters().playing);
+        CHECK(!e.paused());
+    }
+    {
+        const ProjectSpec q = project({sine(110, 0.5)}, 4);
+        const float own = static_cast<float>(0.5 * std::cos(kPi / 4.0) * 2.0 * kPi * 110.0 / 48000.0);
+        Engine e(48000);
+        e.setProject(q);
+        e.play();
+        std::vector<float> out = run(e, 48000, 64);
+        const size_t from = out.size();
+        CHECK(e.pause());
+        std::vector<float> more = run(e, 64, 64);  // half the fade out
+        out.insert(out.end(), more.begin(), more.end());
+        CHECK(e.resume(0));
+        more = run(e, 960, 64);
+        out.insert(out.end(), more.begin(), more.end());
+        CHECK(!e.paused());
+        CHECK(maxStep(out, from - 100, out.size()) < 2.0f * own);
+        CHECK(std::fabs(out.back()) > 0.0f);
+    }
 }

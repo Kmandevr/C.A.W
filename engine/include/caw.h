@@ -237,8 +237,14 @@ extern "C" {
    54 (2026-12-03): play-ahead's memory budget (docs/engine.md "Memory budget"): caw_engine_set_play_ahead_memory sets
    it in MiB on a running engine (256 by default, as before), each ring taking its new size while no track plays from
    it; caw_engine_play_ahead_memory fills a CawAheadMemory (the budget, each ring's history, the rings' arrays and the
-   pages written in them). Nothing else changes. */
-#define CAW_API_VERSION 54
+   pages written in them). Nothing else changes.
+   55 (2026-12-04): Stop and Pause (owner, 2026-12-04; docs/engine.md "Stop and Pause"). caw_engine_stop stops the
+   transport at the next callback's first sample and leaves the position there (no 10 ms fade that plays the song on);
+   the notes are released and instruments and effects ring out at full level (with tracks playing ahead, a 3 ms fade
+   first). New: caw_engine_pause (a 2 ms fade out, then the engine freezes: silence, every state held),
+   caw_engine_resume (on from the frozen sample after a 2 ms fade in, the same bits once it has passed; with nothing
+   paused, it plays from its step) and caw_engine_paused. Renders and exports are unchanged. */
+#define CAW_API_VERSION 55
 /* The component index that names a layer's native instrument rather than one of its "components". */
 #define CAW_INSTRUMENT_INDEX 0xFFFFFFFFu
 /* A component index with this bit (API version 22) names component (index & ~CAW_NOTE_COMPONENT) of the layer's
@@ -543,7 +549,25 @@ CAW_API int32_t caw_engine_set_metronome(CawEngine* e, int32_t on);
 /* Ends every knob touch (a parameter set while playing overrides its lane until the next play), so the lanes rule
    again at once: the host's automation Touch mode calls it when a written control is let go. */
 CAW_API int32_t caw_engine_release_touches(CawEngine* e);
+/* API 55: the transport stops at the next callback's first sample and its position stays there (the next
+   caw_engine_play_at from that step goes on from it); notes are released and instruments and effects ring out at full
+   level. While tracks play ahead (caw_engine_set_play_ahead) the song fades out over 3 ms first, and the position
+   goes back to where the Stop came. A Stop while paused ends the pause silently: nothing frozen sounds again. */
 CAW_API int32_t caw_engine_stop(CawEngine* e);
+/* API 55, Pause: at the next callback the output fades out over 2 ms and the engine freezes there: nothing in the
+   song runs (instruments, effects, modulators, play-ahead's rings and the position hold), the output is silence (the
+   test tone and the sample preview still sound) and the meters fall to zero; CawMeters.playing reads 0 and
+   caw_engine_paused 1. Commands still apply (an edit is heard from the resume); a preview's note on is dropped
+   while frozen, and so are a MIDI device's notes on. MIDI out's notes end and its clock stops (Continue at the
+   resume). A pause during a count-in cancels it; while not playing it does nothing. 1 when queued, 0 when the queue
+   stayed full. */
+CAW_API int32_t caw_engine_pause(CawEngine* e);
+/* API 55: resumes a pause from its frozen sample with a 2 ms fade in, after which the output has the same bits as
+   if never paused. With nothing paused (a pause the engine did not take, or one a Stop ended), it plays from `step`
+   as caw_engine_play_at; while playing, nothing. 1 when queued, 0 when the queue stayed full. */
+CAW_API int32_t caw_engine_resume(CawEngine* e, double step);
+/* API 55: 1 while the engine is frozen by a pause (as of its last callback), else 0. */
+CAW_API int32_t caw_engine_paused(CawEngine* e);
 /* The tempo map and time signatures (API version 31). Positions are in beats (quarter notes) from the song start;
    tempo is BPM in quarter notes per minute. A point with ramp != 0 makes the tempo go linearly in BPM over beats from
    the previous point to it; otherwise the tempo steps there. A signature from `beat` (on a bar line of the one before
