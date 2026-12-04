@@ -12,6 +12,7 @@ import 'channel.dart';
 import 'device_key.dart';
 import 'invite.dart';
 import 'join.dart';
+import '../diagnostics.dart';
 import 'websocket.dart';
 
 /// Why a connection could not be made, with a stable [reason]: one of this class's constants or the host's
@@ -55,10 +56,18 @@ class NetClientLink implements ClientTransport {
       _timer?.cancel();
       client.closed(this, reason);
     };
+    _ws.onPong = () {
+      final sent = _pingSentAt;
+      if (sent == null) return;
+      _pingSentAt = null;
+      final ms = DateTime.now().millisecondsSinceEpoch - sent;
+      notifyDiagnostics(client.diagnostics, (d) => d.latency(ms));
+    };
     _timer = Timer.periodic(settings.pingInterval, (_) {
       if (DateTime.now().millisecondsSinceEpoch - _ws.lastHeard > settings.idleTimeout.inMilliseconds) {
         _ws.destroy('the host went quiet');
       } else {
+        _pingSentAt = DateTime.now().millisecondsSinceEpoch;
         _ws.ping();
       }
     });
@@ -68,6 +77,7 @@ class NetClientLink implements ClientTransport {
   final SyncClient client;
   final NetSettings settings;
   Timer? _timer;
+  int? _pingSentAt;
 
   /// The address that answered.
   final String address;
@@ -96,12 +106,23 @@ class NetClientLink implements ClientTransport {
         return await _connectOne(a, port, sessionId, fingerprint, key, client, inviteSecret, settings, onKnocking);
       } on NetJoinError catch (e) {
         // Only an address that could not be reached is worth trying the next for; anything else is the host's answer.
-        if (e.reason != NetJoinError.unreachable) rethrow;
+        if (e.reason != NetJoinError.unreachable) {
+          notifyDiagnostics(client.diagnostics, (d) => d.joinFailed(_failureCode(e.reason)));
+          rethrow;
+        }
         last = e;
       }
     }
+    notifyDiagnostics(client.diagnostics, (d) => d.joinFailed(NetJoinError.unreachable));
     throw last ?? const NetJoinError(NetJoinError.unreachable, 'No address to try.');
   }
+
+  /// Only this class's own reasons are reported; any other is a host refusal, which can carry a host-chosen string.
+  static String _failureCode(String reason) => const {
+        NetJoinError.pinMismatch, NetJoinError.unreachable, NetJoinError.timeout, NetJoinError.protocol, NetJoinError.wrongSession,
+      }.contains(reason)
+          ? reason
+          : CollabCodes.refused;
 
   /// [connect] with an invite's address, port, session, fingerprint and secret.
   static Future<NetClientLink> join(InviteLink invite, {required DeviceKey key, required SyncClient client, NetSettings settings = const NetSettings(), void Function()? onKnocking}) =>

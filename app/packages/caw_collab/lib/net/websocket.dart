@@ -106,6 +106,9 @@ class WsConnection {
 
   int _unansweredPings = 0;
 
+  /// Called when a pong arrives (a client times its own ping with it).
+  void Function()? onPong;
+
   void Function(String text)? _onMessage;
   void Function(int code, String reason)? _onClose;
   final _early = <String>[];
@@ -313,6 +316,8 @@ class WsConnection {
               _unansweredPings = 0;
               _sendFrame(0xa, payload);
             }
+          case 0xa:
+            onPong?.call();
           default:
             break;
         }
