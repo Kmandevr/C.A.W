@@ -161,9 +161,16 @@ extension AppStateProjects on AppState {
     _lastCheckpoint = now;
     final previous = _checkpointing ?? Future<void>.value();
     final doc = project;
-    _checkpointing = previous.then((_) => storage.createRestorePoint(doc,
+    late final Future<void> mine;
+    mine = previous
+        .then((_) => storage.createRestorePoint(doc,
             keep: settings.restorePointsKept, kind: CheckpointKind.auto, author: revisionAuthor, json: current, now: now))
-        .then<void>((_) {}, onError: (Object _) {});
+        .then<void>((_) {}, onError: (Object _) {})
+        // Once written it is forgotten, so a later flush never waits on a future from another zone.
+        .whenComplete(() {
+          if (identical(_checkpointing, mine)) _checkpointing = null;
+        });
+    _checkpointing = mine;
   }
 
   /// Ops another author made (live collaboration; nothing sends them yet): applied as an edit of the project, but

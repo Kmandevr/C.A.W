@@ -192,8 +192,18 @@ class ProjectStorage {
   /// Each log's readable length once this run has read or written it (an append cuts what follows it).
   final Map<String, int> _logEnds = {};
 
-  /// The log's writes and compactions, one after another.
+  /// The log's writes and compactions, one after another, and how many are queued: with none, a new chain starts
+  /// in the caller's zone (a future from another zone, such as a test's fake clock, would never run its listeners).
   Future<void> _logging = Future<void>.value();
+  int _logQueued = 0;
+
+  /// Queues [work] after the log's earlier writes; its errors are dropped (the log is a safety net, never a
+  /// reason for an edit or a save to fail).
+  void _queueLog(Future<void> Function() work) {
+    final previous = _logQueued == 0 ? Future<void>.value() : _logging;
+    _logQueued++;
+    _logging = previous.then((_) => work()).catchError((Object _) {}).whenComplete(() => _logQueued--);
+  }
 
   /// The newest revision of project [id] this run knows of (0: none).
   int revisionOf(String id) => _revisions[id] ?? 0;
@@ -207,13 +217,13 @@ class ProjectStorage {
     _revisions[id] = seq;
     final when = at ?? DateTime.now();
     final text = saveSessionPaths(state);
-    _logging = _logging.then((_) async {
+    _queueLog(() async {
       if (!await _file(id).exists()) return;
       final record = text.length < 64 << 10
           ? RevisionLog.frame(RevisionLog.revisionJson(seq, when, kind, author: author, label: label, state: text))
           : await _frameOffThread(seq, when, kind, author, label, text);
       await _append(id, seq, record);
-    }).catchError((Object _) {});
+    });
     return seq;
   }
 
@@ -221,7 +231,7 @@ class ProjectStorage {
       Isolate.run(() => RevisionLog.frame(RevisionLog.revisionJson(seq, at, kind, author: author, label: label, state: state)));
 
   /// Completes once every revision and compaction queued so far has landed.
-  Future<void> revisionsWritten() => _logging;
+  Future<void> revisionsWritten() => _logQueued == 0 ? Future<void>.value() : _logging;
 
   Future<void> _append(String id, int seq, Uint8List record) async {
     final f = _logFile(id);
@@ -257,11 +267,11 @@ class ProjectStorage {
 
   /// Rewrites project [id]'s log without the states its file now holds (everything up to [saved]).
   void _compactLog(String id, int saved) {
-    _logging = _logging.then((_) async {
+    _queueLog(() async {
       final f = _logFile(id);
       if (!await f.exists() || await f.length() > RevisionLog.maxLogBytes) return;
       _logEnds[id] = await _compactOffThread(f.path, id, saved);
-    }).catchError((Object _) {});
+    });
   }
 
   // Static, so each isolate's closure holds only its arguments (not this storage and its pending writes).
@@ -282,7 +292,7 @@ class ProjectStorage {
 
   /// The revisions in project [id]'s log, oldest first (read off the UI isolate; an unreadable log lists none).
   Future<List<Revision>> revisions(String id) async {
-    await _logging;
+    await revisionsWritten();
     final f = _logFile(_validatedProjectId(id));
     try {
       if (!await f.exists() || await f.length() > RevisionLog.maxLogBytes) return const [];
@@ -478,7 +488,7 @@ class ProjectStorage {
     if (await f.exists()) await f.delete();
     final view = _viewFile(id);
     if (await view.exists()) await view.delete();
-    await _logging;
+    await revisionsWritten();
     _revisions.remove(id);
     _logEnds.remove(id);
     final log = _logFile(id);

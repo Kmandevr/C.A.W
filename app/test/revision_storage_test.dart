@@ -129,6 +129,18 @@ void main() {
     expect((await ProjectStorage(root).load('song'))!.bpm, 105);
   });
 
+  testWidgets('waiting for the log from another zone than the storage was made in never hangs', (tester) async {
+    final made = ProjectStorage(root); // made in the test's fake-clock zone, as a widget test's app does
+    await tester.runAsync(() async {
+      await made.save(song());
+      await made.revisionsWritten().timeout(const Duration(seconds: 20));
+      made.appendRevision('song', text(song(bpm: 130)));
+      await made.revisionsWritten().timeout(const Duration(seconds: 20));
+      await made.revisionsWritten().timeout(const Duration(seconds: 20));
+    });
+    expect(await tester.runAsync(() => made.revisions('song')), hasLength(1));
+  });
+
   test('a project with no file gets no log (trashed or deleted meanwhile)', () async {
     storage.appendRevision('ghost', '{"id":"ghost"}');
     await storage.revisionsWritten();
