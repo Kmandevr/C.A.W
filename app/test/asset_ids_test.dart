@@ -465,6 +465,23 @@ void main() {
       File(theirs).deleteSync();  // the other project is deleted: this one still plays
       expect(File(now).existsSync(), isTrue);
     });
+
+    test('a project left while the cache loads is not relinked or copied into the next one', () async {
+      final bytes = _bytes(600, 7);
+      final theirs = file('other-project/audio/loop.wav', bytes);
+      await state.assetCache.hashOf(theirs);
+      final gone = '${tmp.path}/gone/loop.wav';
+      final first = ProjectDoc(id: 'first', name: 'First', assets: [
+        AudioAssetDoc(id: 'a', path: gone, name: 'loop', sha256: sha256Hex(bytes)),
+      ]);
+      state.project = first;
+      final hashing = state.hashProjectFiles();
+      state.project = ProjectDoc(id: 'second-${tmp.path.split('/').last}', name: 'Second');
+      expect(await hashing, 0);
+      expect(first.assets.single.path, gone);
+      expect(state.audioDirectory.existsSync() && state.audioDirectory.listSync().isNotEmpty, isFalse,
+          reason: 'nothing was copied into the project opened since');
+    });
   });
 }
 

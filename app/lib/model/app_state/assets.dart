@@ -87,6 +87,8 @@ extension AppStateAssets on AppState {
     final cache = assetCache;
     await cache.load();
     var changed = 0;
+    // Another project opened while the cache loaded: its folder and files are not this one's.
+    if (_disposed || !identical(project, opened)) return changed;
     // A file that is gone here but known by its content to be somewhere else on this device.
     final gone = missingWithIds(opened, (p) => File(p).existsSync());
     var moved = 0;
