@@ -29,6 +29,10 @@ extension AppStateAssets on AppState {
         file: s == null ? null : File('${s.drumSamplesDirectory.parent.path}${Platform.pathSeparator}asset-hashes.json'));
   }
 
+  /// A cache of a test's own (a hasher that steps in while a file is read).
+  @visibleForTesting
+  set assetCache(AssetPathCache cache) => _assetCaches[this] = cache;
+
   /// Hashes [asset]'s file off the UI isolate and records the sha256 on it (a recording or a render just written).
   /// Quiet when the file can't be read; the next project open tries again.
   Future<void> hashAsset(AudioAssetDoc asset) async {
@@ -82,10 +86,12 @@ extension AppStateAssets on AppState {
 
   /// A file of this project's that holds [sha] (one the project may name: [isProjectFile]), else a copy in its
   /// audio folder of one this device holds elsewhere (another project's folder, which goes when that project does),
-  /// named after [name]. Null when this device holds no such content. The copy is hashed before it is used.
-  Future<String?> _fileWithContent(String sha, {required String name, Set<String> except = const {}}) async {
+  /// named after [name] ([copied]: the caller deletes it when it isn't used). Null when this device holds no such
+  /// content. The copy is hashed before it is used.
+  Future<({String path, bool copied})?> _fileWithContent(String sha,
+      {required String name, Set<String> except = const {}}) async {
     final cache = assetCache;
-    if (cache.knownPath(sha, except: except, allow: isProjectFile) case final own?) return own;
+    if (cache.knownPath(sha, except: except, allow: isProjectFile) case final own?) return (path: own, copied: false);
     final elsewhere = cache.knownPath(sha, except: except);
     if (elsewhere == null) return null;
     final dir = audioDirectory;
@@ -99,12 +105,18 @@ extension AppStateAssets on AppState {
       }
       made = true;
       await File(elsewhere).copy(out.path);
-      if (await cache.hashOf(out.path) == sha) return out.path;
+      if (await cache.hashOf(out.path) == sha) return (path: out.path, copied: true);
     } catch (_) {}
     try {
       if (made && await out.exists()) await out.delete();
     } catch (_) {}
     return null;
+  }
+
+  static Future<void> _deleteQuietly(String path) async {
+    try {
+      await File(path).delete();
+    } catch (_) {}
   }
 
   /// An asset of the open project (other than the file at [except]) that holds the content [sha], or null. Its
@@ -135,11 +147,19 @@ extension AppStateAssets on AppState {
     final gone = relink ? missingWithIds(project, (p) => File(p).existsSync()) : const <String, String>{};
     var moved = 0;
     for (final MapEntry(key: from, value: sha) in gone.entries) {
-      final to = await _fileWithContent(sha, name: from, except: gone.keys.toSet());
-      if (left()) return changed;
-      if (to == null) continue;
+      final found = await _fileWithContent(sha, name: from, except: gone.keys.toSet());
+      if (found == null) continue;
+      final to = found.path;
+      // Another project opened, or an undo took the reference away, while the file was found: a copy made for it
+      // is no one's.
+      final used = !left() && (to == from || relinkProjectPath(project, from, to, keepId: true) > 0);
+      if (!used) {
+        if (found.copied) await _deleteQuietly(to);
+        if (left()) return changed;
+        continue;
+      }
       if (to != from) _kept.relinks[from] = to;
-      moved += to == from ? 1 : relinkProjectPath(project, from, to, keepId: true);
+      moved++;
     }
     if (moved > 0) {
       changed++;

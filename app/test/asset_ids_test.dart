@@ -678,6 +678,48 @@ void main() {
         kept();
       });
     });
+
+    group('a copy found by content that is not used is deleted', () {
+      late List<int> bytes;
+      late String theirs;
+      void Function()? whenCopyHashed;
+      setUp(() async {
+        bytes = _bytes(600, 7);
+        theirs = file('other-project/audio/loop.wav', bytes);
+        whenCopyHashed = null;
+        state.assetCache = AssetPathCache(hasher: (p) async {
+          if (p != theirs) whenCopyHashed?.call();
+          return sha256OfFileSync(p);
+        });
+        await state.assetCache.hashOf(theirs);
+      });
+      List<FileSystemEntity> copies(Directory dir) => dir.existsSync() ? dir.listSync() : const [];
+
+      test('when another project opened meanwhile', () async {
+        state.project = ProjectDoc(id: 'c1-${tmp.path.split('/').last}', name: 'C', assets: [
+          AudioAssetDoc(id: 'a', path: '${tmp.path}/gone/loop.wav', name: 'loop', sha256: sha256Hex(bytes)),
+        ]);
+        final dir = state.audioDirectory;
+        whenCopyHashed = () => state.project = ProjectDoc(id: 'c2-${tmp.path.split('/').last}', name: 'Next');
+        expect(await state.hashProjectFiles(), 0);
+        expect(copies(dir), isEmpty);
+      });
+
+      test('when an undo took the reference away meanwhile', () async {
+        state.project = ProjectDoc(id: 'c3-${tmp.path.split('/').last}', name: 'C');
+        state.history.reset(jsonEncode(state.project.toJson()));
+        state.editProject((p) => p.assets.add(
+            AudioAssetDoc(id: 'a', path: '${tmp.path}/gone/loop.wav', name: 'loop', sha256: sha256Hex(bytes))));
+        state.endUndoStep();
+        final dir = state.audioDirectory;
+        whenCopyHashed = () => state.undo();
+        await state.hashProjectFiles();
+        expect(state.project.assets, isEmpty);
+        expect(copies(dir), isEmpty);
+        expect(state.redo(), isTrue);
+        expect(state.project.assets.single.path, '${tmp.path}/gone/loop.wav', reason: 'no relink was kept for it');
+      });
+    });
   });
 }
 
