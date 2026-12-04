@@ -57,11 +57,12 @@ extension AudioEdit on AppState {
   /// or throws a [FormatException] with the engine's reason when the file isn't audio it can read.
   Future<AudioAssetDoc> importAudio(String name, Stream<List<int>> Function() read,
       {void Function(int bytes)? onProgress, double? bpm}) async {
-    final opened = project;
     // Another project opened while this one's file was copied, hashed or read: it is no import of that one's, and
-    // nothing of either is deduped or deleted (the copy stays in this project's folder).
+    // nothing of either is deduped or deleted (the copy stays in this project's folder). An undo or redo makes a new
+    // ProjectDoc of the same project: the import goes on in it.
+    final openedId = project.id;
     void stillOpen() {
-      if (!identical(project, opened)) throw const FormatException('Another project was opened during the import.');
+      if (project.id != openedId) throw const FormatException('Another project was opened during the import.');
     }
     final dir = audioDirectory;
     await dir.create(recursive: true);

@@ -379,11 +379,11 @@ extension ProjectPackaging on AppState {
     final name = safeArchiveName(project.name.isEmpty ? 'Caw_Project' : project.name).replaceAll(' ', '_');
     final out = File('${dir.path}${Platform.pathSeparator}$name.$projectExtension');
     final pack = [for (final d in deps) if (selected.contains(d.key) && d.packageable) d];
-    final opened = project;
+    final openedId = project.id;  // an undo makes a new ProjectDoc of the same project: that is no other project
     // The files carry their content ids (G8), so the other side shares one identity. A package's are the hashes
     // its writer makes anyway ([writeProjectPackage]); a plain project file gets what the open's budget allows.
     if (pack.isEmpty) await hashProjectFiles(budgetBytes: AppState.openHashBudgetBytes, relink: false);
-    if (!identical(project, opened)) throw const FormatException('Another project was opened during the export.');
+    if (project.id != openedId) throw const FormatException('Another project was opened during the export.');
     final json = project.toJson();
     if (pack.isEmpty) {
       await out.writeAsString(const JsonEncoder.withIndent('  ').convert(json), flush: true);

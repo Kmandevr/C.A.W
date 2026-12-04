@@ -17,14 +17,14 @@ extension AppStateAssets on AppState {
   /// Hashes [asset]'s file off the UI isolate and records the sha256 on it (a recording or a render just written).
   /// Quiet when the file can't be read; the next project open tries again.
   Future<void> hashAsset(AudioAssetDoc asset) async {
-    final opened = project;
+    final openedId = project.id;
     final cache = assetCache;
     await cache.load();
     final path = asset.path;
     final sha = await cache.hashOf(path);
-    if (sha == null || _disposed || !identical(project, opened) || asset.path != path || asset.sha256 == sha) return;
-    asset.sha256 = sha;
-    _bookkept();
+    // An undo or redo meanwhile made a new ProjectDoc of this project: the id goes to the asset as it stands now.
+    if (sha == null || _disposed || project.id != openedId) return;
+    if (applyAssetId(project, path, sha) > 0) _bookkept();
     unawaited(cache.save());
   }
 
@@ -83,22 +83,24 @@ extension AppStateAssets on AppState {
   /// Runs in the background when a project opens (and before a plain project file is exported); old projects
   /// (paths only) gain ids here. Only the project's own files are read ([isProjectFile]), and at most [budgetBytes]
   /// of them that the cache doesn't know (the first file always): the rest wait for the next run. It stops when
-  /// another project opens. Returns how many references changed.
+  /// another project opens; an undo or redo meanwhile (a new ProjectDoc of the same project) does not stop it, and
+  /// what it finds goes to the project as it stands then. Returns how many references changed.
   Future<int> hashProjectFiles({int? budgetBytes, bool relink = true}) async {
-    final opened = project;
+    final openedId = project.id;
+    bool left() => _disposed || project.id != openedId;
     final cache = assetCache;
     await cache.load();
     var changed = 0;
     // Another project opened while the cache loaded: its folder and files are not this one's.
-    if (_disposed || !identical(project, opened)) return changed;
+    if (left()) return changed;
     // A file that is gone here but known by its content to be somewhere else on this device.
-    final gone = relink ? missingWithIds(opened, (p) => File(p).existsSync()) : const <String, String>{};
+    final gone = relink ? missingWithIds(project, (p) => File(p).existsSync()) : const <String, String>{};
     var moved = 0;
     for (final MapEntry(key: from, value: sha) in gone.entries) {
       final to = await _fileWithContent(sha, name: from, except: gone.keys.toSet());
-      if (_disposed || !identical(project, opened)) return changed;
+      if (left()) return changed;
       if (to == null) continue;
-      moved += to == from ? 1 : relinkProjectPath(opened, from, to, keepId: true);
+      moved += to == from ? 1 : relinkProjectPath(project, from, to, keepId: true);
     }
     if (moved > 0) {
       changed++;
@@ -106,8 +108,8 @@ extension AppStateAssets on AppState {
     }
     final found = <String, String>{};
     var read = 0;
-    for (final path in pathsWithoutId(opened, isProjectFile)) {
-      if (_disposed || !identical(project, opened)) return changed;
+    for (final path in pathsWithoutId(project, isProjectFile)) {
+      if (left()) return changed;
       if (budgetBytes != null && read >= budgetBytes) break;
       final misses = cache.misses;
       if (await cache.hashOf(path) case final sha?) found[path] = sha;
@@ -117,10 +119,10 @@ extension AppStateAssets on AppState {
         } catch (_) {}
       }
     }
-    if (_disposed || !identical(project, opened)) return changed;
+    if (left()) return changed;
     var n = 0;
     for (final e in found.entries) {
-      n += applyAssetId(opened, e.key, e.value);
+      n += applyAssetId(project, e.key, e.value);
     }
     if (n > 0) {
       _bookkept();

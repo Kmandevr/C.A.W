@@ -581,6 +581,37 @@ void main() {
       expect({for (final r in projectAssetRefs(packed)) r.path.split('/').last: r.assetId},
           {'loop.wav': sha256Hex(loop), 'kick.wav': sha256Hex(kick)}, reason: 'the stale id is corrected too');
     });
+
+    test('an undo during an import is no other project: the import lands in the project as it now stands', () async {
+      final wav = writeTestWav('${tmp.path}/in/loop.wav', seconds: 0.5);
+      final bytes = wav.readAsBytesSync();
+      state.project = ProjectDoc(id: 'u-${tmp.path.split('/').last}', name: 'U', layers: [LayerDoc(id: 'l', name: 'L', color: 0)]);
+      state.history.reset(jsonEncode(state.project.toJson()));
+      state.editProject((p) => p.layers.single.name = 'Renamed');
+      state.endUndoStep();
+      Stream<List<int>> read() async* {
+        yield bytes;
+        expect(state.undo(), isTrue);  // a new ProjectDoc, the same project
+      }
+      final asset = await state.importAudio('loop.wav', read);
+      expect(state.project.assets.single, same(asset));
+      expect(state.project.layers.single.name, 'L');
+      if (state.audioDirectory.existsSync()) state.audioDirectory.deleteSync(recursive: true);
+    });
+
+    test('an undo while files are hashed: the ids go to the project as it now stands', () async {
+      final audio = file('audio/loop.wav', _bytes(900, 1));
+      state.userPickedFiles.add(audio);
+      state.project = ProjectDoc(id: 'p', name: 'P', assets: [AudioAssetDoc(id: 'a', path: audio, name: 'loop')],
+          layers: [LayerDoc(id: 'l', name: 'L', color: 0)]);
+      state.history.reset(jsonEncode(state.project.toJson()));
+      state.editProject((p) => p.layers.single.name = 'Renamed');
+      state.endUndoStep();
+      final hashing = state.hashProjectFiles();
+      expect(state.undo(), isTrue);
+      expect(await hashing, greaterThan(0));
+      expect(state.project.assets.single.sha256, sha256Hex(_bytes(900, 1)));
+    });
   });
 }
 
