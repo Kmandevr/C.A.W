@@ -39,17 +39,23 @@ class SessionHostService : Service() {
                 pendingStart = false
                 val name = (intent.getStringExtra(EXTRA_NAME) ?: "").take(MAX_NAME)
                 val members = intent.getIntExtra(EXTRA_MEMBERS, 0).coerceIn(0, 999)
-                if (!promote(name, members) || hideRequested) finish()
+                if (!promote(name, members)) {
+                    // A start through startForegroundService must still reach startForeground before it stops.
+                    promoteMinimal()
+                    finish()
+                } else if (hideRequested) {
+                    finish()
+                }
             }
             ACTION_STOP -> {
-                if (!foreground) promote("", 0)
+                if (!foreground && !promote("", 0)) promoteMinimal()
                 val l = listener
                 // The app's engine, and with it the host, is gone: nothing to stop but the notification.
                 if (l == null) finish() else l()
             }
             else -> {
                 pendingStart = false
-                if (!foreground) promote("", 0)
+                if (!foreground && !promote("", 0)) promoteMinimal()
                 finish()
             }
         }
@@ -76,6 +82,20 @@ class SessionHostService : Service() {
             true
         } catch (_: RuntimeException) {
             false  // ForegroundServiceStartNotAllowedException (Android 12+, from the background) or SecurityException
+        }
+    }
+
+    // The last resort before stopping: the plainest notification Android takes, with no type on Android 9 and
+    // earlier and the declared one after; if even this is refused there is nothing more the service can do.
+    private fun promoteMinimal() {
+        try {
+            val n = Notification.Builder(this, CHANNEL_ID).setSmallIcon(android.R.drawable.stat_sys_upload).build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(NOTIFICATION_ID, n)
+            }
+        } catch (_: RuntimeException) {
         }
     }
 
