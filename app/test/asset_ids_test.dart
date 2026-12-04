@@ -437,6 +437,18 @@ void main() {
       expect(state.canUndo, isFalse);
       expect(state.project.assets.single.sha256, sha256Hex(_bytes(900, 1)), reason: 'op steps leave the id alone');
     });
+
+    test('an import is not deduped onto an asset whose recorded id is not its file\'s content', () async {
+      final wav = writeTestWav('${tmp.path}/in/loop.wav', seconds: 0.5);
+      final other = file('audio/other.wav', _bytes(500, 9));
+      final stale = AudioAssetDoc(id: 's', path: other, name: 'other', sha256: sha256Hex(wav.readAsBytesSync()));
+      state.project.assets.add(stale);
+      final asset = await state.importAudioPath(wav.path);
+      expect(asset, isNot(same(stale)));
+      expect(File(asset.path).readAsBytesSync(), wav.readAsBytesSync());
+      expect(asset.sha256, sha256Hex(wav.readAsBytesSync()));
+      expect(File(other).readAsBytesSync(), _bytes(500, 9));
+    });
   });
 }
 

@@ -84,7 +84,7 @@ extension AudioEdit on AppState {
     await assetCache.load();
     final sha = await assetCache.hashOf(out.path);
     if (sha != null) {
-      if (assetWithContent(sha) case final same? when same.path != out.path) {
+      if (await assetWithContent(sha, except: out.path) case final same?) {
         if (await out.exists()) await out.delete();
         return same;
       }

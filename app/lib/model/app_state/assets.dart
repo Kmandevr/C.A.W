@@ -42,10 +42,12 @@ extension AppStateAssets on AppState {
     notifyListeners();
   }
 
-  /// An asset of the open project that holds the content [sha] and whose file is here, or null.
-  AudioAssetDoc? assetWithContent(String sha) {
-    for (final a in project.assets) {
-      if (a.sha256 == sha && isSafeLocalPath(a.path) && File(a.path).existsSync()) return a;
+  /// An asset of the open project (other than the file at [except]) that holds the content [sha], or null. Its
+  /// file is hashed again (from the cache while unchanged): the id it records may be stale, or from a project that
+  /// came from elsewhere, and a match is about to stand in for another file.
+  Future<AudioAssetDoc?> assetWithContent(String sha, {String? except}) async {
+    for (final a in [for (final a in project.assets) if (a.sha256 == sha && a.path != except) a]) {
+      if (isProjectFile(a.path) && await assetCache.hashOf(a.path) == sha) return a;
     }
     return null;
   }
