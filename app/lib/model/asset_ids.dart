@@ -170,19 +170,20 @@ Iterable<AssetRef> projectAssetRefs(ProjectDoc p) sync* {
 }
 
 /// Sets [sha] as the content id of every reference in [p] to the file at [path] (those with another id included: the
-/// caller has verified the file). Returns how many references changed.
-int applyAssetId(ProjectDoc p, String path, String sha) {
+/// caller has verified the file; with [onlyMissing], those without one only). Returns how many references changed.
+int applyAssetId(ProjectDoc p, String path, String sha, {bool onlyMissing = false}) {
+  bool differs(String? id) => onlyMissing ? id == null : id != sha;
   var n = 0;
   for (final a in p.assets) {
-    if (a.path == path && a.sha256 != sha) {
+    if (a.path == path && differs(a.sha256)) {
       a.sha256 = sha;
       n++;
     }
   }
   for (final (_, use) in projectComponentUses(p)) {
-    if (use.samples.any((s) => s.path == path && s.assetId != sha)) {
+    if (use.samples.any((s) => s.path == path && differs(s.assetId))) {
       for (final s in use.samples) {
-        if (s.path == path && s.assetId != sha) {
+        if (s.path == path && differs(s.assetId)) {
           s.assetId = sha;
           n++;
         }
@@ -192,7 +193,7 @@ int applyAssetId(ProjectDoc p, String path, String sha) {
       final state = SamplerState.fromBase64(use.state);
       var changed = false;
       for (final z in state.zones) {
-        if (z.path == path && z.assetId != sha) {
+        if (z.path == path && differs(z.assetId)) {
           z.assetId = sha;
           changed = true;
           n++;
@@ -200,7 +201,7 @@ int applyAssetId(ProjectDoc p, String path, String sha) {
       }
       if (changed) use.state = state.toBase64();
     }
-    if (flockSampleOf(use) == path && flockAssetOf(use) != sha) {
+    if (flockSampleOf(use) == path && differs(flockAssetOf(use))) {
       use.state = flockStateFor(path, assetId: sha);
       n++;
     }

@@ -514,6 +514,10 @@ class AppState extends ChangeNotifier implements StressHost {
   Timer? _historyTimer;
   bool _restoring = false;
 
+  /// The project's JSON after [_restore] put bookkeeping back on it (content ids, relinks: app_state/assets.dart),
+  /// for the op step that called it; null when it put nothing back.
+  String? _keptAfterRestore;
+
   // The project's JSON as last encoded: autosave writes it and the undo step that settles 100 ms later reuses it,
   // so a burst of edits encodes the project once, not twice (#174). Any edit or value move ([_docGen]) drops it.
   ({int gen, ProjectDoc project, String text})? _encoded;

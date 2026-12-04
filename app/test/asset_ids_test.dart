@@ -612,6 +612,72 @@ void main() {
       expect(await hashing, greaterThan(0));
       expect(state.project.assets.single.sha256, sha256Hex(_bytes(900, 1)));
     });
+
+    group('bookkeeping survives every undo', () {
+      late String gone, moved, plain;
+      setUp(() {
+        gone = '${tmp.path}/audio/old-place.wav';
+        moved = file('audio/new-place.wav', _bytes(600, 7));
+        plain = file('audio/plain.wav', _bytes(500, 8));
+        state.userPickedFiles.addAll([moved, plain]);
+        state.project = ProjectDoc(id: 'b', name: 'B', assets: [
+          AudioAssetDoc(id: 'm', path: gone, name: 'moved', sha256: sha256Hex(_bytes(600, 7))),
+          AudioAssetDoc(id: 'p', path: plain, name: 'plain'),
+        ], layers: [LayerDoc(id: 'l', name: 'L', color: 0)]);
+        state.history.reset(jsonEncode(state.project.toJson()));
+      });
+      void kept() {
+        expect(state.project.assets.first.path, moved, reason: 'the relink stays');
+        expect(state.project.assets.last.sha256, sha256Hex(_bytes(500, 8)), reason: 'the id stays');
+      }
+
+      test('undo past a step from before the bookkeeping', () async {
+        await state.assetCache.hashOf(moved);
+        state.editProject((p) => p.layers.single.name = 'Renamed');
+        state.endUndoStep();
+        await state.hashProjectFiles();
+        kept();
+        expect(state.undo(), isTrue);
+        expect(state.project.layers.single.name, 'L');
+        kept();
+        expect(state.redo(), isTrue);
+        expect(state.project.layers.single.name, 'Renamed');
+        kept();
+      });
+
+      test('a burst open while files are hashed', () async {
+        await state.assetCache.hashOf(moved);
+        state.editProject((p) => p.layers.single.name = 'Renamed');
+        await state.hashProjectFiles();
+        state.endUndoStep();
+        expect(state.undo(), isTrue);
+        expect(state.project.layers.single.name, 'L');
+        kept();
+      });
+
+      test('a change outside ops pending (an autosave stored a state) while files are hashed', () async {
+        await state.assetCache.hashOf(moved);
+        state.changedOutsideOps();
+        await state.hashProjectFiles();
+        state.editProject((p) => p.layers.single.name = 'Renamed');
+        state.endUndoStep();
+        while (state.undo()) {}
+        expect(state.project.layers.single.name, 'L');
+        kept();
+      });
+
+      test('an op step undone and redone', () async {
+        await state.assetCache.hashOf(moved);
+        state.applyAll([const ProjectSet('l', OpField.volume, 0.5)]);
+        state.endUndoStep();
+        await state.hashProjectFiles();
+        expect(state.undo(), isTrue);
+        kept();
+        expect(state.redo(), isTrue);
+        expect(state.project.layers.single.volume, 0.5);
+        kept();
+      });
+    });
   });
 }
 

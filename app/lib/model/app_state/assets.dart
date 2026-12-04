@@ -5,6 +5,21 @@ part of '../app_state.dart';
 
 final Expando<AssetPathCache> _assetCaches = Expando('asset hash cache');
 
+/// The bookkeeping done on the open project (content ids given, files found by their content), put back after
+/// every undo and redo so none takes it away: a step from before it holds the project without it.
+final Expando<_Bookkeeping> _bookkeeping = Expando('content ids and relinks of the open project');
+
+class _Bookkeeping {
+  _Bookkeeping(this.projectId);
+  final String projectId;
+
+  /// Paths found again by their content: old path to new.
+  final Map<String, String> relinks = {};
+
+  /// Content ids given: path to sha256.
+  final Map<String, String> ids = {};
+}
+
 extension AppStateAssets on AppState {
   /// What this device knows about the files it has hashed. Kept in a file beside the projects' folder when storage
   /// is open; in memory only without it (tests).
@@ -24,8 +39,31 @@ extension AppStateAssets on AppState {
     final sha = await cache.hashOf(path);
     // An undo or redo meanwhile made a new ProjectDoc of this project: the id goes to the asset as it stands now.
     if (sha == null || _disposed || project.id != openedId) return;
+    _kept.ids[path] = sha;
     if (applyAssetId(project, path, sha) > 0) _bookkept();
     unawaited(cache.save());
+  }
+
+  _Bookkeeping get _kept {
+    final k = _bookkeeping[this];
+    if (k != null && k.projectId == project.id) return k;
+    return _bookkeeping[this] = _Bookkeeping(project.id);
+  }
+
+  /// Puts the open project's bookkeeping back on it (an undo or redo loaded the project from before some of it):
+  /// relinks, and ids on references that have none. No history step; the caller syncs and saves. Returns whether
+  /// anything changed.
+  bool _reapplyBookkeeping() {
+    final k = _bookkeeping[this];
+    if (k == null || k.projectId != project.id) return false;
+    var n = 0;
+    for (final MapEntry(key: from, value: to) in k.relinks.entries) {
+      n += relinkProjectPath(project, from, to, keepId: true);
+    }
+    for (final MapEntry(key: path, value: sha) in k.ids.entries) {
+      n += applyAssetId(project, path, sha, onlyMissing: true);
+    }
+    return n > 0;
   }
 
   /// The project changed by bookkeeping, not an edit (ids given, a moved file relinked): sent ([engine]: a path
@@ -100,6 +138,7 @@ extension AppStateAssets on AppState {
       final to = await _fileWithContent(sha, name: from, except: gone.keys.toSet());
       if (left()) return changed;
       if (to == null) continue;
+      if (to != from) _kept.relinks[from] = to;
       moved += to == from ? 1 : relinkProjectPath(project, from, to, keepId: true);
     }
     if (moved > 0) {
@@ -121,6 +160,7 @@ extension AppStateAssets on AppState {
     }
     if (left()) return changed;
     var n = 0;
+    _kept.ids.addAll(found);
     for (final e in found.entries) {
       n += applyAssetId(project, e.key, e.value);
     }
