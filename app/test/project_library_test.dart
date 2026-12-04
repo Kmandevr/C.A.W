@@ -68,7 +68,8 @@ void main() {
       expect(old.seconds, closeTo(19.2, 0.001));
       expect(fresh.created, created);
       expect(fresh.savedWith, '$appVersion ($appBuild)');
-      expect(fresh.bytes, file('new').lengthSync());
+      // The project's size on disk: its file and its view sidecar.
+      expect(fresh.bytes, file('new').lengthSync() + File('${root.path}${_sep}new.view.json').lengthSync());
       expect(old.folder, isNull); // no folder: the top level
     });
 

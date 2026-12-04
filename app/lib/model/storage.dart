@@ -1,4 +1,4 @@
-// Saves projects as JSON files in app-private storage and remembers which one was open last.
+// Saves projects as JSON files (and each person's view in a sidecar) in app-private storage, and the last one open.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -10,6 +10,7 @@ import 'project.dart';
 import 'atomic_file.dart';
 import 'audio_clips.dart' show saveSessionPaths;
 import 'project_library.dart';
+import 'project_view.dart';
 
 class ProjectSummary {
   const ProjectSummary(this.id, this.name, this.modified);
@@ -59,14 +60,27 @@ class ProjectStorage {
     final f = _file(id);
     if (!await f.exists()) return null;
     try {
-      // Reading and decoding a big project runs off the UI isolate; the decoded map comes back without a copy.
-      final path = f.path;
-      final (text, decoded) = await Isolate.run(() {
-        final t = File(path).readAsStringSync();
-        return (t, jsonDecode(t));
+      // Reading and decoding a big project runs off the UI isolate; the decoded map comes back without a copy. The
+      // person's view comes from the sidecar when it has one ([ProjectView.merge]: a missing or damaged one changes
+      // nothing; an old project's view fields stay in its own file until the next save moves them).
+      final path = f.path, viewPath = _viewFile(id).path;
+      final (decoded, shared, view, moved) = await Isolate.run(() {
+        final pf = File(path);
+        final t = pf.readAsStringSync();
+        String? v;
+        try {
+          final vf = File(viewPath);
+          if (vf.existsSync() && vf.lengthSync() <= ProjectView.maxBytes) v = vf.readAsStringSync();
+        } catch (_) {}
+        final merged = ProjectView.merge(jsonDecode(t) as Map<String, dynamic>, v);
+        // The two files as a save of this project would write them: when the disk has them otherwise (an old
+        // project's view still in its file), the next save moves it and keeps the file's modified time.
+        final (s, w) = ProjectView.split(merged);
+        final (st, wt) = (jsonEncode(s), jsonEncode(w));
+        return (merged, st, wt, st == t && wt == v ? null : pf.lastModifiedSync());
       });
-      final doc = ProjectDoc.fromJson(decoded as Map<String, dynamic>);
-      _written = (id, text);
+      final doc = ProjectDoc.fromJson(decoded);
+      _written = (id, null, shared, view, moved);
       return doc;
     } on NewerProjectFormat {
       rethrow; // not damaged: the caller says so and leaves the file alone
@@ -75,24 +89,54 @@ class ProjectStorage {
     }
   }
 
-  /// Writes through a temporary file so a crash mid-save never leaves a half-written project. [json] is [p]'s
-  /// `jsonEncode(p.toJson())` when the caller already has it (the app shares it with its undo snapshot).
+  /// Writes through temporary files so a crash mid-save never leaves a half-written project. [json] is [p]'s
+  /// `jsonEncode(p.toJson())` when the caller already has it (the app shares it with its undo snapshot). The view
+  /// fields go to the sidecar `<id>.view.json` and the rest to `<id>.json` ([ProjectView.split], off the UI
+  /// isolate); the sidecar lands first, so a crash between the two leaves at worst the last save's view.
   ///
-  /// Text equal to what was last read or written for that project isn't written again, so the file's modified time
-  /// is when its content last changed: Files › Projects shows it as last edited (opening a project doesn't touch it).
-  Future<void> save(ProjectDoc p, {String? json}) async {
-    final f = _file(p.id);
+  /// When both files would get the text last read or written for that project, nothing is written, so the file's
+  /// modified time is when its content last changed: Files › Projects shows it as last edited (opening a project
+  /// doesn't touch it, and moving an old project's view to the sidecar keeps its time). Saves land in call order.
+  Future<void> save(ProjectDoc p, {String? json}) {
+    final id = p.id;
     final text = saveSessionPaths(json ?? jsonEncode(p.toJson()));
     final last = _written;
     // The same text may still be on its way to disk (an autosave the caller didn't wait for): a save returns only
     // once it has landed.
-    if (last != null && last.$1 == p.id && last.$2 == text && await f.exists()) return atomicWritesDone(f);
-    _written = (p.id, text);
-    await writeFileAtomically(f, text);
+    if (last != null && last.$1 == id && last.$2 == text) return _saving ?? Future<void>.value();
+    // A future made here, in the caller's zone, as writeFileAtomically does (a test's fake clock never runs another's).
+    late final Future<void> mine;
+    final done = (_saving ?? Future<void>.value()).then((_) async {
+      final (shared, view) = text.length < 64 << 10 ? ProjectView.splitText(text) : await _splitOffThread(text);
+      final f = _file(id), v = _viewFile(id);
+      final had = _written;
+      final same = had != null && had.$1 == id && had.$3 == shared && had.$4 == view;
+      _written = (id, text, shared, view, null);
+      if (same && had.$5 == null && await f.exists() && await v.exists()) return;
+      await writeFileAtomically(v, view);
+      await writeFileAtomically(f, shared);
+      // Only the view moved out of an old project's file: its content didn't change, so neither does its date.
+      if (same && had.$5 != null) await f.setLastModified(had.$5!);
+    });
+    mine = done.catchError((Object _) {}).whenComplete(() {
+      if (identical(_saving, mine)) _saving = null;
+    });
+    _saving = mine;
+    return done;
   }
 
-  /// The open project's text as last read or written (one project's, to keep memory down).
-  (String, String)? _written;
+  /// The open project as last read or written (one project's, to keep memory down): its id, the whole project's
+  /// text as saved (null after a load), the shared file's and the sidecar's texts as a save writes them, and, when
+  /// a load found them laid out otherwise on disk (an old project's view in its own file), the file's modified time.
+  (String, String?, String, String, DateTime?)? _written;
+
+  /// The last save queued and not yet landed (saves run one after another).
+  Future<void>? _saving;
+
+  // A static function, so the isolate's closure holds only the text (not this storage and its pending saves).
+  static Future<(String, String)> _splitOffThread(String text) => Isolate.run(() => ProjectView.splitText(text));
+
+  File _viewFile(String id) => File('${_root.path}${Platform.pathSeparator}${ProjectView.fileName(id)}');
 
   String _validatedProjectId(String id) {
     if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(id)) {
@@ -238,6 +282,8 @@ class ProjectStorage {
     if (_written?.$1 == id) _written = null;
     final f = _file(id);
     if (await f.exists()) await f.delete();
+    final view = _viewFile(id);
+    if (await view.exists()) await view.delete();
     if (RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(id)) {
       final history = _restoreDirectory(id);
       if (await history.exists()) await history.delete(recursive: true);

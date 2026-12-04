@@ -204,12 +204,16 @@ void main() {
   });
 
   test('a project with only its source exports as plain JSON .caw, and an old .cawproj imports', () async {
-    state.project = ProjectDoc(id: 'p1', name: 'Plain', bpm: 133, cppComponents: [fuzz]);
+    state.project = ProjectDoc(id: 'p1', name: 'Plain', bpm: 133, cppComponents: [fuzz],
+        layers: [LayerDoc(id: 'l1', name: 'Keys', color: 0, height: 140)]);
     final deps = await state.projectDependencies();
     final caw = await state.writeProjectFile(deps, {for (final d in deps) d.key}, into: tmp);
     final text = await caw.readAsString();
     expect(text.trimLeft().startsWith('{'), isTrue);
     expect(jsonDecode(text)['cpp_components'], isNotEmpty);
+    // An exported project is the whole project, its view included (the sidecar stays a storage detail): opened on
+    // another device it looks as it did here, as before the sidecar.
+    expect(jsonDecode(text)['layers'][0]['height'], 140);
 
     final legacy = File('${tmp.path}/old.cawproj')
       ..writeAsStringSync(jsonEncode(ProjectDoc(id: 'old', name: 'Old one', bpm: 99).toJson()));

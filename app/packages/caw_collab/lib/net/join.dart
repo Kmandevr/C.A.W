@@ -1,0 +1,199 @@
+// The transport's own messages before a member reaches the host core: the host's challenge, the device's signed
+// join, the knock, admission and refusal, and the settings both ends hold the connection to.
+import 'dart:convert';
+import 'dart:typed_data';
+
+import '../codec.dart';
+import '../host/session.dart';
+import '../ids.dart';
+import '../limits.dart';
+import 'der.dart';
+import 'device_key.dart';
+
+/// The transport's version, in the WebSocket path and in every join message.
+const int netProtocolVersion = 1;
+
+/// The bounds and timers of a connection. Assumption: every number here is this package's own choice.
+class NetSettings {
+  const NetSettings({
+    this.handshakeTimeout = const Duration(seconds: 10),
+    this.idleTimeout = const Duration(seconds: 60),
+    this.pingInterval = const Duration(seconds: 15),
+    this.knockTimeout = const Duration(minutes: 5),
+    this.admissionTimeout = const Duration(seconds: 30),
+    this.helloTimeout = const Duration(seconds: 10),
+    this.maxConnections = 32,
+    this.maxConnectionsPerAddress = 4,
+    this.maxUnjoined = 8,
+    this.maxUnjoinedPerAddress = 2,
+    this.maxKnocks = 8,
+    this.maxKnocksPerInvite = 2,
+    this.maxKnocksPerAddress = 2,
+    this.maxQueuedMessages = 256,
+    this.maxJoinBytes = 4096,
+    this.maxHelloBytes = 16 * 1024,
+    this.maxQueuedBytesBeforeWelcome = 64 * 1024,
+    this.maxHostInboundBytes = 3 * (8 * 1024 * 1024 + 65536),
+    this.maxClientInboundBytes = 64 * 1024 * 1024,
+  });
+
+  /// From the first byte to admission or a knock: TLS, the WebSocket upgrade and the signed join (a slow-loris
+  /// peer is dropped when it passes).
+  final Duration handshakeTimeout;
+
+  /// A connection that has sent nothing for this long is dropped. Pings and pongs count once the host core has
+  /// welcomed the member (a quiet member only pings) and while it knocks, but not before: there only whole
+  /// messages do.
+  final Duration idleTimeout;
+
+  /// How often a member pings the host, so a quiet but live connection stays under [idleTimeout].
+  final Duration pingInterval;
+
+  /// How long a knock waits for the owner before it is refused.
+  final Duration knockTimeout;
+
+  /// From the device's hello reaching the host core to the host core's welcome (a password check that is still
+  /// running or queued in the host core holds it: `NetHost`). A device that never gets a welcome is dropped when it
+  /// passes.
+  final Duration admissionTimeout;
+
+  /// From the transport letting a device in (at once, or when its knock is admitted) to its hello reaching the
+  /// host core, at most [admissionTimeout]: a device that says nothing loses its slot well before the admission
+  /// deadline.
+  final Duration helloTimeout;
+
+  /// The most connections the host holds at once, and from one address group (an IPv4 address, or an IPv6 /64,
+  /// since one device can hold a whole /64: `netAddressGroup`).
+  final int maxConnections;
+  final int maxConnectionsPerAddress;
+
+  /// The most connections at once that are neither welcomed members nor knocks (still opening, or let in by the
+  /// transport and waiting for the host core), so they can't fill every slot, in all and from one address group
+  /// (so a few addresses can't hold every unjoined slot and lock out everyone else).
+  final int maxUnjoined;
+  final int maxUnjoinedPerAddress;
+
+  /// The most knocks waiting at once, in all, for one invite and from one address group.
+  final int maxKnocks;
+  final int maxKnocksPerInvite;
+  final int maxKnocksPerAddress;
+
+  /// The most messages one connection may have waiting for the host core (behind a password check).
+  final int maxQueuedMessages;
+
+  /// The largest message before admission (the join), and after it in each direction, in bytes. A member's
+  /// message holds at most one batch (8 MiB plus 64 KiB of UTF-16 code units, up to 3 bytes each in UTF-8); a
+  /// host's catch-up holds a snapshot.
+  final int maxJoinBytes;
+  final int maxHostInboundBytes;
+
+  /// The largest message from a device the transport let in but the host core has not welcomed yet (its hello:
+  /// a password of up to 1024 characters, JSON-escaped, and the other fields).
+  final int maxHelloBytes;
+
+  /// The most bytes the host queues for a connection the host core has not welcomed yet; past it the connection
+  /// is dropped (a welcomed member gets [maxQueuedBytesAfterWelcome]).
+  final int maxQueuedBytesBeforeWelcome;
+
+  /// The largest message a member accepts from the host: a catch-up holds a snapshot.
+  final int maxClientInboundBytes;
+
+  /// The most bytes the host queues for a welcomed member that does not read; past it the connection is dropped
+  /// (the member catches up when it rejoins): its catch-up ([maxClientInboundBytes]) plus one member-sized message
+  /// ([maxHostInboundBytes]) of margin.
+  int get maxQueuedBytesAfterWelcome => maxClientInboundBytes + maxHostInboundBytes;
+
+  /// The WebSocket path's prefix; a member asks for `<pathPrefix><session id>`, which names its session.
+  static const pathPrefix = '/caw/$netProtocolVersion/';
+
+  /// The WebSocket path for [sessionId].
+  static String pathFor(String sessionId) => '$pathPrefix$sessionId';
+}
+
+/// Why the transport refused a join (alongside the host core's [Refused] reasons, which reuse the same message).
+abstract final class NetRefusal {
+  /// The join was malformed or its signature did not check.
+  static const invalid = 'invalid';
+
+  /// The invite secret is wrong, used up or expired.
+  static const badInvite = 'bad_invite';
+
+  /// Too many connections or knocks.
+  static const busy = 'busy';
+
+  /// The owner refused the knock.
+  static const notAdmitted = 'not_admitted';
+
+  /// The owner did not answer the knock in time.
+  static const knockExpired = 'knock_expired';
+
+  /// The host is shutting down.
+  static const closing = 'closing';
+
+  /// The host serves no such session (or its host is not running).
+  static const noSession = 'no_session';
+
+  /// Another connection from the same device replaced this knock.
+  static const replaced = 'replaced';
+}
+
+/// What the device signs: the session, the host certificate it pinned and the host's fresh nonce, so a join can't
+/// be replayed or relayed to another host.
+Uint8List joinSigningBytes({required String sessionId, required String fingerprint, required String nonce}) =>
+    Uint8List.fromList(utf8.encode('caw-join/$netProtocolVersion\n$sessionId\n$fingerprint\n$nonce'));
+
+Map<String, Object?> challengeMessage(String sessionId, String nonce) =>
+    {'t': 'challenge', 'v': netProtocolVersion, 'session': sessionId, 'nonce': nonce};
+
+Map<String, Object?> joinMessage({required List<int> publicKey, required List<int> signature, String? invite}) =>
+    {'t': 'join', 'v': netProtocolVersion, 'key': b64u(publicKey), 'sig': b64u(signature), 'invite': ?invite};
+
+Map<String, Object?> knockMessage() => {'t': 'knock', 'v': netProtocolVersion};
+Map<String, Object?> admittedMessage(String member) => {'t': 'admitted', 'v': netProtocolVersion, 'member': member};
+Map<String, Object?> refusedMessage(String reason, String message) =>
+    {'t': 'refused', 'v': netProtocolVersion, 'reason': reason, 'message': message};
+
+/// A join message, decoded.
+class JoinRequest {
+  const JoinRequest(this.publicKey, this.signature, this.invite);
+  final Uint8List publicKey;
+  final Uint8List signature;
+  final String? invite;
+  String get member => memberIdOf(publicKey);
+}
+
+/// One transport message from untrusted [text], or null when it is malformed, over [maxChars] or not
+/// [netProtocolVersion].
+Map<String, Object?>? decodeNetMessage(String text, {int maxChars = 4096}) {
+  try {
+    final v = parseJsonLimited(text, maxChars: maxChars, maxDepth: 2);
+    if (v is! Map || v['v'] != netProtocolVersion || v['t'] is! String) return null;
+    for (final e in v.values) {
+      if (e is String && e.length > 1024) return null;
+    }
+    return v.cast<String, Object?>();
+  } on CollabDecodeError {
+    return null;
+  }
+}
+
+/// A join from a decoded message, or null when a field is malformed.
+JoinRequest? parseJoin(Map<String, Object?> m) {
+  if (m['t'] != 'join' || m['key'] is! String || m['sig'] is! String) return null;
+  final key = fromB64u(m['key'] as String), sig = fromB64u(m['sig'] as String);
+  final invite = m['invite'];
+  if (key == null || key.length != 32 || sig == null || sig.length != 64) return null;
+  if (invite != null && (invite is! String || invite.isEmpty || invite.length > 256)) return null;
+  return JoinRequest(key, sig, invite as String?);
+}
+
+/// A challenge from a decoded message, or null when a field is malformed.
+({String session, String nonce})? parseChallenge(Map<String, Object?> m) {
+  final s = m['session'], n = m['nonce'];
+  if (m['t'] != 'challenge' || s is! String || n is! String || !isValidSessionId(s)) return null;
+  if (fromB64u(n)?.length != 32) return null;
+  return (session: s, nonce: n);
+}
+
+/// Whether [id] could be a member id from a device key.
+bool isDeviceMemberId(String id) => AuthorIds.isValid(id) && RegExp(r'^[0-9a-f]{32}$').hasMatch(id);

@@ -77,4 +77,4 @@ This note records what C.A.W.'s music-production workflows can do today, area by
 - Perform file access, waveform generation, analysis, stretching and export off the audio callback using bounded background work.
 - Verify current code and tests before opening implementation work. A listed gap is not permission to invent a parallel architecture; follow the private plan.
 
-Re-checked 2026-11-25 against `project.dart` and `app_state.dart` after 1.1.3's Timber removal (Timber a retired instrument converted on open, with a one-time note; Rook's kit builders before it): nothing in this plan changes.
+Re-checked 2026-11-25 against `project.dart` and `app_state.dart` after 1.1.3's Timber removal (Timber a retired instrument converted on open, with a one-time note; Rook's kit builders before it): nothing in this plan changes. Re-checked 2026-12-03 against `storage.dart` after the view sidecar (a person's view fields now save in `projects/<id>.view.json` beside the project; see [app](app.md)): nothing in this plan changes.

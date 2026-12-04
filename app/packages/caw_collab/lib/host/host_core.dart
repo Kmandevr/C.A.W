@@ -137,6 +137,10 @@ class _Conn {
 
   /// The transport's identity for the peer (a relay's forwarded client key, say), or null.
   final String? identity;
+
+  /// The transport checks invites itself ([HostCore.connect]); [invite] is the one it let this connection in with.
+  bool invitesChecked = false;
+  String? invite;
   String? member;
   bool pending = false;
   final _Bucket messages;
@@ -428,10 +432,22 @@ class HostCore {
   /// A transport opened [connection] from [address] (the peer's network address). [identity] is what the
   /// transport knows of the peer beyond its address (behind a relay many peers share one address): admission
   /// limits count against it when given, and against the address otherwise.
-  void connect(String connection, {required String address, String? identity}) {
-    _conns[connection] = _Conn(address, identity, _now, settings.messageBurst);
+  ///
+  /// With [invitesChecked] the transport admits invited newcomers itself (the network host's knock, which the
+  /// owner answers): a newcomer's invite then counts only when it is [invite], the one the transport let this
+  /// connection in with, and a hello naming another invite (or one at all, when the connection came in without
+  /// one) is refused, so a hello can't carry an invite past the knock.
+  void connect(String connection, {required String address, String? identity, bool invitesChecked = false, String? invite}) {
+    _conns[connection] = _Conn(address, identity, _now, settings.messageBurst)
+      ..invitesChecked = invitesChecked
+      ..invite = invite;
     _lastActive = _now;
   }
+
+  /// Whether [connection]'s hello is waiting on its password check (running, or queued behind at most
+  /// [HostSettings.passwordChecksAtOnce] running and [HostSettings.passwordQueue] waiting checks), so a transport
+  /// does not count that wait against the device.
+  bool checkingPassword(String connection) => _conns[connection]?.pending ?? false;
 
   /// The transport lost [connection].
   void disconnect(String connection) {
@@ -571,7 +587,10 @@ class HostCore {
     if (joins.count(now) >= settings.joinsPerMinute) {
       return _refuse(connection, Refused.rateLimited, 'Too many joins from here: wait a minute and try again.');
     }
-    final invite = _liveInvite(h.invite);
+    if (c.invitesChecked && h.invite != null && h.invite != c.invite) {
+      return _refuse(connection, Refused.unauthorized, 'An invite counts only when the host let you in with it: join with the invite.');
+    }
+    final invite = _liveInvite(c.invitesChecked ? c.invite : h.invite);
     if (invite == null && config.lobby == Lobby.private) {
       final pw = h.password, hash = config.password;
       if (hash == null) return _refuse(connection, Refused.locked, 'This session is private: join with an invite.');
@@ -688,6 +707,21 @@ class HostCore {
     config.invites[m.secretHash] = inv;
     _appendMeta({'k': 'invite', 'hash': m.secretHash, 'invite': inv.toJson()});
     _sync();
+  }
+
+  /// Registers an invite made by the host's operator rather than a member (the standalone host's `--invite`): the
+  /// hash of its secret, the [role] it gives and its lifetime and uses, capped by the settings as a member's are.
+  /// Returns false when the invite table is full or the hash is already there.
+  bool addInvite(String secretHash, {Role? role, int uses = 1, int? ttlMs}) {
+    if (_state != HostState.running) return false;
+    _pruneInvites();
+    if (config.invites.length >= settings.maxInvites || config.invites.containsKey(secretHash)) return false;
+    final ttl = min(ttlMs ?? settings.inviteTtlMs, settings.inviteTtlMs);
+    final inv = Invite(role: role ?? settings.defaultRole, usesLeft: min(uses, settings.maxInviteUses), expiresAt: _now + ttl);
+    config.invites[secretHash] = inv;
+    _appendMeta({'k': 'invite', 'hash': secretHash, 'invite': inv.toJson()});
+    _sync();
+    return true;
   }
 
   // -------------------------------------------------------------------------------------------------------------
