@@ -301,7 +301,7 @@ The broader UI specification below records design intent as well as current beha
   - Tab and Shift+Tab move between the parts of a screen (keyboard contexts) in reading order; arrows and WASD (H J K L with Vim keys everywhere) move inside one; a theme-coloured focus ring marks the focused control, and a hint strip lists the keys that work there ([actions](actions.md#keyboard-focus)). Built for the FX chain, device editors, the mixer, Files, Build, Settings, the section bar, menus, sheets and dialogs; Arrange's tracks and clips and the piano roll are the next batch.
   - Enter opens or goes in; Esc goes up a level. The Menu key or Shift+F10 opens the same options as a long-press.
   - A device control is adjusted from the keyboard: Up/Down or +/− for steps, Shift for fine steps, Home for its default, Enter to type a number.
-- **Shortcuts like Reaper's where they overlap:** Space for play/pause (owner, 2026-11-05: Space pauses, and Shift+Space stops), Ctrl+Z for undo, and Ctrl+S for save. **[Assumption]** Reaper's default keymap must be checked against its current action list before the shortcuts are fixed.
+- **Shortcuts like Reaper's where they overlap:** Space for play/pause (owner, 2026-11-05: Space pauses, and Shift+Space stops; 2026-12-04: a stop keeps the cursor where it stopped, [app](app.md)), Ctrl+Z for undo, and Ctrl+S for save. **[Assumption]** Reaper's default keymap must be checked against its current action list before the shortcuts are fixed.
 - **Section shortcuts:** Ctrl+1 Build, Ctrl+2 Files, Ctrl+3 Arrange, in the rail's order; the Export page has no default key ([actions](actions.md)).
 - **Shortcut overlay:** `?` shows every shortcut for the current screen; the hint strip shows the focused context's.
 - **Customisable, like Reaper** (owner, 2026-10-28): every command is an action with keys you can change per area, plus macros and your own toolbars. The keys are changed in the key bindings editor (Settings › App › Keys and shortcuts › Key bindings, built 2026-11-05); details in [actions](actions.md).
@@ -330,6 +330,10 @@ The broader UI specification below records design intent as well as current beha
   - RAM under 150 MB on the S22+ with a 16-layer project
   - an APK under 30 MB (v1's artifact zip is about 25 MB)
 - **Measure with:** Flutter DevTools and Perfetto on Android.
+
+## Live session (hidden behind the collaboration flag)
+
+The owner's look (2026-12-03, no mockup step): fit the existing theme, hide no setting, stay digestible. The session sheet is a glass sheet of cards in the theme's colours, as Settings' cards are: each group's everyday rows, every row naming its default, and an **Advanced** fold that opens the rest in place. Long choices (the contribution rights) wrap as chips on a phone instead of scrolling sideways. Presence uses the host-given member colours from the track palette, always with the authenticated handle beside the chosen name. A join that is connecting or knocking has a **Cancel** under its button; the consent keeps the full key behind **Show the full key**; when the host's own rights differ from the invite's, the member's view becomes a yellow card with the host's rights, **I agree to these rights** and Leave; an access change shows at once and a failed one comes back with a one-line note on the Members card. What each screen does: [app](app.md), "The live session UI".
 
 ## Not yet implemented
 

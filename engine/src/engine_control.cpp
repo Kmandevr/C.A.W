@@ -624,6 +624,29 @@ bool Engine::stop() {
     return send(c);
 }
 
+bool Engine::pause() {
+    std::lock_guard<std::mutex> lock(ctl_);
+    Cmd c;
+    c.type = Cmd::Pause;
+    c.flag = true;
+    return send(c);
+}
+
+// A resume carries a Play's fields: with nothing paused on the audio side it plays from `fromStep`.
+bool Engine::resume(double fromStep) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    drainRetired();
+    Cmd c;
+    c.type = Cmd::Pause;
+    c.flag = false;
+    c.fromStep = fromStep;
+    c.playCount = playCount_ + 1;
+    c.touchStamp = touchCounter_;
+    if (!send(c)) return false;
+    playCount_ = c.playCount;
+    return true;
+}
+
 bool Engine::clearOverload() {
     std::lock_guard<std::mutex> lock(ctl_);
     Cmd c;

@@ -51,6 +51,9 @@ import 'frame/record_tools.dart';
 import 'frame/sections.dart';
 import 'frame/strain.dart';
 import 'adaptive_sheet.dart';
+import 'collab/collab_scope.dart';
+import 'collab/session_entry.dart';
+import '../model/collab/rights.dart' show sessionOnlyReason;
 import 'back_dispatcher.dart';
 import 'app_prompts.dart';
 import 'arrange/templates_ui.dart';
@@ -342,7 +345,8 @@ class _ShellState extends State<Shell> {
           // Built once per app-state change; a layout change (a divider drag, a tab) reuses them, so it rebuilds
           // only the dock, not the screens.
           final screens = _screens();
-          return SectionScope(
+          // The live session (behind the collaboration flag) for the project menu and the presence marks.
+          return CollabHost(state: s, child: SectionScope(
             controller: _sections,
             child: DockScope(
               controller: _dock,
@@ -385,13 +389,13 @@ class _ShellState extends State<Shell> {
                 )),
               ),
             ),
-          );
+          ));
         },
       );
 
   /// What the transport shows from the app state: it rebuilds only when one of these changes (frame_widgets.dart,
   /// Selected), not on every app-state change.
-  Object _transportLook() => (s.transportOn, s.canUndo, s.canRedo, s.pausedStep, s.project, s.project.bpm,
+  Object _transportLook() => (s.transportOn, s.canUndo, s.canRedo, s.pausedStep, s.paused, s.project, s.project.bpm,
       s.project.name, LiveMidi.current, AutomationWriter.current, s.project.loopsRange, s.settings.leftHanded);
 
   Widget? _banner() {
@@ -614,6 +618,7 @@ class _StatusRow extends StatelessWidget {
             ])),
           ),
         ),
+        SessionStatusStrip(state: state),
         _BpmButton(state: state),
         const SizedBox(width: 8),
         _CpuReadout(state: state),
@@ -738,7 +743,7 @@ class _TransportBar extends StatelessWidget {
                 return Align(alignment: Alignment.centerRight, child: Text(maxLines: 1, softWrap: false, m.playing
                     ? '${transportBarBeat(p, state.playheadStep)} · CPU $cpu%'
                     : state.pausedStep != null
-                        ? '${transportBarBeat(p, state.pausedStep!)} paused'
+                        ? '${transportBarBeat(p, state.pausedStep!)}${state.paused ? ' paused' : ''}'
                           ' · CPU $cpu%'
                     : 'CPU $cpu%',
                     style: Neon.code(size: 11, color: m.cpu > 0.85 ? Neon.pink : Neon.dim)));
@@ -774,9 +779,9 @@ class _TransportBar extends StatelessWidget {
           if (LiveMidi.current case final m?) KeysButton(midi: m),
           BackToStartButton(state: state),
           // Only while there is somewhere to stop from, so a phone's transport keeps room for the project name.
-          if (playing || state.pausedStep != null) Pressable(child: IconButton(
+          if (playing || state.paused) Pressable(child: IconButton(
             key: const ValueKey('transport-stop'),
-            tooltip: 'Stop, back to the start (Shift+Space)',
+            tooltip: 'Stop (Shift+Space)',
             color: Neon.green,
             visualDensity: VisualDensity.compact,
             constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
@@ -784,7 +789,7 @@ class _TransportBar extends StatelessWidget {
             onPressed: state.stopPlayback,
           )),
           Tooltip(
-            message: playing ? 'Pause (Space)' : state.pausedStep != null ? 'Resume (Space)' : 'Play (Space)',
+            message: playing ? 'Pause (Space)' : state.paused ? 'Resume (Space)' : 'Play (Space)',
             child: InkWell(
               borderRadius: BorderRadius.circular(28),
               onTap: () {
@@ -826,6 +831,7 @@ class _TransportBar extends StatelessWidget {
               ]),
             ),
           ),
+          SessionStatusStrip(state: state),
           if (narrow)
             Expanded(child: SingleChildScrollView(scrollDirection: Axis.horizontal, reverse: !lefty,
                 child: Row(mainAxisSize: MainAxisSize.min, children: handed(lefty, tail))))
@@ -961,6 +967,8 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
   if (!context.mounted) return;
   final keys = KeyRouter.of(context); // the sheet's own context is outside the router
   final outer = context; // for what opens after the sheet closes
+  final collab = CollabScope.read(context); // null unless the collaboration flag is on
+  final keep = s.mayKeepProject; // false only on a session-only copy (collab/rights.dart)
   await showGlassSheet<void>(
     context: context,
     backgroundColor: Neon.panel,
@@ -1014,6 +1022,7 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
             },
           ),
           ListTile(
+            enabled: keep,
             leading: const Icon(Icons.bookmark_add_outlined, color: Neon.blue),
             title: const Text('Save as template…'),
             onTap: () {
@@ -1021,7 +1030,31 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
               if (outer.mounted) saveProjectTemplate(outer, s);
             },
           ),
+          if (collab != null)
+            ListTile(
+              key: const ValueKey('project-session'),
+              leading: const Icon(Icons.groups_outlined, color: Neon.green),
+              title: const Text('Live session…'),
+              subtitle: Text(
+                  collab.isHosting
+                      ? 'Hosting: invites, the door and members'
+                      : collab.inSession
+                          ? 'In a session: members and leaving'
+                          : 'Host this song on your Wi-Fi, or join someone\'s',
+                  style: const TextStyle(color: Neon.dim)),
+              onTap: () {
+                Navigator.pop(context);
+                if (outer.mounted) openSessionSheet(outer, s);
+              },
+            ),
+          if (!keep)
+            const ListTile(
+              key: ValueKey('project-session-only'),
+              leading: Icon(Icons.lock_clock, color: Neon.yellow),
+              title: Text(sessionOnlyReason, style: TextStyle(fontSize: 13)),
+            ),
           ListTile(
+            enabled: keep,
             key: const ValueKey('project-export'),
             leading: const Icon(Icons.ios_share, color: Neon.yellow),
             title: const Text('Export…'),
@@ -1033,6 +1066,7 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
             },
           ),
           ListTile(
+            enabled: keep,
             key: const ValueKey('project-music-video'),
             leading: const Icon(Icons.movie_filter_outlined, color: Neon.pink),
             title: const Text('Music video…'),
@@ -1043,6 +1077,7 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
             },
           ),
           ListTile(
+            enabled: keep,
             key: const ValueKey('project-export-file'),
             leading: const Icon(Icons.file_upload_outlined, color: Neon.yellow),
             title: const Text('Export project…'),
@@ -1054,6 +1089,7 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
             },
           ),
           ListTile(
+            enabled: keep,
             leading: const Icon(Icons.copy, color: Neon.yellow),
             title: const Text('Duplicate'),
             onTap: () {

@@ -1,8 +1,10 @@
 // Hosting a live-collaboration session from inside the app: the session's NetHost and HostCore run on a collab
 // isolate of their own (sockets, TLS, the WAL), the platform's host service keeps the app alive with its
 // notification while the session runs (lib/platform/session_host_service.dart), and LAN discovery advertises it
-// with non-secret facts only (lib/platform/nsd.dart). Hidden groundwork: nothing in the app starts it yet.
+// with non-secret facts only (lib/platform/nsd.dart). Started only from the session sheet, behind the collaboration
+// flag (live_link.dart).
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -29,6 +31,10 @@ class HostingRequest {
     this.port = 0,
     this.bindAddress,
     this.advertise = true,
+    this.memberCopies = MemberCopies.byRole,
+    this.terms,
+    this.maxMembers = 8,
+    this.defaultRole = Role.collaborator,
   }) {
     // The session id names the session's storage folder: checked before any path is made from it.
     if (!isValidSessionId(sessionId)) throw ArgumentError.value(sessionId, 'sessionId');
@@ -36,6 +42,8 @@ class HostingRequest {
     if (ownerToken.length < minProposedToken || ownerToken.length > 256) {
       throw ArgumentError('the owner token must be $minProposedToken to 256 characters');
     }
+    if (maxMembers < 1 || maxMembers > 64) throw ArgumentError.value(maxMembers, 'maxMembers');
+    if (terms != null && !isTermsWord(terms!)) throw ArgumentError.value(terms, 'terms');
   }
 
   final String sessionId;
@@ -69,6 +77,26 @@ class HostingRequest {
 
   /// Whether to advertise the session on the local network.
   final bool advertise;
+
+  /// Which members get the copy grant (`render_export`) when they are admitted ([HostSettings.memberCopies]).
+  final MemberCopies memberCopies;
+
+  /// The session's contribution terms word, sent in every welcome ([HostSettings.terms]).
+  final String? terms;
+
+  /// The most members connected at once ([HostSettings.maxMembers]).
+  final int maxMembers;
+
+  /// The role a member who joins without an invite gets (a public lobby, or the password) ([HostSettings.defaultRole]).
+  final Role defaultRole;
+}
+
+/// One member of the hosted session as the collab isolate reports it: its id, whether it is connected and its grants.
+class HostingMember {
+  const HostingMember(this.id, {required this.connected, required this.grants});
+  final String id;
+  final bool connected;
+  final List<Grant> grants;
 }
 
 /// The host could not start.
@@ -123,6 +151,7 @@ class SessionHosting {
   int _members = 0;
   bool _serviceRunning = false, _advertised = false;
   final _knocks = <String, HostingKnock>{};
+  var _roster = const <HostingMember>[];
 
   // Invites added live, by session id: kept over later recoveries and restarts as if the request named them.
   final _added = <String, Map<String, Role>>{};
@@ -144,6 +173,9 @@ class SessionHosting {
 
   /// Whether the session is advertised on the local network.
   bool get advertised => _advertised;
+
+  /// Every member the session knows (removed ones have no grants), as the collab isolate last reported them.
+  List<HostingMember> get roster => _roster;
 
   /// The knocks waiting for an answer, oldest first.
   List<HostingKnock> get knocks => List.unmodifiable(_knocks.values);
@@ -211,6 +243,7 @@ class SessionHosting {
         'added': [...?_added[r.sessionId]?.keys],
         'port': r.port,
         'net': _netSpec(netSettings),
+        'host': {'copies': r.memberCopies.wire, 'terms': r.terms, 'maxMembers': r.maxMembers, 'role': r.defaultRole.wire},
       };
 
   void _onEvent(Object? m, Completer<int> started) {
@@ -240,6 +273,18 @@ class SessionHosting {
           }
           _changed();
         }
+      case 'roster':
+        final list = m['members'];
+        if (list is! List) return;
+        _roster = List.unmodifiable([
+          for (final e in list)
+            if (e is Map && e['id'] is String)
+              HostingMember(e['id'] as String, connected: e['on'] == true, grants: [
+                for (final g in (e['grants'] as List? ?? const []))
+                  if (g is List && g.length == 2 && Capability.byWire('${g[0]}') != null) Grant(Capability.byWire('${g[0]}')!, '${g[1]}'),
+              ]),
+        ]);
+        _changed();
       case 'stopped':
         _stopped?.complete();
     }
@@ -290,6 +335,23 @@ class SessionHosting {
     }
   }
 
+  /// Revokes the live invite whose secret hashes to [secretHash] (unused, or with uses left), and refuses the knocks
+  /// waiting with it; false when it is not running or no such invite is live.
+  Future<bool> revokeInvite(String secretHash) async {
+    final c = _commands;
+    if (_state != HostingState.running || c == null || !_hex64.hasMatch(secretHash)) return false;
+    final reply = ReceivePort();
+    _added[_request!.sessionId]?.remove(secretHash);
+    c.send({'op': 'revoke', 'hash': secretHash, 'reply': reply.sendPort});
+    try {
+      return await reply.first.timeout(const Duration(seconds: 5)) == true;
+    } on TimeoutException {
+      return false;
+    } finally {
+      reply.close();
+    }
+  }
+
   /// Stops hosting: the advertisement goes, then the host (every connection closed, the log synced), then the
   /// service and its notification. Safe to call at any time.
   Future<void> stop() async {
@@ -323,6 +385,7 @@ class SessionHosting {
     _port = null;
     _bound = null;
     _members = 0;
+    _roster = const [];
     _knocks.clear();
     _request = null;
     _state = HostingState.idle;
@@ -386,13 +449,15 @@ Future<void> _hostMain(Map<String, Object?> spec) async {
   reply.send({'ev': 'started', 'port': net.port});
 
   var reports = 0, lastCount = -1;
+  String? lastRoster;
   final timer = Timer.periodic(_reportEvery, (_) {
     if (++reports % _ticksPerReport == 0) {
       try {
         if (host.state == HostState.failed) {
           net.attach(sessionId, null);
           host = HostCore.recover(
-              schema: projectSchema, storage: storage, outbox: net.outboxFor(sessionId), hostApp: spec['hostApp'] as String);
+              schema: projectSchema, storage: storage, outbox: net.outboxFor(sessionId), hostApp: spec['hostApp'] as String,
+              settings: _hostSettings(spec));
           _applyAccess(host, spec);
           net.attach(sessionId, host);
         } else {
@@ -402,10 +467,24 @@ Future<void> _hostMain(Map<String, Object?> spec) async {
         // The next round tries again; a session that can't recover stays failed and refuses joins.
       }
     }
-    final n = host.connectedMembers.length;
+    final connected = host.connectedMembers;
+    final n = connected.length;
     if (n != lastCount) {
       lastCount = n;
       reply.send({'ev': 'members', 'count': n});
+    }
+    final roster = [
+      for (final e in host.permissions.all.entries)
+        {
+          'id': e.key,
+          'on': connected.contains(e.key),
+          'grants': [for (final g in e.value) [g.capability.wire, g.scope]],
+        },
+    ];
+    final said = jsonEncode(roster);
+    if (said != lastRoster) {
+      lastRoster = said;
+      reply.send({'ev': 'roster', 'members': roster});
     }
   });
 
@@ -422,6 +501,16 @@ Future<void> _hostMain(Map<String, Object?> spec) async {
         // Kept over a rebuild of a failed host ([_applyAccess] keeps what the spec names).
         if (ok) (spec['added'] as List).add(m['hash']);
         (m['reply'] as SendPort).send(ok);
+      case 'revoke':
+        final hash = m['hash'] as String;
+        final live = host.config.invites.containsKey(hash);
+        if (live) host.revokeInvitesExcept({...host.config.invites.keys}..remove(hash));
+        // Whoever is still waiting at the door with it is turned away: a revoked invite lets no one in.
+        for (final k in net.knocks.where((k) => k.inviteHash == hash).toList()) {
+          if (net.refuse(k.id, message: 'The invite was revoked.')) reply.send({'ev': 'knockGone', 'id': k.id});
+        }
+        (spec['added'] as List).remove(hash);
+        (m['reply'] as SendPort).send(live);
       case 'stop':
         timer.cancel();
         await net.shutdown();
@@ -457,7 +546,7 @@ HostCore _openSession(Map<String, Object?> spec, FileHostStorage storage, HostOu
   if (pw != null && password == null) throw StateError('the password hash is malformed or too weak');
   final invites = (spec['invites'] as Map).map((k, v) => MapEntry(k as String, Invite(role: Role.values.firstWhere((r) => r.wire == v))));
   if (!storage.isEmpty) {
-    final h = HostCore.recover(schema: projectSchema, storage: storage, outbox: outbox, hostApp: hostApp);
+    final h = HostCore.recover(schema: projectSchema, storage: storage, outbox: outbox, hostApp: hostApp, settings: _hostSettings(spec));
     if (h.config.owner != spec['owner']) {
       storage.wal.close();
       throw StateError('the stored session has another owner');
@@ -477,5 +566,16 @@ HostCore _openSession(Map<String, Object?> spec, FileHostStorage storage, HostOu
       schema: projectSchema,
       storage: storage,
       outbox: outbox,
+      settings: _hostSettings(spec),
       ownerToken: spec['ownerToken'] as String);
+}
+
+/// The request's host settings (the rest at their defaults).
+HostSettings _hostSettings(Map<String, Object?> spec) {
+  final h = spec['host'] as Map;
+  return HostSettings(
+      memberCopies: MemberCopies.byWire(h['copies'] as String) ?? MemberCopies.none,
+      terms: h['terms'] as String?,
+      maxMembers: h['maxMembers'] as int,
+      defaultRole: Role.byWire(h['role'] as String) ?? Role.viewer);
 }

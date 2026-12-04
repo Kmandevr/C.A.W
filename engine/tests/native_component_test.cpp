@@ -70,7 +70,7 @@ TEST(c_api_native_component_load_requires_an_explicit_trust_level) {
 }
 
 TEST(module_registry_loads_native_components_only_after_explicit_trust) {
-    const char* path = std::getenv("CAW_TEST_COMPONENT_PATH");
+    const char* path = caw::test::nativeComponentPath();
     CHECK(path != nullptr);
     CHECK(path && path[0] != '\0');
 

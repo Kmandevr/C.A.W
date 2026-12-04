@@ -17,6 +17,7 @@ import '../tree.dart';
 import '../values.dart';
 import '../host/host_core.dart' show HostReject, minProposedToken;
 import '../host/messages.dart';
+import '../host/settings.dart' show MemberCopies;
 import '../host/versions.dart';
 import 'changes.dart';
 import 'client_store.dart';
@@ -232,6 +233,14 @@ class SyncClient {
   /// The session this member joined (from the first welcome), kept with the queue.
   String? sessionId;
 
+  /// The project owner's member id, as the latest welcome named it.
+  String? owner;
+
+  /// The session's contribution terms word and which members get the copy grant, as the latest welcome named them
+  /// (null from an older host): the host's own say, which the invite's unsigned word is checked against.
+  String? terms;
+  MemberCopies? copies;
+
   /// The member's grants: from the latest welcome, then from confirmed `access` ops naming it.
   List<Grant> grants = const [];
 
@@ -260,6 +269,9 @@ class SyncClient {
 
   /// Called after each welcome, when presence and blob transfers may (re)start.
   void Function()? onJoined;
+
+  /// Called when the confirmed state moves on: confirmed ops applied (anyone's), or a snapshot taken.
+  void Function()? onConfirmed;
 
   /// Sends a presence or blob message built for the current epoch; false when not joined.
   bool sendSide(ClientMessage Function(int epoch) build) {
@@ -596,6 +608,9 @@ class SyncClient {
       return;
     }
     sessionId = m.sessionId;
+    owner = m.owner;
+    terms = m.terms;
+    copies = MemberCopies.byWire(m.copies);
     if (t != null) token = t;
     fence = m.fence ?? fence;
     grants = m.grants;
@@ -664,6 +679,7 @@ class SyncClient {
         _drain();
         _sweep();
         _persistShadow();
+        onConfirmed?.call();
         return;
       }
     } else if (!hasState) {
@@ -746,6 +762,7 @@ class SyncClient {
     if (!incremental) _view = null;
     _sweep();
     if (_opsSinceShadow >= settings.shadowEveryOps) _persistShadow();
+    onConfirmed?.call();
   }
 
   /// Drops the changes the confirmed state now holds.

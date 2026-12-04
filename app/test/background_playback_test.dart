@@ -155,7 +155,7 @@ void main() {
     svc.actionsIn.add(PlaybackAction.stop);
     await settle(b);
     expect(s.transportOn, isFalse);
-    expect(s.pausedStep, isNull, reason: 'a stop, not a pause');
+    expect(s.paused, isFalse, reason: 'a stop, not a pause');
     expect(svc.showing, isNull);
     expect(s.engine!.audioOn, isFalse, reason: 'behind the app and stopped: the device closes, as before');
     // Paused from the notification, then back in front: in front a pause ends the service as usual.

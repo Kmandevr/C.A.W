@@ -216,6 +216,14 @@ else()
   set(CAW_LIBRARY_WARM platform/library_warm_none.cpp)
 endif()
 target_sources(caw_core PRIVATE ${CAW_LIBRARY_WARM})
+# The isolated plug-in host's shared-memory audio ring (1.1.5, not wired yet): region, SPSC block rings, wake.
+if(WIN32)
+  set(CAW_ISOLATION_PLATFORM platform/isolation_win.cpp)
+else()
+  set(CAW_ISOLATION_PLATFORM platform/isolation_posix.cpp)
+endif()
+target_sources(caw_core PRIVATE src/isolation/spsc_ring.cpp src/isolation/wake.cpp src/isolation/block_exchange.cpp
+  ${CAW_ISOLATION_PLATFORM})
 target_sources(caw_core PRIVATE src/note_fx_host.cpp)  # per-note FX (#127): slot racks, the voice-bus host, the manager
 target_sources(caw_core PRIVATE src/patch.cpp src/patch_nodes.cpp)  # the patch model (routing plan step 3; not yet used)
 target_include_directories(caw_core PRIVATE src)
@@ -505,6 +513,8 @@ target_include_directories(caw_cli PRIVATE src)
     "CAW_TEST_DECLARED_PATH=\"$<TARGET_FILE:caw_test_declared>\""
     "CAW_TEST_LIBCAW_PATH=\"$<TARGET_FILE:caw_engine>\"")
   target_sources(caw_tests PRIVATE tests/scan_test.cpp tests/scan_load_test.cpp tests/scan_bypass_test.cpp tests/scan_syscall_test.cpp)  # the pre-load scan (1.0.7)
+  # The isolation ring (1.1.5): two-process tests relaunch caw_tests as its own child (--child, child_process.h).
+  target_sources(caw_tests PRIVATE tests/isolation_test.cpp tests/child_process.cpp)
   target_link_libraries(caw_tests PRIVATE caw_core)
   # Compile the consumer test with only CAW::SDK's public include path; no engine/src access.
   add_library(caw_sdk_public_compile OBJECT tests/public_cpp_sdk_test.cpp)
@@ -597,6 +607,7 @@ target_include_directories(caw_cli PRIVATE src)
   target_sources(caw_rt_tests PRIVATE tests/bittern_rt_test.cpp)  # 1.1.3: Bittern
   target_sources(caw_rt_tests PRIVATE tests/woodpecker_rt_test.cpp)  # 1.1.3: Woodpecker
   target_sources(caw_rt_tests PRIVATE tests/starling_strings_rt_test.cpp)  # 1.1.3: Starling's guitar and harp
+  target_sources(caw_rt_tests PRIVATE tests/isolation_rt_test.cpp)  # 1.1.5: the isolation ring's callback step
   target_compile_options(caw_rt_tests PRIVATE ${CAW_FLAGS})
   target_include_directories(caw_rt_tests PRIVATE src)
   add_dependencies(caw_rt_tests caw_test_component caw_bench_fixture)

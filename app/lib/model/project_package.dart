@@ -374,6 +374,7 @@ extension ProjectPackaging on AppState {
   /// itself is ticked, else a package of the project and the [selected] dependencies (keys of [deps]). Every other
   /// dependency is still listed in the manifest (hashed when it is here), so the other side can see what is missing.
   Future<File> writeProjectFile(List<ProjectDependency> deps, Set<String> selected, {Directory? into}) async {
+    requireKeep(); // a session-only copy is never written out (collab/rights.dart)
     await flush();
     final dir = into ?? await Directory.systemTemp.createTemp('caw-export');
     final name = safeArchiveName(project.name.isEmpty ? 'Caw_Project' : project.name).replaceAll(' ', '_');

@@ -362,6 +362,8 @@ TEST(play_ahead_thread_drop_fades_instead_of_cutting) {
     const size_t stopAt = out.size();
     CHECK(e.stop());
     play(100);
+    // A Stop with the track ahead: its ring fades out over 5 ms (240 frames) and its tail (the released note: none)
+    // fades in after it.
     CHECK(maxStep(out, stopAt - 1, out.size()) <= level / 240.0f * 1.05f);
     CHECK(out.back() == 0.0f);
     Engine::setAheadMemoryBudgetForTest(-1);
@@ -717,8 +719,10 @@ TEST(play_ahead_intent_held_before_the_layer_exists) {
     CHECK_EQ(e.aheadStats().tracks, 3);
 }
 
-// (k) Stop while tracks are ahead: they play their rings under the stop fade, as a live track plays through it, so
-// the stop has the live render's bits (no 5 ms dip, no misaligned hand-back mid-fade); once stopped they come back.
+// (k) Stop while tracks are ahead: the live ones stop at once and ring on; an ahead one fades its ring out (its
+// producer ran past the stop, so it cannot hand back the state there) and comes back with its tail (owner, 2026-12-04).
+// Without the thread (tests) its producer is at the playhead: it hands back the stop's own state, with no fade. The bits
+// are the live render's up to the stop, and the stopped tail stays close to the live one, with no dip.
 TEST(play_ahead_stop_plays_the_rings_under_the_fade) {
     const ProjectSpec p = heavyProject();
     auto renderWith = [&](int extra) {
@@ -740,11 +744,12 @@ TEST(play_ahead_stop_plays_the_rings_under_the_fade) {
         return out;
     };
     const std::vector<float> live = renderWith(-1), ahead = renderWith(3000);
-    // Through the stop's 10 ms fade (480 frames, interleaved here): the live bits.
+    // Up to the stop (interleaved here): the live bits. Then the ahead rings' fade out and their tails' fade in (5 ms each).
+    const size_t stopAt = 150 * 256 * 2;
     const size_t fadeEnd = (150 * 256 + 480) * 2;
     const size_t d = firstDiff(live, ahead);
-    if (d < fadeEnd) std::printf("     first differing sample %zu (stop at %d, fade end %zu)\n", d, 150 * 512, fadeEnd);
-    CHECK(d >= fadeEnd);
+    if (d < stopAt) std::printf("     first differing sample %zu (stop at %zu)\n", d, stopAt);
+    CHECK(d >= stopAt);
     // The stopped tail (its notes released, its effects ringing from where the producer had got to, up to a ring
     // ahead, so not the live bits: docs/engine.md): within 3 dB of the live one over its first 0.5 s (+1.9 dB here,
     // a note the ring had already started), and never a dip to silence after the fade.
@@ -841,6 +846,35 @@ TEST(play_ahead_thread_drop_never_cuts_a_ring_heard) {
     std::printf("     the seek landed %d callbacks after the producer could let go\n", landed);
     CHECK(landed > 0 && landed <= 34);
     CHECK(e.meters().playing);
+}
+
+// Audio review, 2026-12-04: a Stop with a track ahead fades only that track's ring (5 ms) and brings its tail in after
+// it; the master and the live tracks stay at full level. Two free-running tones (they ring on after a Stop): l0 held
+// live, l1 ahead on the thread. Before, the whole song faded out over 3 ms and the tails back in: a 6 ms dip to silence.
+TEST(play_ahead_thread_stop_fades_only_the_ahead_rings) {
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setPlayAhead(true);
+    CHECK(e.playAheadIntent("l0", Engine::AheadIntent::Hold));
+    CHECK(ok(e.setProject(project({dc(0.25), dc(0.2)}))));
+    CHECK(e.play());
+    ThreadedRun run(e, 256);
+    CHECK(run.untilAhead(48000 * 5 / 256));
+    CHECK_EQ(e.aheadStats().tracks, 1);  // l1
+    const float level = run.out.back();
+    const float live = static_cast<float>(0.25 * std::cos(3.14159265358979323846 / 4.0));
+    const size_t from = run.out.size();
+    CHECK(e.stop());
+    run.calls(20);
+    CHECK_EQ(e.aheadStats().tracks, 0);  // back, with its tail
+    float least = 1;
+    for (size_t i = from; i < run.out.size(); ++i) least = std::min(least, run.out[i]);
+    std::printf("     before the stop %g; after it the least %g (the live track alone %g), last %g\n", level, least,
+                live, run.out.back());
+    CHECK(least >= live * 0.999f);  // the live track never dips
+    CHECK(maxStep(run.out, from - 1, run.out.size()) <= (level - live) / 240.0f * 1.1f);  // the ring's 5 ms fades
+    CHECK_NEAR(run.out.back(), level, 1e-4);  // both ring on at full level
 }
 
 // Play during a stop's tail (a pause and a quick resume): the tracks go ahead again at once. The stop's tail kept

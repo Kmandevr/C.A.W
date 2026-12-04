@@ -129,6 +129,12 @@ struct Engine::Slot {
     bool insertTail = false;   // a bus, stopped: its inserts ring out on silence until quiet
     int tailFade = 0;          // > 0: a tail at its cap, still audible, fading out (frames left); -1: faded
     int64_t tailCap = 0;       // ... or for at most this many samples
+    // A Stop kept its inserts, latency delay and feedback rings running under the tails (a reset at full level is a
+    // step): they start from silence once nothing previews (updatePreviewing) or the slot goes silent.
+    bool stopKept = false;
+    // Play mid-loop: the new pass's instrument fades in over 10 ms at its source, before its inserts, so tails from
+    // before ring on at full level (frames left, and the whole length).
+    int playFadeIn = 0, playFadeLen = 1;
     std::shared_ptr<const Pattern>* pattern = nullptr;  // owned here, freed on the control thread when retired
     int steps = 0;
     int order = 0;
@@ -372,7 +378,7 @@ static_assert(VcaTable::kFrames == kBlock, "VCA groups work out a chunk's gains 
 
 struct Engine::Cmd {
     // Install: the slot becomes a track (steps, order); its instrument and inserts come by their own commands.
-    enum Type { Install, SetSteps, SetPattern, Remove, Transport, SetSong, SetMaster, SetMasterChain, SetInserts, SetInstrument, SetComponentAutomation, SetDelay, SetSends, SetSendLevel, SetMidiOut, Play, Stop, AuditionOnly, ClearOverload, SetOrder, SetRouting, ConfigureBus, SetAutomation, Grow, Preview, Metronome, ReleaseTouches, SetVca, SetValue } type = Play;
+    enum Type { Install, SetSteps, SetPattern, Remove, Transport, SetSong, SetMaster, SetMasterChain, SetInserts, SetInstrument, SetComponentAutomation, SetDelay, SetSends, SetSendLevel, SetMidiOut, Play, Stop, AuditionOnly, ClearOverload, SetOrder, SetRouting, ConfigureBus, SetAutomation, Grow, Preview, Metronome, ReleaseTouches, SetVca, SetValue, Pause } type = Play;
     // SetValue (play-ahead): component `order` of chain `valueChain` (the slot's) gets parameter `param` = `master`
     // (valueKind 0), its bypass (1) or its auto gain (2) = `flag`, once the slot's ahead ring has played out.
     int valueKind = 0, param = -1;

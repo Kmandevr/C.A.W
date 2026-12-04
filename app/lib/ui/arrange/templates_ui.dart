@@ -13,6 +13,7 @@ import '../haptics.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'long_press_menu.dart';
+import '../collab/copy_guard.dart';
 
 /// Asks for a name (and with [clipsChoice], whether to include the clips); null when cancelled.
 Future<(String, bool)?> _askName(BuildContext context, {required String title, required String initial,
@@ -44,6 +45,7 @@ void _say(BuildContext context, String text) =>
 
 /// The project menu's Save as template: the whole project (tracks, effects, sends, clips, master) under a name.
 Future<void> saveProjectTemplate(BuildContext context, AppState s) async {
+  if (refuseSessionCopy(context, s)) return;
   final r = await _askName(context, title: 'Save project as template', initial: s.project.name);
   if (r == null || r.$1.trim().isEmpty || !context.mounted) return;
   final t = s.saveProjectTemplate(r.$1);

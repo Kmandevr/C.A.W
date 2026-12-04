@@ -759,13 +759,13 @@ int Engine::aheadCauseOf(const Cmd& c) noexcept {
 Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
     switch (c.type) {
         // The transport, the tempo map, touches: every ring is dropped first.
-        // A Stop applies at once: ahead tracks play their rings under its 10 ms fade (the live bits) and come back
-        // once it has ended (aheadStopped).
+        // A Stop applies at once: ahead tracks fade their rings out (5 ms) while the rest rings on, and come back with
+        // their tails (aheadStopped).
         case Cmd::Play: {
             // A jump while playing: tracks whose history holds where it lands play on from there (aheadRewind) and
             // keep their rings; the rest are dropped as before.
             // (A count-in asked while playing is ignored: that Play is a jump too, #317.)
-            const bool jump = playing_;
+            const bool jump = playing_ && !paused_;  // frozen, a Play ends the pause and starts as from a stop
             if (jump) {
                 aheadRewindMark(c);
             } else {
@@ -774,6 +774,12 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
             if (!aheadDropAll(kAheadSeek)) return AheadRoute::Wait;
             if (jump && !aheadRewind(c)) return AheadRoute::Wait;
             return AheadRoute::Apply;
+        }
+        case Cmd::Pause: {
+            // A resume with nothing paused plays from its step, as a Play from a stop does (rings dropped first).
+            if (c.flag || paused_ || playing_) return AheadRoute::Apply;
+            for (int i = 0; i < PlayAhead::kTracks; ++i) ahead_->track(i).keepThroughSeek = false;
+            return aheadDropAll(kAheadSeek) ? AheadRoute::Apply : AheadRoute::Wait;
         }
         case Cmd::Transport:
         case Cmd::SetSong: {
@@ -909,9 +915,10 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
     }
 }
 
-// The stop fade has ended (endPlayback) or a callback after it: every ahead track comes back with no fade of its own
-// (the stop's fade already took the song to silence), its instrument's notes released and its effects ringing out
-// from where the producer had got to, as a live track's do from the stop. False while a producer still holds one.
+// A Stop (endPlayback), or a callback after it: every ahead track's ring fades out over 5 ms (the preview chunks play
+// it, planChunk) while the live tracks ring on at full level; then it comes back, its instrument's notes released and
+// its effects ringing out from where the producer had got to, fading in (aheadHandBack). False while a ring still
+// fades or a producer still holds one.
 bool Engine::aheadStopped() noexcept {
     if (aheadTracks_.load(std::memory_order_relaxed) == 0) return true;
     for (int i = 0; i < PlayAhead::kTracks; ++i) {
@@ -930,12 +937,22 @@ bool Engine::aheadDropAll(int cause) noexcept {
     PlayAhead& a = *ahead_;
     // Whether this callback's chunks play the rings (planAhead, aheadPull): playing, past any count-in, and not a jump
     // that has faded the old position out (#317: the master is silent until it lands, so no ring fade is waited for).
-    const bool heard = playing_ && countInLeft_ == 0 && !(jumpWait_ && jumpFade_ == 0);
+    // Paused, nothing plays either (the freeze holds every ring where it was).
+    const bool heard = playing_ && !paused_ && countInLeft_ == 0 && !(jumpWait_ && jumpFade_ == 0);
     for (int i = 0; i < PlayAhead::kTracks; ++i) {
         AheadTrack& t = a.track(i);
         int st = t.state.load(std::memory_order_acquire);
         if (st == AheadTrack::Free || st == AheadTrack::Member) continue;  // a member goes with its leader
         if (t.keepThroughSeek) continue;  // its history holds the jump (aheadRewind)
+        // Stopped (aheadStopped, not a pause's silent end): its ring fades out first under the tails, in the preview
+        // chunks (planChunk), as it would playing.
+        if (cause == kAheadStop && !playing_ && !silentEnd_ && !t.dropped) {
+            if (!t.underrun) aheadRequestDrain(t, true, cause);  // (none past the playhead: nothing to fade)
+            if (t.underrun && t.fadeLeft > 0 && t.fill() > 0) {
+                all = false;
+                continue;
+            }
+        }
         if (!t.dropCounted) {
             t.dropCounted = true;
             if (cause == kAheadUnderrun) t.starvedBack = true;
@@ -1185,8 +1202,10 @@ bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
     if (t.staged && !aheadAutomationBack(t, true)) return false;
     const int64_t written = t.written.load(std::memory_order_acquire);
     // Silent (muted and faded out): the live path plans it Silent now; nothing to line up or fade.
-    // Stopped (aheadStopped): the stop's fade took the song to silence; its notes release and its tails ring from here.
+    // Stopped (aheadStopped): its ring faded out; its notes release and its tails ring from where its producer got to,
+    // fading in (a producer that was still at the playhead, a test's, hands back the stop's own state: no fade).
     const bool stopBack = t.stopBack;
+    const bool stopExact = stopBack && t.pos == written && written == t.head.load(std::memory_order_acquire);
     // A staged track let go by a note, an underrun or a drop may have its stages short of its instrument: it comes back
     // at the playhead, chased, as any track whose instrument ran ahead of it.
     const bool aligned = t.silentBack || stopBack || (t.pos == written && written == t.head.load(std::memory_order_acquire));
@@ -1218,9 +1237,9 @@ bool Engine::aheadHandBack(Slot& s, AheadTrack& t) noexcept {
     routingDirty_ = true;
     updateSolo();
     if (stopBack && !playing_) {
-        const bool was = previewing_;
         endSlotPlayback(s);  // as endPlayback did for the live tracks
-        if (previewing_ && !was && stopFade_ == 0) previewRampIn_ = std::max(1, static_cast<int>(0.01 * sr_));  // kStopSeconds
+        if (!stopExact && !silentEnd_)  // its tail comes in as its ring went out
+            s.aheadFadeLen = s.aheadFadeIn = std::max(1, static_cast<int>(std::llround(kAheadFadeSeconds * sr_)));
     }
     return true;
 }
@@ -1231,7 +1250,7 @@ void Engine::aheadBegin(int frames) noexcept {
     if (!a) return;
     a->takeRings();  // a new memory budget's arrays, into the rings no track plays from (pointer swaps)
     // Stopped while a producer still held a track (aheadStopped): it comes back now.
-    if (!playing_ && stopFade_ == 0 && aheadTracks_.load(std::memory_order_relaxed) > 0) aheadStopped();
+    if (!playing_ && aheadTracks_.load(std::memory_order_relaxed) > 0) aheadStopped();
     bool modWanted = false;  // a slot reads play-ahead's modulator copy, or could go ahead but for it
     {
         const int64_t fade = std::max<int64_t>(1, std::llround(kAheadFadeSeconds * sr_));
@@ -1378,7 +1397,9 @@ void Engine::aheadBegin(int frames) noexcept {
     // Held stages' catch-ups (planAhead) this callback, over every track: one callback's frames (a chunk at least).
     aheadStageCatchUpBudget_ = std::max<int64_t>(frames, kBlock);
     // A slot still previewing (a held preview note, the sample preview) stays live (aheadKeep); the others may go.
-    if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || countInLeft_ > 0 || stopFade_ > 0 || jumpWait_ || chunkProfile_) return;
+    if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || paused_ || pauseFade_ > 0 || countInLeft_ > 0 || jumpWait_ ||
+        chunkProfile_)
+        return;
     if (a->threaded()) {
         // Once per engine: the callback's scheduling, for the thread's priority (cheap calls, as the mix pool's).
         if (!aheadCallbackNoted_) {
@@ -1416,8 +1437,9 @@ void Engine::aheadEnd() noexcept {
     PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
     if (!a) return;
     aheadCallbacksForTest_.store(aheadCallbacksForTest_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
-    a->hot.store(playing_ && aheadOn_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-    if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || countInLeft_ > 0 || stopFade_ > 0 || jumpWait_ || chunkProfile_ ||
+    a->hot.store(playing_ && !paused_ && aheadOn_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || paused_ || pauseFade_ > 0 || countInLeft_ > 0 || jumpWait_ ||
+        chunkProfile_ ||
         routingDirty_)
         return;
     if ((a->threaded() && a->busy() > kAheadBusyMost) || !a->ready()) return;
@@ -1942,6 +1964,7 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
             if (!aheadAutomationBack(*t.member[k], true)) return false;
     const int64_t written = t.written.load(std::memory_order_acquire);
     const bool stopBack = t.stopBack;
+    const bool stopExact = stopBack && t.pos == written;  // (aheadHandBack)
     const bool aligned = stopBack || t.pos == written;
     const bool fade = !stopBack && (t.underrun || !aligned);
     const bool forget = !aligned && aheadRanAhead(t) > 0;  // what its members hold would be heard twice
@@ -1991,9 +2014,12 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
     routingDirty_ = true;
     updateSolo();
     if (stopBack && !playing_) {
-        const bool was = previewing_;
-        for (int k = 0; k < n; ++k) endSlotPlayback(slotAt(slots[k]));  // as endPlayback did for the live tracks
-        if (previewing_ && !was && stopFade_ == 0) previewRampIn_ = std::max(1, static_cast<int>(0.01 * sr_));  // kStopSeconds
+        for (int k = 0; k < n; ++k) {  // as endPlayback did for the live tracks; the tails come in as the rings went out
+            Slot& s = slotAt(slots[k]);
+            endSlotPlayback(s);
+            if (!stopExact && !silentEnd_)
+                s.aheadFadeLen = s.aheadFadeIn = std::max(1, static_cast<int>(std::llround(kAheadFadeSeconds * sr_)));
+        }
     }
     return true;
 }

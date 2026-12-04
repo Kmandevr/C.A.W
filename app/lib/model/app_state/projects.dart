@@ -151,7 +151,7 @@ extension AppStateProjects on AppState {
   /// [RevisionLog.autoCheckpointEvery].
   void _logRevision(String current, {String? kind}) {
     final storage = _storage;
-    if (storage == null || starting) return;
+    if (storage == null || starting || !mayKeepProject) return;
     final (k, label) = kind != null ? (kind, null) : (_nextRevision ?? (RevisionLog.edit, null));
     _nextRevision = null;
     final now = _wallClock();
@@ -279,6 +279,7 @@ extension AppStateProjects on AppState {
   Future<void> flush() async {
     _saveTimer?.cancel();
     if (starting) return; // the placeholder before the first project opens is never saved
+    if (!mayKeepProject) return; // a session-only copy is never written (collab/rights.dart)
     // Native effects' running state (save_state) goes into the project, so a reload or an export starts from it.
     final e = engine;
     if (e != null) {
@@ -313,7 +314,7 @@ extension AppStateProjects on AppState {
 
   Future<bool> createRestorePoint() async {
     final storage = _storage;
-    if (storage == null || starting) return false;
+    if (storage == null || starting || !mayKeepProject) return false;
     await flush();
     await storage.createRestorePoint(project, keep: settings.restorePointsKept, author: revisionAuthor);
     _lastCheckpoint = _wallClock();
@@ -349,7 +350,7 @@ extension AppStateProjects on AppState {
   /// one revision of the log; nothing before it is removed.
   Future<bool> restoreProjectVersion(String restorePointId) async {
     final storage = _storage;
-    if (storage == null || starting) return false;
+    if (storage == null || starting || !mayKeepProject) return false;
     final snapshot = await storage.loadRestorePoint(project.id, restorePointId);
     if (snapshot == null) return false;
     await flush();
@@ -501,6 +502,7 @@ extension AppStateProjects on AppState {
   }
 
   Future<void> duplicateProject() async {
+    if (!mayKeepProject) return;
     final copy = ProjectDoc.fromJson(project.toJson()..['id'] = newId('p'))..created = null;
     copy.name = '${project.name} copy';
     await _switchTo(copy);

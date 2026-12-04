@@ -1,6 +1,6 @@
 # Handoff
 
-Commit: 71a869e (Main: #338 1.1.4-alpha.2 released with 6 assets, #339 G15 merged; Flutter at /opt/fl/flutter/bin)
+Commit: c973abc on the branch; Main 8ede38e (Main: #339 G15, #340 G16, #341 G17, #342 collab telemetry; Telemetry #1 merged, NOT deployed; Flutter /opt/fl/flutter/bin)
 Branch: ccr-bd7ac4df-86w0bh (the only branch this session may push, in both repositories; restart it from Main after each merge, never force-push)
 
 ## Goal
@@ -23,13 +23,13 @@ The main session coordinates only: plan, merge, record decisions, keep this file
 - Away (owner): raise Arm64 cost ceilings only (overshoot + margin, documented); release 1.1.4-alpha.N after each merged batch (collab UI hidden until done); if usage runs low, merge what's built first, then G15, then UI.
 
 ## In flight
-- stop-pause worktree (owner 2026-12-04): Stop = instant, tails ring, cursor stays; Pause = instant silence, freeze at sample, resume exact.
-- g16-presence worktree: G16 presence + chunked blobs (non-granted members: session-scoped cache).
+- Session branch pushed = Main + session UI + Stop/Pause + song bridge (3 security rounds) + Windows DNS-SD + native test fix + 1.1.5 B1 isolation ring (review fixes in; ctest 31/31, TSan/ASan 15/15). Branch dispatch 47314958678 green (before B1).
+- PR creation denied by the permission classifier: owner must open it or allow `gh api` POST pulls (body: scratchpad pr-ui.md). engine.yml runs only on Main/PRs, so isolation_win.cpp is first compiled by the PR. Then merge, version PR 1.1.4-alpha.3, release.
 
 ## Next
-1. Land stop-pause → PR → merge → version PR 1.1.4-alpha.3 (changelog-join, goldens) → release dispatch.
-2. Review G16 (security), PR; then G17, the AI prompt, the session UI, telemetry (both repos), Windows DNS-SD.
-- Owner action: Play Console connectedDevice foreground-service declaration.
+1. 1.1.5 batches (Hub plugin-hosting-plan.md "Build batches"): B3 host exe + IsolatedProcessor next, then B7 CLAP, B9 scan policy; B2 needs the owner's phone. One agent at a time (usage warning).
+2. Owner questions: AI-prompt interface; peers' device types; removed assets served?; relay deploy (Telemetry #1 merged, not deployed); credit-mode copy after role change; how refused edits / reconnecting should look.
+- Owner action: Play Console connectedDevice declaration; a two-device test of Windows discovery.
 
 ## Open
 - Echo: appears after voice typing in another app, fades out by itself, survives swipe-away, not always force-stop; Rook measured clean. Likely phone audio processing; #337 switches to MEDIA and logs the audio mode. Owner to try: Sound → Battery and back while it echoes.

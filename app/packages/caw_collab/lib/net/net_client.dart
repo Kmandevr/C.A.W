@@ -37,6 +37,9 @@ class NetJoinError implements Exception {
   /// The host serves another session than the one asked for.
   static const wrongSession = 'wrong_session';
 
+  /// This device gave up the join (its `cancel` completed): the connection is closed, whatever stage it reached.
+  static const cancelled = 'cancelled';
+
   @override
   String toString() => 'NetJoinError($reason): $message';
 }
@@ -86,7 +89,8 @@ class NetClientLink implements ClientTransport {
 
   /// Connects [client] to the host at [addresses] (tried in order) and [port], accepting only the certificate
   /// whose SHA-256 is [fingerprint], signs the join with [key] (whose member id must be the client's), and waits
-  /// for admission; with [inviteSecret] a newcomer knocks first and [onKnocking] is called while it waits.
+  /// for admission; with [inviteSecret] a newcomer knocks first and [onKnocking] is called while it waits. When
+  /// [cancel] completes first the connection closes at once and the join throws [NetJoinError.cancelled].
   /// Throws [NetJoinError].
   static Future<NetClientLink> connect({
     required List<String> addresses,
@@ -98,13 +102,15 @@ class NetClientLink implements ClientTransport {
     String? inviteSecret,
     NetSettings settings = const NetSettings(),
     void Function()? onKnocking,
+    Future<void>? cancel,
   }) async {
     if (client.member != key.memberId) throw ArgumentError('the client\'s member id is not the device key\'s');
     NetJoinError? last;
     for (final a in addresses) {
       try {
-        return await _connectOne(a, port, sessionId, fingerprint, key, client, inviteSecret, settings, onKnocking);
+        return await _connectOne(a, port, sessionId, fingerprint, key, client, inviteSecret, settings, onKnocking, cancel);
       } on NetJoinError catch (e) {
+        if (e.reason == NetJoinError.cancelled) rethrow;
         // Only an address that could not be reached is worth trying the next for; anything else is the host's answer.
         if (e.reason != NetJoinError.unreachable) {
           notifyDiagnostics(client.diagnostics, (d) => d.joinFailed(_failureCode(e.reason)));
@@ -125,13 +131,17 @@ class NetClientLink implements ClientTransport {
           : CollabCodes.refused;
 
   /// [connect] with an invite's address, port, session, fingerprint and secret.
-  static Future<NetClientLink> join(InviteLink invite, {required DeviceKey key, required SyncClient client, NetSettings settings = const NetSettings(), void Function()? onKnocking}) =>
+  static Future<NetClientLink> join(InviteLink invite,
+          {required DeviceKey key, required SyncClient client, NetSettings settings = const NetSettings(), void Function()? onKnocking,
+          Future<void>? cancel}) =>
       connect(
           addresses: invite.addresses, port: invite.port, sessionId: invite.sessionId, fingerprint: invite.fingerprint, key: key,
-          client: client, inviteSecret: invite.secret, settings: settings, onKnocking: onKnocking);
+          client: client, inviteSecret: invite.secret, settings: settings, onKnocking: onKnocking, cancel: cancel);
 
   static Future<NetClientLink> _connectOne(String address, int port, String sessionId, String fingerprint, DeviceKey key,
-      SyncClient client, String? invite, NetSettings settings, void Function()? onKnocking) async {
+      SyncClient client, String? invite, NetSettings settings, void Function()? onKnocking, Future<void>? cancel) async {
+    var cancelled = false;
+    const gaveUp = NetJoinError(NetJoinError.cancelled, 'The join was cancelled.');
     final RawSocket socket;
     try {
       socket = await RawSocket.connect(address, port, timeout: settings.handshakeTimeout);
@@ -147,7 +157,14 @@ class NetClientLink implements ClientTransport {
       ws != null ? ws.destroy('timeout') : current.close();
     });
     var mismatch = false;
+    var done = false;
+    unawaited(cancel?.then((_) {
+      if (done) return;
+      cancelled = true;
+      ws != null ? ws.destroy('cancelled') : current.close();
+    }));
     try {
+      if (cancelled) throw gaveUp;
       final RawSecureSocket secure;
       try {
         final ctx = SecurityContext(withTrustedRoots: false)..minimumTlsProtocolVersion = TlsProtocolVersion.tls1_3;
@@ -211,17 +228,23 @@ class NetClientLink implements ClientTransport {
         throw const NetJoinError(NetJoinError.protocol, 'The host\'s answer to the join is malformed.');
       }
       deadline.cancel();
+      if (cancelled) throw gaveUp;
+      done = true;
       unawaited(it.cancel());
       final link = NetClientLink._(w, client, settings, address);
       client.connect(link);
       return link;
     } on NetJoinError {
+      done = true;
       deadline.cancel();
       ws != null ? ws.close(WsClose.normal) : unawaited(current.close());
+      if (cancelled) throw gaveUp;
       rethrow;
     } on Object catch (e) {
+      done = true;
       deadline.cancel();
       ws != null ? ws.destroy('failed') : unawaited(current.close());
+      if (cancelled) throw gaveUp;
       if (timedOut) throw const NetJoinError(NetJoinError.timeout, 'The host did not finish the join in time.');
       throw NetJoinError(NetJoinError.unreachable, 'The connection to $address failed (${e.runtimeType}).');
     }

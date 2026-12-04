@@ -11,6 +11,7 @@ import '../ops.dart';
 import '../presence.dart';
 import 'permissions.dart';
 import 'session.dart';
+import 'settings.dart' show MemberCopies, isTermsWord;
 import 'versions.dart';
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -206,7 +207,7 @@ sealed class HostMessage {
 /// is the highest op id (clientSeq) the host has handled from this member (0 for none; absent from an older
 /// host): a member whose own counter is behind it lost its store and starts above it, so no op id is reused.
 final class Welcome extends HostMessage {
-  const Welcome({required int epoch, required this.sessionId, required this.seq, required this.grants, required this.owner, this.token, this.fence, this.lastClientSeq}) : super(epoch);
+  const Welcome({required int epoch, required this.sessionId, required this.seq, required this.grants, required this.owner, this.token, this.fence, this.lastClientSeq, this.terms, this.copies}) : super(epoch);
   final String sessionId;
   final int seq;
   final List<Grant> grants;
@@ -214,6 +215,11 @@ final class Welcome extends HostMessage {
   final String? token;
   final String? fence;
   final int? lastClientSeq;
+
+  /// The session's contribution terms word and which members get the copy grant ([MemberCopies.wire]), from the
+  /// host's settings (absent from an older host): what the member checks the invite's unsigned word against.
+  final String? terms;
+  final String? copies;
   @override
   String get type => 'welcome';
   @override
@@ -225,6 +231,8 @@ final class Welcome extends HostMessage {
         if (token != null) 'token': token,
         if (fence != null) 'fence': fence,
         if (lastClientSeq != null) 'lastClientSeq': lastClientSeq,
+        if (terms != null) 'terms': terms,
+        if (copies != null) 'copies': copies,
       };
 }
 
@@ -607,6 +615,9 @@ HostMessage _host(Object? v, CollabLimits limits) {
     case 'welcome':
       final last = _opt<int>(v, 'lastClientSeq');
       if ((last ?? 0) < 0) _bad('lastClientSeq is negative');
+      final terms = _opt<String>(v, 'terms'), copies = _opt<String>(v, 'copies');
+      if (terms != null && !isTermsWord(terms)) _bad('the terms are not one word of a to z');
+      if (copies != null && MemberCopies.byWire(copies) == null) _bad('unknown copies $copies');
       return Welcome(
           epoch: epoch,
           sessionId: _f<String>(v, 'sessionId'),
@@ -615,7 +626,9 @@ HostMessage _host(Object? v, CollabLimits limits) {
           owner: _f<String>(v, 'owner'),
           token: _opt<String>(v, 'token'),
           fence: _opt<String>(v, 'fence'),
-          lastClientSeq: last);
+          lastClientSeq: last,
+          terms: terms,
+          copies: copies);
     case 'catchup':
       final hasSnap = v.containsKey('snapshot');
       return Catchup(

@@ -222,7 +222,7 @@ void main() {
       expect(s.transportOn, isTrue);
       await AppClose.run(s, silencer: t.n);
       expect(s.transportOn, isFalse);
-      expect(s.pausedStep, isNull, reason: 'a stop, not a pause');
+      expect(s.paused, isFalse, reason: 'a stop, not a pause');
       expect(t.p.calls.last, 'off');
     }, skip: noEngine);
   });

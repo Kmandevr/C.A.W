@@ -98,6 +98,29 @@ void main() {
       expect(File('$path.part').existsSync(), isFalse);
     });
 
+    test('with a message interval, an answer inside it still moves the upload on at the next tick', () async {
+      final (rig, o, _) = await session();
+      final data = bytesOf(2 * mib + 10);
+      final hash = sha256Hex(data);
+      o.submit([declare(o, hash, data.length)]);
+      await rig.net.settle();
+      final u = BlobUploader(send: sendFor(rig, o), minIntervalMs: 125, clock: rig.clock.call);
+      final was = o.onSide;
+      o.onSide = (x) {
+        was?.call(x);
+        u.receive(x);
+      };
+      u.upload(hash, data.length, (off, n) => Uint8List.sublistView(data, off, off + n));
+      // Each answer comes at once (a fast link): the chunk waits for the interval, never another query.
+      for (var i = 0; i < 20 && u.uploads[hash]!.state != BlobUploadState.done; i++) {
+        await rig.net.settle();
+        rig.clock.now += 130;
+        u.tick();
+      }
+      expect(u.uploads[hash]!.state, BlobUploadState.done);
+      expect(rig.storage.blobs.get(hash), data);
+    });
+
     test('an empty file goes up and comes down', () async {
       final (rig, o, k) = await session();
       final hash = sha256Hex(const <int>[]);

@@ -37,6 +37,8 @@ void main() {
     state.userPresets = UserPresetStore(null);
     io = FakeAudioIo();
     state.audioIo = io;
+    // The test's folder stands for the device's own storage (its projects' audio, recordings and other projects).
+    state.assetCache.allow = (p) => p.startsWith('${tmp.path}/') || state.isOwnRootPath(p);
   });
   tearDown(() {
     state.dispose();
@@ -119,6 +121,24 @@ void main() {
       expect(await cache.hashOf(tmp.path), isNull);
       expect(await cache.hashOf('relative.wav'), isNull);
       expect(await cache.hashOf('//host/share/a.wav'), isNull);
+    });
+
+    test('a link, anything under /proc, /dev or /sys, or a file outside its roots is never read', () async {
+      final real = file('own/real.wav', _bytes(800, 9));
+      final link = Link('${tmp.path}/own/link.wav')..createSync(real);
+      final cache = AssetPathCache();
+      expect(await cache.hashOf(real), sha256Hex(_bytes(800, 9)));
+      expect(await cache.hashOf(link.path), isNull, reason: 'a symbolic link is not followed');
+      expect(await cache.hashOf('/proc/self/root$real'), isNull);
+      expect(await cache.hashOf('/dev/zero'), isNull);
+      expect(await cache.hashOf('/sys/kernel/notes'), isNull);
+      cache.allow = (p) => p.startsWith('${tmp.path}/own/');
+      expect(await cache.hashOf(file('elsewhere/x.wav', _bytes(10, 1))), isNull, reason: 'outside the device\'s roots');
+      expect(await cache.hashOf(real), isNotNull);
+      // A cached file that became a link is no longer where the content is.
+      File(real).deleteSync();
+      Link(real).createSync(file('own/other.wav', _bytes(800, 9)));
+      expect(cache.knownPath(sha256Hex(_bytes(800, 9)), except: ['${tmp.path}/own/other.wav']), isNull);
     });
 
     test('streams the file instead of reading it whole (a file bigger than one chunk gives the right digest)', () async {

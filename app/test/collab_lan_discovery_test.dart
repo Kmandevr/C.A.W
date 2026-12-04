@@ -2,6 +2,7 @@
 // platform, discovered records are validated and bounded as untrusted input, and an advertisement's TXT record
 // carries no secret.
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:caw/platform/nsd.dart';
 import 'package:caw_collab/caw_collab.dart';
@@ -282,6 +283,32 @@ void main() {
       expect(await d.register(SessionAdvert(displayName: 'a', port: 1)), isFalse);
       expect(await d.startDiscovery(), isFalse);
       expect(d.current, isEmpty);
+    });
+  });
+
+  group("Windows' DNS-SD (the same channel, string TXT values, no LAN address)", () {
+    test('a record with text values is listed, an unsupported start leaves nothing, and no address is named', () async {
+      final d = ChannelLanDiscovery(channel: _channel);
+      expect(await d.startDiscovery(), isTrue);
+      await fromPlatform('found', {
+        'name': 'Studio PC',
+        'host': '192.168.0.12',
+        'port': 49152,
+        'txt': {'v': '1.0', 'n': 'Studio PC'},
+      });
+      expect(d.current.single.displayName, 'Studio PC');
+      expect(d.current.single.address, '192.168.0.12');
+      await fromPlatform('lost', {'name': 'Studio PC'});
+      expect(d.current, isEmpty);
+      // Windows answers null: the host then binds every interface where the platform allows it.
+      answer = null;
+      expect(await d.lanAddress(), isNull);
+      expect(await d.register(SessionAdvert(port: 49152)), isFalse);
+      expect(await d.startDiscovery(), isFalse);
+    });
+
+    test('the platform has DNS-SD on Android and Windows only', () {
+      expect(platformHasDnsSd, Platform.isAndroid || Platform.isWindows);
     });
   });
 }

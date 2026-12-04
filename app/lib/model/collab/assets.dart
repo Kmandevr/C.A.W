@@ -1,4 +1,4 @@
-// A session member's assets (hidden groundwork for live collaboration: nothing in the app joins a session yet):
+// A session member's assets (used by the live link, behind the collaboration flag):
 // where each content id the session's project needs is on this device, on-demand fetch of the missing ones into the
 // session's own cache, and each one's state ("downloading" until its bytes are checked against the id).
 import 'package:caw_collab/caw_collab.dart';

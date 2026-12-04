@@ -1,7 +1,8 @@
 // The project as caw_collab's shared tree and back: toTree and fromTree between a ProjectDoc and the project schema,
 // one node per track, clip, audio clip, pattern, device, send and automation lane; view-only fields stay local.
 //
-// Nothing in the app calls it yet. It works on the project file's JSON ([ProjectDoc.toJson]), so the tree holds
+// The session sheet's track assignment calls [ProjectTree.trackNodes]; the song bridge (song_bridge.dart) both ways.
+// It works on the project file's JSON ([ProjectDoc.toJson]), so the tree holds
 // exactly what a save writes and [ProjectTree.fromTree] reads it back through [ProjectDoc.fromJson], the file's own
 // checked reader.
 import 'dart:convert';
@@ -145,9 +146,9 @@ abstract final class ProjectTree {
 
   /// The project [tree] holds. The view-only fields come from [local] (the reader's own project: the track or lane
   /// with the same id or uid gives its own), and are left at their defaults where it has none. The project is read
-  /// through [ProjectDoc.fromJson], so it is checked and bounded as a file is. Throws [ArgumentError] for a tree of
-  /// another schema.
-  static ProjectDoc fromTree(CollabTree tree, {ProjectDoc? local}) {
+  /// through [ProjectDoc.fromJson], so it is checked and bounded as a file is. [id]: the project's id on this device
+  /// instead of the tree's. Throws [ArgumentError] for a tree of another schema.
+  static ProjectDoc fromTree(CollabTree tree, {ProjectDoc? local, String? id}) {
     if (tree.schema.hash != projectSchema.hash) throw ArgumentError('the tree has another schema');
     // A node's fields, without the keys the tree's lists and the reader's own view decide: a peer that set them
     // (a view field, a track's `instrument` key) changes nothing.
@@ -172,6 +173,7 @@ abstract final class ProjectTree {
     }
 
     final j = <String, Object?>{...fields(rootId, {..._projectLists, ...viewProjectFields})};
+    if (id != null) j['id'] = id;
     if (local != null) {
       j['library_folders'] = local.libraryFolders;
       j['saved_library_searches'] = local.savedLibrarySearches;
@@ -215,6 +217,16 @@ abstract final class ProjectTree {
     ];
     // A plain JSON copy: the reader gets mutable maps and lists of the types a decoded file has.
     return ProjectDoc.fromJson(jsonDecode(jsonEncode(j)) as Map<String, dynamic>);
+  }
+
+  /// Each track's node id in [doc]'s tree by the track's id ([LayerDoc.id]), as [toTree] gives them: what a session
+  /// names a track by (presence, locks, assignment).
+  static Map<String, String> trackNodes(ProjectDoc doc) {
+    final tree = toTree(doc);
+    return {
+      for (final n in tree.children(rootId, 'tracks'))
+        if (tree.node(n)?.fields['id'] case final String id) id: n,
+    };
   }
 
   static Iterable<Map<String, dynamic>> _maps(Object? raw) =>

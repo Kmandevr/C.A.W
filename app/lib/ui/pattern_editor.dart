@@ -50,6 +50,7 @@ import 'view_glide.dart';
 import 'pattern_editor/roll_dialogs.dart';
 import 'pattern_editor/roll_toolbar.dart';
 import 'intent_touch.dart';
+import 'collab/copy_guard.dart';
 
 part 'pattern_editor/roll_commands.dart';
 part 'pattern_editor/roll_curves.dart';

@@ -576,6 +576,9 @@ class BlobUpload {
   String? reason;
   int _askedAt = 0;
   int _retryAt = 0;
+
+  /// The host said where it is, and the next chunk waits for the message interval ([BlobUploader.tick] sends it).
+  bool _chunkDue = false;
 }
 
 /// The member's uploads: one chunk in flight per upload, at most one message per [minIntervalMs]. Each starts by
@@ -639,6 +642,7 @@ class BlobUploader {
     }
     if (!send((e) => BlobPut(epoch: e, hash: u.hash, offset: u.sent, data: data))) return false;
     _sentAt = u._askedAt = now;
+    u._chunkDue = false;
     return true;
   }
 
@@ -665,7 +669,9 @@ class BlobUploader {
         }
         u.sent = m.offset;
         onChange?.call(u);
-        if (!_chunk(u)) u._askedAt = clock() - timeoutMs + minIntervalMs;
+        // Too soon after the last message: the chunk goes at a later tick (asking again would only bring the same
+        // answer back, and on a fast link it always comes inside the interval).
+        if (!_chunk(u)) u._chunkDue = true;
       case BlobError():
         final u = _uploads[m.hash];
         if (u == null || u.state != BlobUploadState.sending) return;
@@ -686,14 +692,20 @@ class BlobUploader {
     _sentAt = -(1 << 30);
     for (final u in _uploads.values) {
       if (u.state == BlobUploadState.sending) u.state = BlobUploadState.queued;
+      u._chunkDue = false;
     }
     tick();
   }
 
-  /// Retries queued uploads and asks again where an answer hasn't come within [timeoutMs].
+  /// Sends chunks that waited for the message interval, retries queued uploads and asks again where an answer
+  /// hasn't come within [timeoutMs].
   void tick() {
     final now = clock();
     for (final u in _uploads.values) {
+      if (u.state == BlobUploadState.sending && u._chunkDue) {
+        if (!_chunk(u)) break;
+        continue;
+      }
       if ((u.state == BlobUploadState.queued && u._retryAt <= now) ||
           (u.state == BlobUploadState.sending && now - u._askedAt >= timeoutMs)) {
         if (!_query(u)) break;

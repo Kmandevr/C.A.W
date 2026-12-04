@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'app_state.dart';
 import 'audio_clips.dart';
 import 'audio_edit.dart';
+import 'collab/rights.dart' show sessionOnlyReason;
 import 'project.dart';
 import 'routing.dart';
 import 'song_export.dart' show SongRenderHandle, SongRenderStarter, startNativeSongRender;
@@ -197,6 +198,8 @@ extension Freeze on AppState {
   TrackRenderJob _render(LayerDoc l, {required String prefix, int? start, int? end, bool tail = true,
       void Function(LayerDoc copy, ProjectDoc project)? only,
       required void Function(String path, double seconds, int rate, LayerDoc layer) apply}) {
+    // A session-only copy is never rendered to a file (collab/rights.dart).
+    if (!mayKeepProject) return TrackRenderJob._(null, Future.value(sessionOnlyReason));
     final opened = project;
     final before = jsonEncode(l.toJson());
     final copy = ProjectDoc.fromJson(jsonDecode(jsonEncode(project.toJson())) as Map<String, dynamic>);

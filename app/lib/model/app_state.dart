@@ -51,6 +51,7 @@ import 'templates.dart';
 import 'easter_eggs.dart';
 import 'project_names.dart';
 import 'collab/project_ops.dart';
+import 'collab/rights.dart' show SessionCopyGate, SessionCopyRefused;
 import 'play_ahead_intent.dart';
 
 part 'app_state/playback.dart';
@@ -59,6 +60,7 @@ part 'app_state/projects.dart';
 part 'app_state/assets.dart';
 part 'app_state/library.dart';
 part 'app_state/arrange.dart';
+part 'app_state/collab_song.dart';
 
 /// A request to bring the views (Arrange, an open piano roll) back to [step] (sixteenth steps): the transport's ⏮.
 /// [always] (a double tap, Ctrl+Home: the project start) scrolls them there; otherwise (one tap, the loop start) a
@@ -235,6 +237,43 @@ class AppState extends ChangeNotifier implements StressHost {
   List<PatternTemplate> patternExamples = patternTemplates;
 
   ProjectDoc project = ProjectDoc(id: newId('p'), name: 'Untitled');
+
+  /// The live session's copy rule (collab/rights.dart), set while this device is in a session; null outside one.
+  SessionCopyGate? sessionCopy;
+
+  /// Called after every edit of the open project and every bookkeeping change of it (the live session's song
+  /// bridge, collab/song_bridge.dart, sends what changed); null outside a session.
+  void Function()? onProjectEdit;
+
+  /// The id of a project whose paths another device named (a live session's song on a member): nothing of opening
+  /// a file is done to it by itself (no linked samples resolved, no files hashed or found by content), so a path
+  /// the session names is never read here. Null otherwise.
+  String? foreignSongId;
+
+  /// Whether the open project is [foreignSongId]'s.
+  bool get foreignSongOpen => foreignSongId != null && project.id == foreignSongId;
+
+  /// Whether the open project may be kept: saved, logged, duplicated, exported or made a template. Only a session's
+  /// song on a member the host gave no copy is held back; the app's own projects never are.
+  bool get mayKeepProject {
+    final g = sessionCopy;
+    return g == null || g.sessionProjectId != project.id || g.mayKeepCopy;
+  }
+
+  /// Throws [SessionCopyRefused] when the open project is a session-only copy: what every way out of the app (a
+  /// file, a render, a template, a restore) checks in the model, whatever screen asked.
+  void requireKeep() {
+    if (!mayKeepProject) throw const SessionCopyRefused();
+  }
+
+  /// Leaves a session-only copy (the member left or was removed): it closes unsaved and the newest own project
+  /// opens, as after a delete.
+  Future<void> dropSessionCopy() async {
+    final g = sessionCopy;
+    if (g == null || g.sessionProjectId != project.id) return;
+    _saveTimer?.cancel();
+    await _leaveGoneProject();
+  }
   Map<String, ModuleInfo> info = {};
   String? selectedModuleId;
   // The library's and the automation screen's own undo (projects.dart): their own buttons, the history's stacks.
@@ -386,6 +425,15 @@ class AppState extends ChangeNotifier implements StressHost {
     if (e == null) return false;
     final before = meters;
     meters = e.meters();
+    if (_settleStop && !_transportOn && !meters.playing) {
+      // The stop or the freeze has landed: the cursor is where the engine itself stopped (a pause resumes there).
+      _settleStop = false;
+      if (meters.loopLength > 0) {
+        final at = meterStep(meters);
+        if (_paused && _pausedAt == pausedStep) _pausedAt = at;
+        pausedStep = at;
+      }
+    }
     _readPlayhead();
     if (before.playing != meters.playing) {
       EngineExecutionPolicy.updateRuntimeSignals(audioActive: meters.playing);
@@ -417,8 +465,12 @@ class AppState extends ChangeNotifier implements StressHost {
     final loud = meters.playing || meters.peakL > 0 || meters.peakR > 0 || layerMeters.any((m) => m.peak > 0);
     if (loud) _lastLoudUs = now;
     sounding.value = loud || !heardYet;
-    return loud || !heardYet;
+    return loud || !heardYet || _settleStop;
   }
+
+  /// One meter read now, as the poller makes (tests drive the engine themselves).
+  @visibleForTesting
+  bool pollForTest() => _poll();
 
   int _lastLoudUs = 0;
 
@@ -590,9 +642,19 @@ class AppState extends ChangeNotifier implements StressHost {
   /// The clock tap tempo reads (tests swap in a fake one so the result doesn't depend on machine load).
   DateTime Function() tapClock = DateTime.now;
 
-  /// Where a pause left the transport, in sixteenth steps of the engine's loop (so a tempo change while paused still
-  /// resumes on the same beat); null when stopped at the start.
+  /// Where the next play starts while the transport is not playing (a pause or a stop left it there, or a seek put
+  /// it there), in sixteenth steps of the engine's loop (so a tempo change meanwhile still starts on the same beat);
+  /// null at the start. Owner, 2026-12-04: Stop keeps it too; ⏮ is the way back to the start.
   double? pausedStep;
+
+  /// Whether the transport is paused (the engine frozen: Play resumes the same sample, voices and effects as they
+  /// were), as against stopped (what was sounding rang out). Owner, 2026-12-04.
+  bool get paused => _paused;
+  bool _paused = false;
+  double? _pausedAt;  // [pausedStep] when the pause began: a play from anywhere else lets the frozen sound go
+  // A stop or pause sent: its command lands at the engine's next audio block (a pause freezes a short fade later), so
+  // [pausedStep] is taken again from the engine's own position once it has (_poll), not the meters read before it.
+  bool _settleStop = false;
 
   /// Whether the transport was last told to play. Play and stop reach the engine at its next audio block, so the
   /// meters lag; Space and Stop go by this, so a quick second press still pauses or stops.
@@ -603,17 +665,21 @@ class AppState extends ChangeNotifier implements StressHost {
   @visibleForTesting
   bool useAudioDevice = true;
 
-  /// Play and pause (Space, the transport's play button): a pause keeps the position and the next play resumes there.
-  /// [countInBars] (recording): starting from a stop, the engine clicks that many bars of the signature first.
+  /// Play and pause (Space, the transport's play button). A pause (owner, 2026-12-04) silences the output at once and
+  /// freezes the engine where it is; the next play resumes that exact sample, its voices and effects carrying on as if
+  /// never interrupted. [countInBars] (recording): the engine clicks that many bars of the signature first, from
+  /// where the transport stands (a pause is then let go: a count-in starts from silence).
   void togglePlay({int countInBars = 0}) {
     final e = engine;
     if (e == null) return;
     if (_transportOn) {
-      // Read now: the stop's short fade still moves the transport on.
+      // Where the engine renders now, until the freeze has landed (its next block and the fade): then where it froze.
       final m = e.meters();
-      // Paused where the ear is, so play resumes on what was last heard.
-      pausedStep = m.loopLength > 0 ? heardStep(meterStep(m)) : null;
-      e.stop();
+      pausedStep = m.loopLength > 0 ? meterStep(m) : pausedStep;
+      e.pause();
+      _paused = true;
+      _pausedAt = pausedStep;
+      _settleStop = true;
       _transportOn = false;
     } else {
       if (useAudioDevice && !e.audioOn) {
@@ -621,12 +687,20 @@ class AppState extends ChangeNotifier implements StressHost {
       }
       final from = pausedStep;
       _markPlayStart(from ?? 0);
+      // Paused, play resumes the frozen sample, unless something moved the start meanwhile (a pre-roll, a seek) or
+      // a count-in comes first: the pause then ends silently and play starts from the step.
+      final resumes = _paused && countInBars <= 0 && from == _pausedAt;
+      if (_paused && !resumes) e.stop();
       if (countInBars > 0) {
         e.playCountInBars(from ?? 0, countInBars);
+      } else if (resumes) {
+        e.resume(from ?? 0); // the frozen sample; or from the step if the engine never took the pause
       } else {
         from == null ? e.play() : e.playAt(from);
       }
       pausedStep = null;
+      _paused = false;
+      _settleStop = false;
       _transportOn = true;
     }
     meters = e.meters();
@@ -635,11 +709,19 @@ class AppState extends ChangeNotifier implements StressHost {
     notifyListeners();
   }
 
-  /// Stop (Shift+Space, the transport's stop button): the next play starts from the beginning.
+  /// Stop (Shift+Space, the transport's stop button; owner, 2026-12-04): the transport stops at once where it is and
+  /// stays there, so the next play starts there (⏮ goes back to the start); what still sounds (releases, reverb and
+  /// delay tails) rings out. A stop while paused ends the pause silently and keeps its position.
   void stopPlayback() {
     final e = engine;
-    pausedStep = null;
+    if (_transportOn && e != null) {
+      // Where the engine renders now, until its stop has landed (its next block): then exactly where it stopped.
+      final m = e.meters();
+      if (m.loopLength > 0) pausedStep = meterStep(m);
+      _settleStop = true;
+    }
     _transportOn = false;
+    _paused = false;
     if (e != null) {
       e.stop(); // the engine ignores a stop when it isn't playing
       meters = e.meters();
@@ -661,7 +743,11 @@ class AppState extends ChangeNotifier implements StressHost {
       _readPlayhead();
       _poller.wake();
     } else {
+      // Paused, the frozen sound is let go (silently) and play starts at the new step: the engine's resume plays from
+      // it, since nothing is frozen any more. The transport still reads paused.
+      if (_paused && e != null) e.stop();
       pausedStep = at;
+      _settleStop = false;  // the cursor is where it was put, not where the engine stopped
     }
     notifyListeners();
   }
@@ -713,7 +799,7 @@ class AppState extends ChangeNotifier implements StressHost {
   void suspendForStress() {
     if (_stressSuspended) return;
     final e = engine;
-    if (_transportOn) togglePlay(); // a pause: pausedStep keeps where it was heard
+    if (_transportOn || _paused) stopPlayback(); // pausedStep keeps where it stopped
     _stressPosition = pausedStep;
     _stressSuspended = true;
     e?.notesOff();
@@ -729,6 +815,7 @@ class AppState extends ChangeNotifier implements StressHost {
     if (!_stressSuspended) return;
     _stressSuspended = false;
     pausedStep = _stressPosition;
+    _settleStop = false;
     _stressPosition = null;
     _transportOn = false;
     _poller.wake();
@@ -795,12 +882,16 @@ class AppState extends ChangeNotifier implements StressHost {
     return hadTimber;
   }
 
-  Future<void> _switchTo(ProjectDoc p, {bool saveCurrent = true}) async {
+  /// Opens [p]. [normalize]: what opening a file does to it first ([_normalizeOpened]); off for a live session's
+  /// song, which its bridge has already made this device's own.
+  Future<void> _switchTo(ProjectDoc p, {bool saveCurrent = true, bool normalize = true}) async {
     rememberArrangeView();  // the project being left keeps its zoom and scroll (#244)
     if (saveCurrent) await flush();
     engine?.stop();
     pausedStep = null;
+    _settleStop = false;
     _transportOn = false;
+    _paused = false;
     _lastGoodRunSources.clear();
     _libraryUndo.clear();
     _automationUndo.clear();
@@ -808,7 +899,7 @@ class AppState extends ChangeNotifier implements StressHost {
     for (final notifier in _layerValueTicks.values) { notifier.dispose(); }
     _moduleValueTicks.clear();
     _layerValueTicks.clear();
-    final hadTimber = _normalizeOpened(p);
+    final hadTimber = normalize && _normalizeOpened(p);
     // A project with no file yet is being made now: it records when (an old one without the field stays unknown).
     if (p.created == null && !(await _storage?.has(p.id) ?? true)) p.created = DateTime.now().toUtc();
     _spent
@@ -834,7 +925,7 @@ class AppState extends ChangeNotifier implements StressHost {
     clearTimeSelection();
     previewOnly = false;
     missingFiles = const [];
-    await _storage?.setLastOpened(p.id);
+    if (mayKeepProject) await _storage?.setLastOpened(p.id);
     await flush();
     notifyListeners();
     if (savedArrangeView case final view?) applyArrangeView?.call(view);
