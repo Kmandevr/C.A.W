@@ -3,6 +3,10 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.4-alpha.1 (2026-12-04)
+
+Groundwork for live collaboration: a per-person view file beside each project, the standalone session host and an encrypted network link (not switched on yet).
+
 ## 1.1.3-alpha.22 (2026-12-03)
 
 The complete 1.1.3: a Play-ahead switch and live settings on the Performance page, audio clips playing ahead, cheaper effect edits while playing and Benchmark saving fixed.
