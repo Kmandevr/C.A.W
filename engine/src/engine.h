@@ -378,9 +378,10 @@ public:
     // Ends every knob touch now, as a Play does, so the lanes rule again (an automation Touch write released).
     bool releaseTouches();
     // Stop (owner, 2026-12-04): at the next callback's start the transport stops where it is (the position stays
-    // there; nothing plays on), the notes are released and the instruments and effects ring out at full level. With
-    // tracks playing ahead it fades the song out over kStopAheadSeconds first (their rings cannot hand back their
-    // state at the stop). Stopping a pause ends it silently: what was frozen never sounds.
+    // there; nothing plays on), the notes are released and the instruments and effects ring out at full level, their
+    // state kept (reset only once quiet, or at the next Play). A track playing ahead cannot hand back its state at the
+    // stop (its producer ran past it): only its ring fades out (5 ms) and its tail fades in after it; the master and
+    // the live tracks stay at full level. Stopping a pause ends it silently: what was frozen never sounds.
     bool stop();
     // Pause (owner, 2026-12-04): at the next callback's start the output fades out over kPauseFadeSeconds and then
     // the whole engine freezes: nothing in the song runs (instruments, effects, modulators, play-ahead's rings and
@@ -393,7 +394,6 @@ public:
     // Whether the engine is frozen by a pause, at its last callback (playing() is then false).
     bool paused() const noexcept { return pausedFlag_.load(std::memory_order_relaxed); }
     static constexpr double kPauseFadeSeconds = 0.002;  // [Assumption] the pause's and resume's fade (no click), in whole blocks
-    static constexpr double kStopAheadSeconds = 0.003;  // [Assumption] a Stop's fade while tracks play ahead
     bool clearOverload();
     // Any thread, never blocks (a device opening, the app going to the background): every shed layer comes back and
     // the load history is forgotten at the next callback, so a throttled stretch doesn't thin the song for good.
@@ -660,6 +660,8 @@ private:
     bool aheadDropGivesUp(AheadTrack& t, int cause) noexcept;
     bool aheadStopped() noexcept;
     void endSlotPlayback(Slot& s) noexcept;
+    void staleSlot(Slot& s) noexcept;
+    void endStopKept() noexcept;
     int64_t tailCapOf(const ComponentChain& c) const noexcept;  // the stop fade ended: ahead tracks come back, no fade (engine_ahead.cpp)  // false: a producer has not let go yet (the command waits a callback)
     void aheadRequestDrain(AheadTrack& t, bool fast, int cause) noexcept;
     static int aheadCauseOf(const Cmd& c) noexcept;
@@ -804,20 +806,19 @@ private:
     bool playing_ = false;
     bool previewing_ = false;     // some slot holds a preview voice (still sounding or releasing)
     bool previewChunk_ = false;   // this chunk runs only the previewing slots, with the transport stopped
-    bool stopEnded_ = false;      // the stop fade reached silence this callback (endPlayback runs after the chunk)
     int tapAt_ = 0;               // audio thread: the current chunk's first frame in its process() call (output taps)
     int previewRampIn_ = 0;       // samples left of the master's fade back in for previews after a stop
     int previewRampLen_ = 1;      // ... its whole length
-    int stopFade_ = 0;  // samples left in the stop fade (only while tracks play ahead), 0 when not stopping
-    int stopLen_ = 1;   // ... its whole length
-    int64_t stopAt_ = -1;  // where that Stop came: the position goes back there once its fade has ended
-    int playRampIn_ = 0;  // samples left of the fade in after a Play mid-loop, a jump, a resume or a Play during a stop fade (no click)
+    int playRampIn_ = 0;  // samples left of the master's fade in after a jump or a resume (no click)
     int playRampLen_ = 1;  // ... its whole length
     // Pause (owner, 2026-12-04): the fade out's samples left, then the freeze (nothing in the song runs).
     int pauseFade_ = 0;
     int pauseLen_ = 1;
     bool paused_ = false;
     bool silentEnd_ = false;  // a pause ended by Stop or Play: endSlotPlayback starts each slot from silence
+    double pausedLimEnv_ = 0;  // the safety limiter's envelope at the freeze (the test tone moves it while frozen)
+    // A Stop kept the master chain running under the tails (no tail of its own to ring): reset once nothing previews.
+    bool masterStale_ = false;
     // A jump (Play while playing, #317): the old position fades out over 5 ms first while its Play is held (the commands
     // behind it wait; a burst of Plays keeps the last), and it lands at the end of the chunk where the fade ends
     // (landJump) or, if play-ahead's producers have not let go yet, at a later callback's start.

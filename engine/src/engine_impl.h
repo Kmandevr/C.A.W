@@ -129,6 +129,12 @@ struct Engine::Slot {
     bool insertTail = false;   // a bus, stopped: its inserts ring out on silence until quiet
     int tailFade = 0;          // > 0: a tail at its cap, still audible, fading out (frames left); -1: faded
     int64_t tailCap = 0;       // ... or for at most this many samples
+    // A Stop kept its inserts, latency delay and feedback rings running under the tails (a reset at full level is a
+    // step): they start from silence once nothing previews (updatePreviewing) or the slot goes silent.
+    bool stopKept = false;
+    // Play mid-loop: the new pass's instrument fades in over 10 ms at its source, before its inserts, so tails from
+    // before ring on at full level (frames left, and the whole length).
+    int playFadeIn = 0, playFadeLen = 1;
     std::shared_ptr<const Pattern>* pattern = nullptr;  // owned here, freed on the control thread when retired
     int steps = 0;
     int order = 0;

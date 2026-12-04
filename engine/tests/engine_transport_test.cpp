@@ -763,7 +763,7 @@ TEST(stop_keeps_the_position_and_lets_the_tail_ring) {
         const int64_t at = e.meters().position;
         CHECK_EQ(at, static_cast<int64_t>(out.size()));
         const size_t from = out.size();
-        // Under --play-ahead (every track ahead) the Stop fades the song out over 3 ms first (kStopAheadSeconds).
+        // Under --play-ahead (every track ahead) the track's ring fades out and its tail fades in after it (5 ms each).
         const bool ahead = e.aheadStats().tracks > 0;
         CHECK(e.stop());
         const std::vector<float> after = run(e, 4800, block);
@@ -818,6 +818,80 @@ TEST(stop_keeps_the_position_and_lets_the_tail_ring) {
         std::printf("     the delay's tail 0.2-0.4 s after the stop: peak %g\n", static_cast<double>(tail));
         CHECK(tail > 1e-3f);
         caw_engine_destroy(c);
+    }
+}
+
+// Audio review, 2026-12-04: a Stop keeps the state of every effect that runs on under the tails (a filter or a
+// compressor with no tail of its own, on a track, a folder bus or the master), so the output carries on from the stop
+// sample with no step: the largest sample-to-sample change across it stays at the tone's own (it stepped 0.07 with a
+// filter, 0.14 with a compressor when they were reset at full level). Once nothing rings they start from silence.
+TEST(a_stop_keeps_the_effects_under_the_tail_running) {
+    const ProjectSpec base = project({sine(110, 0.5)}, 4);
+    struct Case { const char* name; const char* id; int where; };  // where: 0 the track, 1 a folder bus, 2 the master
+    const Case cases[] = {{"filter on the track", "org.caw.filter", 0}, {"compressor on the track", "org.caw.compressor", 0},
+                          {"compressor on a folder bus", "org.caw.compressor", 1}, {"filter on the master", "org.caw.filter", 2},
+                          {"compressor on the master", "org.caw.compressor", 2}};
+    for (const Case& c : cases) {
+        ProjectSpec p = base;
+        if (c.where == 0) {
+            p.layers[0].components = {{c.id, {}}};
+        } else if (c.where == 1) {
+            LayerSpec bus;
+            bus.id = bus.name = "bus";
+            bus.folder = true;
+            bus.busEnabled = true;
+            bus.components = {{c.id, {}}};
+            p.layers[0].parentId = "bus";
+            p.layers.push_back(bus);
+        } else {
+            p.masterComponents = {{c.id, {}}};
+        }
+        for (int block : {64, 512}) {
+            Engine e(48000);
+            e.setPlayAhead(false);  // the live tracks (a Stop with tracks ahead: play_ahead_test)
+            CHECK(e.setProject(p).find("\"ok\":true") != std::string::npos);
+            e.play();
+            std::vector<float> out = run(e, 48000 / block * block, block);
+            const float own = maxStep(out, out.size() - 4800, out.size());
+            const size_t from = out.size();
+            CHECK(e.stop());
+            const std::vector<float> after = run(e, 2400, block);
+            out.insert(out.end(), after.begin(), after.end());
+            const float step = maxStep(out, from - 4800, out.size());
+            if (block == 64) std::printf("     %s: largest step across the stop %g (before it %g)\n", c.name,
+                                         static_cast<double>(step), static_cast<double>(own));
+            CHECK(step <= own * 1.05f + 1e-6f);
+        }
+    }
+}
+
+// A Play just after a Stop (the tone still ringing at full level) has no step: the new pass fades in at each track's
+// source, before its effects, while what rings on from before (the instrument's play tail, the effects' state) carries
+// on at full level. Before, the master's fade in took the ringing tail to 0 in one sample and back up over 10 ms.
+TEST(play_just_after_a_stop_has_no_step) {
+    struct Case { const char* name; Signal signal; bool filter; };
+    const Case cases[] = {{"a DC level", dc(0.5), false}, {"a tone", sine(110, 0.5), false}, {"a filtered tone", sine(110, 0.5), true}};
+    for (const Case& c : cases) {
+        ProjectSpec p = project({c.signal}, 4);
+        if (c.filter) p.layers[0].components = {{"org.caw.filter", {}}};
+        Engine e(48000);
+        e.setPlayAhead(false);
+        e.setMasterBypass(true);  // (Play starts the master's DC filter afresh: a DC level would come back through it)
+        CHECK(e.setProject(p).find("\"ok\":true") != std::string::npos);
+        e.play();
+        std::vector<float> out = run(e, 24000);
+        const float own = maxStep(out, out.size() - 4800, out.size());  // the signal's own largest step (0 for DC)
+        CHECK(e.stop());
+        std::vector<float> more = run(e, 960);
+        out.insert(out.end(), more.begin(), more.end());
+        const int64_t at = e.meters().position;
+        CHECK(e.play(static_cast<double>(at) / 6000.0));
+        more = run(e, 2400);
+        out.insert(out.end(), more.begin(), more.end());
+        const float step = maxStep(out, 24000 - 4800, out.size());
+        std::printf("     %s: largest step %g (its own %g)\n", c.name, static_cast<double>(step), static_cast<double>(own));
+        // DC: the play tail's 5 ms fade out under the new pass's 10 ms fade in moves at most 0.35 / 240 a sample.
+        CHECK(step <= std::max(own * 1.05f, 0.0025f));
     }
 }
 
