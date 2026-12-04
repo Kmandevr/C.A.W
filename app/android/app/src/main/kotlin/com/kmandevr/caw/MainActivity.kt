@@ -2,7 +2,8 @@
 // devices and the Bluetooth MIDI scan, saving exports, the music video's encoder, haptics, the display's refresh rate
 // (DisplayRate.kt), the microphone permission, the audio route (AudioRoute.kt), installing updates (UpdateInstaller.kt) and
 // background playback (PlaybackService.kt) with the audio focus and media buttons (MediaControls.kt), closing on a
-// swipe from Recents (AppClose.kt) and silencing notification sounds while in use (NotificationSilence.kt).
+// swipe from Recents (AppClose.kt), silencing notification sounds while in use (NotificationSilence.kt), and hosting a
+// collaboration session (SessionHostService.kt) with LAN discovery (LanDiscovery.kt).
 package com.kmandevr.caw
 
 import android.app.ActivityManager
@@ -31,6 +32,8 @@ class MainActivity : FlutterActivity() {
     private var playback: PlaybackChannel? = null
     private var mediaControls: MediaControls? = null
     private var companion: CompanionClient? = null
+    private var sessionHost: SessionHostChannel? = null
+    private var lanDiscovery: LanDiscovery? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -192,6 +195,16 @@ class MainActivity : FlutterActivity() {
         val pb = PlaybackChannel(this, playbackChannel)
         playback = pb
         playbackChannel.setMethodCallHandler(pb)
+        // Live collaboration (hidden groundwork): hosting a session in the background (SessionHostService.kt) and
+        // LAN discovery (LanDiscovery.kt).
+        val sessionHostChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "caw/session_host")
+        val sh = SessionHostChannel(this, sessionHostChannel)
+        sessionHost = sh
+        sessionHostChannel.setMethodCallHandler(sh)
+        val nsdChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "caw/nsd")
+        val nsd = LanDiscovery(this, nsdChannel)
+        lanDiscovery = nsd
+        nsdChannel.setMethodCallHandler(nsd)
         // Swiping C.A.W away from Recents closes it, after the Dart side's last save (AppClose.kt).
         AppClose.attach(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "caw/app_close"))
         // Settings › Sound › Silence notification sounds (NotificationSilence.kt): first, whatever a run that crashed
@@ -425,6 +438,10 @@ class MainActivity : FlutterActivity() {
         companion = null
         playback?.close(isFinishing && main)
         playback = null
+        sessionHost?.close(isFinishing && main)
+        sessionHost = null
+        lanDiscovery?.close()
+        lanDiscovery = null
         mediaControls?.close()
         mediaControls = null
         super.onDestroy()
