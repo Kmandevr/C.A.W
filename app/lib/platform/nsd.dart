@@ -1,7 +1,7 @@
 // LAN discovery of live-collaboration sessions over DNS-SD: a hosting device advertises its session as `_caw._tcp`
-// with a TXT record of non-secret facts only (the protocol version, a display name the host chose and a prefix of
-// its certificate's fingerprint), and a joiner lists what the network offers. Joining still takes an invite or a
-// knock: a record names no session id, no address list beyond the host's own and no secret. Android goes through
+// with a TXT record of non-secret facts only (the protocol version and a display name, generic unless the host chose
+// one), and a joiner lists what the network offers. Joining still takes an invite or a knock: a record names no
+// session id, no secret and nothing that stays the same from network to network, such as the certificate. Android goes through
 // NsdManager (LanDiscovery.kt, over "caw/nsd"); other platforms have none yet. Records come from anyone on the
 // network, so they are parsed as untrusted input with strict bounds.
 import 'dart:async';
@@ -22,10 +22,7 @@ abstract final class SessionTxt {
   /// The session's display name.
   static const name = 'n';
 
-  /// The first [fingerprintPrefixLength] hex digits of the host certificate's SHA-256 fingerprint.
-  static const fingerprint = 'f';
-
-  static const keys = {version, name, fingerprint};
+  static const keys = {version, name};
 }
 
 /// Bounds on what is advertised and read back.
@@ -33,9 +30,6 @@ abstract final class NsdLimits {
   /// A display name's characters; a DNS-SD instance name is at most 63 bytes, which [maxNameBytes] keeps too.
   static const maxNameChars = 40;
   static const maxNameBytes = 63;
-
-  /// How many hex digits of the fingerprint a record carries: enough to match an invite's pin, not a secret.
-  static const fingerprintPrefixLength = 16;
 
   /// A discovered record's TXT entries, one value's bytes and all of them together (RFC 6763 §6.1 and §6.2
   /// recommend keeping a TXT record under 200 bytes; this allows some slack and drops anything bigger).
@@ -50,7 +44,6 @@ abstract final class NsdLimits {
 
 final _control = RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]');
 final _space = RegExp(r'\s+');
-final _hex = RegExp(r'^[0-9a-f]+$');
 final _version = RegExp(r'^(\d{1,3})\.(\d{1,3})$');
 
 /// [name] made safe to show and to advertise: control and direction-override characters removed, white space
@@ -67,29 +60,30 @@ String? cleanSessionName(String name) {
   return s.isEmpty ? null : s;
 }
 
-/// What a hosting device advertises. It holds only non-secret facts by construction: an invite's secret, the
-/// owner's token, the session id and a password have no place in it.
-class SessionAdvert {
-  SessionAdvert._(this.displayName, this.port, this.fingerprintPrefix);
+/// The name a session is advertised and shown under unless the host chose one: never the project's name by
+/// default, which may be private.
+const String defaultSessionName = 'C.A.W session';
 
-  /// An advert for a host listening on [port] with the certificate whose fingerprint is [fingerprint] (64 hex
-  /// digits), shown as [displayName] (cleaned by [cleanSessionName]; "C.A.W session" when nothing is left).
-  factory SessionAdvert({required String displayName, required int port, required String fingerprint}) {
+/// What a hosting device advertises. It holds only non-secret facts by construction: an invite's secret, the
+/// owner's token, the session id, a password and the certificate (whose fingerprint would follow the host from
+/// network to network; joining needs the full pin from the invite anyway) have no place in it.
+class SessionAdvert {
+  SessionAdvert._(this.displayName, this.port);
+
+  /// An advert for a host listening on [port], shown as [displayName] (cleaned by [cleanSessionName]) or
+  /// [defaultSessionName].
+  factory SessionAdvert({String? displayName, required int port}) {
     if (port < 1 || port > 65535) throw ArgumentError.value(port, 'port');
-    final f = fingerprint.toLowerCase();
-    if (f.length != 64 || !_hex.hasMatch(f)) throw ArgumentError('the fingerprint is not 64 hex digits');
-    return SessionAdvert._(cleanSessionName(displayName) ?? 'C.A.W session', port, f.substring(0, NsdLimits.fingerprintPrefixLength));
+    return SessionAdvert._(cleanSessionName(displayName ?? '') ?? defaultSessionName, port);
   }
 
   final String displayName;
   final int port;
-  final String fingerprintPrefix;
 
   /// The TXT record.
   Map<String, String> get txt => {
         SessionTxt.version: '${collabProtocol.major}.${collabProtocol.minor}',
         SessionTxt.name: displayName,
-        SessionTxt.fingerprint: fingerprintPrefix,
       };
 
   /// The platform channel's arguments.
@@ -97,7 +91,7 @@ class SessionAdvert {
 }
 
 /// A session another device advertises on the network: where to reach it and what it says about itself. Its
-/// fields are untrusted until an invite's pinned fingerprint confirms the host.
+/// fields are untrusted; only an invite's pinned fingerprint confirms the host.
 class DiscoveredSession {
   const DiscoveredSession({
     required this.serviceName,
@@ -105,7 +99,6 @@ class DiscoveredSession {
     required this.port,
     required this.protocol,
     required this.displayName,
-    required this.fingerprintPrefix,
   });
 
   /// The DNS-SD instance name (the key a later "lost" names).
@@ -114,13 +107,9 @@ class DiscoveredSession {
   final int port;
   final ProtocolVersion protocol;
   final String displayName;
-  final String fingerprintPrefix;
 
   /// Whether this app speaks the session's protocol (the same major version).
   bool get compatible => protocol.major == collabProtocol.major;
-
-  /// Whether the host's record agrees with an invite's (or a pin's) full fingerprint.
-  bool matchesFingerprint(String fingerprint) => fingerprint.toLowerCase().startsWith(fingerprintPrefix);
 }
 
 /// A discovered record from the platform channel, or null when it is malformed, oversized or lacks a field:
@@ -139,16 +128,14 @@ DiscoveredSession? parseDiscoveredSession(Object? raw) {
   final fields = parseSessionTxt(txt);
   if (fields == null) return null;
   final v = _version.firstMatch(fields[SessionTxt.version] ?? '');
-  final f = fields[SessionTxt.fingerprint] ?? '';
-  if (v == null || f.length != NsdLimits.fingerprintPrefixLength || !_hex.hasMatch(f)) return null;
+  if (v == null) return null;
   final display = cleanSessionName(fields[SessionTxt.name] ?? '') ?? service;
   return DiscoveredSession(
       serviceName: name,
       address: addr.address,
       port: port,
       protocol: ProtocolVersion(int.parse(v.group(1)!), int.parse(v.group(2)!)),
-      displayName: display,
-      fingerprintPrefix: f);
+      displayName: display);
 }
 
 /// A TXT record's known keys as text, or null when the record breaks a bound ([NsdLimits]) or a known value is

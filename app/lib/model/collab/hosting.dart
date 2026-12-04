@@ -22,7 +22,7 @@ class HostingRequest {
     required this.ownerToken,
     required this.hostApp,
     required this.fileVersion,
-    required this.displayName,
+    this.displayName,
     this.lobby = Lobby.private,
     this.password,
     this.invites = const {},
@@ -48,8 +48,9 @@ class HostingRequest {
   final String hostApp;
   final int fileVersion;
 
-  /// The name shown in the notification and advertised on the network.
-  final String displayName;
+  /// The name shown in the notification and advertised on the network, when the host chose one; else
+  /// [defaultSessionName], never the project's name by default.
+  final String? displayName;
   final Lobby lobby;
 
   /// A private lobby's password hash, if any.
@@ -169,12 +170,12 @@ class SessionHosting {
     _serviceRunning = await service.show(name: _displayName, members: 0);
     if (request.advertise && _state == HostingState.running) {
       _advertised = await discovery.register(
-          SessionAdvert(displayName: request.displayName, port: _port!, fingerprint: certificate.fingerprint));
+          SessionAdvert(displayName: request.displayName, port: _port!));
     }
     _changed();
   }
 
-  String get _displayName => cleanSessionName(_request?.displayName ?? '') ?? 'C.A.W session';
+  String get _displayName => cleanSessionName(_request?.displayName ?? '') ?? defaultSessionName;
 
   Map<String, Object?> _spec(HostingRequest r, HostCertificate cert, SendPort reply, String bind) => {
         'reply': reply,

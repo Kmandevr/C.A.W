@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _channel = MethodChannel('caw/nsd');
-final _fingerprint = 'ab' * 32;
 
 Map<String, Object?> record({
   String name = 'Song',
@@ -21,7 +20,7 @@ Map<String, Object?> record({
       'name': name,
       'host': host,
       'port': port,
-      'txt': txt ?? {'v': Uint8List.fromList(utf8.encode('1.0')), 'n': Uint8List.fromList(utf8.encode('Song')), 'f': 'abababababababab'},
+      'txt': txt ?? {'v': Uint8List.fromList(utf8.encode('1.0')), 'n': Uint8List.fromList(utf8.encode('Song')),},
     };
 
 void main() {
@@ -47,14 +46,14 @@ void main() {
   group('advertising', () {
     test('register sends the service type, the port and the non-secret TXT record; unregister stops it', () async {
       final d = ChannelLanDiscovery(channel: _channel);
-      final advert = SessionAdvert(displayName: 'Song', port: 40123, fingerprint: _fingerprint);
+      final advert = SessionAdvert(displayName: 'Song', port: 40123);
       expect(await d.register(advert), isTrue);
       expect(calls.single.method, 'register');
       final args = calls.single.arguments as Map;
       expect(args['type'], cawServiceType);
       expect(args['port'], 40123);
       expect(args['name'], 'Song');
-      expect(args['txt'], {'v': '${collabProtocol.major}.${collabProtocol.minor}', 'n': 'Song', 'f': 'abababababababab'});
+      expect(args['txt'], {'v': '${collabProtocol.major}.${collabProtocol.minor}', 'n': 'Song'});
       await d.unregister();
       expect(calls.last.method, 'unregister');
     });
@@ -62,44 +61,41 @@ void main() {
     test('a refused or missing platform answers false, never throws', () async {
       answer = false;
       final d = ChannelLanDiscovery(channel: _channel);
-      expect(await d.register(SessionAdvert(displayName: 'x', port: 1, fingerprint: _fingerprint)), isFalse);
+      expect(await d.register(SessionAdvert(displayName: 'x', port: 1)), isFalse);
       messenger.setMockMethodCallHandler(_channel, (call) async => throw PlatformException(code: 'nsd'));
-      expect(await d.register(SessionAdvert(displayName: 'x', port: 1, fingerprint: _fingerprint)), isFalse);
+      expect(await d.register(SessionAdvert(displayName: 'x', port: 1)), isFalse);
       expect(await d.startDiscovery(), isFalse);
       messenger.setMockMethodCallHandler(_channel, null);
-      expect(await d.register(SessionAdvert(displayName: 'x', port: 1, fingerprint: _fingerprint)), isFalse);
+      expect(await d.register(SessionAdvert(displayName: 'x', port: 1)), isFalse);
     });
 
-    test('the advert checks its port and fingerprint and cleans its name', () {
-      expect(() => SessionAdvert(displayName: 'a', port: 0, fingerprint: _fingerprint), throwsArgumentError);
-      expect(() => SessionAdvert(displayName: 'a', port: 65536, fingerprint: _fingerprint), throwsArgumentError);
-      expect(() => SessionAdvert(displayName: 'a', port: 1, fingerprint: 'abc'), throwsArgumentError);
-      expect(() => SessionAdvert(displayName: 'a', port: 1, fingerprint: 'zz' * 32), throwsArgumentError);
-      expect(SessionAdvert(displayName: '  My\n\tsong\u202e  ', port: 1, fingerprint: _fingerprint).displayName, 'My song');
-      expect(SessionAdvert(displayName: '\u0000', port: 1, fingerprint: _fingerprint).displayName, 'C.A.W session');
-      final long = SessionAdvert(displayName: 'ü' * 100, port: 1, fingerprint: _fingerprint).displayName;
+    test('the advert checks its port, cleans its name and names no project by default', () {
+      expect(SessionAdvert(port: 1).displayName, 'C.A.W session');
+      expect(SessionAdvert(port: 1).txt[SessionTxt.name], 'C.A.W session');
+      expect(() => SessionAdvert(displayName: 'a', port: 0), throwsArgumentError);
+      expect(() => SessionAdvert(displayName: 'a', port: 65536), throwsArgumentError);
+      expect(SessionAdvert(displayName: '  My\n\tsong\u202e  ', port: 1).displayName, 'My song');
+      expect(SessionAdvert(displayName: '\u0000', port: 1).displayName, 'C.A.W session');
+      final long = SessionAdvert(displayName: 'ü' * 100, port: 1).displayName;
       expect(long.runes.length, lessThanOrEqualTo(NsdLimits.maxNameChars));
       expect(utf8.encode(long).length, lessThanOrEqualTo(NsdLimits.maxNameBytes));
-      expect(SessionAdvert(displayName: 'a', port: 1, fingerprint: _fingerprint.toUpperCase()).fingerprintPrefix, 'abababababababab');
     });
 
-    test('no secret ends up in the TXT record or the channel arguments', () async {
+    test('no secret and no tracking id end up in the TXT record or the channel arguments', () async {
       final cert = HostCertificate.generate();
       final invite = InviteLink.create(addresses: ['192.168.1.20'], port: 40123, sessionId: 'sess-secret-1', fingerprint: cert.fingerprint);
       const ownerToken = 'owner-token-0123456789abcdefghijklmnop';
-      final advert = SessionAdvert(displayName: 'Song', port: invite.port, fingerprint: cert.fingerprint);
+      final advert = SessionAdvert(displayName: 'Song', port: invite.port);
       final d = ChannelLanDiscovery(channel: _channel);
       await d.register(advert);
       final sent = jsonEncode(calls.single.arguments);
-      final keyJson = jsonEncode(cert.toJson());
+      // Not even part of the certificate's fingerprint: it is stable across networks, so it would track the host.
       for (final secret in [invite.secret, invite.secretHash, ownerToken, invite.sessionId, invite.toString(), cert.fingerprint,
-          (cert.toJson()['key'] as String)]) {
+          cert.fingerprint.substring(0, 8), cert.fingerprint.substring(56), (cert.toJson()['key'] as String)]) {
         expect(sent.contains(secret), isFalse, reason: 'the advertisement carries $secret');
       }
-      expect(keyJson.contains(advert.fingerprintPrefix), isFalse);
-      expect(advert.txt.keys.toSet(), SessionTxt.keys);
-      expect(advert.fingerprintPrefix.length, NsdLimits.fingerprintPrefixLength);
-      expect(cert.fingerprint.startsWith(advert.fingerprintPrefix), isTrue);
+      expect(advert.txt.keys.toSet(), {SessionTxt.version, SessionTxt.name});
+      expect(SessionTxt.keys, {SessionTxt.version, SessionTxt.name});
     });
   });
 
@@ -120,8 +116,6 @@ void main() {
       expect(s.displayName, 'Song');
       expect(s.protocol, collabProtocol);
       expect(s.compatible, isTrue);
-      expect(s.matchesFingerprint(_fingerprint), isTrue);
-      expect(s.matchesFingerprint('cd' * 32), isFalse);
       // The same name again replaces its entry.
       await fromPlatform('found', record(port: 40124));
       expect(d.current.length, 2);
@@ -139,7 +133,7 @@ void main() {
     });
 
     test('a newer major protocol is listed but not compatible', () async {
-      final s = parseDiscoveredSession(record(txt: {'v': '${collabProtocol.major + 1}.0', 'f': 'abababababababab'}))!;
+      final s = parseDiscoveredSession(record(txt: {'v': '${collabProtocol.major + 1}.0'}))!;
       expect(s.compatible, isFalse);
       expect(s.displayName, 'Song', reason: 'falls back to the service name');
     });
@@ -174,21 +168,19 @@ void main() {
         {...good, 'port': 70000},
         {...good, 'port': '80'},
         {...good, 'txt': 'v=1.0'},
-        record(txt: {'f': 'abababababababab'}),
-        record(txt: {'v': '1.0'}),
-        record(txt: {'v': '1', 'f': 'abababababababab'}),
-        record(txt: {'v': '1.0.0', 'f': 'abababababababab'}),
-        record(txt: {'v': '1.0', 'f': 'ABABABABABABABAB'}),
-        record(txt: {'v': '1.0', 'f': 'abab'}),
-        record(txt: {'v': '1.0', 'f': 'abababababababab', 'n': Uint8List.fromList([0xff, 0xfe])}),
-        record(txt: {'v': '1.0', 'f': 'abababababababab', 'n': 'x' * 256}),
-        record(txt: {'v': '1.0', 'f': 'abababababababab', 'n': Uint8List(256)}),
-        record(txt: {'v': '1.0', 'f': 'abababababababab', 'toolongkey': 'x'}),
-        record(txt: {'v': '1.0', 'f': 'abababababababab', '': 'x'}),
-        record(txt: {'v': '1.0', 'f': 'abababababababab', 'n': 5}),
-        record(txt: {'v': '1.0', 'f': 'abababababababab', 'n': [300]}),
-        record(txt: {'v': '1.0', 'f': 'abababababababab', for (var i = 0; i < 20; i++) 'k$i': 'x'}),
-        record(txt: {'v': '1.0', 'f': 'abababababababab', for (var i = 0; i < 6; i++) 'k$i': 'x' * 250}),
+        record(txt: {'n': 'Song'}),
+        record(txt: {'v': '1'}),
+        record(txt: {'v': '1.0.0'}),
+        record(txt: {'v': 'a.b'}),
+        record(txt: {'v': '1.0', 'n': Uint8List.fromList([0xff, 0xfe])}),
+        record(txt: {'v': '1.0', 'n': 'x' * 256}),
+        record(txt: {'v': '1.0', 'n': Uint8List(256)}),
+        record(txt: {'v': '1.0', 'toolongkey': 'x'}),
+        record(txt: {'v': '1.0', '': 'x'}),
+        record(txt: {'v': '1.0', 'n': 5}),
+        record(txt: {'v': '1.0', 'n': [300]}),
+        record(txt: {'v': '1.0', for (var i = 0; i < 20; i++) 'k$i': 'x'}),
+        record(txt: {'v': '1.0', for (var i = 0; i < 6; i++) 'k$i': 'x' * 250}),
       ];
       for (final b in bad) {
         expect(parseDiscoveredSession(b), isNull, reason: '$b');
@@ -207,7 +199,7 @@ void main() {
     test('names are cleaned before they are shown, and unknown TXT keys are ignored', () {
       final s = parseDiscoveredSession(record(txt: {
         'v': '1.0',
-        'f': 'abababababababab',
+        'f': 'abababababababab',  // another app's or an older host's key: ignored
         'n': 'Evil\u202e\u0007 name\n',
         'x': 'ignored',
         'k': null,
@@ -226,7 +218,7 @@ void main() {
 
     test('NoLanDiscovery does nothing', () async {
       const d = NoLanDiscovery();
-      expect(await d.register(SessionAdvert(displayName: 'a', port: 1, fingerprint: _fingerprint)), isFalse);
+      expect(await d.register(SessionAdvert(displayName: 'a', port: 1)), isFalse);
       expect(await d.startDiscovery(), isFalse);
       expect(d.current, isEmpty);
     });

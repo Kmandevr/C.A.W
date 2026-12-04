@@ -107,7 +107,7 @@ void main() {
     dir.deleteSync(recursive: true);
   });
 
-  HostingRequest request({int port = 0, String name = 'Song', bool advertise = true}) => HostingRequest(
+  HostingRequest request({int port = 0, String? name = 'Song', bool advertise = true}) => HostingRequest(
       sessionId: 'sess-host-1',
       owner: ownerKey.memberId,
       ownerToken: _ownerToken,
@@ -146,7 +146,7 @@ void main() {
     expect(hosting.serviceRunning, isTrue);
     expect(discovery.calls, ['register']);
     expect(discovery.adverts.single.port, port);
-    expect(discovery.adverts.single.fingerprintPrefix, cert.fingerprint.substring(0, NsdLimits.fingerprintPrefixLength));
+    expect(discovery.adverts.single.displayName, 'Song');
     expect(hosting.advertised, isTrue);
 
     // The owner's own device joins the running host over TLS and is counted in the notification.
@@ -269,15 +269,15 @@ void main() {
     for (final id in ['../evil', 'a/b', r'a\b', '', '.', 'x' * 65, 'sess 1', 'sess\u0000']) {
       expect(
           () => HostingRequest(
-              sessionId: id, owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp, fileVersion: _fileVersion, displayName: 'x'),
+              sessionId: id, owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp, fileVersion: _fileVersion),
           throwsArgumentError,
           reason: id);
     }
     expect(
-        () => HostingRequest(sessionId: 'ok', owner: '../x', ownerToken: _ownerToken, hostApp: _hostApp, fileVersion: _fileVersion, displayName: 'x'),
+        () => HostingRequest(sessionId: 'ok', owner: '../x', ownerToken: _ownerToken, hostApp: _hostApp, fileVersion: _fileVersion),
         throwsArgumentError);
     expect(
-        () => HostingRequest(sessionId: 'ok', owner: ownerKey.memberId, ownerToken: 'short', hostApp: _hostApp, fileVersion: _fileVersion, displayName: 'x'),
+        () => HostingRequest(sessionId: 'ok', owner: ownerKey.memberId, ownerToken: 'short', hostApp: _hostApp, fileVersion: _fileVersion),
         throwsArgumentError);
     expect(dir.listSync(), isEmpty);
   });
@@ -330,11 +330,18 @@ void main() {
     expect(hosting.knocks, isEmpty);
   });
 
+  test('without a name the host chose, the session is advertised and shown under a generic one', () async {
+    await hosting.start(request(name: null), cert);
+    expect(discovery.adverts.single.displayName, 'C.A.W session');
+    expect(service.shows.single.$1, 'C.A.W session');
+  });
+
   test('nothing secret is advertised', () async {
     await hosting.start(request(name: 'Song'), cert);
     final advert = discovery.adverts.single;
     final sent = '${advert.toChannel()}';
-    for (final secret in [_ownerToken, inviteSecret, inviteSecretHash(inviteSecret), 'sess-host-1', cert.fingerprint]) {
+    for (final secret in [_ownerToken, inviteSecret, inviteSecretHash(inviteSecret), 'sess-host-1', cert.fingerprint,
+        cert.fingerprint.substring(0, 8)]) {
       expect(sent.contains(secret), isFalse, reason: 'the advertisement carries $secret');
     }
   });
