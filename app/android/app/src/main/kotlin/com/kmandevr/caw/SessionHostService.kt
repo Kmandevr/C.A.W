@@ -195,6 +195,9 @@ class SessionHostService : Service() {
 class SessionHostChannel(private val activity: Activity, channel: MethodChannel) : MethodChannel.MethodCallHandler {
     private val ownListener: () -> Unit
 
+    // This engine started the service (its host runs on this engine's collab isolate).
+    private var ownsHost = false
+
     init {
         val main = Handler(Looper.getMainLooper())
         ownListener = { main.post { channel.invokeMethod("stop", null) } }
@@ -203,20 +206,27 @@ class SessionHostChannel(private val activity: Activity, channel: MethodChannel)
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "show" -> result.success(SessionHostService.show(activity.applicationContext,
-                call.argument<String>("name") ?: "", call.argument<Int>("members") ?: 0))
+            "show" -> {
+                val ok = SessionHostService.show(activity.applicationContext,
+                    call.argument<String>("name") ?: "", call.argument<Int>("members") ?: 0)
+                if (ok) ownsHost = true
+                result.success(ok)
+            }
             "hide" -> {
-                SessionHostService.hide(activity.applicationContext)
+                if (ownsHost) SessionHostService.hide(activity.applicationContext)
+                ownsHost = false
                 result.success(null)
             }
             else -> result.notImplemented()
         }
     }
 
-    /** The activity is going away: with C.A.W's own activity finishing, its engine and the host go too, so the
-     *  service does (while the app closes, AppClose.kt ends it). A copy another app started leaves it alone. */
-    fun close(mainFinishing: Boolean) {
+    /** The activity, and with it this engine, is going away: when this engine hosted, its host (on the engine's
+     *  collab isolate) goes too, so the service and its notification do, whatever the reason (while the app closes,
+     *  AppClose.kt ends it after the last save). A copy another app started never hosted and leaves it alone. */
+    fun close() {
         if (SessionHostService.listener === ownListener) SessionHostService.listener = null
-        if (mainFinishing && !AppClose.closing) SessionHostService.hide(activity.applicationContext)
+        if (ownsHost && !AppClose.closing) SessionHostService.hide(activity.applicationContext)
+        ownsHost = false
     }
 }

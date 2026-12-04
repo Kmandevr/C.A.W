@@ -438,7 +438,7 @@ class MainActivity : FlutterActivity() {
         companion = null
         playback?.close(isFinishing && main)
         playback = null
-        sessionHost?.close(isFinishing && main)
+        sessionHost?.close()
         sessionHost = null
         lanDiscovery?.close()
         lanDiscovery = null
