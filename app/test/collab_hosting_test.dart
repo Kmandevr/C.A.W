@@ -37,6 +37,11 @@ class FakeService implements SessionHostService {
 
 class FakeDiscovery implements LanDiscovery {
   final calls = <String>[];
+  String? wifi;
+
+  @override
+  Future<String?> lanAddress() async => wifi;
+
   final adverts = <SessionAdvert>[];
 
   @override
@@ -217,6 +222,32 @@ void main() {
     expect(stored.config.invites.keys.toSet(), {inviteSecretHash(inviteSecret), inviteSecretHash(second)},
         reason: 'only stored invites the request still names stay, and the one added with addInvite');
     stored.storage.wal.close();
+  });
+
+  test('the host binds to the Wi-Fi address when the platform knows it, or to the one asked, never a public one', () async {
+    expect(hosting.bindAddress, isNull);
+    discovery.wifi = '127.0.0.1';
+    await hosting.start(request(), cert);
+    expect(hosting.bindAddress, '127.0.0.1');
+    final owner = await joinAsOwner(hosting.port!);
+    await until(() => owner.joined, what: 'the owner\'s welcome on the bound address');
+    await hosting.stop();
+    expect(hosting.bindAddress, isNull);
+    discovery.wifi = null;
+    await hosting.start(request(), cert);
+    expect(hosting.bindAddress, '0.0.0.0', reason: 'every IPv4 interface, LAN peers only');
+    await hosting.stop();
+    discovery.wifi = '8.8.8.8';
+    await expectLater(hosting.start(request(), cert), throwsA(isA<HostingError>()));
+    discovery.wifi = null;
+    await expectLater(
+        hosting.start(
+            HostingRequest(
+                sessionId: 'sess-host-1', owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp,
+                fileVersion: _fileVersion, displayName: 'Song', bindAddress: '100.64.0.1'),
+            cert),
+        throwsA(isA<HostingError>()));
+    expect(service.calls, ['show', 'hide', 'show', 'hide']);
   });
 
   test('a host that cannot listen starts neither the service nor the advertisement', () async {

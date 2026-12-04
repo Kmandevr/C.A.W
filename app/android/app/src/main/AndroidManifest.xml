@@ -41,6 +41,10 @@
          (developer.android.com foreground service types, NsdManager and WifiManager.MulticastLock, read 2026-12-04). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- The hosting device's own address on its Wi-Fi or Ethernet network, so the session's host listens there rather
+         than on mobile data (LanDiscovery.kt lanAddress; ConnectivityManager needs it, a normal permission,
+         developer.android.com, read 2026-12-04). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Handing a downloaded update to the system installer, only when the user presses Update; Android asks the
          user to allow "install unknown apps" for C.A.W first (UpdateInstaller.kt). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />

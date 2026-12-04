@@ -27,6 +27,7 @@ class HostingRequest {
     this.password,
     this.invites = const {},
     this.port = 0,
+    this.bindAddress,
     this.advertise = true,
   });
 
@@ -52,6 +53,11 @@ class HostingRequest {
 
   /// The port to listen on (0: any free one).
   final int port;
+
+  /// The local address to listen on; null: the Wi-Fi or Ethernet address when the platform knows it
+  /// ([LanDiscovery.lanAddress]), else every IPv4 interface. Either way only peers on this device or its local
+  /// network are taken (`NetHost.lanOnly`).
+  final String? bindAddress;
 
   /// Whether to advertise the session on the local network.
   final bool advertise;
@@ -95,6 +101,7 @@ class SessionHosting {
   Completer<void>? _stopped;
   StreamSubscription<void>? _stopButton;
   int? _port;
+  String? _bound;
   int _members = 0;
   bool _serviceRunning = false, _advertised = false;
   final _knocks = <String, HostingKnock>{};
@@ -104,6 +111,9 @@ class SessionHosting {
 
   /// The port the session listens on, while running.
   int? get port => _port;
+
+  /// The local address the session listens on, while running ('0.0.0.0': every IPv4 interface).
+  String? get bindAddress => _bound;
 
   /// How many members are connected.
   int get members => _members;
@@ -134,7 +144,13 @@ class SessionHosting {
     events.listen((m) => _onEvent(m, started));
     exit.listen((_) => _onExit(started));
     try {
-      _isolate = await Isolate.spawn(_hostMain, _spec(request, certificate, events.sendPort),
+      final bind = request.bindAddress ?? await discovery.lanAddress() ?? InternetAddress.anyIPv4.address;
+      final a = InternetAddress.tryParse(bind);
+      if (a == null || (bind != InternetAddress.anyIPv4.address && !isLanAddress(a))) {
+        throw HostingError('$bind is not an address on this device\'s local network');
+      }
+      _bound = bind;
+      _isolate = await Isolate.spawn(_hostMain, _spec(request, certificate, events.sendPort, bind),
           onExit: exit.sendPort, debugName: 'collab host');
       _port = await started.future;
     } on Object catch (e) {
@@ -153,8 +169,9 @@ class SessionHosting {
 
   String get _displayName => cleanSessionName(_request?.displayName ?? '') ?? 'C.A.W session';
 
-  Map<String, Object?> _spec(HostingRequest r, HostCertificate cert, SendPort reply) => {
+  Map<String, Object?> _spec(HostingRequest r, HostCertificate cert, SendPort reply, String bind) => {
         'reply': reply,
+        'bind': bind,
         'dir': '${dataDir.path}${Platform.pathSeparator}${r.sessionId}',
         'certificate': cert.toJson(),
         'sessionId': r.sessionId,
@@ -266,6 +283,7 @@ class SessionHosting {
     _isolate = null;
     _commands = null;
     _port = null;
+    _bound = null;
     _members = 0;
     _knocks.clear();
     _request = null;
@@ -310,7 +328,12 @@ Future<void> _hostMain(Map<String, Object?> spec) async {
   final sessionId = spec['sessionId'] as String;
   try {
     final cert = HostCertificate.fromJson(spec['certificate']);
-    net = NetHost(certificate: cert, requestedPort: spec['port'] as int, settings: _netFrom(spec['net'] as Map));
+    net = NetHost(
+        certificate: cert,
+        address: InternetAddress(spec['bind'] as String),
+        requestedPort: spec['port'] as int,
+        settings: _netFrom(spec['net'] as Map),
+        lanOnly: true);
     storage = FileHostStorage(Directory(spec['dir'] as String));
     host = _openSession(spec, storage, net.outboxFor(sessionId));
     net.attach(sessionId, host);

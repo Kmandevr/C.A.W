@@ -205,6 +205,10 @@ abstract class LanDiscovery {
 
   /// The sessions found now.
   List<DiscoveredSession> get current;
+
+  /// This device's IPv4 address on its Wi-Fi or Ethernet network, for a host to bind to; null when it is on
+  /// neither, or the platform can't tell.
+  Future<String?> lanAddress();
 }
 
 /// Where there is no DNS-SD yet (Windows: a later step) and in the desktop test builds.
@@ -222,6 +226,8 @@ class NoLanDiscovery implements LanDiscovery {
   Stream<List<DiscoveredSession>> get sessions => const Stream.empty();
   @override
   List<DiscoveredSession> get current => const [];
+  @override
+  Future<String?> lanAddress() async => null;
 }
 
 /// Android's NsdManager over "caw/nsd": `register`, `unregister`, `startDiscovery` and `stopDiscovery` go to the
@@ -294,6 +300,12 @@ class ChannelLanDiscovery implements LanDiscovery {
 
   @override
   List<DiscoveredSession> get current => List.unmodifiable(_found.values);
+
+  @override
+  Future<String?> lanAddress() async {
+    final a = await _call<String>('lanAddress');
+    return a != null && a.length <= 15 && InternetAddress.tryParse(a)?.type == InternetAddressType.IPv4 ? a : null;
+  }
 }
 
 LanDiscovery platformLanDiscovery() => Platform.isAndroid ? ChannelLanDiscovery() : const NoLanDiscovery();

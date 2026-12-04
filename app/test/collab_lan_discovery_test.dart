@@ -215,6 +215,15 @@ void main() {
       expect(s.displayName, 'Evil name');
     });
 
+    test('the platform\'s LAN address is taken only as an IPv4 literal', () async {
+      final d = ChannelLanDiscovery(channel: _channel);
+      for (final (given, want) in [('192.168.1.5', '192.168.1.5'), ('fe80::1', null), ('junk', null), (null, null)]) {
+        answer = given;
+        expect(await d.lanAddress(), want, reason: '$given');
+      }
+      expect(await const NoLanDiscovery().lanAddress(), isNull);
+    });
+
     test('NoLanDiscovery does nothing', () async {
       const d = NoLanDiscovery();
       expect(await d.register(SessionAdvert(displayName: 'a', port: 1, fingerprint: _fingerprint)), isFalse);

@@ -11,6 +11,8 @@
 package com.kmandevr.caw
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -18,6 +20,7 @@ import android.os.Handler
 import android.os.Looper
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.net.Inet4Address
 
 class LanDiscovery(context: Context, private val channel: MethodChannel) : MethodChannel.MethodCallHandler {
     private val app = context.applicationContext
@@ -42,6 +45,7 @@ class LanDiscovery(context: Context, private val channel: MethodChannel) : Metho
                 stopDiscovery()
                 result.success(null)
             }
+            "lanAddress" -> result.success(lanAddress())
             else -> result.notImplemented()
         }
     }
@@ -190,6 +194,24 @@ class LanDiscovery(context: Context, private val channel: MethodChannel) : Metho
         val txt = HashMap<String, ByteArray>()
         for ((k, v) in attributes) txt[k] = v ?: ByteArray(0)
         return mapOf("name" to name, "host" to host.substringBefore('%'), "port" to info.port, "txt" to txt)
+    }
+
+    // This device's private IPv4 address on the active network when that is Wi-Fi or Ethernet and not a VPN, for the
+    // host to bind to (developer.android.com ConnectivityManager getActiveNetwork, getNetworkCapabilities and
+    // getLinkProperties, read 2026-12-04: each needs ACCESS_NETWORK_STATE).
+    private fun lanAddress(): String? {
+        return try {
+            val cm = app.getSystemService(ConnectivityManager::class.java) ?: return null
+            val network = cm.activeNetwork ?: return null
+            val caps = cm.getNetworkCapabilities(network) ?: return null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return null
+            val props = cm.getLinkProperties(network) ?: return null
+            props.linkAddresses.map { it.address }.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
+        } catch (_: RuntimeException) {
+            null
+        }
     }
 
     private fun acquireLock() {
