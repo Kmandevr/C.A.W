@@ -24,8 +24,22 @@ extension AppStateAssets on AppState {
     final sha = await cache.hashOf(path);
     if (sha == null || _disposed || !identical(project, opened) || asset.path != path || asset.sha256 == sha) return;
     asset.sha256 = sha;
-    _changed(engine: false);
+    _bookkept();
     unawaited(cache.save());
+  }
+
+  /// The project changed by bookkeeping, not an edit (ids given, a moved file relinked): sent ([engine]: a path
+  /// moved), saved and redrawn, but no undo step and redo is kept (ProjectHistory.rebase).
+  void _bookkept({bool engine = false}) {
+    if (engine) {
+      _sync();
+    } else {
+      _docGen++;
+    }
+    _saveTimer?.cancel();
+    _saveTimer = Timer(Duration(milliseconds: settings.autosaveMs), flush);
+    if (!starting && !_restoring) history.rebase(_snapshot());
+    notifyListeners();
   }
 
   /// An asset of the open project that holds the content [sha] and whose file is here, or null.
@@ -47,7 +61,7 @@ extension AppStateAssets on AppState {
     // A file that is gone here but known by its content to be somewhere else on this device.
     if (relinkByContent(opened, (p) => File(p).existsSync(), (sha, except) => cache.knownPath(sha, except: except)) > 0) {
       changed++;
-      _changed();
+      _bookkept(engine: true);
     }
     final found = <String, String>{};
     for (final path in pathsWithoutId(opened, isProjectFile)) {
@@ -60,7 +74,7 @@ extension AppStateAssets on AppState {
       n += applyAssetId(opened, e.key, e.value);
     }
     if (n > 0) {
-      _changed(engine: false);
+      _bookkept();
       changed += n;
     }
     if (found.isNotEmpty) unawaited(cache.save());

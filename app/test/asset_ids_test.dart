@@ -10,7 +10,10 @@ import 'package:caw/model/app_state.dart';
 import 'package:caw/model/asset_ids.dart';
 import 'package:caw/model/audio_clips.dart';
 import 'package:caw/model/audio_edit.dart';
+import 'package:caw/model/collab/project_ops.dart';
 import 'package:caw/model/flock.dart';
+import 'package:caw/model/history.dart';
+import 'package:caw/model/instance_ids.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/project_dependencies.dart';
 import 'package:caw/model/project_package.dart';
@@ -377,6 +380,62 @@ void main() {
       expect(await state.hashProjectFiles(), 0, reason: 'nothing is hashed again on the next open');
       expect(state.assetCache.misses, misses);
       state.engine = null;
+    });
+
+    test('giving ids is no undo step: opening an old project leaves nothing to undo', () async {
+      final audio = file('audio/loop.wav', _bytes(900, 1));
+      state.userPickedFiles.add(audio);
+      state.project = ProjectDoc(id: 'old', name: 'Old', assets: [AudioAssetDoc(id: 'a', path: audio, name: 'loop')]);
+      state.history.reset(jsonEncode(state.project.toJson()));
+      expect(await state.hashProjectFiles(), 1);
+      state.endUndoStep();
+      expect((state.canUndo, state.canRedo), (false, false));
+      expect(state.history.undoSteps, isEmpty);
+    });
+
+    test('a recording hashed after it was placed: the first undo takes the recording away, redo brings it back', () async {
+      state.project = ProjectDoc(id: 'p', name: 'P');
+      state.history.reset(jsonEncode(state.project.toJson()));
+      final path = file('rec/take.wav', _bytes(2000, 5));
+      final asset = AudioAssetDoc(id: 'r', path: path, name: 'take', recorded: true);
+      state.editProject((p) => p.assets.add(asset));
+      state.endUndoStep();
+      await state.hashAsset(asset);
+      state.endUndoStep();
+      expect(asset.sha256, sha256Hex(_bytes(2000, 5)));
+      expect(state.history.undoSteps, hasLength(1));
+      expect(state.undo(), isTrue);
+      expect(state.project.assets, isEmpty);
+      expect(state.canUndo, isFalse);
+      expect(state.redo(), isTrue);
+      expect(state.project.assets.single.sha256, sha256Hex(_bytes(2000, 5)));
+    });
+
+    test('ids given after an undo keep redo, and op steps undo and redo as before', () async {
+      final audio = file('audio/loop.wav', _bytes(900, 1));
+      state.userPickedFiles.add(audio);
+      state.project = ProjectDoc(id: 'p', name: 'P', assets: [AudioAssetDoc(id: 'a', path: audio, name: 'loop')],
+          layers: [LayerDoc(id: 'l', name: 'L', color: 0, volume: 1)])..settleIds();
+      state.history.reset(jsonEncode(state.project.toJson()));
+      state.applyAll([const ProjectSet('l', OpField.volume, 0.5)]);
+      state.endUndoStep();
+      state.applyAll([const ProjectSet('l', OpField.volume, 0.25)]);
+      state.endUndoStep();
+      expect(state.history.undoSteps, everyElement(isA<OpStep>()));
+      expect(state.undo(), isTrue);
+      expect(state.project.layers.single.volume, 0.5);
+      await state.hashProjectFiles();
+      state.endUndoStep();
+      expect(state.project.assets.single.sha256, sha256Hex(_bytes(900, 1)));
+      expect((state.canUndo, state.canRedo), (true, true), reason: 'no step was added and redo was kept');
+      expect(state.history.undoSteps, everyElement(isA<OpStep>()));
+      expect(state.redo(), isTrue);
+      expect(state.project.layers.single.volume, 0.25);
+      expect(state.undo(), isTrue);
+      expect(state.undo(), isTrue);
+      expect(state.project.layers.single.volume, 1.0);
+      expect(state.canUndo, isFalse);
+      expect(state.project.assets.single.sha256, sha256Hex(_bytes(900, 1)), reason: 'op steps leave the id alone');
     });
   });
 }
