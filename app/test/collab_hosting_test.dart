@@ -224,6 +224,61 @@ void main() {
     stored.storage.wal.close();
   });
 
+  test('an invite added live survives a restart and a host rebuild, and a used-up one never comes back', () async {
+    final live = randomSecret();
+    await hosting.start(request(), cert);
+    expect(await hosting.addInvite(inviteSecretHash(live)), isTrue);
+    expect(hosting.addedInvites('sess-host-1').keys, [inviteSecretHash(live)]);
+    final port = hosting.port!;
+    await hosting.stop();
+    // The restart's request doesn't name it, yet it was added on this session's behalf: it stays.
+    await hosting.start(request(port: port), cert);
+    Future<SyncClient> knockWith(String secret) async {
+      final key = await DeviceKey.generate();
+      final client = SyncClient.create(
+          schema: projectSchema, member: key.memberId, store: MemoryClientStore(),
+          version: VersionInfo(
+              appVersion: _hostApp, format: ProjectFormat(fileVersion: _fileVersion, schemaHash: projectSchema.hash), protocol: collabProtocol),
+          invite: secret);
+      final link = NetClientLink.connect(
+          addresses: ['127.0.0.1'], port: port, sessionId: 'sess-host-1', fingerprint: cert.fingerprint, key: key,
+          client: client, inviteSecret: secret);
+      await until(() => hosting.knocks.isNotEmpty, what: 'the knock');
+      hosting.admit(hosting.knocks.single.id);
+      await link;
+      await until(() => client.joined, what: 'the welcome');
+      return client;
+    }
+
+    await knockWith(live);  // its one use
+    await hosting.stop();
+    // Named outright in the next request, the used-up invite is still not revived.
+    await hosting.start(
+        HostingRequest(
+            sessionId: 'sess-host-1', owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp,
+            fileVersion: _fileVersion, port: port,
+            invites: {inviteSecretHash(inviteSecret): Role.collaborator, inviteSecretHash(live): Role.collaborator}),
+        cert);
+    final key = await DeviceKey.generate();
+    await expectLater(
+        NetClientLink.connect(
+            addresses: ['127.0.0.1'], port: port, sessionId: 'sess-host-1', fingerprint: cert.fingerprint, key: key,
+            client: SyncClient.create(
+                schema: projectSchema, member: key.memberId, store: MemoryClientStore(),
+                version: VersionInfo(
+                    appVersion: _hostApp, format: ProjectFormat(fileVersion: _fileVersion, schemaHash: projectSchema.hash),
+                    protocol: collabProtocol),
+                invite: live),
+            inviteSecret: live),
+        throwsA(isA<NetJoinError>()));
+    await hosting.stop();
+    final stored = HostCore.recover(
+        schema: projectSchema, storage: FileHostStorage(Directory('${dir.path}${Platform.pathSeparator}sess-host-1')),
+        outbox: MemoryHostTransport().outboxFor('sess-host-1'));
+    expect(stored.config.invites.keys, [inviteSecretHash(inviteSecret)]);
+    stored.storage.wal.close();
+  });
+
   test('the host binds to the Wi-Fi address when the platform knows it, or to the one asked, never a public one', () async {
     expect(hosting.bindAddress, isNull);
     discovery.wifi = '127.0.0.1';

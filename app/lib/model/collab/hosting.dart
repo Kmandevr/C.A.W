@@ -120,6 +120,9 @@ class SessionHosting {
   int _members = 0;
   bool _serviceRunning = false, _advertised = false;
   final _knocks = <String, HostingKnock>{};
+
+  // Invites added live, by session id: kept over later recoveries and restarts as if the request named them.
+  final _added = <String, Map<String, Role>>{};
   final _changes = StreamController<void>.broadcast();
 
   HostingState get state => _state;
@@ -201,6 +204,8 @@ class SessionHosting {
         'lobby': r.lobby.name,
         'password': r.password?.encoded,
         'invites': {for (final e in r.invites.entries) e.key: e.value.wire},
+        // Added live before: a recovery keeps those still stored; a new session never starts with them.
+        'added': [...?_added[r.sessionId]?.keys],
         'port': r.port,
         'net': _netSpec(netSettings),
       };
@@ -255,15 +260,23 @@ class SessionHosting {
     _changed();
   }
 
+  /// The invites [addInvite] added to session [sessionId] while this controller ran it. A restart through this
+  /// controller keeps them as if its request named them; a restart after the app itself restarts keeps them only
+  /// when its request names them (pass these). Either way only one still stored and unused stays live.
+  Map<String, Role> addedInvites(String sessionId) => Map.unmodifiable(_added[sessionId] ?? const {});
+
   /// Adds a live invite by its secret's hash ([inviteSecretHash]) to the running session; false when it is not
   /// running, the invite table is full or the hash is already there.
   Future<bool> addInvite(String secretHash, {Role role = Role.collaborator, int uses = 1}) async {
     final c = _commands;
     if (_state != HostingState.running || c == null || !_hex64.hasMatch(secretHash) || uses < 1) return false;
     final reply = ReceivePort();
+    final session = _request!.sessionId;
     c.send({'op': 'invite', 'hash': secretHash, 'role': role.wire, 'uses': uses, 'reply': reply.sendPort});
     try {
-      return await reply.first.timeout(const Duration(seconds: 5)) == true;
+      final ok = await reply.first.timeout(const Duration(seconds: 5)) == true;
+      if (ok) (_added[session] ??= {})[secretHash] = role;
+      return ok;
     } on TimeoutException {
       return false;
     } finally {
@@ -399,7 +412,10 @@ Future<void> _hostMain(Map<String, Object?> spec) async {
         net.refuse(m['id'] as String);
       case 'invite':
         final role = Role.values.firstWhere((r) => r.wire == m['role'], orElse: () => Role.viewer);
-        (m['reply'] as SendPort).send(host.addInvite(m['hash'] as String, role: role, uses: m['uses'] as int));
+        final ok = host.addInvite(m['hash'] as String, role: role, uses: m['uses'] as int);
+        // Kept over a rebuild of a failed host ([_applyAccess] keeps what the spec names).
+        if (ok) (spec['added'] as List).add(m['hash']);
+        (m['reply'] as SendPort).send(ok);
       case 'stop':
         timer.cancel();
         await net.shutdown();
@@ -416,15 +432,16 @@ Future<void> _hostMain(Map<String, Object?> spec) async {
 }
 
 /// The request's lobby, password and invites over a recovered session: what the host asks for now wins. Stored
-/// invites the request no longer names are revoked; one it names that is not stored (new, or already used up) is
-/// not added, since a used-up invite must not come back (a new one is added with [SessionHosting.addInvite]).
+/// invites that neither the request nor [SessionHosting.addInvite] named are revoked; one named that is not stored
+/// (new, or already used up) is not added, since a used-up invite must not come back (a new one is added with
+/// [SessionHosting.addInvite]).
 void _applyAccess(HostCore h, Map<String, Object?> spec) {
   final pw = spec['password'];
   final lobby = Lobby.values.byName(spec['lobby'] as String);
   if (h.config.lobby != lobby || h.config.password?.encoded != pw) {
     h.setLobby(lobby, password: pw == null ? null : PasswordHash.parse(pw as String));
   }
-  h.revokeInvitesExcept((spec['invites'] as Map).keys.cast<String>().toSet());
+  h.revokeInvitesExcept({...(spec['invites'] as Map).keys.cast<String>(), ...(spec['added'] as List).cast<String>()});
 }
 
 HostCore _openSession(Map<String, Object?> spec, FileHostStorage storage, HostOutbox outbox) {
