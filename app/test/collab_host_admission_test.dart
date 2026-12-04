@@ -1,5 +1,5 @@
 // caw_collab's host admission: the version matrix (project format and protocol major decide, nothing else), public
-// and private lobbies, the password's per-address rate limit, invites that skip the password and set a role,
+// and private lobbies, member copies off, the password's per-address rate limit, invites that skip the password and set a role,
 // the member cap, removed members, and invites made by members.
 import 'dart:async';
 import 'dart:convert';
@@ -51,6 +51,21 @@ void main() {
   });
 
   group('lobbies', () {
+    test('with member copies off a member joins without render_export whatever its role; the owner keeps it', () async {
+      final rig = HostRig(settings: const HostSettings(memberCopies: false));
+      final o = TestMember(rig.net, owner)..join();
+      final k = TestMember(rig.net, 'kim')..join();
+      await rig.net.settle();
+      expect(o.grants.map((g) => g.capability), contains(Capability.renderExport));
+      expect(k.joined, isTrue);
+      expect(k.grants.map((g) => g.capability), isNot(contains(Capability.renderExport)));
+      expect(k.grants.map((g) => g.capability), contains(Capability.editContent), reason: 'the rest of the role stays');
+      final on = HostRig();
+      final j = TestMember(on.net, 'kim')..join();
+      await on.net.settle();
+      expect(j.grants.map((g) => g.capability), contains(Capability.renderExport), reason: 'on by default');
+    });
+
     test('a public session admits anyone with the default role; the owner gets the owner role', () async {
       final rig = HostRig();
       final o = TestMember(rig.net, owner)..join();

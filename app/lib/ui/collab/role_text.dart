@@ -14,7 +14,7 @@ String roleLabel(Role r) => switch (r) {
 String roleSummary(Role r) => switch (r) {
       Role.owner => 'Everything, including who may do what.',
       Role.collaborator => 'Edits everything; can\'t change access or publish.',
-      Role.worker => 'Listens, and edits only the tracks assigned to them.',
+      Role.worker => 'Listens, and edits only the tracks assigned to them (with none assigned, a viewer).',
       Role.viewer => 'Listens and watches; changes nothing.',
     };
 

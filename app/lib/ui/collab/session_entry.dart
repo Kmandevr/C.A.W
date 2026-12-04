@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../../model/app_state.dart';
+import '../../model/collab/project_tree.dart';
 import 'collab_scope.dart';
 import 'presence_marks.dart';
 import 'session_sheet.dart';
@@ -11,8 +12,11 @@ import 'session_sheet.dart';
 Future<void> openSessionSheet(BuildContext context, AppState state) async {
   final session = CollabScope.read(context);
   if (session == null) return;
-  await showSessionSheet(context, session,
-      tracks: [for (final l in state.project.layers) if (!l.isFolder) (id: l.id, name: l.name)]);
+  final nodes = ProjectTree.trackNodes(state.project);
+  await showSessionSheet(context, session, tracks: [
+    for (final l in state.project.layers)
+      if (!l.isFolder && nodes[l.id] != null) (id: nodes[l.id]!, name: l.name),
+  ]);
 }
 
 /// The avatars of everyone in the session and the downloading chip; nothing outside a session or with the flag off.

@@ -217,6 +217,16 @@ abstract final class ProjectTree {
     return ProjectDoc.fromJson(jsonDecode(jsonEncode(j)) as Map<String, dynamic>);
   }
 
+  /// Each track's node id in [doc]'s tree by the track's id ([LayerDoc.id]), as [toTree] gives them: what a session
+  /// names a track by (presence, locks, assignment).
+  static Map<String, String> trackNodes(ProjectDoc doc) {
+    final tree = toTree(doc);
+    return {
+      for (final n in tree.children(rootId, 'tracks'))
+        if (tree.node(n)?.fields['id'] case final String id) id: n,
+    };
+  }
+
   static Iterable<Map<String, dynamic>> _maps(Object? raw) =>
       raw is List ? raw.whereType<Map<String, dynamic>>() : const [];
 

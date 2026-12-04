@@ -136,6 +136,7 @@ class LiveCollabLink implements CollabLink {
       final pw = draft.lobby == Lobby.private && draft.password.isNotEmpty ? draft.password : null;
       final iterations = passwordIterations;
       final hash = pw == null ? null : await Isolate.run(() => PasswordHash.create(pw, iterations: iterations));
+      final seed = inviteSecretHash(randomSecret());
       await hosting.start(
           HostingRequest(
             sessionId: sessionId,
@@ -146,12 +147,16 @@ class LiveCollabLink implements CollabLink {
             displayName: cleanSessionName(draft.name),
             lobby: draft.lobby,
             password: hash,
+            // A private session needs a password or an invite to start; invites are made once it runs (they name its
+            // port), so it starts with one whose secret no one ever had, revoked as soon as it runs.
+            invites: {seed: Role.viewer},
             advertise: draft.advertise,
             memberCopies: draft.rights.membersKeepCopy,
             maxMembers: draft.maxMembers,
             defaultRole: draft.openRole,
           ),
           cert);
+      await hosting.revokeInvite(seed);
       _sessionId = sessionId;
       _ownerId = id.memberId;
       _rights = draft.rights;

@@ -71,13 +71,16 @@ class CollabSession extends ChangeNotifier implements SessionCopyGate {
     final g = m.grants;
     if (g == null) return null;
     if (m.isOwner) return MemberRole.owner;
+    // Without the copy grant (render_export, which the copy rule decides apart from the role) a worker's project
+    // grants are a viewer's: a worker is told by its assigned tracks.
     final root = {for (final x in g) if (x.scope == rootId && x.capability != Capability.renderExport) x.capability};
-    for (final r in givableRoles) {
+    bool same(Role r) {
       final want = r.capabilities.difference({Capability.renderExport});
-      if (root.length == want.length && root.containsAll(want)) {
-        return switch (r) { Role.collaborator => MemberRole.collaborator, Role.worker => MemberRole.worker, _ => MemberRole.viewer };
-      }
+      return root.length == want.length && root.containsAll(want);
     }
+
+    if (same(Role.collaborator)) return MemberRole.collaborator;
+    if (same(Role.viewer)) return assignedOf(m).isEmpty ? MemberRole.viewer : MemberRole.worker;
     return MemberRole.custom;
   }
 
