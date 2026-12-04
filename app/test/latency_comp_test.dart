@@ -355,6 +355,8 @@ void main() {
       r = pickAndroidRoute(snap, const AudioRouteHint(outputId: 2, inputId: 51));
       expect(r.output.kind, AudioDeviceKind.builtIn);
       expect(r.input.kind, AudioDeviceKind.bluetooth);
+      expect(r.audioMode, '', reason: 'an older snapshot has no mode');
+      expect(pickAndroidRoute({...snap, 'mode': 'IN_COMMUNICATION'}, const AudioRouteHint()).audioMode, 'IN_COMMUNICATION');
       r = pickAndroidRoute({...snap, 'routed': [{'id': 2, 'type': 2, 'name': 'Phone'}]}, const AudioRouteHint());
       expect(r.output.kind, AudioDeviceKind.builtIn);
       expect(kindFromName('Headphones (WH-1000XM4 Stereo) Bluetooth'), AudioDeviceKind.bluetooth);

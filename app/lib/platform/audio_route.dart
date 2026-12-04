@@ -62,8 +62,12 @@ class AudioEndpoint {
 }
 
 class AudioRouteInfo {
-  const AudioRouteInfo({this.output = const AudioEndpoint(), this.input = const AudioEndpoint()});
+  const AudioRouteInfo({this.output = const AudioEndpoint(), this.input = const AudioEndpoint(), this.audioMode = ''});
   final AudioEndpoint output, input;
+
+  /// Android's AudioManager.getMode() by name (NORMAL, IN_COMMUNICATION, IN_CALL, ...), '' elsewhere or when unknown.
+  /// For local diagnostics only: it is not part of the route's key and goes into no telemetry.
+  final String audioMode;
 }
 
 /// What the engine knows of the running device: AAudio's routed device ids (0 when unknown), the names the
@@ -160,7 +164,7 @@ AudioRouteInfo pickAndroidRoute(Map<Object?, Object?> snap, AudioRouteHint hint)
   final out = byId(outputs, hint.outputId) ?? routed.firstOrNull ?? firstOf(outputs, outOrder) ??
       const AudioEndpoint(kind: AudioDeviceKind.builtIn);
   final input = byId(inputs, hint.inputId) ?? firstOf(inputs, inOrder) ?? const AudioEndpoint(kind: AudioDeviceKind.builtIn);
-  return AudioRouteInfo(output: out, input: input);
+  return AudioRouteInfo(output: out, input: input, audioMode: snap['mode'] as String? ?? '');
 }
 
 class AndroidAudioRoute implements AudioRoute {

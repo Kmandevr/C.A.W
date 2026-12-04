@@ -6,6 +6,7 @@ updated: 2026-12-04
 
 # Log
 
+- 2026-12-04: Android audio attributes (branch `rook-echo`, owner's echo report): the output opens as `AAUDIO_USAGE_MEDIA`/`CONTENT_TYPE_MUSIC` (was GAME), the input as `INPUT_PRESET_UNPROCESSED`, and the route snapshot carries `AudioManager.getMode()`; see [decisions](decisions.md).
 - 2026-12-04: Each project keeps a revision log (`<id>.log`, CRC-framed lines) of its edits, undos, redos and restores; a crash before the autosave recovers the newest from it, restore points record their revision, kind, author and label, activity makes automatic ones (thinned by age), and restoring one is a new change that Undo takes back ([app](app.md), [decisions](decisions.md)).
 - 2026-12-04: Android: swiping C.A.W from Recents closes it (last save, audio and notification off, processes ended); a notification's duck no longer pauses or ducks playback; Settings › Sound › Silence notification sounds while C.A.W is open (Do Not Disturb, off by default).
 - 2026-12-04: Content-hashed assets (G8, hidden groundwork): `AudioAssetDoc.sha256` and an `asset` id on sample slots, sampler zones and Flock's sample, hashed off the UI isolate on import, record and render and lazily for older projects; a per-device path cache, dedupe of the same content imported twice, and the ids carried through export and import (`asset_ids.dart`, `test/asset_ids_test.dart`).
