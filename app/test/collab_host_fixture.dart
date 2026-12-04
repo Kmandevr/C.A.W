@@ -116,6 +116,9 @@ class TestMember implements MemoryEndpoint {
   List<Grant> grants = const [];
   bool hasState = false;
 
+  /// The latest welcome.
+  Welcome? welcome;
+
   void join({VersionInfo? version}) {
     conn = net.open(this, address: address);
     net.post(conn!, Hello(
@@ -157,6 +160,7 @@ class TestMember implements MemoryEndpoint {
     switch (m) {
       case Welcome():
         joined = true;
+        welcome = m;
         if (m.token != null) token = m.token;
         if (m.fence != null) fence = m.fence;
         grants = m.grants;

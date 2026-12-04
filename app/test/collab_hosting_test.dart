@@ -417,7 +417,7 @@ void main() {
     await hosting.start(
         HostingRequest(
             sessionId: 'sess-host-1', owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp,
-            fileVersion: _fileVersion, invites: {inviteSecretHash(inviteSecret): Role.collaborator}, memberCopies: false),
+            fileVersion: _fileVersion, invites: {inviteSecretHash(inviteSecret): Role.collaborator}, memberCopies: MemberCopies.none, terms: 'reserved'),
         cert);
     final owner = await joinAsOwner(hosting.port!);
     await until(() => owner.joined, what: 'the owner joined');
@@ -440,6 +440,8 @@ void main() {
     await joining;
     await until(() => kim.joined, what: 'kim joined');
     expect(kim.grants.map((g) => g.capability), isNot(contains(Capability.renderExport)));
+    expect(kim.terms, 'reserved', reason: 'the welcome carries the host\'s own terms');
+    expect(kim.copies, MemberCopies.none);
     await until(() => hosting.roster.length == 2 && hosting.roster.every((m) => m.connected), what: 'the roster');
     final k = hosting.roster.firstWhere((m) => m.id == key.memberId);
     expect(k.grants.map((g) => g.capability), contains(Capability.editContent));
@@ -468,6 +470,29 @@ void main() {
             key: other, client: sam, inviteSecret: later),
         throwsA(isA<NetJoinError>()));
     expect(hosting.knocks, isEmpty);
+  });
+
+  test('revoking an invite refuses the knock already waiting with it', () async {
+    await hosting.start(request(), cert);
+    final key = await DeviceKey.generate();
+    final client = SyncClient.create(
+        schema: projectSchema,
+        member: key.memberId,
+        store: MemoryClientStore(),
+        version: VersionInfo(
+            appVersion: _hostApp,
+            format: ProjectFormat(fileVersion: _fileVersion, schemaHash: projectSchema.hash),
+            protocol: collabProtocol),
+        invite: inviteSecret);
+    final joining = NetClientLink.connect(
+        addresses: ['127.0.0.1'], port: hosting.port!, sessionId: 'sess-host-1', fingerprint: cert.fingerprint, key: key,
+        client: client, inviteSecret: inviteSecret);
+    final refused = expectLater(joining, throwsA(isA<NetJoinError>()));
+    await until(() => hosting.knocks.isNotEmpty, what: 'the knock');
+    expect(await hosting.revokeInvite(inviteSecretHash(inviteSecret)), isTrue);
+    await refused;
+    await until(() => hosting.knocks.isEmpty, what: 'the knock gone from the door');
+    expect(client.joined, isFalse);
   });
 
   test('without a name the host chose, the session is advertised and shown under a generic one', () async {

@@ -51,8 +51,9 @@ void main() {
   });
 
   group('lobbies', () {
-    test('with member copies off a member joins without render_export whatever its role; the owner keeps it', () async {
-      final rig = HostRig(settings: const HostSettings(memberCopies: false));
+    test('member copies: none strips render_export whatever the role, everyone adds it, by role keeps the role\'s; '
+        'the owner keeps it; the welcome names them and the terms', () async {
+      final rig = HostRig(settings: const HostSettings(memberCopies: MemberCopies.none, terms: 'reserved'));
       final o = TestMember(rig.net, owner)..join();
       final k = TestMember(rig.net, 'kim')..join();
       await rig.net.settle();
@@ -60,10 +61,33 @@ void main() {
       expect(k.joined, isTrue);
       expect(k.grants.map((g) => g.capability), isNot(contains(Capability.renderExport)));
       expect(k.grants.map((g) => g.capability), contains(Capability.editContent), reason: 'the rest of the role stays');
+      expect(k.welcome!.terms, 'reserved');
+      expect(k.welcome!.copies, 'none');
+
+      final all = HostRig(settings: const HostSettings(memberCopies: MemberCopies.everyone, terms: 'credit', defaultRole: Role.viewer));
+      final v = TestMember(all.net, 'kim')..join();
+      await all.net.settle();
+      expect(v.grants.any((g) => g.capability == Capability.renderExport && g.scope == rootId), isTrue,
+          reason: 'credit: a viewer keeps a copy too');
+      expect(v.grants.map((g) => g.capability), isNot(contains(Capability.editContent)), reason: 'still a viewer');
+      expect(v.welcome!.copies, 'all');
+
       final on = HostRig();
       final j = TestMember(on.net, 'kim')..join();
       await on.net.settle();
-      expect(j.grants.map((g) => g.capability), contains(Capability.renderExport), reason: 'on by default');
+      expect(j.grants.map((g) => g.capability), contains(Capability.renderExport), reason: 'by role by default');
+      expect(j.welcome!.terms, isNull);
+      expect(j.welcome!.copies, 'role');
+    });
+
+    test('a welcome with a terms word that is not one, or unknown copies, is malformed', () {
+      Object? decode(Map<String, Object?> extra) => decodeHostMessage(jsonEncode({
+            't': 'welcome', 'epoch': 0, 'sessionId': 's', 'seq': 0, 'grants': [], 'owner': owner, ...extra,
+          }));
+      expect(() => decode({'terms': 'Credit!'}), throwsA(isA<CollabDecodeError>()));
+      expect(() => decode({'copies': 'some'}), throwsA(isA<CollabDecodeError>()));
+      expect((decode({'terms': 'credit', 'copies': 'all'}) as Welcome).terms, 'credit');
+      expect(const HostSettings(terms: 'Not one').problem, contains('terms'));
     });
 
     test('a public session admits anyone with the default role; the owner gets the owner role', () async {

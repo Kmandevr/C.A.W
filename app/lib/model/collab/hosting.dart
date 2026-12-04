@@ -31,7 +31,8 @@ class HostingRequest {
     this.port = 0,
     this.bindAddress,
     this.advertise = true,
-    this.memberCopies = true,
+    this.memberCopies = MemberCopies.byRole,
+    this.terms,
     this.maxMembers = 8,
     this.defaultRole = Role.collaborator,
   }) {
@@ -42,6 +43,7 @@ class HostingRequest {
       throw ArgumentError('the owner token must be $minProposedToken to 256 characters');
     }
     if (maxMembers < 1 || maxMembers > 64) throw ArgumentError.value(maxMembers, 'maxMembers');
+    if (terms != null && !isTermsWord(terms!)) throw ArgumentError.value(terms, 'terms');
   }
 
   final String sessionId;
@@ -76,9 +78,11 @@ class HostingRequest {
   /// Whether to advertise the session on the local network.
   final bool advertise;
 
-  /// Whether members' roles bring their copy grant (`render_export`) when they are admitted ([HostSettings.memberCopies]);
-  /// off, only the owner's access change gives one.
-  final bool memberCopies;
+  /// Which members get the copy grant (`render_export`) when they are admitted ([HostSettings.memberCopies]).
+  final MemberCopies memberCopies;
+
+  /// The session's contribution terms word, sent in every welcome ([HostSettings.terms]).
+  final String? terms;
 
   /// The most members connected at once ([HostSettings.maxMembers]).
   final int maxMembers;
@@ -239,7 +243,7 @@ class SessionHosting {
         'added': [...?_added[r.sessionId]?.keys],
         'port': r.port,
         'net': _netSpec(netSettings),
-        'host': {'copies': r.memberCopies, 'maxMembers': r.maxMembers, 'role': r.defaultRole.wire},
+        'host': {'copies': r.memberCopies.wire, 'terms': r.terms, 'maxMembers': r.maxMembers, 'role': r.defaultRole.wire},
       };
 
   void _onEvent(Object? m, Completer<int> started) {
@@ -331,8 +335,8 @@ class SessionHosting {
     }
   }
 
-  /// Revokes the live invite whose secret hashes to [secretHash] (unused, or with uses left); false when it is not
-  /// running or no such invite is live. A device that already knocked with it is not let in by this: refuse its knock.
+  /// Revokes the live invite whose secret hashes to [secretHash] (unused, or with uses left), and refuses the knocks
+  /// waiting with it; false when it is not running or no such invite is live.
   Future<bool> revokeInvite(String secretHash) async {
     final c = _commands;
     if (_state != HostingState.running || c == null || !_hex64.hasMatch(secretHash)) return false;
@@ -501,6 +505,10 @@ Future<void> _hostMain(Map<String, Object?> spec) async {
         final hash = m['hash'] as String;
         final live = host.config.invites.containsKey(hash);
         if (live) host.revokeInvitesExcept({...host.config.invites.keys}..remove(hash));
+        // Whoever is still waiting at the door with it is turned away: a revoked invite lets no one in.
+        for (final k in net.knocks.where((k) => k.inviteHash == hash).toList()) {
+          if (net.refuse(k.id, message: 'The invite was revoked.')) reply.send({'ev': 'knockGone', 'id': k.id});
+        }
         (spec['added'] as List).remove(hash);
         (m['reply'] as SendPort).send(live);
       case 'stop':
@@ -566,7 +574,8 @@ HostCore _openSession(Map<String, Object?> spec, FileHostStorage storage, HostOu
 HostSettings _hostSettings(Map<String, Object?> spec) {
   final h = spec['host'] as Map;
   return HostSettings(
-      memberCopies: h['copies'] as bool,
+      memberCopies: MemberCopies.byWire(h['copies'] as String) ?? MemberCopies.none,
+      terms: h['terms'] as String?,
       maxMembers: h['maxMembers'] as int,
       defaultRole: Role.byWire(h['role'] as String) ?? Role.viewer);
 }
