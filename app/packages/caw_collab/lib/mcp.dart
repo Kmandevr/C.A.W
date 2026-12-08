@@ -3,6 +3,7 @@
 // app supplies the workspace (lib/model/ai/).
 library;
 
+export 'mcp/agent_guide.dart';
 export 'mcp/agent_tools.dart';
 export 'mcp/edits.dart';
 export 'mcp/http_server.dart';

@@ -25,12 +25,13 @@ void main() {
   late HttpClient client;
   late int port;
   late bool reachable;
+  late CawAgentTools tools;
 
   setUp(() async {
     ws = FakeWorkspace();
     settings = ConnectorSettings(enabled: true, port: 0, autoAllow: AutoAllow.allButNative);
     final book = AgentEditBook(workspace: ws, settings: () => settings);
-    final tools = CawAgentTools(workspace: ws, book: book, settings: () => settings);
+    tools = CawAgentTools(workspace: ws, book: book, settings: () => settings);
     final core = McpServer(
         tools: tools, serverName: 'C.A.W', serverVersion: 'test', instructions: cawAgentInstructions,
         allowLegacy: () => settings.legacyClients);
@@ -334,6 +335,27 @@ void main() {
         if (!reads.contains(key)) expect(value['destructiveHint'], destructive.contains(key), reason: '$key destructiveHint');
       }
       expect(tools.keys, containsAll([...reads, ...destructive]));
+    });
+
+    test('the guide names every tool: one line each in instructions, an example in caw_help, no stale entries', () async {
+      final names = CawAgentTools.toolNames.toList();
+      expect(cawToolHelp.keys.toSet(), names.toSet());
+      final help = await tools.call('caw_help', const {}, const McpCaller(clientName: 'Test', protocolVersion: '2026-07-28'));
+      for (final n in names) {
+        expect(cawAgentInstructions, contains('- $n: '), reason: n);
+        expect(help.text, contains('- $n: '), reason: n);
+        expect(cawToolHelp[n]!.example, isNotEmpty, reason: n);
+      }
+      for (final fact in ['pattern text', 'bend', 'loop_bars', 'loop length', 'ask', '100 s', 'must stay', 'Workflow']) {
+        expect(cawAgentInstructions, contains(fact));
+      }
+      // Each example's arguments are JSON the tool's schema names.
+      final schemas = {for (final t in tools.tools) t.name: t.inputSchema};
+      for (final n in names) {
+        final args = jsonDecode(cawToolHelp[n]!.example) as Map;
+        final props = (schemas[n]!['properties'] as Map?) ?? const {};
+        expect(props.keys, containsAll(args.keys), reason: n);
+      }
     });
 
     test('the guide\'s first paragraph stands alone within 512 characters, on the server too', () {

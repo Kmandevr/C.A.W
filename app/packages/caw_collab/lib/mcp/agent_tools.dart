@@ -14,11 +14,11 @@ import 'settings.dart';
 import 'tools.dart';
 import 'workspace.dart';
 
-/// The guide every client gets (`instructions` in `server/discover` and `initialize`): [cawGuideLead] (it stands on
-/// its own within 512 characters), the workflow, the facts and one line per tool. The examples and pitfalls are in
-/// caw_help, to keep `instructions` short ([Assumption]: no client documents a limit; ChatGPT relies on the first 512
-/// characters).
-final String cawAgentInstructions = cawGuide(CawAgentTools.toolNames);
+/// The guide every client gets (`instructions` in `server/discover` and `initialize`), the same full guide caw_help
+/// returns: [cawGuideLead] (it stands on its own within 512 characters), the workflow, the facts and every tool with
+/// an example call and its pitfalls, about 9,000 characters. [Assumption] No client documents a limit on
+/// `instructions`; a client that keeps only the start keeps the lead, which points to the tools.
+final String cawAgentInstructions = cawGuide(CawAgentTools.toolNames, full: true);
 
 /// The first paragraph of caw-server's guide, put before [cawAgentInstructions].
 const String cawServerInstructionsLead = 'On caw-server these tools read one live session and cannot change it yet.';

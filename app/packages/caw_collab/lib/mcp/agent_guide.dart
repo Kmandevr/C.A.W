@@ -1,7 +1,7 @@
 // The guide every AI client gets, kept beside the tools so it matches the build: the first paragraph (it stands on
 // its own within 512 characters), the recommended workflow, the one-off facts about C.A.W's projects, and per tool
-// when to use it, an example call and its pitfalls. `instructions` carries the workflow, the facts and one line per
-// tool; caw_help returns all of it with the examples. A test checks that every tool has its entry.
+// when to use it, an example call and its pitfalls. `instructions` and caw_help both carry all of it. A test checks
+// that every tool has its entry.
 
 /// The guide's first paragraph. [Fact] OpenAI's "Add custom MCP server" guide (checked 2026-12-08) advises that the
 /// first 512 characters stand alone.
