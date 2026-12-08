@@ -300,7 +300,7 @@ void main() {
         hosting.start(
             HostingRequest(
                 sessionId: 'sess-host-1', owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp,
-                fileVersion: _fileVersion, displayName: 'Song', bindAddress: '100.64.0.1'),
+                fileVersion: _fileVersion, displayName: 'Song', bindAddress: '203.0.113.5'),
             cert),
         throwsA(isA<HostingError>()));
     expect(service.calls, ['show', 'hide', 'show', 'hide']);
@@ -330,6 +330,34 @@ void main() {
     discovery.wifi = '127.0.0.1';
     await phone.start(request(), cert);
     expect(phone.bindAddress, '127.0.0.1');
+    await phone.stop();
+  });
+
+  test('off the local network (any policy but lan) a phone hosts without Wi-Fi, on every interface', () async {
+    final phone = SessionHosting(service: service, discovery: discovery, dataDir: dir, allowAnyInterface: false);
+    addTearDown(phone.stop);
+    expect(request().admission, NetAdmission.lan, reason: 'the default until the owner chooses otherwise');
+    discovery.wifi = '127.0.0.1';
+    for (final policy in [NetAdmission.internetInvited, NetAdmission.internetOpen]) {
+      await phone.start(
+          HostingRequest(
+              sessionId: 'sess-host-1', owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp,
+              fileVersion: _fileVersion, displayName: 'Song', admission: policy, advertise: false,
+              invites: {inviteSecretHash(inviteSecret): Role.collaborator}),
+          cert);
+      expect(phone.bindAddress, '0.0.0.0', reason: '$policy: every interface, mobile data included, even with Wi-Fi known');
+      final owner = await joinAsOwner(phone.port!);
+      await until(() => owner.joined, what: 'the owner\'s welcome ($policy)');
+      await phone.stop();
+    }
+    discovery.wifi = null;
+    await phone.start(
+        HostingRequest(
+            sessionId: 'sess-host-1', owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp,
+            fileVersion: _fileVersion, admission: NetAdmission.internetInvited, advertise: false,
+            invites: {inviteSecretHash(inviteSecret): Role.collaborator}),
+        cert);
+    expect(phone.state, HostingState.running, reason: 'no Wi-Fi needed');
     await phone.stop();
   });
 

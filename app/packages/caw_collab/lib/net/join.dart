@@ -35,6 +35,10 @@ class NetSettings {
     this.maxQueuedBytesBeforeWelcome = 64 * 1024,
     this.maxHostInboundBytes = 3 * (8 * 1024 * 1024 + 65536),
     this.maxClientInboundBytes = 64 * 1024 * 1024,
+    this.newConnectionsPerSecond = 10,
+    this.newConnectionBurst = 32,
+    this.attemptDelay = const Duration(milliseconds: 250),
+    this.connectTimeout = const Duration(seconds: 20),
   });
 
   /// From the first byte to admission or a knock: TLS, the WebSocket upgrade and the signed join (a slow-loris
@@ -98,6 +102,20 @@ class NetSettings {
   /// The largest message a member accepts from the host: a catch-up holds a snapshot.
   final int maxClientInboundBytes;
 
+  /// New connections the host starts a TLS handshake for, from every address together: [newConnectionsPerSecond]
+  /// on average and [newConnectionBurst] at once (a token bucket, `NetRateLimit`), on top of the per-address
+  /// limits; past it a connection is closed before TLS.
+  final double newConnectionsPerSecond;
+  final int newConnectionBurst;
+
+  /// A member trying a host's addresses starts the next one this long after the last (or at once when the last
+  /// fails), all racing to the pinned TLS handshake (`NetClientLink.connect`).
+  final Duration attemptDelay;
+
+  /// How long a member races a host's addresses before it gives up as unreachable (each attempt also has
+  /// [handshakeTimeout]).
+  final Duration connectTimeout;
+
   /// The most bytes the host queues for a welcomed member that does not read; past it the connection is dropped
   /// (the member catches up when it rejoins): its catch-up ([maxClientInboundBytes]) plus one member-sized message
   /// ([maxHostInboundBytes]) of margin.
@@ -132,6 +150,10 @@ abstract final class NetRefusal {
 
   /// The host serves no such session (or its host is not running).
   static const noSession = 'no_session';
+
+  /// The device came from outside the host's network without an invite, into a session that takes such devices
+  /// only with one or its password (`NetAdmission.internetInvited`).
+  static const offNetwork = 'off_network';
 
   /// Another connection from the same device replaced this knock.
   static const replaced = 'replaced';

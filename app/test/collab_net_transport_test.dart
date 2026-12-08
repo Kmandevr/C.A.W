@@ -399,18 +399,19 @@ void main() {
     expect(netAddressGroup('not an address'), 'not an address');
   });
 
-  test('a LAN-only host takes this device and its local network, not the internet, carrier NAT or multicast', () {
+  test('a LAN-only host takes this device and private networks (shared 100.64/10 too), not the internet or multicast', () {
     bool lan(String a, {bool loopback = true}) => isLanAddress(InternetAddress(a), loopback: loopback);
     for (final a in [
       '10.0.0.1', '10.255.255.255', '172.16.0.1', '172.31.255.254', '192.168.1.20', '169.254.3.4', '127.0.0.1',
       '127.8.9.10', 'fe80::1', 'febf::1', 'fc00::1', 'fd12:3456::1', '::1', '::ffff:192.168.1.20', '::ffff:10.1.2.3',
+      '100.64.0.1', '100.127.255.254', '::ffff:100.64.0.1',
     ]) {
       expect(lan(a), isTrue, reason: a);
     }
     for (final a in [
-      '8.8.8.8', '172.15.255.255', '172.32.0.1', '192.169.0.1', '11.0.0.1', '100.64.0.1', '100.127.255.254',
+      '8.8.8.8', '172.15.255.255', '172.32.0.1', '192.169.0.1', '11.0.0.1', '100.63.255.255', '100.128.0.1',
       '224.0.0.251', '239.255.255.250', '255.255.255.255', '0.0.0.0', '2001:db8::1', '2a00:1450::1', 'ff02::fb', '::',
-      'fec0::1', '::ffff:8.8.8.8', '::ffff:100.64.0.1', '::ffff:224.0.0.1',
+      'fec0::1', '::ffff:8.8.8.8', '::ffff:224.0.0.1',
     ]) {
       expect(lan(a), isFalse, reason: a);
     }
@@ -421,9 +422,9 @@ void main() {
   });
 
   test('a LAN-only host still takes a member on loopback', () async {
-    final net = NetHost(certificate: cert, address: InternetAddress.loopbackIPv4, settings: _fast, lanOnly: true);
-    expect(net.lanOnly, isTrue);
-    expect(NetHost(certificate: cert).lanOnly, isFalse, reason: 'the standalone host keeps its own --bind rules');
+    final net = NetHost(certificate: cert, address: InternetAddress.loopbackIPv4, settings: _fast, admission: NetAdmission.lan);
+    expect(net.admission, NetAdmission.lan);
+    expect(NetHost(certificate: cert).admission, NetAdmission.internetOpen, reason: 'the standalone host keeps its own --bind rules');
     await net.start();
     final s = await Socket.connect(InternetAddress.loopbackIPv4, net.port);
     await Future<void>.delayed(const Duration(milliseconds: 50));
