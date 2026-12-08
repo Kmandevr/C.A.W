@@ -282,7 +282,7 @@ What the wrapper maps, following the CLAP wrapper where VST3 allows:
 - **Latency, tail and transport:** latency and tail from the descriptor (an infinite tail is `kInfiniteTail`); tempo, the position in quarter notes (moved on per piece of a long block) and beats per bar reach the component while the host plays. A quiet component sets the outputs' silence flags.
 - **Not mapped:** control inputs read their default and modulation inputs 0; control and modulation outputs are discarded. Host blocks longer than 4096 frames are processed in pieces. No units, programs, MIDI CC mapping or bypass parameter.
 
-Everything is allocated in `setActive(true)`, and a test counts zero allocations in process. The test host (`engine/plugin/vst3/tests/vst3_host_test.cpp`, `caw_vst3_tests`, built with `-DCAW_VST3=ON`) loads the example and the CLAP test bundle as `.vst3` bundles and compares every sample with the same components run through `ModuleRegistry`. Not yet tried in a third-party host or with Steinberg's `validator`.
+Everything is allocated in `setActive(true)`, and a test counts zero allocations in process. The test host (`engine/plugin/vst3/tests/vst3_host_test.cpp`, `caw_vst3_tests`, built with `-DCAW_VST3=ON`) loads the example and the CLAP test bundle as `.vst3` bundles and compares every sample with the same components run through `ModuleRegistry`. The engine's own VST3 hosting adapter (`caw_vst3_hosting_tests`, built, not wired: [engine](engine.md#clap-and-vst3-plug-in-hosting-built-not-wired)) also loads these bundles. Not yet tried in a third-party host or with Steinberg's `validator`.
 
 ## Real-time contract
 

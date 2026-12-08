@@ -1,5 +1,6 @@
 // This device's live session, wired once the app's support folder is known: the in-app host, LAN discovery, the
-// device identity and the member's sound cache under `<support>/collab/`, behind the collaboration flag
+// device identity, the member's sound cache and the router mapping record under `<support>/collab/`, the settings
+// for sessions across networks and the saved servers next to settings.json (network_settings.dart), behind the collaboration flag
 // (collab_flag.dart). The screens get it through CollabHost (ui/collab/collab_scope.dart).
 import 'dart:io';
 
@@ -13,6 +14,7 @@ import 'collab_flag.dart';
 import 'hosting.dart';
 import 'identity.dart';
 import 'live_link.dart';
+import 'network_settings.dart';
 import 'session.dart';
 
 /// Opens the live session under [base] (default: the app's support folder); null with the flag off or without a
@@ -40,12 +42,15 @@ CollabSession liveSessionAt(Directory root) {
   final collab = '${root.path}${sep}collab';
   final discovery = platformLanDiscovery();
   final link = LiveCollabLink(
-    hosting: SessionHosting(service: platformSessionHostService(), discovery: discovery, dataDir: Directory('$collab${sep}hosted')),
+    hosting: SessionHosting(
+        service: platformSessionHostService(), discovery: discovery, dataDir: Directory('$collab${sep}hosted'),
+        mappingStorePath: '$collab${sep}portmap.json'),
     discovery: discovery,
     identity: () => CollabIdentity.open(base: root),
     cacheRoot: Directory('$collab${sep}cache'),
     keptRoot: Directory('$collab${sep}kept'),
     appVersion: appVersion,
+    networkStore: NetworkSettingsStore(root),
   );
   return CollabSession(link, onDispose: link.dispose);
 }

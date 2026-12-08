@@ -12,7 +12,7 @@ option(CAW_TOOLS "Build the caw CLI and the tests" ON)
 option(CAW_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(CAW_TSAN "Build with ThreadSanitizer (Clang; the mix pool's stress test, engine.yml)" OFF)
 option(CAW_CLAP "Build the CLAP export tests: example plug-ins and a test host (fetches the CLAP headers)" OFF)
-option(CAW_PLUGIN_HOSTING "Build the host-side CLAP adapter (src/hosting/, built, not wired; fetches the CLAP headers) and, with CAW_CLAP, its tests" OFF)
+option(CAW_PLUGIN_HOSTING "Build the host-side CLAP and VST3 adapters (src/hosting/, built, not wired; fetches the CLAP headers; the VST3 half needs CAW_VST3) and, with CAW_CLAP or CAW_VST3, their tests" OFF)
 option(CAW_VST3 "Build the VST3 export tests: example plug-ins and a test host (fetches the VST3 interface headers)" OFF)
 option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host) and its engine side (built, not wired)" OFF)
 get_filename_component(CAW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
@@ -759,18 +759,82 @@ if(CAW_PLUGIN_HOSTING)
   elseif(CAW_TOOLS)
     message(STATUS "CAW_PLUGIN_HOSTING without CAW_CLAP: the adapter builds, its tests need CAW_CLAP=ON")
   endif()
+  # The VST3 half (docs/engine.md, "CLAP and VST3 plug-in hosting"): only with the VST3 interface headers, which
+  # CAW_VST3 fetches (cmake/CAWVst3.cmake: pluginterfaces alone, MIT). Its tests load the .vst3 bundles CAW_VST3 builds.
+  if(CAW_VST3)
+    include(cmake/CAWVst3.cmake)
+    caw_fetch_vst3()
+    target_sources(caw_plugin_hosting PRIVATE src/hosting/vst3_plugin.cpp src/hosting/vst3_processor.cpp
+      src/hosting/vst3_host_objects.cpp src/hosting/vst3_iids.cpp)
+    target_link_libraries(caw_plugin_hosting PRIVATE caw_vst3_sdk)
+    target_compile_definitions(caw_plugin_hosting PUBLIC CAW_PLUGIN_HOSTING_VST3=1)
+    if(CAW_TOOLS)
+      # A raw VST3 module (pluginterfaces alone): a separate controller over IConnectionPoint, IMidiMapping, a
+      # process that turns flush-to-zero on, and switches for a failing entry and a missing factory.
+      add_library(caw_vst3_hosting_fixture MODULE tests/vst3_hosting_fixture.cpp src/hosting/vst3_iids.cpp)
+      target_link_libraries(caw_vst3_hosting_fixture PRIVATE caw_vst3_sdk)
+      target_compile_features(caw_vst3_hosting_fixture PRIVATE cxx_std_20)
+      string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _caw_cpu)
+      if(_caw_cpu MATCHES "^(x86_64|amd64)$")
+        set(_caw_arch "x86_64")
+      elseif(_caw_cpu MATCHES "^(aarch64|arm64)$" AND WIN32)
+        set(_caw_arch "arm64")
+      elseif(_caw_cpu MATCHES "^(aarch64|arm64)$")
+        set(_caw_arch "aarch64")
+      else()
+        set(_caw_arch "${_caw_cpu}")
+      endif()
+      if(WIN32)
+        set(_caw_fixture_dir "${CMAKE_BINARY_DIR}/artifacts/caw-vst3-hosting-fixture.vst3/Contents/${_caw_arch}-win")
+        set(_caw_fixture_suffix ".vst3")
+      else()
+        set(_caw_fixture_dir "${CMAKE_BINARY_DIR}/artifacts/caw-vst3-hosting-fixture.vst3/Contents/${_caw_arch}-linux")
+        set(_caw_fixture_suffix ".so")
+      endif()
+      set_target_properties(caw_vst3_hosting_fixture PROPERTIES PREFIX "" SUFFIX "${_caw_fixture_suffix}"
+        OUTPUT_NAME caw-vst3-hosting-fixture CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
+        LIBRARY_OUTPUT_DIRECTORY "${_caw_fixture_dir}" RUNTIME_OUTPUT_DIRECTORY "${_caw_fixture_dir}")
+      foreach(_config ${CMAKE_CONFIGURATION_TYPES})
+        string(TOUPPER "${_config}" _upper)
+        set_target_properties(caw_vst3_hosting_fixture PROPERTIES LIBRARY_OUTPUT_DIRECTORY_${_upper} "${_caw_fixture_dir}"
+          RUNTIME_OUTPUT_DIRECTORY_${_upper} "${_caw_fixture_dir}")
+      endforeach()
+      set(CAW_VST3_HOSTING_TESTS ON)
+    endif()
+  endif()
 endif()
 # VST3 export (docs/native-module-sdk.md): the same plug-ins as .vst3 bundles, and a host test.
 if(CAW_VST3 AND CAW_TOOLS)
   include(cmake/CAWVst3.cmake)
   add_subdirectory(plugin/vst3)
 endif()
+# The VST3 hosting adapter's tests: C.A.W's own exported bundles (plugin/vst3) and the raw fixture above.
+if(CAW_VST3_HOSTING_TESTS)
+  add_executable(caw_vst3_hosting_tests tests/test_main.cpp tests/vst3_hosting_test.cpp)
+  if(NOT CAW_TSAN)
+    target_sources(caw_vst3_hosting_tests PRIVATE tests/alloc_counter.cpp)
+    target_compile_definitions(caw_vst3_hosting_tests PRIVATE CAW_HOSTING_COUNT_ALLOCATIONS=1)
+  endif()
+  target_compile_options(caw_vst3_hosting_tests PRIVATE ${CAW_FLAGS})
+  target_include_directories(caw_vst3_hosting_tests PRIVATE src src/hosting tests)
+  target_link_libraries(caw_vst3_hosting_tests PRIVATE caw_plugin_hosting caw_core ${CMAKE_DL_LIBS})
+  add_dependencies(caw_vst3_hosting_tests caw_vst3_minimal caw_vst3_fixture caw_vst3_fixture_component
+    caw_vst3_hosting_fixture)
+  get_target_property(_caw_vst3_bundle caw_vst3_fixture CAW_VST3_BUNDLE)
+  get_target_property(_caw_vst3_minimal_bundle caw_vst3_minimal CAW_VST3_BUNDLE)
+  target_compile_definitions(caw_vst3_hosting_tests PRIVATE
+    "CAW_VST3_BUNDLE=\"${_caw_vst3_bundle}\""
+    "CAW_VST3_MINIMAL_BUNDLE=\"${_caw_vst3_minimal_bundle}\""
+    "CAW_VST3_FIXTURE_COMPONENT=\"$<TARGET_FILE:caw_vst3_fixture_component>\""
+    "CAW_VST3_HOSTING_FIXTURE_BUNDLE=\"${CMAKE_BINARY_DIR}/artifacts/caw-vst3-hosting-fixture.vst3\"")
+  add_test(NAME caw_vst3_hosting_tests COMMAND caw_vst3_hosting_tests)
+endif()
 
 # The engine's own targets take CAW_FP_FLAGS (in CAW_FLAGS) instead of the SDK's strict floating-point flags: every
 # program that links caw_core, the CLAP and VST3 host tests included (set after their subdirectories define them), so
 # no program mixes strict and fast copies of one inline function. Components and plug-ins stay strict (CAW::SDK).
 foreach(_caw_target caw_core caw_engine caw_cli caw_tests caw_rt_tests caw_bench caw_patch_bench caw_clap_tests caw_vst3_tests caw_plugin_hosting
-    caw_clap_hosting_tests)
+    caw_clap_hosting_tests caw_vst3_hosting_tests)
   if(TARGET ${_caw_target})
     set_property(TARGET ${_caw_target} PROPERTY CAW_ENGINE_FP_FLAGS ON)
   endif()

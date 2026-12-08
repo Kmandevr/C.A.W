@@ -9,7 +9,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:caw_collab/caw_collab.dart' show ProtocolVersion, collabProtocol, isLanAddress;
+import 'package:caw_collab/caw_collab.dart' show ProtocolVersion, collabProtocol, isLanAddress, isUniqueLocal;
 import 'package:flutter/services.dart';
 
 /// The DNS-SD service type C.A.W sessions are advertised under.
@@ -127,7 +127,7 @@ class DiscoveredSession {
 }
 
 /// A discovered record from the platform channel, or null when it is malformed, oversized, lacks a field or
-/// points outside the local network ([isLanAddress], loopback excluded):
+/// points outside the local network ([isLanAddress], loopback excluded, or a unique local IPv6 address):
 /// `{name: String, host: String, port: int, txt: {String: bytes or String}}`.
 DiscoveredSession? parseDiscoveredSession(Object? raw) {
   if (raw is! Map) return null;
@@ -140,7 +140,7 @@ DiscoveredSession? parseDiscoveredSession(Object? raw) {
   // Only this network's private or link-local addresses: a record pointing at loopback, the internet or carrier
   // NAT space would aim the joiner somewhere other than a device beside it.
   final addr = InternetAddress.tryParse(host);
-  if (addr == null || !isLanAddress(addr, loopback: false)) return null;
+  if (addr == null || !(isLanAddress(addr, loopback: false) || isUniqueLocal(addr))) return null;
   final fields = parseSessionTxt(txt);
   if (fields == null) return null;
   final v = _version.firstMatch(fields[SessionTxt.version] ?? '');

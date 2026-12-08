@@ -159,6 +159,81 @@ String templateLabel(String id) => switch (id) {
       _ => 'a saved template',
     };
 
+/// Track template [t]'s tracks with new ids (its patterns too, so their notes are the new tracks' own), and the change
+/// that puts them at the end of a project's track list, or null when [t] has none. The app's [Templates.insertTrackTemplate]
+/// applies it as one undo step; the AI connector applies it to a copy of the project. A template saved with .caw sounds
+/// inserts without them (#160).
+({List<LayerDoc> layers, void Function(ProjectDoc) apply})? prepareTrackTemplate(TemplateDoc t) {
+  if (t.kind != TemplateKind.track) return null;
+  final body = jsonDecode(jsonEncode(t.json)) as Map<String, dynamic>;
+  final rawLayers = [for (final l in (body['layers'] as List? ?? const [])) if (l is Map<String, dynamic>) l];
+  if (rawLayers.isEmpty) return null;
+  final layerIds = <String, String>{for (final l in rawLayers) if (l['id'] is String) l['id'] as String: newId('l')};
+  final moduleIds = <String, String>{};
+  final modules = <ModuleDoc>[];
+  for (final m in (body['modules'] as List? ?? const [])) {
+    if (m is! Map<String, dynamic> || m['id'] is! String) continue;
+    if (!ModuleDoc.jsonIsPattern(m)) continue;
+    final id = newId('m');
+    moduleIds[m['id'] as String] = id;
+    modules.add(ModuleDoc.fromJson({...m, 'id': id}));
+  }
+  String? mod(Object? id) => id is String ? moduleIds[id] ?? id : null;
+  final layers = <LayerDoc>[];
+  for (final j in rawLayers) {
+    final id = layerIds[j['id']];
+    if (id == null) continue;
+    j['id'] = id;
+    j['parent'] = layerIds[j['parent']];
+    j['pattern'] = null;
+    j['clips'] = [
+      for (final c in (j['clips'] as List? ?? const []))
+        if (c is Map<String, dynamic> && moduleIds.containsKey(c['pattern'])) {
+          ...c, 'id': newId('c'), 'pattern': mod(c['pattern']),
+          if (c['takes'] is List) 'takes': [for (final k in c['takes'] as List) ?mod(k)],
+        },
+    ];
+    j['sends'] = [
+      for (final s in (j['sends'] as List? ?? const []))
+        if (s is Map && layerIds[s['to']] != null) {...s, 'to': layerIds[s['to']]},
+    ];
+    j['components'] = [
+      for (final c in (j['components'] as List? ?? const []))
+        if (c is Map && c['key'] is Map) {...c, 'key': layerIds[(c['key'] as Map)['layer']] == null
+            ? null : {...(c['key'] as Map), 'layer': layerIds[(c['key'] as Map)['layer']]}}
+        else c,
+    ];
+    layers.add(LayerDoc.fromJson(j));
+  }
+  final lanes = [
+    for (final a in (body['automation'] as List? ?? const []))
+      if (a is Map<String, dynamic> && layerIds[a['layer']] != null)
+        ProjectAutomationLaneDoc.fromJson({...a, 'layer': layerIds[a['layer']]}),
+  ];
+  final cpp = [for (final c in (body['cpp_components'] as List? ?? const [])) if (c is Map<String, dynamic>) c];
+  void apply(ProjectDoc p) {
+    p.modules.addAll(modules);
+    final start = p.layers.length;
+    for (var i = 0; i < layers.length; i++) {
+      layers[i].color = (start + i) % LayerDoc.trackColors;
+    }
+    p.layers.addAll(layers);
+    p.automation.addAll(lanes);
+    final have = {for (final c in p.cppComponents) c.componentId};
+    for (final c in cpp) {
+      try {
+        final doc = CppComponentDoc.fromJson(c);
+        if (have.add(doc.componentId)) p.cppComponents.add(doc);
+      } catch (_) {
+        // A damaged entry is left out; its track says the component isn't part of the project.
+      }
+    }
+  }
+
+  return layers.isEmpty ? null : (layers: layers, apply: apply);
+}
+
+
 extension Templates on AppState {
   /// The user's templates, next to settings.json; loads on first use.
   TemplateStore get templateStore {
@@ -247,73 +322,11 @@ extension Templates on AppState {
   /// are the new tracks' own), as REAPER's Insert track from template; one undo step. Returns the first track. A
   /// template saved with .caw sounds inserts without them (#160).
   LayerDoc? insertTrackTemplate(TemplateDoc t) {
-    if (t.kind != TemplateKind.track) return null;
-    final body = jsonDecode(jsonEncode(t.json)) as Map<String, dynamic>;
-    final rawLayers = [for (final l in (body['layers'] as List? ?? const [])) if (l is Map<String, dynamic>) l];
-    if (rawLayers.isEmpty) return null;
-    final layerIds = <String, String>{for (final l in rawLayers) if (l['id'] is String) l['id'] as String: newId('l')};
-    final moduleIds = <String, String>{};
-    final modules = <ModuleDoc>[];
-    for (final m in (body['modules'] as List? ?? const [])) {
-      if (m is! Map<String, dynamic> || m['id'] is! String) continue;
-      if (!ModuleDoc.jsonIsPattern(m)) continue;
-      final id = newId('m');
-      moduleIds[m['id'] as String] = id;
-      modules.add(ModuleDoc.fromJson({...m, 'id': id}));
-    }
-    String? mod(Object? id) => id is String ? moduleIds[id] ?? id : null;
-    final layers = <LayerDoc>[];
-    for (final j in rawLayers) {
-      final id = layerIds[j['id']];
-      if (id == null) continue;
-      j['id'] = id;
-      j['parent'] = layerIds[j['parent']];
-      j['pattern'] = null;
-      j['clips'] = [
-        for (final c in (j['clips'] as List? ?? const []))
-          if (c is Map<String, dynamic> && moduleIds.containsKey(c['pattern'])) {
-            ...c, 'id': newId('c'), 'pattern': mod(c['pattern']),
-            if (c['takes'] is List) 'takes': [for (final k in c['takes'] as List) ?mod(k)],
-          },
-      ];
-      j['sends'] = [
-        for (final s in (j['sends'] as List? ?? const []))
-          if (s is Map && layerIds[s['to']] != null) {...s, 'to': layerIds[s['to']]},
-      ];
-      j['components'] = [
-        for (final c in (j['components'] as List? ?? const []))
-          if (c is Map && c['key'] is Map) {...c, 'key': layerIds[(c['key'] as Map)['layer']] == null
-              ? null : {...(c['key'] as Map), 'layer': layerIds[(c['key'] as Map)['layer']]}}
-          else c,
-      ];
-      layers.add(LayerDoc.fromJson(j));
-    }
-    final lanes = [
-      for (final a in (body['automation'] as List? ?? const []))
-        if (a is Map<String, dynamic> && layerIds[a['layer']] != null)
-          ProjectAutomationLaneDoc.fromJson({...a, 'layer': layerIds[a['layer']]}),
-    ];
-    final cpp = [for (final c in (body['cpp_components'] as List? ?? const [])) if (c is Map<String, dynamic>) c];
-    editProject((p) {
-      p.modules.addAll(modules);
-      final start = p.layers.length;
-      for (var i = 0; i < layers.length; i++) {
-        layers[i].color = (start + i) % LayerDoc.trackColors;
-      }
-      p.layers.addAll(layers);
-      p.automation.addAll(lanes);
-      final have = {for (final c in p.cppComponents) c.componentId};
-      for (final c in cpp) {
-        try {
-          final doc = CppComponentDoc.fromJson(c);
-          if (have.add(doc.componentId)) p.cppComponents.add(doc);
-        } catch (_) {
-          // A damaged entry is left out; its track says the component isn't part of the project.
-        }
-      }
-    });
-    selectedLayerId = layers.first.id;
-    return layers.first;
+    final prepared = prepareTrackTemplate(t);
+    if (prepared == null) return null;
+    editProject(prepared.apply);
+    selectedLayerId = prepared.layers.first.id;
+    return prepared.layers.first;
   }
 
   bool _inside(LayerDoc l, String folderId) {

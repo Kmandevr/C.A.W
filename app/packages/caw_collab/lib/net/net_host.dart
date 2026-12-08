@@ -11,13 +11,20 @@ import '../host/host_core.dart';
 import '../host/host_transport.dart';
 import '../host/messages.dart';
 import '../host/session.dart';
+import '../host/versions.dart' show collabProtocol;
 import '../limits.dart';
+import 'address.dart';
+import 'address_join.dart';
 import 'certificate.dart';
 import 'channel.dart';
 import 'der.dart';
 import 'device_key.dart';
+import 'invite.dart' show InviteCandidate;
 import 'join.dart';
+import 'path_switch.dart';
 import 'websocket.dart';
+
+export 'address.dart';
 
 /// A device waiting at the door: it holds a live invite but is not a member yet.
 class Knock {
@@ -42,62 +49,73 @@ class Knock {
   final String inviteHash;
 }
 
-/// What a connection's address counts as for the per-address limits: an IPv4 address itself (an IPv4-mapped IPv6
-/// address as that IPv4 address), and an IPv6 address's /64 network, since one device can hold a whole /64 and
-/// pick a fresh address in it for each connection. Anything unparsable stays as it is.
-String netAddressGroup(String address) {
-  final a = InternetAddress.tryParse(address);
-  if (a == null || a.type != InternetAddressType.IPv6) return address;
-  final b = a.rawAddress;
-  if (b.length != 16) return address;
-  var mapped = b[10] == 0xff && b[11] == 0xff;
-  for (var i = 0; i < 10 && mapped; i++) {
-    mapped = b[i] == 0;
-  }
-  if (mapped) return b.sublist(12).join('.');
-  return '${[for (var i = 0; i < 8; i += 2) ((b[i] << 8) | b[i + 1]).toRadixString(16)].join(':')}::/64';
+/// Who the host takes connections from. Every policy still needs the pinned TLS handshake and a signed join;
+/// the policy decides which addresses may start one, and what an off-network device must bring.
+enum NetAdmission {
+  /// Only this device and private networks ([isLanAddress]): any other connection, shared address space
+  /// (100.64/10) included, is closed before TLS.
+  lan,
+
+  /// Private networks as [lan]; a device from anywhere else ([isOffNetwork]) gets in only with a live invite (it then knocks), as
+  /// a member the session already knows, or into a private session that has a password (which the host core then
+  /// asks for). Anything else is refused at the join ([NetRefusal.offNetwork]).
+  internetInvited,
+
+  /// Anyone who reaches the host, as the session's own lobby decides (a public session admits them). The owner's
+  /// explicit choice, and the standalone host's (it relies on its `--bind` address).
+  internetOpen,
 }
 
-/// Whether [a] is this device or on its local network: loopback (only with [loopback]), IPv4 private (10/8,
-/// 172.16/12, 192.168/16) or link-local (169.254/16), IPv6 link-local (fe80::/10) or unique local (fc00::/7), and
-/// an IPv4-mapped IPv6 address as its IPv4 address. Carrier-grade NAT space (100.64/10) is not: a carrier gives it
-/// to many subscribers, so a phone on mobile data would be reachable from strangers' devices; nor are public,
-/// multicast, broadcast or unspecified addresses.
-bool isLanAddress(InternetAddress a, {bool loopback = true}) {
-  var b = a.rawAddress;
-  if (b.length == 16) {
-    var mapped = b[10] == 0xff && b[11] == 0xff;
-    for (var i = 0; i < 10 && mapped; i++) {
-      mapped = b[i] == 0;
-    }
-    if (mapped) {
-      b = b.sublist(12);
-    } else {
-      var isLoop = b[15] == 1;
-      for (var i = 0; i < 15 && isLoop; i++) {
-        isLoop = b[i] == 0;
-      }
-      if (isLoop) return loopback;
-      if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return true;  // fe80::/10
-      return (b[0] & 0xfe) == 0xfc;  // fc00::/7
-    }
+/// Whether a connection from an address of class [from] may begin its TLS handshake under [policy].
+bool netAdmitsConnection(NetAdmission policy, NetAddressClass from) =>
+    policy != NetAdmission.lan || !isOffNetwork(from);
+
+/// Whether a join that passed its signature check may go on under [policy]: [offNetwork] when the device's
+/// address is off the host's network ([isOffNetwork]); [known] when it is the owner or a member the session admitted before;
+/// [invite] when it brought a live invite; [passwordLobby] when the session is private with a password.
+bool netAdmitsJoin(NetAdmission policy,
+        {required bool offNetwork, required bool known, required bool invite, required bool passwordLobby}) =>
+    policy != NetAdmission.internetInvited || !offNetwork || known || invite || passwordLobby;
+
+/// A token bucket over new connections, all addresses together: [perSecond] on average, [burst] at once.
+class NetRateLimit {
+  NetRateLimit({required this.perSecond, required this.burst, int Function()? clock})
+      : _clock = clock ?? _wall,
+        _tokens = burst.toDouble() {
+    _at = _clock();
   }
-  if (b.length != 4) return false;
-  if (b[0] == 127) return loopback;
-  if (b[0] == 10) return true;
-  if (b[0] == 172 && (b[1] & 0xf0) == 16) return true;
-  if (b[0] == 192 && b[1] == 168) return true;
-  return b[0] == 169 && b[1] == 254;
+
+  final double perSecond;
+  final int burst;
+  final int Function() _clock;
+  double _tokens;
+  late int _at;
+
+  static int _wall() => DateTime.now().millisecondsSinceEpoch;
+
+  /// Takes one token; false when none is left.
+  bool take() {
+    final now = _clock();
+    _tokens = (_tokens + (now - _at) * perSecond / 1000).clamp(0, burst.toDouble());
+    _at = now;
+    if (_tokens < 1) return false;
+    _tokens -= 1;
+    return true;
+  }
 }
 
 enum _Stage { opening, knocking, admitted }
 
 class _Peer {
-  _Peer(this.id, this.address) : group = netAddressGroup(address);
+  _Peer(this.id, this.address, this.group, {required this.offNetwork});
   final String id;
   final String address;
 
-  /// What the per-address limits count against ([netAddressGroup]).
+  /// It came from off the host's network ([isOffNetwork]): [NetAdmission.internetInvited] asks more of it.
+  final bool offNetwork;
+
+  /// What the per-address limits count against ([netAddressGroup]; an off-network IPv6 peer by
+  /// [NetSettings.offNetworkIPv6GroupBits]).
   final String group;
   _Stage stage = _Stage.opening;
   String? session;
@@ -120,6 +138,16 @@ class _Peer {
 
   /// Its first hello reached the host core.
   bool helloSeen = false;
+
+  /// Its hello asked the host core to check a password (the transport's password budget counted it).
+  bool passwordTried = false;
+}
+
+/// One address group's wrong passwords and lockout ([NetSettings.passwordFailuresBeforeLockout]).
+class _Lockout {
+  final fails = <int>[];
+  int until = 0;
+  int count = 0;
 }
 
 /// The network listener for one or more sessions' hosts. As a [HostTransport]: give each session's [HostCore]
@@ -145,28 +173,72 @@ class _Peer {
 /// welcomed members nor knocks are held to [NetSettings.maxUnjoined] in all and [NetSettings.maxUnjoinedPerAddress]
 /// per address group.
 class NetHost implements HostTransport {
-  /// A listener on [address] (every IPv4 interface by default) and [port] (0: any free one), presenting
-  /// [certificate]; it listens from [start].
+  /// A listener on [address] and [port] (0: any free one), presenting [certificate]; it listens from [start].
+  /// With no [address] it listens on every interface, IPv6 and IPv4 together where the system allows (else IPv4
+  /// only). [classify] places a peer's address (by default [netAddressClass] with this device's own unique local
+  /// prefixes, [localUlaPrefixes], read at [start] and every 30 s); tests replace it. An address in
+  /// [NetSettings.forwarders] is off the network whatever [classify] says.
   NetHost(
       {required this.certificate,
-      Object? address,
+      this.address,
       this.requestedPort = 0,
       this.settings = const NetSettings(),
-      this.lanOnly = false,
+      this.admission = NetAdmission.internetOpen,
+      NetAddressClass Function(InternetAddress address)? classify,
       Random? random})
-      : address = address ?? InternetAddress.anyIPv4,
-        _random = random ?? Random.secure();
+      : _customClassify = classify,
+        _forwarders = {
+          for (final f in settings.forwarders)
+            if (InternetAddress.tryParse(f) case final a?) netAddressText(a.address)
+        },
+        _random = random ?? Random.secure(),
+        _accepts = NetRateLimit(perSecond: settings.newConnectionsPerSecond, burst: settings.newConnectionBurst),
+        _lanAccepts = NetRateLimit(perSecond: settings.newLanConnectionsPerSecond, burst: settings.newLanConnectionBurst),
+        _statusAnswers = NetRateLimit(perSecond: settings.statusAnswersPerSecond, burst: settings.statusAnswerBurst),
+        _offPasswordTries = NetRateLimit(
+            perSecond: settings.offNetworkPasswordTriesPerMinute / 60, burst: settings.offNetworkPasswordTriesPerMinute);
 
   final HostCertificate certificate;
   final NetSettings settings;
-  final Object address;
+
+  /// The address given, or null for every interface ([boundAddress] says which one it got).
+  final Object? address;
   final int requestedPort;
 
-  /// Takes connections only from this device and its local network ([isLanAddress]), closing any other before
-  /// TLS: the in-app host listens on every interface, mobile data and VPNs included. The standalone host leaves
-  /// it off and relies on its `--bind` address.
-  final bool lanOnly;
+  /// Who may connect ([NetAdmission]). The in-app host listens on every interface, mobile data and VPNs included,
+  /// and chooses [NetAdmission.lan] unless the owner chose otherwise; the standalone host keeps
+  /// [NetAdmission.internetOpen] and relies on its `--bind` address.
+  final NetAdmission admission;
+  final NetAddressClass Function(InternetAddress address)? _customClassify;
+  final Set<String> _forwarders;
+  List<NetPrefix> _local = const [];
+  Timer? _prefixes;
+
+  /// Where a peer at [address] (as [netAddressText] writes it) is ([NetAddressClass]).
+  NetAddressClass _classOf(String address) {
+    final a = InternetAddress.tryParse(address);
+    if (a == null || _forwarders.contains(address)) return NetAddressClass.public;
+    return _customClassify?.call(a) ?? netAddressClass(a, local: _local);
+  }
+
+  Future<void> _readPrefixes() async {
+    final p = await localUlaPrefixes();
+    if (!_closed) _local = p;
+  }
   final Random _random;
+  /// New connections from off the network, and (an allowance of their own, so a flood from outside can't hold
+  /// them back) from this device and private networks.
+  final NetRateLimit _accepts, _lanAccepts;
+
+  /// Status answers ([NetSettings.statusPath]), all askers together.
+  final NetRateLimit _statusAnswers;
+  final _statusGroups = <String, NetRateLimit>{};
+  final _listings = <String, ({String? name, bool listed})>{};
+
+  /// Password tries from off the network, all together, and each address group's lockout.
+  final NetRateLimit _offPasswordTries;
+  final _lockouts = <String, _Lockout>{};
+  static const _maxTracked = 1024;
   RawServerSocket? _server;
   Timer? _sweeper;
   final _hosts = <String, HostCore>{};
@@ -186,7 +258,13 @@ class NetHost implements HostTransport {
   int get port => _server?.port ?? requestedPort;
 
   @override
-  String get description => 'tls-websocket ${address is InternetAddress ? (address as InternetAddress).address : address}:$port';
+  String get description => 'tls-websocket ${boundAddress ?? ''}:$port';
+
+  /// The address it listens on, once started (`::` when it took IPv6 and IPv4 together); before that the one given.
+  String? get boundAddress {
+    final a = _server?.address ?? address;
+    return a is InternetAddress ? a.address : a as String?;
+  }
 
   @override
   HostOutbox outboxFor(String sessionId) => _outboxes.putIfAbsent(sessionId, () => _Outbox(this));
@@ -212,7 +290,28 @@ class NetHost implements HostTransport {
   @override
   Future<void> start() async {
     if (_server != null || _closed) return;
-    final s = _server = await RawServerSocket.bind(address, requestedPort);
+    final RawServerSocket s;
+    if (address != null) {
+      s = await RawServerSocket.bind(address, requestedPort);
+    } else {
+      // One dual-stack socket takes IPv6 and IPv4 (as mapped addresses); a system without IPv6 gets IPv4 alone.
+      RawServerSocket? dual;
+      try {
+        dual = await RawServerSocket.bind(InternetAddress.anyIPv6, requestedPort, v6Only: false);
+      } on SocketException {
+        dual = null;
+      }
+      s = dual ?? await RawServerSocket.bind(InternetAddress.anyIPv4, requestedPort);
+    }
+    if (_closed) {
+      await s.close();
+      return;
+    }
+    _server = s;
+    if (_customClassify == null) {
+      await _readPrefixes();
+      _prefixes = Timer.periodic(const Duration(seconds: 30), (_) => unawaited(_readPrefixes()));
+    }
     _sweeper = Timer.periodic(_sweepEvery, (_) => _sweep());
     s.listen(_accept, onError: (Object _) {});
   }
@@ -239,18 +338,24 @@ class NetHost implements HostTransport {
   static bool _unjoined(_Peer p) => p.stage == _Stage.opening || (p.stage == _Stage.admitted && !p.welcomed);
 
   void _accept(RawSocket socket) {
-    final address = _addressOf(socket);
-    final group = netAddressGroup(address);
-    final from = InternetAddress.tryParse(address);
+    final address = netAddressText(_addressOf(socket));
+    final cls = _classOf(address);
+    final off = isOffNetwork(cls);
+    final group = netAddressGroup(address, ipv6Bits: off ? settings.offNetworkIPv6GroupBits : 64);
+    // Peers from off the network have pools of their own, so they can't take the slots of this device's and its
+    // network's peers. The rate limit is taken last, so connections refused for other reasons don't use it up.
+    final side = _peers.values.where((p) => p.offNetwork == off);
     if (_closed ||
-        (lanOnly && (from == null || !isLanAddress(from))) || _peers.length >= settings.maxConnections ||
+        !netAdmitsConnection(admission, cls) || _peers.length >= settings.maxConnections ||
+        (off && side.length >= settings.maxOffNetworkConnections) ||
         _peers.values.where((p) => p.group == group).length >= settings.maxConnectionsPerAddress ||
-        _peers.values.where(_unjoined).length >= settings.maxUnjoined ||
-        _peers.values.where((p) => p.group == group && _unjoined(p)).length >= settings.maxUnjoinedPerAddress) {
+        side.where(_unjoined).length >= (off ? settings.maxUnjoinedOffNetwork : settings.maxUnjoined) ||
+        _peers.values.where((p) => p.group == group && _unjoined(p)).length >= settings.maxUnjoinedPerAddress ||
+        !(off ? _accepts : _lanAccepts).take()) {
       socket.close();
       return;
     }
-    final p = _Peer('n${_next++}', address)..raw = socket;
+    final p = _Peer('n${_next++}', address, group, offNetwork: off)..raw = socket;
     _peers[p.id] = p;
     p.deadline = Timer(settings.handshakeTimeout, () => _drop(p, 'the join took too long'));
     unawaited(_open(p, socket));
@@ -267,7 +372,7 @@ class NetHost implements HostTransport {
   Future<void> _open(_Peer p, RawSocket socket) async {
     try {
       // Closing the RawSocket ([_drop]) aborts this handshake when the deadline passes.
-      final secure = await RawSecureSocket.secureServer(socket, certificate.serverContext());
+      final secure = await _secureAfterFirstByte(p, socket);
       if (p.gone) {
         await secure.close();
         return;
@@ -278,6 +383,7 @@ class NetHost implements HostTransport {
       if (p.gone) return ws.destroy('dropped');
       p.ws = ws;
       ws.onClose = (code, reason) => _gone(p);
+      if (ws.requestPath == NetSettings.statusPath) return _answerStatus(p);
       final session = ws.requestPath.substring(NetSettings.pathPrefix.length);
       final host = _hosts[session];
       if (host == null || host.state != HostState.running) {
@@ -291,6 +397,34 @@ class NetHost implements HostTransport {
     } catch (_) {
       _drop(p, 'the handshake failed');
     }
+  }
+
+  /// The TLS handshake, started once the peer's first bytes (its ClientHello) arrive; an off-network peer that
+  /// sends nothing within [NetSettings.offNetworkFirstByteTimeout] is dropped. The bytes already read and the
+  /// socket's subscription are handed to [RawSecureSocket.secureServer] in the same event, so nothing is lost.
+  Future<RawSecureSocket> _secureAfterFirstByte(_Peer p, RawSocket socket) {
+    final done = Completer<RawSecureSocket>();
+    final early = p.offNetwork ? Timer(settings.offNetworkFirstByteTimeout, () => _drop(p, 'no TLS hello in time')) : null;
+    var started = false;
+    void fail(Object e) {
+      early?.cancel();
+      if (!done.isCompleted) done.completeError(e);
+    }
+
+    late final StreamSubscription<RawSocketEvent> sub;
+    sub = socket.listen((e) {
+      if (started) return;
+      if (e == RawSocketEvent.read) {
+        final data = socket.read();
+        if (data == null || data.isEmpty) return;
+        started = true;
+        early?.cancel();
+        done.complete(RawSecureSocket.secureServer(socket, certificate.serverContext(), subscription: sub, bufferedData: data));
+      } else if (e == RawSocketEvent.readClosed || e == RawSocketEvent.closed) {
+        fail(const SocketException('closed before the TLS hello'));
+      }
+    }, onError: fail, onDone: () => fail(const SocketException('closed before the TLS hello')));
+    return done.future;
   }
 
   Future<void> _joinMessage(_Peer p, String text) async {
@@ -308,7 +442,13 @@ class NetHost implements HostTransport {
     if (!identical(_hosts[p.session], host)) return _refuseJoin(p, NetRefusal.noSession, 'The session\'s host restarted: join again.');
     final member = join.member;
     p.member = member;
-    if (member == host.config.owner || host.knownMembers.contains(member) || join.invite == null) return _admitPeer(p);
+    final known = member == host.config.owner || host.knownMembers.contains(member);
+    if (!netAdmitsJoin(admission,
+        offNetwork: p.offNetwork, known: known, invite: join.invite != null,
+        passwordLobby: host.config.lobby == Lobby.private && host.config.password != null)) {
+      return _refuseJoin(p, NetRefusal.offNetwork, 'This session takes people from outside its network only with an invite or its password.');
+    }
+    if (known || join.invite == null) return _admitPeer(p);
     if (!_liveInvite(host, join.invite!)) {
       return _refuseJoin(p, NetRefusal.badInvite, 'This invite is not valid: it is wrong, used up or expired.');
     }
@@ -383,6 +523,117 @@ class NetHost implements HostTransport {
   }
 
   // -------------------------------------------------------------------------------------------------------------
+  // Status and candidates (joining by address, path switching)
+
+  /// What the status answer says of session [sessionId]: its [name] (cleaned by the caller) and whether it is
+  /// [listed], which shows the name and member counts to askers from off this host's network (on it, they always
+  /// show). Unlisted is the default (owner, 2026-12-08).
+  void describe(String sessionId, {String? name, bool listed = false}) {
+    final n = name == null ? null : (name.length > 64 ? name.substring(0, 64) : name);
+    _listings[sessionId] = (name: n, listed: listed);
+  }
+
+  /// The unauthenticated status answer: per running session, what a join needs, its id only when no invite is
+  /// needed, and its name and member counts as [describe] allows; never an invite, token, owner or member id.
+  /// Rate-limited for all askers together ([NetSettings.statusAnswersPerSecond]).
+  void _answerStatus(_Peer p) {
+    final key = _passwordGroup(p);
+    if (!_statusGroups.containsKey(key) && _statusGroups.length >= _maxTracked) _statusGroups.remove(_statusGroups.keys.first);
+    final mine = _statusGroups.putIfAbsent(
+        key, () => NetRateLimit(perSecond: settings.statusAnswersPerGroupPerSecond, burst: settings.statusAnswerGroupBurst));
+    // The group's own bucket first, so one group's flood doesn't drain the global ceiling for everyone.
+    if (!mine.take() || !_statusAnswers.take()) return _refuseJoin(p, NetRefusal.busy, 'Too many status queries: try again shortly.');
+    final running = [for (final e in _hosts.entries) if (e.value.state == HostState.running) e];
+    final first = running.isEmpty ? null : running.first.value;
+    final text = jsonEncode(statusMessage(
+        // The app version only helps a scanner fingerprint the device: off the network it is left out.
+        appVersion: p.offNetwork ? '' : first?.config.hostApp ?? '',
+        protocol: collabProtocol,
+        fileVersion: first?.config.fileVersion ?? 0,
+        schemaHash: first?.schema.hash ?? ('0' * 64),
+        sessions: [for (final e in running.take(maxStatusSessions)) _sessionStatus(e.key, e.value, offNetwork: p.offNetwork)]));
+    p.ws?.send(text);
+    p.ws?.close(WsClose.normal, 'status');
+    _gone(p, answered: true);
+  }
+
+  HostSessionStatus _sessionStatus(String id, HostCore h, {required bool offNetwork}) {
+    final c = h.config;
+    final access = c.lobby == Lobby.private && c.password != null
+        ? HostAccess.password
+        : c.lobby == Lobby.public &&
+                netAdmitsJoin(admission, offNetwork: offNetwork, known: false, invite: false, passwordLobby: false)
+            ? HostAccess.open
+            : HostAccess.invite;
+    final l = _listings[id];
+    final show = !offNetwork || (l?.listed ?? false);
+    // Off the network an unlisted session's id stays with its invites: without it, nobody outside can even start
+    // guessing its password (security review, 2026-12-08).
+    return HostSessionStatus(
+        access: access,
+        sessionId: access == HostAccess.invite || !show ? null : id,
+        name: show ? l?.name : null,
+        members: show ? h.connectedMembers.length : null,
+        maxMembers: show ? h.settings.maxMembers : null);
+  }
+
+  /// Tells every welcomed member of [sessionId] the host's [candidates] (before its paths change, so members can
+  /// move first); returns how many it reached.
+  int announceCandidates(String sessionId, List<InviteCandidate> candidates) {
+    if (candidates.isEmpty) return 0;
+    final text = netCandidatesMessage(candidates);
+    var n = 0;
+    for (final p in _peers.values.toList()) {
+      if (p.session != sessionId || p.stage != _Stage.admitted || !p.welcomed || p.gone) continue;
+      p.ws?.send(text);
+      n++;
+    }
+    return n;
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
+  // Password tries (security review, 2026-12-08)
+
+  /// What password tries and status answers count against: an off-network IPv4 peer's /24 (one subscriber or
+  /// scanner rarely has more), an off-network IPv6 peer's group (/56 by default), and a local peer's own group, so
+  /// strangers can't lock out the host's own network.
+  String _passwordGroup(_Peer p) {
+    if (!p.offNetwork) return 'lan:${p.group}';
+    final a = InternetAddress.tryParse(p.group);
+    if (a != null && a.type == InternetAddressType.IPv4) return 'off:${a.rawAddress.take(3).join('.')}.0/24';
+    return 'off:${p.group}';
+  }
+
+  int get _nowMs => DateTime.now().millisecondsSinceEpoch;
+
+  /// Null when [p]'s password try may reach the host core, else why not: its address group is locked out, or (from
+  /// off the network) the off-network budget is spent.
+  String? _passwordGate(_Peer p) {
+    final l = _lockouts[_passwordGroup(p)];
+    if (l != null && l.until > _nowMs) return 'Too many wrong passwords from your network: wait and try again later.';
+    if (p.offNetwork && !_offPasswordTries.take()) return 'Too many password tries: wait a minute and try again.';
+    p.passwordTried = true;
+    return null;
+  }
+
+  void _passwordFailed(_Peer p) {
+    final now = _nowMs;
+    if (_lockouts.length >= _maxTracked) _lockouts.removeWhere((_, l) => l.until <= now && l.fails.every((t) => now - t > settings.maxPasswordLockout.inMilliseconds));
+    if (_lockouts.length >= _maxTracked) _lockouts.remove(_lockouts.keys.first);
+    final l = _lockouts.putIfAbsent(_passwordGroup(p), _Lockout.new);
+    final window = settings.passwordLockout.inMilliseconds;
+    l.fails
+      ..removeWhere((t) => now - t > window)
+      ..add(now);
+    if (l.fails.length >= settings.passwordFailuresBeforeLockout) {
+      l.count++;
+      final ms = (window * (1 << (l.count - 1).clamp(0, 20))).clamp(window, settings.maxPasswordLockout.inMilliseconds);
+      l.until = now + ms;
+      l.fails.clear();
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
   // The session
 
   void _sessionMessage(_Peer p, String text) {
@@ -395,6 +646,11 @@ class NetHost implements HostTransport {
     }
     if (m is Hello && m.member != p.member) {
       return _endSession(p, Refused.unauthorized, 'A hello must name the member id of the device that joined.');
+    }
+    if (m is Hello && !p.welcomed && !p.passwordTried && m.password != null && p.invite == null &&
+        m.member != host.config.owner && !host.knownMembers.contains(m.member)) {
+      final refusal = _passwordGate(p);
+      if (refusal != null) return _endSession(p, Refused.rateLimited, refusal);
     }
     if (++p.queued > settings.maxQueuedMessages) return _endSession(p, Refused.rateLimited, 'Too many messages: reconnect shortly.');
     p.chain = p.chain.then((_) async {
@@ -439,6 +695,7 @@ class NetHost implements HostTransport {
   void _send(String connection, HostMessage message) {
     final p = _peers[connection];
     if (p == null || p.stage != _Stage.admitted) return;
+    if (message is Refused && message.reason == Refused.wrongPassword && p.passwordTried) _passwordFailed(p);
     if (message is Welcome && !p.welcomed) {
       p.welcomed = true;
       p.deadline?.cancel();
@@ -513,6 +770,7 @@ class NetHost implements HostTransport {
     if (_closed) return;
     _closed = true;
     _sweeper?.cancel();
+    _prefixes?.cancel();
     await _server?.close();
     for (final p in _peers.values.toList()) {
       if (p.stage == _Stage.knocking) {

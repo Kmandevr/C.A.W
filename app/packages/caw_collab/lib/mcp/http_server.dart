@@ -1,0 +1,250 @@
+// The connector's Streamable HTTP listener: POST /mcp only, answered with application/json (never SSE, no GET stream),
+// after the Host and Origin checks, the bearer token, rate and size limits. Binds 127.0.0.1 over plain HTTP unless the
+// user opts into the local network, which is served over TLS with the connector's own certificate.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
+
+import '../net/certificate.dart';
+import 'rpc.dart';
+import 'server_core.dart';
+import 'settings.dart';
+import 'token.dart';
+
+/// The path of the MCP endpoint.
+const String mcpPath = '/mcp';
+
+/// Requests over these come back with 503 or 429. In-flight is far under a Cloudflare Quick Tunnel's cap of 200
+/// ([Fact] coordinator's check, 2026-12-08), which a later tunnel puts in front.
+abstract final class HttpLimits {
+  static const maxInFlight = 8;
+
+  /// Failed token checks per minute before every unauthenticated request is answered 429 for the rest of it.
+  static const failedAuthPerMinute = 30;
+
+  /// How long a request body may take to arrive.
+  static const bodyTimeout = Duration(seconds: 15);
+}
+
+/// A fixed one-minute window counter.
+class _Window {
+  _Window(this.now);
+  final DateTime Function() now;
+  DateTime _start = DateTime.fromMillisecondsSinceEpoch(0);
+  int _count = 0;
+
+  /// Counts one more and says whether it is within [limit]; also the seconds left in the window.
+  (bool, int) hit(int limit) {
+    final t = now();
+    if (t.difference(_start) >= const Duration(minutes: 1)) {
+      _start = t;
+      _count = 0;
+    }
+    _count++;
+    final left = 60 - t.difference(_start).inSeconds;
+    return (_count <= limit, left < 1 ? 1 : left);
+  }
+
+  bool over(int limit) {
+    final t = now();
+    return t.difference(_start) < const Duration(minutes: 1) && _count >= limit;
+  }
+}
+
+/// Serves an [McpServer] over HTTP. [settings] is read per request (token, limits, origins), so a change, a new
+/// token included, applies to the next request; a change of port or bind needs [stop] and [start].
+class McpHttpServer {
+  McpHttpServer({required this.core, required this.settings, DateTime Function()? clock})
+      : _clock = clock ?? DateTime.now;
+
+  final McpServer core;
+  final ConnectorSettings Function() settings;
+  final DateTime Function() _clock;
+
+  HttpServer? _server;
+  int _inFlight = 0;
+  late final _Window _requests = _Window(_clock), _failedAuth = _Window(_clock);
+
+  bool get running => _server != null;
+
+  /// The port bound, or null when stopped.
+  int? get port => _server?.port;
+
+  /// The address bound (127.0.0.1, or 0.0.0.0 for the local network), or null when stopped.
+  InternetAddress? get address => _server?.address;
+
+  /// The LAN listener's certificate fingerprint (SHA-256 of its DER, hex), or null when serving plain HTTP.
+  String? get certificateFingerprint => _certificate?.fingerprint;
+
+  /// The LAN listener's certificate as PEM, for an AI client to trust, or null when serving plain HTTP.
+  String? get certificatePem => _certificate?.certificatePem;
+  HostCertificate? _certificate;
+
+  /// `https` on the local network, `http` on this device.
+  String get scheme => _certificate == null ? 'http' : 'https';
+
+  /// Binds per [settings] and starts serving; returns the port. Bound to the local network it serves TLS with
+  /// [ConnectorSettings.tlsIdentity] (the caller makes one first; [StateError] without it). Throws
+  /// [SocketException] when the port is taken.
+  Future<int> start() async {
+    if (_server != null) return _server!.port;
+    final s = settings();
+    final HttpServer server;
+    if (s.bind == ConnectorBind.lan) {
+      final id = s.tlsIdentity;
+      if (id == null) throw StateError('The local-network listener needs a TLS identity');
+      final cert = HostCertificate.fromJson(id);
+      server = await HttpServer.bindSecure(InternetAddress.anyIPv4, s.port, cert.serverContext());
+      _certificate = cert;
+    } else {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, s.port);
+      _certificate = null;
+    }
+    server
+      ..autoCompress = false
+      ..idleTimeout = const Duration(seconds: 30)
+      ..serverHeader = null;
+    server.defaultResponseHeaders.clear();
+    _server = server;
+    server.listen((r) => unawaited(_serve(r).catchError((Object _) {})), onError: (Object _) {});
+    return server.port;
+  }
+
+  Future<void> stop() async {
+    final s = _server;
+    _server = null;
+    _certificate = null;
+    await s?.close(force: true);
+  }
+
+  Future<void> _serve(HttpRequest req) async {
+    final res = req.response;
+    final s = settings();
+    try {
+      if (!_hostAllowed(req, s)) return await _send(res, 403, _noIdError('Forbidden host'));
+      final origin = req.headers.value('origin');
+      final originOk = origin == null || s.allowedOrigins.contains(origin);
+      if (!originOk) return await _send(res, 403, _noIdError('Forbidden origin'));
+      if (origin != null) {
+        res.headers
+          ..set('Access-Control-Allow-Origin', origin)
+          ..set('Vary', 'Origin');
+      }
+      if (req.uri.path != mcpPath) return await _send(res, 404, null);
+      if (req.method == 'OPTIONS' && origin != null) {
+        res.headers
+          ..set('Access-Control-Allow-Methods', 'POST')
+          ..set('Access-Control-Allow-Headers',
+              'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name')
+          ..set('Access-Control-Max-Age', '600');
+        return await _send(res, 204, null);
+      }
+      if (req.method != 'POST') {
+        // No GET stream and no sessions to DELETE (MCP 2026-07-28 removed both).
+        res.headers.set('Allow', 'POST');
+        return await _send(res, 405, null);
+      }
+      if (_failedAuth.over(HttpLimits.failedAuthPerMinute) && !_authorized(req, s)) {
+        res.headers.set('Retry-After', '60');
+        return await _send(res, 429, _noIdError('Too many failed attempts'));
+      }
+      if (!_authorized(req, s)) {
+        _failedAuth.hit(HttpLimits.failedAuthPerMinute);
+        res.headers.set('WWW-Authenticate', 'Bearer realm="C.A.W", error="invalid_token"');
+        return await _send(res, 401, _noIdError('Missing or wrong token'));
+      }
+      final (ok, retry) = _requests.hit(s.requestsPerMinute);
+      if (!ok) {
+        res.headers.set('Retry-After', '$retry');
+        return await _send(res, 429, _noIdError('Too many requests'));
+      }
+      if (_inFlight >= HttpLimits.maxInFlight) {
+        res.headers.set('Retry-After', '1');
+        return await _send(res, 503, _noIdError('Busy'));
+      }
+      final type = req.headers.contentType;
+      if (type == null || type.mimeType != 'application/json') {
+        return await _send(res, 415, _noIdError('Content-Type must be application/json'));
+      }
+      final accept = req.headers.value('accept');
+      if (accept != null && !_acceptsJson(accept)) {
+        return await _send(res, 406, _noIdError('This server answers with application/json'));
+      }
+      if (req.contentLength > s.maxRequestBytes) return await _send(res, 413, _noIdError('Request too large'));
+      _inFlight++;
+      try {
+        final bytes = await _readBody(req, s.maxRequestBytes);
+        if (bytes == null) return await _send(res, 413, _noIdError('Request too large'));
+        final String text;
+        try {
+          text = utf8.decode(bytes);
+        } on FormatException {
+          return await _send(res, 400, _noIdError('Parse error: not UTF-8', RpcCodes.parseError));
+        }
+        final reply = await core.handle(text, McpRequestMeta.fromHeaders(req.headers.value));
+        reply.headers.forEach(res.headers.set);
+        return await _send(res, reply.status, reply.body);
+      } on TimeoutException {
+        return await _send(res, 408, _noIdError('The request body took too long'));
+      } finally {
+        _inFlight--;
+      }
+    } on Object {
+      try {
+        return await _send(res, 500, _noIdError('Internal error', RpcCodes.internalError));
+      } on Object {
+        // The connection is gone.
+      }
+    }
+  }
+
+  /// DNS-rebinding defence on top of the Origin check: bound to 127.0.0.1, the Host must name this machine.
+  bool _hostAllowed(HttpRequest req, ConnectorSettings s) {
+    if (s.bind == ConnectorBind.lan) return true;
+    final host = req.headers.host;
+    return host == '127.0.0.1' || host == 'localhost' || host == '[::1]' || host == '::1';
+  }
+
+  bool _authorized(HttpRequest req, ConnectorSettings s) {
+    final auth = req.headers.value('authorization');
+    if (auth == null || !auth.startsWith('Bearer ')) return false;
+    return tokensEqual(auth.substring(7).trim(), s.token);
+  }
+
+  static bool _acceptsJson(String accept) {
+    for (final part in accept.split(',')) {
+      final t = part.split(';').first.trim().toLowerCase();
+      if (t == 'application/json' || t == 'application/*' || t == '*/*') return true;
+    }
+    return false;
+  }
+
+  Future<List<int>?> _readBody(HttpRequest req, int max) async {
+    final out = BytesBuilder(copy: false);
+    await for (final chunk in req.timeout(HttpLimits.bodyTimeout)) {
+      if (out.length + chunk.length > max) return null;
+      out.add(chunk);
+    }
+    return out.takeBytes();
+  }
+
+  static Map<String, Object?> _noIdError(String message, [int code = RpcCodes.invalidRequest]) => {
+        'jsonrpc': '2.0',
+        'error': {'code': code, 'message': message},
+      };
+
+  Future<void> _send(HttpResponse res, int status, Map<String, Object?>? body) async {
+    res.statusCode = status;
+    res.headers.set('Cache-Control', 'no-store');
+    if (body != null) {
+      final bytes = utf8.encode(jsonEncode(body));
+      res.headers.contentType = ContentType('application', 'json');
+      res.contentLength = bytes.length;
+      res.add(bytes);
+    } else {
+      res.contentLength = 0;
+    }
+    await res.close();
+  }
+}

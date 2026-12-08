@@ -9,9 +9,13 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:caw_collab/caw_collab.dart';
+import 'package:caw_collab/net/portmap/portmap.dart' show PortMapResult;
 
 import '../../platform/nsd.dart';
 import '../../platform/session_host_service.dart';
+import 'cross_network.dart';
+import 'network_settings.dart';
+import 'reachability.dart';
 
 final _hex64 = RegExp(r'^[0-9a-f]{64}$');
 
@@ -30,7 +34,9 @@ class HostingRequest {
     this.invites = const {},
     this.port = 0,
     this.bindAddress,
+    this.admission = NetAdmission.lan,
     this.advertise = true,
+    this.listed = false,
     this.memberCopies = MemberCopies.byRole,
     this.terms,
     this.maxMembers = 8,
@@ -70,13 +76,21 @@ class HostingRequest {
   /// The port to listen on (0: any free one).
   final int port;
 
-  /// The local address to listen on; null: the Wi-Fi or Ethernet address when the platform knows it
-  /// ([LanDiscovery.lanAddress]), else every IPv4 interface. Either way only peers on this device or its local
-  /// network are taken (`NetHost.lanOnly`).
+  /// The local address to listen on; null: with [NetAdmission.lan], the Wi-Fi or Ethernet address when the platform
+  /// knows it ([LanDiscovery.lanAddress]), else every interface; with any other [admission], every interface (IPv6
+  /// and IPv4 where the system allows), mobile data included.
   final String? bindAddress;
+
+  /// Who may connect (`NetHost.admission`). [NetAdmission.lan] (the default) takes only peers on this device or its
+  /// local network, and on Android refuses to host without Wi-Fi or Ethernet.
+  final NetAdmission admission;
 
   /// Whether to advertise the session on the local network.
   final bool advertise;
+
+  /// Whether the host's status answer shows the session's name and member count to askers from off its network
+  /// (`NetHost.describe`; default off, owner 2026-12-08).
+  final bool listed;
 
   /// Which members get the copy grant (`render_export`) when they are admitted ([HostSettings.memberCopies]).
   final MemberCopies memberCopies;
@@ -120,9 +134,28 @@ enum HostingState { idle, starting, running, stopping }
 /// The in-app host: one session at a time.
 class SessionHosting {
   SessionHosting(
-      {required this.service, required this.discovery, required this.dataDir, NetSettings? netSettings, bool? allowAnyInterface})
+      {required this.service,
+      required this.discovery,
+      required this.dataDir,
+      NetSettings? netSettings,
+      bool? allowAnyInterface,
+      CrossNetworkSettings? crossNetwork,
+      this.mappingStorePath,
+      this.crossEnv})
       : netSettings = netSettings ?? const NetSettings(),
+        crossNetwork = crossNetwork ?? CrossNetworkSettings(),
         allowAnyInterface = allowAnyInterface ?? !Platform.isAndroid;
+
+  /// The settings for hosting across networks, read at each [start] (router port opening, STUN, candidate kinds,
+  /// self-test).
+  CrossNetworkSettings crossNetwork;
+
+  /// Where the router mapping record is kept (in the app's support folder), so the next start removes a mapping a
+  /// killed run left behind; null keeps it in memory.
+  final String? mappingStorePath;
+
+  /// The platform parts [CrossNetworkHost] uses (tests replace them).
+  final CrossNetworkEnv? crossEnv;
 
   final SessionHostService service;
   final LanDiscovery discovery;
@@ -156,13 +189,18 @@ class SessionHosting {
   // Invites added live, by session id: kept over later recoveries and restarts as if the request named them.
   final _added = <String, Map<String, Role>>{};
   final _changes = StreamController<void>.broadcast();
+  final _candidateChanges = StreamController<List<InviteCandidate>>.broadcast();
+  CrossNetworkHost? _cross;
+  StreamSubscription<void>? _crossSub;
+  Future<void>? _outside;
 
   HostingState get state => _state;
 
   /// The port the session listens on, while running.
   int? get port => _port;
 
-  /// The local address the session listens on, while running ('0.0.0.0': every IPv4 interface).
+  /// The local address the session listens on, while running ('0.0.0.0': every interface, IPv6 too where the
+  /// system allows).
   String? get bindAddress => _bound;
 
   /// How many members are connected.
@@ -180,8 +218,41 @@ class SessionHosting {
   /// The knocks waiting for an answer, oldest first.
   List<HostingKnock> get knocks => List.unmodifiable(_knocks.values);
 
-  /// Each change of state, members or knocks.
+  /// Each change of state, members, knocks, candidates or reachability.
   Stream<void> get changes => _changes.stream;
+
+  /// Where invites point while running ([CrossNetworkHost.candidates]): empty when not running.
+  List<InviteCandidate> get candidates => _cross?.candidates ?? const [];
+
+  /// Each new list of [candidates] after the first (members were told before this fires).
+  Stream<List<InviteCandidate>> get candidateChanges => _candidateChanges.stream;
+
+  /// How the session can be reached from other networks; null when not running.
+  ReachabilityReport? get reachability => _cross?.report;
+
+  /// The router mapping's latest outcome, when a mapper runs (only under a non-LAN policy with port opening on).
+  PortMapResult? get mapping => _cross?.mapping;
+
+  /// Whether a screen should ask the user about STUN now ([answerStun]).
+  bool get needsStunConsent => _cross?.needsStunConsent ?? false;
+
+  /// Completes when the router, STUN and the self-test have had their first go (at once under the LAN policy).
+  Future<void> get outsideReady => _outside ?? Future.value();
+
+  /// The user's STUN answer for the running session; the caller saves it in the settings too.
+  Future<void> answerStun(bool allow) async {
+    crossNetwork = crossNetwork.copyWith(stun: allow ? StunMode.on : StunMode.off);
+    await _cross?.answerStun(allow);
+  }
+
+  /// The user confirmed the guessed router.
+  Future<void> confirmGateway() async => _cross?.confirmGateway();
+
+  /// Tries the outside addresses from this device again.
+  Future<void> selfTest() async => _cross?.selfTest();
+
+  /// The platform reports another network (Wi-Fi changed, mobile data): addresses are read again.
+  Future<void> networkChanged() async => _cross?.networkChanged();
 
   /// Starts hosting [request] with [certificate]: the collab isolate first (throws [HostingError] when it can't
   /// listen or the session can't be opened), then the host service, then the advertisement.
@@ -198,12 +269,14 @@ class SessionHosting {
     exit.listen((_) => _onExit(started));
     try {
       final any = InternetAddress.anyIPv4.address;
-      final bind = request.bindAddress ?? await discovery.lanAddress() ?? (allowAnyInterface ? any : null);
-      if (bind == null || (bind == any && !allowAnyInterface)) {
+      // Off the local network a host may run on mobile data, so only the LAN policy needs Wi-Fi or Ethernet.
+      final lan = request.admission == NetAdmission.lan;
+      final bind = request.bindAddress ?? (lan ? await discovery.lanAddress() ?? (allowAnyInterface ? any : null) : any);
+      if (bind == null || (lan && bind == any && !allowAnyInterface)) {
         throw HostingError('Hosting needs Wi-Fi or Ethernet: connect to your local network and try again.');
       }
       final a = InternetAddress.tryParse(bind);
-      if (a == null || (bind != any && !isLanAddress(a))) {
+      if (a == null || (lan && bind != any && !isLanAddress(a))) {
         throw HostingError('$bind is not an address on this device\'s local network');
       }
       _bound = bind;
@@ -215,6 +288,24 @@ class SessionHosting {
       throw e is HostingError ? e : HostingError('the host could not start: $e');
     }
     _state = HostingState.running;
+    final cross = _cross = CrossNetworkHost(
+        port: _port!,
+        admission: request.admission,
+        settings: crossNetwork,
+        fingerprint: certificate.fingerprint,
+        boundAddress: _bound == InternetAddress.anyIPv4.address ? null : _bound,
+        onLocalNetwork: await discovery.lanAddress() != null,
+        mappingStorePath: mappingStorePath,
+        env: crossEnv);
+    // Members hear of new paths over their live links before invites change; then the screens.
+    cross.onCandidates = (c) {
+      _commands?.send({'op': 'candidates', 'c': [for (final x in c) x.encode()]});
+      if (!_candidateChanges.isClosed) _candidateChanges.add(c);
+    };
+    _crossSub = cross.changes.listen((_) => _changed());
+    await cross.gather();
+    // Under a non-LAN policy the router mapping, STUN and the self-test take seconds: they report as they finish.
+    _outside = cross.startOutside();
     _stopButton = service.stopRequests.listen((_) => unawaited(stop()));
     _serviceRunning = await service.show(name: _displayName, members: 0);
     if (request.advertise && _state == HostingState.running) {
@@ -228,7 +319,9 @@ class SessionHosting {
 
   Map<String, Object?> _spec(HostingRequest r, HostCertificate cert, SendPort reply, String bind) => {
         'reply': reply,
-        'bind': bind,
+        // Every interface ('0.0.0.0' here) becomes the collab isolate's dual-stack listener.
+        'bind': bind == InternetAddress.anyIPv4.address ? null : bind,
+        'admission': r.admission.name,
         'dir': '${dataDir.path}${Platform.pathSeparator}${r.sessionId}',
         'certificate': cert.toJson(),
         'sessionId': r.sessionId,
@@ -242,7 +335,9 @@ class SessionHosting {
         // Added live before: a recovery keeps those still stored; a new session never starts with them.
         'added': [...?_added[r.sessionId]?.keys],
         'port': r.port,
-        'net': _netSpec(netSettings),
+        'name': cleanSessionName(r.displayName ?? '') ?? defaultSessionName,
+        'listed': r.listed,
+        'net': _netSpec(crossNetwork.toNetSettings(netSettings)),
         'host': {'copies': r.memberCopies.wire, 'terms': r.terms, 'maxMembers': r.maxMembers, 'role': r.defaultRole.wire},
       };
 
@@ -364,6 +459,13 @@ class SessionHosting {
   Future<void> _teardown() async {
     await _stopButton?.cancel();
     _stopButton = null;
+    // The router mapping goes first: nothing outside points at a port that is about to close.
+    final cross = _cross;
+    _cross = null;
+    await _crossSub?.cancel();
+    _crossSub = null;
+    await cross?.stop();
+    _outside = null;
     if (_advertised) await discovery.unregister();
     _advertised = false;
     final isolate = _isolate;
@@ -402,6 +504,27 @@ Map<String, Object?> _netSpec(NetSettings s) => {
       'idleMs': s.idleTimeout.inMilliseconds,
       'pingMs': s.pingInterval.inMilliseconds,
       'knockMs': s.knockTimeout.inMilliseconds,
+      'newPerSecond': s.newConnectionsPerSecond,
+      'newBurst': s.newConnectionBurst,
+      'newLanPerSecond': s.newLanConnectionsPerSecond,
+      'newLanBurst': s.newLanConnectionBurst,
+      'attemptMs': s.attemptDelay.inMilliseconds,
+      'connectMs': s.connectTimeout.inMilliseconds,
+      'maxConn': s.maxConnections,
+      'maxPerAddress': s.maxConnectionsPerAddress,
+      'statusPerSecond': s.statusAnswersPerSecond,
+      'statusBurst': s.statusAnswerBurst,
+      'statusGroupPerSecond': s.statusAnswersPerGroupPerSecond,
+      'statusGroupBurst': s.statusAnswerGroupBurst,
+      'offPasswordPerMinute': s.offNetworkPasswordTriesPerMinute,
+      'failsBeforeLockout': s.passwordFailuresBeforeLockout,
+      'lockoutMs': s.passwordLockout.inMilliseconds,
+      'maxLockoutMs': s.maxPasswordLockout.inMilliseconds,
+      'maxOff': s.maxOffNetworkConnections,
+      'maxUnjoinedOff': s.maxUnjoinedOffNetwork,
+      'offV6Bits': s.offNetworkIPv6GroupBits,
+      'offFirstByteMs': s.offNetworkFirstByteTimeout.inMilliseconds,
+      'forwarders': [...s.forwarders],
     };
 
 NetSettings _netFrom(Map spec) => NetSettings(
@@ -409,6 +532,27 @@ NetSettings _netFrom(Map spec) => NetSettings(
       idleTimeout: Duration(milliseconds: spec['idleMs'] as int),
       pingInterval: Duration(milliseconds: spec['pingMs'] as int),
       knockTimeout: Duration(milliseconds: spec['knockMs'] as int),
+      newConnectionsPerSecond: spec['newPerSecond'] as double,
+      newConnectionBurst: spec['newBurst'] as int,
+      newLanConnectionsPerSecond: spec['newLanPerSecond'] as double,
+      newLanConnectionBurst: spec['newLanBurst'] as int,
+      attemptDelay: Duration(milliseconds: spec['attemptMs'] as int),
+      connectTimeout: Duration(milliseconds: spec['connectMs'] as int),
+      maxConnections: spec['maxConn'] as int,
+      maxConnectionsPerAddress: spec['maxPerAddress'] as int,
+      statusAnswersPerSecond: spec['statusPerSecond'] as double,
+      statusAnswerBurst: spec['statusBurst'] as int,
+      statusAnswersPerGroupPerSecond: spec['statusGroupPerSecond'] as double,
+      statusAnswerGroupBurst: spec['statusGroupBurst'] as int,
+      offNetworkPasswordTriesPerMinute: spec['offPasswordPerMinute'] as int,
+      passwordFailuresBeforeLockout: spec['failsBeforeLockout'] as int,
+      passwordLockout: Duration(milliseconds: spec['lockoutMs'] as int),
+      maxPasswordLockout: Duration(milliseconds: spec['maxLockoutMs'] as int),
+      maxOffNetworkConnections: spec['maxOff'] as int,
+      maxUnjoinedOffNetwork: spec['maxUnjoinedOff'] as int,
+      offNetworkIPv6GroupBits: spec['offV6Bits'] as int,
+      offNetworkFirstByteTimeout: Duration(milliseconds: spec['offFirstByteMs'] as int),
+      forwarders: (spec['forwarders'] as List).cast<String>(),
     );
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -431,13 +575,14 @@ Future<void> _hostMain(Map<String, Object?> spec) async {
     final cert = HostCertificate.fromJson(spec['certificate']);
     net = NetHost(
         certificate: cert,
-        address: InternetAddress(spec['bind'] as String),
+        address: spec['bind'] == null ? null : InternetAddress(spec['bind'] as String),
         requestedPort: spec['port'] as int,
         settings: _netFrom(spec['net'] as Map),
-        lanOnly: true);
+        admission: NetAdmission.values.byName(spec['admission'] as String));
     storage = FileHostStorage(Directory(spec['dir'] as String));
     host = _openSession(spec, storage, net.outboxFor(sessionId));
     net.attach(sessionId, host);
+    net.describe(sessionId, name: spec['name'] as String?, listed: spec['listed'] == true);
     await net.start();
   } on Object catch (e) {
     reply.send({'ev': 'failed', 'error': e is StateError ? e.message : e is ArgumentError ? '${e.message}' : '$e'});
@@ -511,6 +656,12 @@ Future<void> _hostMain(Map<String, Object?> spec) async {
         }
         (spec['added'] as List).remove(hash);
         (m['reply'] as SendPort).send(live);
+      case 'candidates':
+        final list = [
+          for (final e in (m['c'] as List))
+            if (InviteCandidate.tryParse(e as String) case final InviteCandidate c) c,
+        ];
+        net.announceCandidates(sessionId, list);
       case 'stop':
         timer.cancel();
         await net.shutdown();
