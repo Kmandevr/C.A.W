@@ -1,6 +1,6 @@
-// The standalone host program (caw_collab/bin/caw_host.dart): a member's op round-trips over the in-memory
-// transport and is stored in the data dir, a restart from that dir still has it, the log holds no secret, and a
-// bad command line or config is refused with a clear message.
+// caw-server's --config mode, through its earlier name (caw_collab/bin/caw_host.dart, an alias of caw_server.dart):
+// a member's op round-trips over the in-memory transport and is stored in the data dir, a restart from that dir
+// still has it, the log holds no secret, and a bad command line or config is refused with a clear message.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -117,7 +117,7 @@ void main() {
   test('--help and --version print and exit 0; --check opens the sessions without serving', () async {
     final out = StringBuffer(), err = StringBuffer();
     expect(await caw_host.run(['--help'], out: out, err: err), caw_host.exitOk);
-    expect(out.toString(), contains('Usage: caw_host'));
+    expect(out.toString(), contains('Usage: caw-server'));
     expect(await caw_host.run(['--version'], out: out, err: err), caw_host.exitOk);
     expect(await caw_host.run(['--config', config, '--check'], out: out, err: err), caw_host.exitOk);
     expect(Directory('${dir.path}/data/sessions/band').existsSync(), isTrue);
@@ -132,7 +132,7 @@ void main() {
       return err.toString();
     }
 
-    expect(await refused([]), contains('--config <file> is required'));
+    expect(await refused(['--config', config, '--pair']), contains('--pair is not for --config runs'));
     expect(await refused(['--config', config, '--nope']), contains('unknown option'));
     expect(await refused(['--config', config, '--port', '0']), contains('outside 1-65535'));
     expect(await refused(['--config', config, '--invite', '--bind', '0.0.0.0']), contains('needs --advertise'));

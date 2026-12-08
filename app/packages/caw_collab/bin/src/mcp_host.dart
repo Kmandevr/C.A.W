@@ -1,0 +1,156 @@
+// caw-server's AI connector: the MCP core (package:caw_collab/mcp.dart) served from the server, reading one of its
+// sessions through a read-only workspace. Edits, rendering and building wait for projects stored on the server; the
+// token and the LAN listener's certificate are kept in <data>/mcp.json, readable by the server's user only.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:caw_collab/caw_collab.dart';
+import 'package:caw_collab/mcp.dart';
+import 'package:caw_collab/server.dart';
+
+/// The most bytes <data>/mcp.json may hold.
+const maxMcpFileBytes = 16 * 1024;
+
+/// What the AI connector reads on the server: the tree of the session the settings name (or the only session),
+/// read-only. Every edit is refused with [readOnlyReason]: an AI edits through a C.A.W app's own connector for now.
+class ServerWorkspace implements AgentWorkspace {
+  ServerWorkspace(this._session);
+
+  /// The session to read, or null when there is none to choose.
+  final HostCore? Function() _session;
+
+  static const readOnlyReason = 'The server\'s AI connector reads sessions only for now: make changes through the AI '
+      'connector of a C.A.W app in the session, or ask a person in it.';
+
+  @override
+  CollabTree? readTree() {
+    final h = _session();
+    return h == null ? null : CollabTree.fromSnapshot(projectSchema, h.tree.snapshot());
+  }
+
+  @override
+  String? get projectId => _session()?.config.sessionId;
+
+  @override
+  Map<String, Object?> status() {
+    final h = _session();
+    return {
+      'host': 'caw-server',
+      'readOnly': true,
+      if (h != null) ...{'session': h.config.sessionId, 'membersOnline': h.connectedMembers.length, 'seq': h.seq},
+    };
+  }
+
+  @override
+  String? get editBlocked => _session() == null ? 'No session is chosen for the server\'s AI connector.' : readOnlyReason;
+
+  @override
+  String? check(CollabTree next) => readOnlyReason;
+
+  @override
+  void commit(CollabTree next, Set<String> touched, String label, AgentIdentity agent) => throw StateError(readOnlyReason);
+
+  @override
+  bool isNative(Op op, CollabTree before) => false;
+
+  @override
+  bool nativeTrusted(Op op, CollabTree before) => false;
+
+  @override
+  List<NativeChange> describeNative(Op op, CollabTree before) => const [];
+
+  @override
+  List<Op> opsFor(AgentAction action, CollabTree current) => throw ArgumentError(readOnlyReason);
+
+  @override
+  List<Map<String, Object?>> trackTemplates() => const [];
+
+  @override
+  List<Map<String, Object?>> components() => const [];
+
+  @override
+  AgentRenderer get renderer => const UnavailableRenderer('The server has no renderer yet: render in your own tools, or '
+      'ask a person in the session to play it');
+}
+
+/// The connector on the server: settings from the server's settings plus the token and certificate kept in
+/// [file], an MCP core over a [ServerWorkspace], and its HTTP listener.
+class ServerMcp {
+  ServerMcp({required this.file, required this.settings, required HostCore? Function() session, required String version}) {
+    connector = _load();
+    final workspace = ServerWorkspace(session);
+    final book = AgentEditBook(workspace: workspace, settings: () => connector);
+    final core = McpServer(
+      tools: CawAgentTools(workspace: workspace, book: book, settings: () => connector),
+      serverName: 'caw-server',
+      serverVersion: version,
+      instructions: '$cawAgentInstructions\nOn caw-server the connector reads one session and cannot change it yet.',
+      allowLegacy: () => connector.legacyClients,
+    );
+    http = McpHttpServer(core: core, settings: () => connector);
+    _sync();
+  }
+
+  final String file;
+  final ServerSettings Function() settings;
+  late final ConnectorSettings connector;
+  late final McpHttpServer http;
+
+  ConnectorSettings _load() {
+    final f = File(file);
+    Object? json;
+    try {
+      if (f.existsSync() && f.lengthSync() <= maxMcpFileBytes) json = jsonDecode(f.readAsStringSync());
+    } on FormatException {
+      json = null;
+    } on FileSystemException {
+      json = null;
+    }
+    final c = ConnectorSettings.fromJson(json);
+    if (c.tokenReplaced) _save(c);
+    return c;
+  }
+
+  /// Copies the server's settings into the connector's (port, bind, limits, log); makes the LAN certificate the
+  /// first time it is needed.
+  void _sync() {
+    final s = settings();
+    final c = connector
+      ..enabled = s.mcpEnabled
+      ..port = s.mcpPort
+      ..bind = ConnectorBind.byWire(s.mcpBind, ConnectorBind.localhost)
+      ..requestsPerMinute = s.mcpRequestsPerMinute
+      ..legacyClients = s.mcpLegacyClients
+      ..activityLog = s.mcpActivityLog;
+    http.core.log.enabled = s.mcpActivityLog;
+    if (c.bind == ConnectorBind.lan && c.tlsIdentity == null) {
+      c.tlsIdentity = HostCertificate.generate().toJson();
+      _save(c);
+    }
+  }
+
+  void _save(ConnectorSettings c) {
+    writePrivateFile(file, jsonEncode({'token': c.token, if (c.tlsIdentity != null) 'tls': c.tlsIdentity}));
+  }
+
+  /// Starts the listener when the settings have it on; returns its port, or null when off.
+  Future<int?> start() async {
+    _sync();
+    if (!connector.enabled) return null;
+    return http.start();
+  }
+
+  /// Applies changed settings: stops, and starts again when on.
+  Future<int?> restart() async {
+    await http.stop();
+    return start();
+  }
+
+  Future<void> stop() => http.stop();
+
+  /// A new token; clients with the old one are refused from the next request.
+  void regenerateToken() {
+    connector.regenerateToken();
+    _save(connector);
+  }
+}

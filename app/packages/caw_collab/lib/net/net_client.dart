@@ -165,6 +165,13 @@ class NetClientLink implements ClientTransport {
           candidates: invite.candidates, sessionId: invite.sessionId, fingerprint: invite.fingerprint, key: key,
           client: client, inviteSecret: invite.secret, settings: settings, onKnocking: onKnocking, cancel: cancel);
 
+  /// A TLS connection to the first of [candidates] that presents the certificate whose SHA-256 is [fingerprint],
+  /// raced as [connect] races them, for another protocol on the same listener (the server's admin protocol).
+  /// Throws [NetJoinError] ([NetJoinError.pinMismatch] or [NetJoinError.unreachable]).
+  static Future<({RawSecureSocket socket, InviteCandidate via})> connectPinned(List<InviteCandidate> candidates, String fingerprint,
+          {NetSettings settings = const NetSettings(), Future<void>? cancel}) =>
+      _race(netCandidateOrder(candidates), fingerprint, settings, cancel);
+
   /// Races [targets] to a TLS session with the pinned certificate ([connect]).
   static Future<({RawSecureSocket socket, InviteCandidate via})> _race(
       List<InviteCandidate> targets, String fingerprint, NetSettings settings, Future<void>? cancel) {
