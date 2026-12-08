@@ -24,7 +24,7 @@ Project memory for C.A.W. Open this docs/ folder as a vault in Obsidian, or read
 - [Engine reference](engine.md): the built engine: patterns, playback, project file, exports, C API, CLI, tests
 - [Modular engine implementation status](engine-build-status.md): evidence-based ledger of built engine components, incomplete integrations and verification
 - [Native module SDK](native-module-sdk.md): the versioned C ABI contract and remaining host/loading work
-- [AI connector](ai-connector.md): the local MCP server an AI client uses to read and edit the open project, its security, settings, tools, Ask and Direct edits and undo (built, no screens yet)
+- [AI connector](ai-connector.md): the local MCP server an AI client uses to read and edit the open project, its security, settings, permissions (auto-allow level, Allow once/always/Deny), tools, undo and kept history (built, no screens yet)
 - [App](app.md): factual inventory of the eight current workspaces, engine integration, storage, build and tests
 - [Engine performance](engine-performance.md): the CI bench suite (`caw_bench SECONDS 500`, the Bench workflow), its scenarios, the per-target baseline and the speed phases' before/after tables
 - [Performance](performance.md): how the engine and app are measured for low-end devices, the audit's ranked bottlenecks and fixes with before/after numbers

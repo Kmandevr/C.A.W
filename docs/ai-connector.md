@@ -1,7 +1,7 @@
 ---
 title: AI connector
-summary: The local MCP server an AI client uses to read and edit the open project: protocol, security, settings, tools, Ask and Direct edits, undo and tests (built, no screens yet).
-covers: [app/packages/caw_collab/lib/mcp/, app/packages/caw_collab/lib/mcp.dart, app/lib/model/ai/, app/test/mcp_server_test.dart, app/test/mcp_edits_test.dart, app/test/mcp_fake_workspace.dart, app/test/ai_connector_test.dart]
+summary: The local MCP server an AI client uses to read and edit the open project: protocol, security (TLS on the local network), settings, the auto-allow level and Allow once/always/Deny, tools, undo, kept history and tests (built, no screens yet).
+covers: [app/packages/caw_collab/lib/mcp/, app/packages/caw_collab/lib/mcp.dart, app/lib/model/ai/, app/lib/model/templates.dart, app/test/mcp_server_test.dart, app/test/mcp_edits_test.dart, app/test/mcp_fake_workspace.dart, app/test/ai_connector_test.dart]
 updated: 2026-12-08
 ---
 
@@ -13,8 +13,8 @@ The owner's direction (2026-12-08): an "MCP server plus prompt" that runs locall
 
 ## Where the code is
 
-- **Core** (`app/packages/caw_collab/lib/mcp/`, one import `package:caw_collab/mcp.dart`): pure Dart, no new dependency. It sits in `caw_collab` because the AI's edits are that package's tree ops on the project schema, and the standalone `caw_host` program lives there too. `settings.dart` and `token.dart` (settings and the bearer token), `rpc.dart` (JSON-RPC errors and replies), `server_core.dart` (the protocol without a transport, the activity log), `http_server.dart` (the listener), `tools.dart`, `workspace.dart` (what the app supplies), `edits.dart` (checking, the approval queue, undo), `agent_tools.dart` (C.A.W's tools and the guide every client gets) and `prompt.dart` (the text to copy).
-- **App** (`app/lib/model/ai/`): `ai_settings_store.dart` keeps the settings in app-private `ai-connector.json` beside `settings.json` (atomic writes; a missing or damaged file is replaced by defaults with a new token and saved at once); `ai_workspace.dart` is the open project as the workspace; `ai_connector.dart` ties settings, server, edits, log and prompt together (`AiConnector.forApp(state, appVersion:)`).
+- **Core** (`app/packages/caw_collab/lib/mcp/`, one import `package:caw_collab/mcp.dart`): pure Dart, no new dependency. It sits in `caw_collab` because the AI's edits are that package's tree ops on the project schema, and the standalone `caw_host` program lives there too. `settings.dart` and `token.dart` (settings, allow rules and the bearer token), `permissions.dart` (categories, auto-allow levels, rules, the agent's identity, cleaning the AI's text), `native_diff.dart` (the line diff of native source), `rpc.dart` (JSON-RPC errors and replies), `server_core.dart` (the protocol without a transport, the activity log), `http_server.dart` (the listener), `tools.dart`, `workspace.dart` (what the app supplies), `edits.dart` (checking, the requests waiting for the user, undo, kept history), `agent_tools.dart` (C.A.W's tools and the guide every client gets) and `prompt.dart` (the text to copy).
+- **App** (`app/lib/model/ai/`): `ai_settings_store.dart` keeps the settings in app-private `ai-connector.json` beside `settings.json` (atomic writes; a missing or damaged file is replaced by defaults with a new token and saved at once); `ai_history_store.dart` keeps the log and settled requests in `ai-history.json`; `ai_workspace.dart` is the open project as the workspace (and turns the higher-level tools into ops with the app's own model, `prepareTrackTemplate` from `templates.dart` included); `ai_connector.dart` ties settings, server, requests, log, history and prompt together (`AiConnector.forApp(state, appVersion:)`).
 
 ## Protocol
 
@@ -26,26 +26,77 @@ The owner's direction (2026-12-08): an "MCP server plus prompt" that runs locall
 
 ## Security
 
-- **[Fact]** Binds 127.0.0.1 unless the user picks the local network (`0.0.0.0`). Every request needs `Authorization: Bearer <token>`: `caw_mcp_` and 32 random bytes from `Random.secure` as base64url, compared in constant time; a wrong one is 401 with `WWW-Authenticate: Bearer`, and after 30 failures in a minute unauthenticated requests are 429 for the rest of it. Regenerating the token refuses the old one from the next request.
+- **[Fact]** Binds 127.0.0.1 over plain HTTP unless the user picks the local network: then `0.0.0.0` over **TLS**, with C.A.W's own self-signed P-256 certificate (`HostCertificate` from `lib/net/certificate.dart`, the one live sessions use), made on the first such start and kept in `ai-connector.json` (`tls`). The prompt gives its SHA-256 fingerprint (and `AiConnector.certificatePem` the certificate) to pin: the certificate names no host (no subjectAltName), so a client that only checks a CA chain refuses it, and the user's client must pin or explicitly trust it. Switching from the local network back to localhost makes a new token, so one that crossed the network stops working; `lanWarning` is the text the settings screen shows with the option. Every request needs `Authorization: Bearer <token>`: `caw_mcp_` and 32 random bytes from `Random.secure` as base64url, compared in constant time; a wrong one is 401 with `WWW-Authenticate: Bearer`, and after 30 failures in a minute unauthenticated requests are 429 for the rest of it. Regenerating the token refuses the old one from the next request.
 - `Origin`, when sent, must be one the user allowed (none by default) or it is 403 (a JSON-RPC error with no id); an allowed origin gets CORS headers. Bound to 127.0.0.1, the `Host` must be 127.0.0.1, localhost or ::1 (DNS rebinding).
 - Limits: body size (the setting, 1 MiB default, 413 by `Content-Length` or while reading), 15 s to send it (408), `application/json` only (415), an `Accept` that rules JSON out (406), JSON nesting 64 levels before the parser runs (the codec's `parseJsonLimited`), the request rate (429 with `Retry-After`), 8 requests in flight (503), tool results at 200,000 characters.
-- The activity log is in memory (200 entries) and holds the client's self-reported name, the method, the tool and the outcome: never arguments or the token. The token lives only in `ai-connector.json` and the prompt the user copies (which can leave it out).
+- The activity log (200 entries) holds the client's self-reported name, the method, the tool and the outcome: never arguments or the token. The token lives only in `ai-connector.json` and the prompt the user copies (which can leave it out).
+- Text the AI wrote (a request's label and its change lines, node names) is cleaned of control, bidi and zero-width characters and cut (`plainAiText`), and a request's JSON names those fields in `aiText` so the approval prompt can show them as the AI's words. Native source is never cut: the prompt gets every file whole, before and after, with a line diff and a flag for hidden characters.
 
 ## Settings
 
-`ConnectorSettings` (clamped on read; defaults in brackets): enabled [off]; port [47615, **[Assumption]** unused by anything else]; bind localhost or LAN [localhost]; edits Blocked (read-only), Ask or Direct [Ask]; deletes the same, never looser than edits in effect [Ask]; token and regenerate; requests a minute [120, 10-6000]; ops per edit [200, 1-2000]; request size [1 MiB, 16 KiB-8 MiB]; how long an Ask call waits for the user before answering "pending" [60 s, 0-300]; pending expiry [30 min]; activity log [on]; earlier clients [on]; allowed browser origins [none]; public tunnel [off: a setting only, nothing reads it]. Reading is always allowed while the connector runs. Native code always asks (below); no setting changes that.
+`ConnectorSettings` (version 2, clamped on read; defaults in brackets): enabled [off]; port [47615, **[Assumption]** unused by anything else]; bind localhost or LAN [localhost]; the auto-allow level [reads only]; the Allow-always rules [none]; token and regenerate; the TLS identity (made when needed); requests a minute [120, 10-600]; ops per edit [200, 1-2000]; request size [1 MiB, 16 KiB-8 MiB]; how long a call that needs the user waits before answering "pending" [60 s, 0-300]; pending expiry [30 min]; activity log [on]; earlier clients [on]; allowed browser origins [none]; public tunnel [off: a setting only, nothing reads it].
+
+## Permissions
+
+The owner's model (2026-12-08). **[Fact] Built:**
+
+- Every call has a **category**, from least to most: read; edit; destructive (an edit with a `delete`, or an undo that removes what an edit added); render (renders or analyses audio, costing CPU and battery); native (changes or loads native code).
+- The user's **auto-allow level** runs what is at or below it without asking. The levels are: nothing; reads only; edits; edits and deletes; everything except native code; everything.
+  - Native code sits at the top.
+  - A change to a C++ component's source that the user's trust store already trusts for that component (`NativeTrustStore.decide`, same dependencies) counts as trusted, and so does a device that loads such a component. Neither asks.
+  - **[Fact] Not built:** the project format can't reference a CLAP or VST3 plug-in yet, so no plug-in device can be detected. When one can, it joins `AppAgentWorkspace.isNative`.
+- Anything above the level waits: the call answers `pending` after waiting up to the setting. The user answers in the app with **Allow once**, **Allow always** or **Deny** (`AiConnector.allowOnce`, `allowAlways`, `deny`); no tool can.
+  - Allow once applies an edit to the project as it is then. It is re-checked, and fails with nothing changed if it no longer applies. For another call, it lets that tool's next call through.
+  - Allow always also stores a rule for this agent. It covers that tool alone, or the whole category when the tool is the general `caw_apply_edit`/`caw_undo_edit` or the user picks it.
+  - Rules are listed (`AiConnector.rules`) and revoked (`revokeRule`). Both are saved at once.
+- At most 16 requests wait at once. A waiting request expires after the setting.
+- `caw_status` reports the level and this agent's rules. It shows the project's state only while reads are allowed.
 
 ## Tools and edits
 
-Tools: `caw_status`, `caw_project_summary`, `caw_list_tracks`, `caw_read_node` (a node to depth 3; large values left out unless one `field` is asked for), `caw_read_code` (a pattern's `source`), `caw_schema`, `caw_propose_edit`, `caw_apply_edit`, `caw_edit_status`, `caw_list_edits`, `caw_undo_edit`, `caw_render` and `caw_analyse` (both "unavailable" from `UnavailableRenderer`).
+Read tools:
+- `caw_status`, `caw_project_summary` and `caw_list_tracks`.
+- `caw_read_node`: a node to depth 3; large values are left out unless one `field` is asked for.
+- `caw_read_code`: a pattern's `source`.
+- `caw_schema`, `caw_list_templates` and `caw_list_components` (devices' parameters and ranges).
+- `caw_propose_edit`.
 
-- **The project as the AI sees it** is the shared tree ([app](app.md), "Project as a shared tree": `ProjectTree.toTree`). An edit is a list of tree ops (`set`, `insert`, `move`, `delete`, `revive`, `text`) as JSON without the header; the connector fills author `agent`, a node id for an insert that gives none (the kind's prefix: track `t`, clip `c`, audio clip `ac`, pattern `p`, device `d`, send `s`, lane `al`; a track's, clip's, audio clip's or pattern's `id` field too) and a key that appends. Ops apply in order to a copy, each through the tree's checks; the copy must then read back as a project (`ProjectTree.fromTree`, the file's own reader). The diff is one line per op.
-- **Categories:** an edit with a `delete` is destructive; one that sets the project's `cpp_components` with a source the user's trust store doesn't already trust for that component (`NativeTrustStore.decide`) is native. Blocked refuses; Direct applies at once; Ask queues it, and the call waits up to the setting, then answers `pending` for `caw_edit_status`. Native always asks, even in Direct. At most 16 wait at once.
-- **Approval:** only the app resolves one (`AiConnector.approve`, `reject`); no tool can. An approved edit is re-checked against the project as it is then: if it no longer applies it fails and nothing changes.
-- **Applying:** `AppAgentWorkspace.commit` turns the tree into a project and applies it through `AppState.applySessionSong`, the path another author's change takes: one edit sent to the engine and saved, no step of the user's undo, and the user's own steps skip every node it touched (each counted as changed whole).
-- **Undo:** each applied edit keeps its ops' inverses and the state of every node it touched. Undo applies the inverses, reversed, only while those nodes are as the edit left them, and otherwise names what changed since. The AI's undo is an edit and needs the edit permission; the user's undo from the app (`AiConnector.undo`) does not. The last 100 edits are kept, in memory.
+Higher-level edits:
+- `caw_add_track`: empty, or from a track template.
+- `caw_write_pattern`: replaces a pattern's code, or adds a pattern. The code must keep its pattern header, since the project keeps only pattern modules.
+- `caw_set_parameter`: checked against the parameter's range.
+- `caw_set_track`: name, volume, pan, mute and solo.
+- `caw_add_device`.
+
+General edits: `caw_apply_edit`, `caw_edit_status`, `caw_list_edits` and `caw_undo_edit`.
+
+Rendering: `caw_render` and `caw_analyse`, both "unavailable" from `UnavailableRenderer`.
+
+- **The project as the AI sees it** is the shared tree ([app](app.md), "Project as a shared tree": `ProjectTree.toTree`).
+  - An edit is a list of tree ops (`set`, `insert`, `move`, `delete`, `revive`, `text`) as JSON without the header.
+  - The connector fills in the author, which is the agent's id.
+  - An insert that gives no node id gets one, with the kind's prefix: track `t`, clip `c`, audio clip `ac`, pattern `p`, device `d`, send `s`, lane `al`. A track, clip, audio clip or pattern also gets its `id` field. An insert that gives no key gets one that appends.
+  - A higher-level tool's ops come from the app: it applies the action to a copy of the project with its own model, then diffs the trees (`treeDiff`).
+  - Either way, ops apply in order to one copy of the tree, each through the tree's checks. The native check looks at the tree just before each op. The copy must then read back as a project (`ProjectTree.fromTree`, the file's own reader). A repeated or empty C++ `component_id` is refused, and such a component is never trusted.
+  - The diff is one line per op.
+- **Applying:** `AppAgentWorkspace.commit` turns the tree into a project and applies it through `AppState.applySessionSong`, the path another author's change takes.
+  - It is one edit, sent to the engine and saved.
+  - It is no step of the user's undo, and the user's own steps skip every node it touched (each counted as changed whole).
+  - Each edit carries the **agent's identity** (`AgentIdentity`: id, name, owner). For now there is one identity, `agent`. An AI joining a live session as its own member is a later batch.
+  - Once settled, a request drops the checked tree and the before/after values of its change lines. An applied edit keeps only what its undo needs.
+- **Undo** stays apart from the user's own undo (owner, 2026-12-08).
+  - Each applied edit keeps its ops' inverses and the state of every node it touched.
+  - Undo applies the inverses, reversed, as a new request with the category they really have, so undoing an insert needs the delete permission.
+  - It is refused when a node the edit changed has changed since, or when something was put inside what the edit added (it would hide it), and it names what.
+  - An undo that waited for the user is checked again when allowed.
+  - An AI undoes only its own edits, on the project they were made on. The user's undo from the app (`AiConnector.undo`) needs no approval.
+- **Kept history:** while the activity log is on, the log (200 entries) and the last 100 settled requests are kept in app-private `ai-history.json`, capped at 4 MiB.
+  - An applied edit keeps what its undo needs, so it can still be undone after a restart.
+  - The file is written a moment after each change.
+  - It is read back as untrusted: anything malformed is skipped.
+  - Turning the log off deletes the file.
 - **[Assumption]** Edits are refused while the app is starting or its history is held (a take, a preview). In a live session the AI's edit reaches the session as this user's.
 
 ## Tests
 
-`app/test/mcp_server_test.dart` (over real HTTP on a loopback port: discover, tools/list and tools/call, header, version, capability and method errors, `initialize` and earlier requests, legacy off, token, regenerated token, Origin, Host, size, malformed JSON, batches, methods, paths, content type, rate limit), `app/test/mcp_edits_test.dart` (Ask and Direct, waiting, approval re-check, decline, expiry, read-only, deletes, native, made ids and keys, refusals, undo and its conflict check, the user's undo, the read tools) over `mcp_fake_workspace.dart`, and `app/test/ai_connector_test.dart` (settings round trip, defaults and clamping, the token, the store, the workspace over a real `ProjectDoc`, the native trust gate, start, serve, regenerate and stop, the prompt).
+`app/test/mcp_server_test.dart` (over real HTTP on a loopback port: discover, tools/list and tools/call, header, version, capability and method errors, `initialize` and earlier requests, legacy off, token, regenerated token, Origin, Host, size, malformed JSON, batches, methods, paths, content type, rate limit), `app/test/mcp_edits_test.dart` (the levels, Allow once/always/Deny, rule scope and revoke, reads asking, waiting, expiry, approval re-check on the project and its id, deletes, native and its whole source and diff, cleaned AI text, undo as a delete, undo refused when it would hide or overwrite, an approved undo re-checked, another agent's edit, settled edits releasing memory, history round trip, the higher-level tools, made ids and keys, refusals, the read tools) over `mcp_fake_workspace.dart`, and `app/test/ai_connector_test.dart` (settings and rules round trip, defaults and clamping, the rate cap, the token, the store, the workspace over a real `ProjectDoc` with the agent's identity, the native trust gate, repeated component ids, every higher-level action, start, serve, regenerate and stop, TLS on the local network with a pinned fingerprint and the new token on leaving it, Allow always and revoke saved, history across restarts and its removal, the prompt).
