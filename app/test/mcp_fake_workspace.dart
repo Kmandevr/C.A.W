@@ -93,6 +93,22 @@ class FakeWorkspace implements AgentWorkspace {
   @override
   Map<String, Object?>? context() => contextData;
 
+  @override
+  String? patternText(String pattern) => null;
+
+  @override
+  Map<String, Object?>? readNotes(String node) =>
+      tree.node(node)?.kind == 'pattern' ? {'id': node, 'text': tree.node(node)!.fields['source'], 'notes': const []} : null;
+
+  /// What caw_harmony answers (null: no project).
+  Map<String, Object?>? harmonyData = const {'bars': []};
+
+  @override
+  Map<String, Object?>? harmony(Map<String, Object?> args) => harmonyData;
+
+  @override
+  Map<String, Object?>? clipTimes(String node) => tree.node(node)?.kind == 'clip' ? const {'range': 'bar 1'} : null;
+
   /// The renderer the tools see.
   AgentRenderer render = const UnavailableRenderer();
 

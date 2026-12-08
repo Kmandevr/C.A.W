@@ -1,0 +1,283 @@
+// The AI connector's musical reads over a real ProjectDoc stored as the file stores it (patterns as MIDI):
+// caw_read_code giving the pattern text decoded from the MIDI, that text round-tripping MIDI -> text -> MIDI with its
+// bends, caw_write_pattern taking it back, caw_read_notes in bars and beats with bends in semitones, caw_harmony
+// over the loop range (bends and transpose applied, drums left out, chord labels, the key the notes play against the
+// project's key field), caw_context's whole-song picture and loop warnings, caw_place over the loop range, and the
+// instrument templates (a real piano).
+import 'dart:convert';
+
+import 'package:caw/engine/component_info.dart';
+import 'package:caw/model/ai/ai_actions.dart';
+import 'package:caw/model/ai/ai_workspace.dart';
+import 'package:caw/model/ai/music_theory.dart';
+import 'package:caw/model/clip_midi.dart';
+import 'package:caw/model/pattern_doc.dart';
+import 'package:caw/model/project.dart';
+import 'package:caw/model/tempo_map.dart';
+import 'package:caw_collab/mcp.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'ai_fake_host.dart';
+
+const _bass = '---\ncaw: 1\nkind: pattern\nname: Bass\nlength: 64\n---\n0 E2 16 0.8\n16 F2 16 0.8\n32 D2 16 0.8\n'
+    '48 A#1 16 0.8\n';
+// The pad holds an F4 that bends down 7 semitones to A#3, over an E3 and a B3.
+const _pad = '---\ncaw: 1\nkind: pattern\nname: Pad\nlength: 64\n---\n0 E3,B3 64 0.6\n0 F4 32 0.6  bend 0:0 1:-7\n';
+const _drums = '---\ncaw: 1\nkind: pattern\nname: Beat\nlength: 16\n---\n0 C2 1 1\n4 D2 1 1\n';
+
+/// The owner's 2026-12-08 song, shaped: key field "A minor", loop range bars 9-16, loop_bars 4, an E-Phrygian-ish
+/// bass and a bending pad an octave down by the instrument's transpose, and drums.
+ProjectDoc _stored() {
+  final p = ProjectDoc(id: 'song', name: 'Song', bpm: 90, key: 'A minor', loopBars: 4,
+      timeSignatures: const [TimeSignature(0, 0, 4, 4)], loopRange: true, loopStartSteps: 128, loopEndSteps: 256, modules: [
+        ModuleDoc(id: 'mbass', name: 'Bass', source: _bass),
+        ModuleDoc(id: 'mpad', name: 'Pad', source: _pad),
+        ModuleDoc(id: 'mbeat', name: 'Beat', source: _drums),
+      ], layers: [
+        LayerDoc(id: 'lbass', name: 'Bass', color: 0, clips: [ClipDoc(id: 'cbass', patternId: 'mbass', startSteps: 128, lengthSteps: 128)]),
+        LayerDoc(id: 'lpad', name: 'Pad', color: 1, instrument: ComponentUseDoc('org.caw.sampler', {'transpose': 12}),
+            clips: [ClipDoc(id: 'cpad', patternId: 'mpad', startSteps: 128, lengthSteps: 128)]),
+        LayerDoc(id: 'ldrums', name: 'Drums', color: 2, instrument: ComponentUseDoc('org.caw.drums'),
+            clips: [ClipDoc(id: 'cbeat', patternId: 'mbeat', startSteps: 0, lengthSteps: 256)]),
+        LayerDoc(id: 'lkeys', name: 'Keys', color: 3),
+      ]);
+  // As the file stores it: patterns as MIDI, read back.
+  return ProjectDoc.fromJson(jsonDecode(jsonEncode(p.toJson())) as Map<String, dynamic>);
+}
+
+const _starling = NativeComponentInfo(id: 'org.caw.starling', name: 'Starling', role: 'instrument', builtin: true,
+    parameters: [
+      ComponentParameterInfo(id: 'variant', defaultValue: 0, min: 0, max: 2, choices: ['Piano', 'Classical guitar', 'Harp']),
+      ComponentParameterInfo(id: 'room', defaultValue: 0.2, min: 0, max: 1),
+    ],
+    presets: [
+      ComponentPresetInfo(name: 'Grand piano', params: {'variant': 0, 'room': 0.3}),
+      ComponentPresetInfo(name: 'Upright', params: {'variant': 0, 'room': 0.1}),
+      ComponentPresetInfo(name: 'Classical guitar', params: {'variant': 1}),
+    ]);
+
+void main() {
+  late FakeAgentHost host;
+  late AppAgentWorkspace ws;
+  late CawAgentTools tools;
+  late ConnectorSettings settings;
+  const caller = McpCaller(clientName: 'Test', protocolVersion: '2026-07-28');
+
+  setUp(() {
+    host = FakeAgentHost(_stored());
+    ws = AppAgentWorkspace(host);
+    settings = ConnectorSettings(approvalWaitSeconds: 0);
+    tools = CawAgentTools(workspace: ws, book: AgentEditBook(workspace: ws, settings: () => settings), settings: () => settings);
+  });
+
+  String node(String kind, String id) => nodeOfProjectId(ws.readTree()!, kind, id)!;
+  Future<Map<String, Object?>> ok(String tool, Map<String, Object?> args) async {
+    final r = await tools.call(tool, args, caller);
+    expect(r.isError, false, reason: r.text);
+    return r.structured!;
+  }
+
+  group('pattern text', () {
+    test('the tree stores MIDI, and caw_read_code gives the pattern text decoded from it', () async {
+      final pad = node('pattern', 'mpad');
+      expect(ws.readTree()!.node(pad)!.fields['midi'], isA<String>());
+      expect(ws.readTree()!.node(pad)!.fields['source'], isNull);
+      final code = await ok('caw_read_code', {'id': pad});
+      expect(code['source'], isA<String>());
+      expect(code['source'], contains('bend 0:0 1:-7'));
+      expect(PatternDoc.parse(code['source'] as String).doc!.notes.map((n) => formatPitch(n.pitch)), containsAll(['E3', 'B3', 'F4']));
+      final all = await ok('caw_read_code', const {});
+      expect([for (final p in all['patterns'] as List) (p as Map)['sourceLength']], everyElement(greaterThan(0)));
+    });
+
+    test('MIDI -> text -> MIDI gives the same notes and bends', () {
+      final doc = PatternDoc.parse(_pad).doc!;
+      final midi = clipMidiFromDoc(doc);
+      final text = clipTextFromMidi(midi);
+      final again = clipMidiToDoc(clipMidiFromText(text)!);
+      expect(again.notes.length, doc.notes.length);
+      for (var i = 0; i < doc.notes.length; i++) {
+        expect(again.notes[i].sameAs(doc.notes[i]), true, reason: '${again.notes[i]} vs ${doc.notes[i]}');
+      }
+      expect(again.notes.firstWhere((n) => n.pitch == 65).expr.bend, const [NotePoint(0, 0), NotePoint(1, -7)]);
+    });
+
+    test('caw_write_pattern takes the text caw_read_code gives, and a changed line plays', () async {
+      final bass = node('pattern', 'mbass');
+      final text = (await ok('caw_read_code', {'id': bass}))['source'] as String;
+      final changed = text.replaceFirst(RegExp(r'48(\s+)A#1'), '48 B1');
+      expect(changed, isNot(text));
+      final r = await ok('caw_write_pattern', {'id': bass, 'source': changed});
+      expect(r['status'], 'applied');
+      final notes = PatternDoc.parse(host.project.module('mbass')!.source).doc!.notes;
+      expect(notes.map((n) => formatPitch(n.pitch)), ['E2', 'F2', 'D2', 'B1']);
+      expect((await ok('caw_read_code', {'id': bass}))['source'], matches(RegExp(r'48\s+B1')));
+    });
+  });
+
+  test('caw_read_notes gives bars, beats, names, lengths, bends in semitones and the clips that play it', () async {
+    final r = await ok('caw_read_notes', {'id': node('clip', 'cpad')});
+    expect(r['name'], 'Pad');
+    expect(r['length_bars'], 4.0);
+    expect(r['text'], contains('bend 0:0 1:-7'));
+    final f4 = (r['notes'] as List).cast<Map>().firstWhere((n) => n['note'] == 'F4');
+    expect(f4['bar'], 1);
+    expect(f4['beat'], 1.0);
+    expect(f4['midi'], 65.0);
+    expect(f4['length_beats'], 8.0);
+    expect((f4['bend'] as Map)['lowest_semitones'], -7.0);
+    expect((f4['bend'] as Map)['ends_on'], 'A#3');
+    expect(((f4['bend'] as Map)['semitones_over_time'] as List).last, {'after_beats': 8.0, 'semitones': -7.0});
+    final played = (r['played_by'] as List).single as Map;
+    expect(played['range'], 'bars 9–16');
+    expect((await tools.call('caw_read_notes', {'id': 'nope'}, caller)).isError, true);
+  });
+
+  group('caw_harmony', () {
+    test('over the loop range: bends and transpose applied, drums left out, chords per beat and bar', () async {
+      final h = await ok('caw_harmony', const {});
+      expect((h['span'] as Map)['range'], 'bars 9–16');
+      final steps = (h['steps'] as List).cast<Map>();
+      expect(steps.length, 32);
+      // Bar 9 beat 1: bass E2, the pad an octave up by its transpose (E4 B4), its F5 just starting its bend.
+      expect(steps.first['bar'], 9);
+      expect(steps.first['bass'], 'E2');
+      expect(steps.first['pitches'], containsAll(['E2', 'E4', 'B4']));
+      expect(steps.first['pitches'], isNot(contains('C2')));  // the drums are not pitches
+      // Bar 10 beat 4: the F5 has bent most of the way down.
+      final late = steps.firstWhere((s) => s['bar'] == 10 && s['beat'] == 4.0);
+      expect(late['bent'], isNotEmpty);
+      expect((late['bent'] as List).first, contains('F5 bent'));
+      final bars = (h['bars'] as List).cast<Map>();
+      expect(bars.length, 8);
+      expect(bars.first['chord'], startsWith('E'));
+      final tracks = (h['tracks'] as List).cast<Map>();
+      expect(tracks.firstWhere((t) => t['name'] == 'Pad')['transpose_semitones'], 12.0);
+      expect(tracks.firstWhere((t) => t['name'] == 'Drums')['left_out'], contains('drums'));
+      final key = h['key'] as Map;
+      expect(key['stated'], 'A minor');
+      expect(key['bass_tonic'], 'E');
+      expect(key['note'], isA<String>());  // the stated key and what sounds disagree
+    });
+
+    test('step_beats, an explicit span, and refusals', () async {
+      final h = await ok('caw_harmony', {'start': {'bar': 9}, 'end': {'bar': 11}, 'step_beats': 4});
+      expect((h['steps'] as List).length, 2);
+      expect((h['steps'] as List).first, containsPair('chord', isA<String>()));
+      await expectLater(tools.call('caw_harmony', {'step_beats': 0.01}, caller), throwsArgumentError);
+      await expectLater(tools.call('caw_harmony', {'start': {'bar': 1}, 'end': {'bar': 200}, 'step_beats': 0.25}, caller),
+          throwsArgumentError);
+    });
+
+    test('reads never ask, whatever the level', () async {
+      settings.autoAllow = AutoAllow.nothing;
+      for (final t in ['caw_harmony', 'caw_help', 'caw_context']) {
+        expect((await tools.call(t, const {}, caller)).isError, false, reason: t);
+      }
+      expect((await tools.call('caw_read_notes', {'id': node('pattern', 'mbass')}, caller)).isError, false);
+    });
+  });
+
+  group('music theory', () {
+    test('Krumhansl-Kessler: a C major scale reads as C major, an A natural minor tune as A minor', () {
+      final cMajor = List<double>.filled(12, 0);
+      for (final pc in [0, 2, 4, 5, 7, 9, 11]) {
+        cMajor[pc] = pc == 0 || pc == 7 ? 3 : pc == 4 ? 2 : 1;
+      }
+      expect(estimateKey(cMajor)!.key, MusicKey.parse('C major'));
+      final aMinor = List<double>.filled(12, 0);
+      for (final (pc, w) in [(9, 4.0), (0, 2.0), (4, 3.0), (11, 1.0), (2, 1.0), (5, 1.0), (7, 1.0)]) {
+        aMinor[pc] = w;
+      }
+      expect(estimateKey(aMinor)!.key.name, 'A minor');
+    });
+
+    test('chord labels, modes and key names', () {
+      expect(chordLabel([40, 47, 55]), 'Em');
+      expect(chordLabel([52, 60, 67]), 'C/E');
+      expect(chordLabel([53, 57, 60, 64]), 'Fmaj7');
+      expect(chordLabel([40, 47]), 'E5');
+      expect(chordLabel([]), 'silence');
+      expect(modeOf(4, [4, 5, 7, 9, 11, 0, 2]), 'E phrygian');
+      expect(modeOf(4, [4, 5, 7, 9, 10, 0, 2]), 'E locrian');
+      expect(MusicKey.parse('A minor')!.name, 'A minor');
+      expect(MusicKey.parse('Bb')!.name, 'B♭ major');
+      expect(MusicKey.parse('nonsense'), isNull);
+      expect(noteName(60), 'C4');
+    });
+  });
+
+  group('context in bars and beats', () {
+    test('caw_context gives the loop as bars, every clip\'s range and loop, the patterns as text and the sounding key', () async {
+      final c = await ok('caw_context', const {});
+      final loop = c['loop'] as Map;
+      expect(loop['range'], 'bars 9–16');
+      expect(loop['length_bars'], 8.0);
+      expect(loop['length_beats'], 32.0);
+      expect([for (final x in loop['clips_sounding'] as List) (x as Map)['track_name']], containsAll(['Bass', 'Pad']));
+      expect(c['warnings'], [contains('loop_bars (4)')]);
+      final tracks = (c['tracks'] as List).cast<Map>();
+      final pad = tracks.firstWhere((t) => t['name'] == 'Pad');
+      expect(pad['instrument'], contains('org.caw.sampler'));
+      final clip = (pad['clips'] as List).single as Map;
+      expect(clip['range'], 'bars 9–16');
+      expect(clip['loop_length_beats'], 16.0);
+      expect(clip['repeats'], 2.0);
+      final patterns = (c['patterns'] as List).cast<Map>();
+      expect(patterns.firstWhere((p) => p['name'] == 'Bass')['text'], contains('A#1'));
+      expect(jsonEncode(c), isNot(contains('"midi"')));
+      expect((c['key'] as Map)['stated'], 'A minor');
+    });
+
+    test('caw_read_node gives a clip\'s times in bars', () async {
+      final r = await ok('caw_read_node', {'id': node('clip', 'cbass')});
+      expect((r['time'] as Map)['range'], 'bars 9–16');
+      expect((r['time'] as Map)['loop_length_bars'], 4.0);
+    });
+  });
+
+  group('caw_place over the loop range', () {
+    test('notes make a clip filling the loop exactly, looping at the length the others use', () async {
+      final r = await ok('caw_place', {'track': node('track', 'lkeys'), 'at': {'loop': true},
+        'notes': [{'pitch': 64, 'start_beats': 0, 'length_beats': 4}]});
+      expect(r['status'], 'applied');
+      final clip = host.project.layers.firstWhere((l) => l.id == 'lkeys').clips.single;
+      expect(clip.startSteps, 128);
+      expect(clip.lengthSteps, 128);
+      final m = host.project.module(clip.patternId)!;
+      expect(PatternDoc.parse(m.source).doc!.lengthSteps(4), 64);
+    });
+
+    test('a pattern clip takes the neighbours\' loop length; a track with a clip there is refused', () async {
+      final r = await ok('caw_place', {'track': node('track', 'lkeys'), 'at': {'loop': true}, 'pattern': node('pattern', 'mbeat')});
+      expect(r['status'], 'applied');
+      final clip = host.project.layers.firstWhere((l) => l.id == 'lkeys').clips.single;
+      expect(clip.loopSteps, 64);
+      final refused = await tools.call('caw_place', {'track': node('track', 'lbass'), 'at': {'loop': true},
+        'notes': [{'pitch': 40}]}, caller);
+      expect(refused.isError, true);
+      expect(refused.text, contains('caw_edit_notes'));
+    });
+  });
+
+  group('instrument templates', () {
+    test('caw_list_templates offers a piano, and caw_add_track makes a Starling piano with its preset', () async {
+      host.components = [...host.components, _starling];
+      final list = (await ok('caw_list_templates', const {}))['templates'] as List;
+      final piano = list.cast<Map>().firstWhere((t) => t['name'] == 'Piano');
+      expect(piano['id'], 'instrument:org.caw.starling:0');
+      expect(piano['presets'], ['Grand piano', 'Upright']);
+      settings.autoAllow = AutoAllow.edits;
+      settings.addRule(AgentCategory.structure, AgentIdentity.local);
+      final r = await ok('caw_add_track', {'template': piano['id'], 'name': 'Piano', 'preset': 'Upright'});
+      expect(r['status'], 'applied', reason: '$r');
+      final l = host.project.layers.last;
+      expect(l.name, 'Piano');
+      expect(l.instrument!.id, 'org.caw.starling');
+      expect(l.instrument!.preset, 'Upright');
+      expect(l.instrument!.params['variant'], 0);
+      final bad = await tools.call('caw_add_track', {'template': piano['id'], 'preset': 'Classical guitar'}, caller);
+      expect(bad.isError, true);
+    });
+  });
+}

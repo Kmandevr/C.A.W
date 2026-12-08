@@ -207,16 +207,16 @@ void main() {
       expect((await r.render({'length_beats': 1})).reason, 'session only');
     });
 
-    test('the tools report rendering available and run it under the render category', () async {
+    test('the tools report rendering available; caw_analyse runs as a read, caw_render asks as a render', () async {
       final ws = AppAgentWorkspace(_RenderOnlyHost(host), renderer: AppAgentRenderer(host, starter: fake));
       final settings = ConnectorSettings(approvalWaitSeconds: 0);
       final tools = CawAgentTools(workspace: ws, book: AgentEditBook(workspace: ws, settings: () => settings), settings: () => settings);
       const caller = McpCaller(clientName: 'Test', protocolVersion: '2026-07-28');
       expect((await tools.call('caw_status', const {}, caller)).structured!['rendering'], 'available');
-      final asked = await tools.call('caw_analyse', {'length_beats': 1}, caller);
-      expect(asked.structured!['status'], 'pending');  // renders ask at the default level
-      settings.autoAllow = AutoAllow.allButNative;
-      final done = await tools.call('caw_analyse', {'length_beats': 1}, caller);
+      final asked = await tools.call('caw_render', {'length_beats': 1}, caller);
+      expect(asked.structured!['status'], 'pending');  // a render that keeps a file asks at the default level
+      settings.autoAllow = AutoAllow.reads;
+      final done = await tools.call('caw_analyse', {'length_beats': 1}, caller);  // it keeps nothing: a read
       expect(done.isError, false);
       expect(done.structured!['rmsDb'] as double, closeTo(-9.03, 0.02));
     });

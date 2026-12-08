@@ -90,14 +90,6 @@ String summarizeChanges(List<Map<String, Object?>> changes) {
   return parts.join('; ');
 }
 
-/// Why an edit was refused before anything changed; the tool sends [message] back to the AI.
-class EditRefused implements Exception {
-  const EditRefused(this.message);
-  final String message;
-  @override
-  String toString() => message;
-}
-
 /// An edit checked on a copy of the project. Once it is settled what only the check needed is dropped
 /// ([AgentRequest] does): the edited tree and each change's before and after values.
 class EditPreview {

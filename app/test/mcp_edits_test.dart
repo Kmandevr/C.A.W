@@ -70,7 +70,7 @@ void main() {
 
     test('each level allows its categories and everything below, native only at the top', () {
       bool ok(AutoAllow l, AgentCategory c) => l.allows(c);
-      expect(AgentCategory.values.where((c) => ok(AutoAllow.nothing, c)), isEmpty);
+      expect(AgentCategory.values.where((c) => ok(AutoAllow.nothing, c)), [AgentCategory.read]);  // reads never ask
       expect(AgentCategory.values.where((c) => ok(AutoAllow.reads, c)), [AgentCategory.read]);
       expect(AgentCategory.values.where((c) => ok(AutoAllow.edits, c)), [AgentCategory.read, AgentCategory.edit]);
       expect(AgentCategory.values.where((c) => ok(AutoAllow.editsAndDeletes, c)),
@@ -133,25 +133,34 @@ void main() {
       expect(settings.allows(AgentCategory.edit, 'caw_apply_edit', const AgentIdentity(id: 'agent2', name: 'Other')), false);
     });
 
-    test('a read asks under "nothing": Allow once lets the next call through, then it asks again', () async {
+    test('reads never ask, even under "nothing"; a render asks: Allow once lets the next call through, then it asks '
+        'again', () async {
       settings.autoAllow = AutoAllow.nothing;
-      final first = await call('caw_list_tracks', const {});
+      for (final t in CawAgentTools.toolNames) {
+        if (CawAgentTools.categoryOf(t) == AgentCategory.read) {
+          expect(settings.allows(AgentCategory.read, t, AgentIdentity.local), true, reason: t);
+        }
+      }
+      expect((await call('caw_list_tracks', const {})).isError, false);
+      expect((await call('caw_read_notes', {'id': 'pbeat0001'})).isError, false);
+      expect((await call('caw_harmony', const {})).isError, false);
+      expect((await call('caw_help', const {})).isError, false);
+      final first = await call('caw_render', const {});
       expect(first.isError, true);
       expect(first.structured!['status'], 'pending');
       final req = book.pending.single;
-      expect(req.category, AgentCategory.read);
+      expect(req.category, AgentCategory.render);
       expect(req.isEdit, false);
       book.allowOnce(req.id);
       expect(req.status, RequestStatus.allowed);
-      expect((await call('caw_list_tracks', const {})).isError, false);
-      expect((await call('caw_list_tracks', const {})).isError, true);
-      // Allow always: that read tool from now on, other reads still ask.
+      expect((await call('caw_render', const {})).structured!['status'], isNot('pending'));
+      expect((await call('caw_render', const {})).structured!['status'], 'pending');
+      // Allow always: that tool from now on.
       book.allowAlways(book.pending.single.id);
-      expect((await call('caw_list_tracks', const {})).isError, false);
-      expect((await call('caw_project_summary', const {})).isError, true);
-      // Status shows no project state while reads aren't allowed.
+      expect((await call('caw_render', const {})).structured!['status'], isNot('pending'));
+      // Status shows the project's state: reads are always allowed.
       final s = await call('caw_status', const {});
-      expect(s.structured!.containsKey('app'), false);
+      expect(s.structured!.containsKey('app'), true);
       expect(s.structured!['withoutAsking'], AutoAllow.nothing.label);
     });
 

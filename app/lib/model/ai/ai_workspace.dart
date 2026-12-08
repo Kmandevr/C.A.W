@@ -23,8 +23,10 @@ import '../audio_clips.dart' show AudioAssetDoc;
 import '../audio_edit.dart';
 import '../sample_packs.dart';
 import '../collab/rights.dart' show sessionOnlyReason;
+import '../device_names.dart';
 import 'ai_actions.dart';
 import 'ai_edits.dart';
+import 'ai_music.dart' as music;
 import 'ai_render.dart';
 import '../project.dart';
 import '../templates.dart';
@@ -92,7 +94,34 @@ class AppAgentWorkspace implements AgentWorkspace {
   @override
   Map<String, Object?>? context() {
     final t = readTree();
-    return t == null ? null : agentContext(host.project, t, host.view);
+    if (t == null) return null;
+    return {...agentContext(host.project, t, host.view), ...music.songPicture(host.project, t)};
+  }
+
+  @override
+  String? patternText(String pattern) {
+    final t = readTree();
+    if (t == null || t.node(pattern)?.kind != 'pattern') return null;
+    final m = music.moduleOfNode(host.project, t, pattern);
+    return m == null ? null : music.patternOf(m)?.text ?? m.source;
+  }
+
+  @override
+  Map<String, Object?>? readNotes(String node) {
+    final t = readTree();
+    return t == null ? null : music.readNotes(host.project, t, node);
+  }
+
+  @override
+  Map<String, Object?>? harmony(Map<String, Object?> args) {
+    final t = readTree();
+    return t == null ? null : music.harmony(host.project, t, args, host.view);
+  }
+
+  @override
+  Map<String, Object?>? clipTimes(String node) {
+    final t = readTree();
+    return t == null ? null : music.clipTimesOfNode(host.project, t, node);
   }
 
   @override
@@ -217,8 +246,33 @@ class AppAgentWorkspace implements AgentWorkspace {
   // Higher-level actions
 
   @override
-  List<Map<String, Object?>> trackTemplates() =>
-      [for (final t in host.trackTemplates) {'id': t.id, 'name': t.name, 'summary': t.summary}];
+  List<Map<String, Object?>> trackTemplates() => [
+        for (final t in host.trackTemplates) {'id': t.id, 'name': t.name, 'summary': t.summary},
+        for (final i in instrumentTemplates()) i.toJson(),
+      ];
+
+  /// One track template per built-in instrument (a merged instrument's every model: Starling's piano, guitar and
+  /// harp...), so "add a piano" finds a piano: `instrument:<component>` or `instrument:<component>:<variant>`.
+  List<InstrumentTemplate> instrumentTemplates() {
+    final out = <InstrumentTemplate>[];
+    for (final c in host.components) {
+      if (!c.builtin || c.role != 'instrument') continue;
+      final names = DeviceNames.of(c.id);
+      final title = names?.title ?? c.name;
+      final variant = c.parameters.where((p) => p.id == 'variant').firstOrNull;
+      if (variant != null && variant.choices.isNotEmpty) {
+        for (final (i, model) in variant.choices.indexed) {
+          final presets = [for (final p in c.presets) if ((p.params['variant'] ?? 0).round() == i) p];
+          out.add(InstrumentTemplate('instrument:${c.id}:$i', model, c.id, i, presets.map((p) => p.name).toList(),
+              '$title, model $model${presets.isEmpty ? '' : ', preset "${presets.first.name}" unless one is named'}'));
+        }
+      } else {
+        out.add(InstrumentTemplate('instrument:${c.id}', names?.plain ?? c.name, c.id, null,
+            [for (final p in c.presets) p.name], '$title${c.presets.isEmpty ? '' : ', with ${c.presets.length} presets'}'));
+      }
+    }
+    return out;
+  }
 
   @override
   List<Map<String, Object?>> components() => [
@@ -240,6 +294,20 @@ class AppAgentWorkspace implements AgentWorkspace {
   List<Op> opsFor(AgentAction action, CollabTree current) {
     final copy = ProjectDoc.fromJson(jsonDecode(jsonEncode(host.project.toJson())) as Map<String, dynamic>);
     switch (action) {
+      case AddTrackAction(:final templateId, :final name, :final preset) when templateId?.startsWith('instrument:') ?? false:
+        final t = instrumentTemplates().where((t) => t.id == templateId).firstOrNull;
+        if (t == null) throw ArgumentError('No track template $templateId (caw_list_templates)');
+        final info = host.components.firstWhere((c) => c.id == t.component);
+        final presetName = preset ?? (t.variant != null && t.presets.isNotEmpty ? t.presets.first : null);
+        final p = presetName == null ? null : info.presets.where((p) => p.name == presetName).firstOrNull;
+        if (presetName != null && (p == null || !t.presets.contains(presetName))) {
+          throw ArgumentError('$templateId has no preset "$presetName": ${t.presets.take(30).join(', ')}');
+        }
+        copy.layers.add(LayerDoc(id: newId('l'), name: name ?? t.name, color: copy.layers.length % LayerDoc.trackColors,
+            instrument: ComponentUseDoc(t.component, {...?p?.params, if (t.variant != null) 'variant': t.variant!.toDouble()},
+                false, null, 1, p?.name)));
+      case AddTrackAction(:final preset) when preset != null:
+        throw ArgumentError('preset goes with an instrument template (instrument:...)');
       case AddTrackAction(:final templateId, :final name):
         if (templateId != null) {
           final t = host.trackTemplates.where((t) => t.id == templateId).firstOrNull;
@@ -344,6 +412,17 @@ class AppAgentWorkspace implements AgentWorkspace {
       yield* l.noteComponents;
     }
   }
+}
+
+/// A track template made from a built-in instrument (and a merged instrument's model, [variant]).
+class InstrumentTemplate {
+  const InstrumentTemplate(this.id, this.name, this.component, this.variant, this.presets, this.summary);
+  final String id, name, component, summary;
+  final int? variant;
+  final List<String> presets;
+
+  Map<String, Object?> toJson() => {'id': id, 'name': name, 'summary': summary, 'instrument': component,
+    if (presets.isNotEmpty) 'presets': presets.take(40).toList()};
 }
 
 /// [AgentProjectHost] over the running app.

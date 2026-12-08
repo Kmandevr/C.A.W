@@ -56,8 +56,34 @@ abstract interface class AgentWorkspace {
   /// when no project is open.
   Map<String, Object?>? context();
 
+  /// A pattern's notes as pattern text (the piano roll's Text view: a header, then `at note(s) len vel extras` lines,
+  /// decoded from the MIDI the project stores), for `caw_read_code`; null when [pattern] is no pattern node. Throws
+  /// [EditRefused] when this host can't read notes.
+  String? patternText(String pattern);
+
+  /// `caw_read_notes`: pattern [node]'s (a pattern or a clip node id) text, length, and notes in bars and beats with
+  /// their bends in semitones, and the clips that play it; null when [node] is neither. Throws [EditRefused] when this
+  /// host can't read notes.
+  Map<String, Object?>? readNotes(String node);
+
+  /// `caw_harmony` for arguments [args] (span, step, tracks); null when no project is open. Throws [ArgumentError]
+  /// for arguments that don't fit, [EditRefused] when this host can't read notes.
+  Map<String, Object?>? harmony(Map<String, Object?> args);
+
+  /// A clip's or audio clip's times in bars and beats (range, loop length) for `caw_read_node`; null for other nodes
+  /// or where the host can't tell.
+  Map<String, Object?>? clipTimes(String node);
+
   /// Rendering and analysis ([UnavailableRenderer] where there is no engine).
   AgentRenderer get renderer;
+}
+
+/// A tool's call refused with a reason the AI reads (an edit that doesn't apply, a read this host can't do).
+class EditRefused implements Exception {
+  const EditRefused(this.message);
+  final String message;
+  @override
+  String toString() => message;
 }
 
 /// One native source file a change touches: its text before and after, whole (null: the file is new, or removed).
@@ -78,10 +104,10 @@ sealed class AgentAction {
   AgentCategory get atLeast => AgentCategory.edit;
 }
 
-/// A new track: from track template [templateId], or empty, named [name].
+/// A new track: from track template [templateId] (an instrument template with its [preset]), or empty, named [name].
 class AddTrackAction extends AgentAction {
-  const AddTrackAction({this.templateId, this.name});
-  final String? templateId, name;
+  const AddTrackAction({this.templateId, this.name, this.preset});
+  final String? templateId, name, preset;
 }
 
 /// Writes pattern [id]'s source (both what the editor shows and what plays), or adds a pattern when [id] is null.
@@ -208,15 +234,18 @@ class AgentNote {
 }
 
 /// Places [notes] (or a clip of pattern [pattern]) on [track] at [at]: into the pattern of the clip that plays
-/// there, or a new pattern clip when none does. [lengthBeats] is a new clip's length (default: whole bars).
+/// there, or a new pattern clip when none does. [lengthBeats] is a new clip's length (default: whole bars). With
+/// [loop], a new clip fills the loop range exactly, looping at the loop length the other tracks' clips there use
+/// (notes count from the loop's start).
 class PlaceAction extends AgentAction {
   const PlaceAction({required this.track, this.at = const AgentPosition.playhead(), this.notes = const [], this.pattern,
-      this.lengthBeats});
+      this.lengthBeats, this.loop = false});
   final String track;
   final AgentPosition at;
   final List<AgentNote> notes;
   final String? pattern;
   final double? lengthBeats;
+  final bool loop;
 }
 
 /// What `caw_edit_notes` does to the notes it picks.

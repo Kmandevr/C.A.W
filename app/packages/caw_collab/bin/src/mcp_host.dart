@@ -85,6 +85,21 @@ class ServerWorkspace implements AgentWorkspace {
     };
   }
 
+  static const _noNotes = 'The server can\'t read notes yet: its patterns are stored MIDI only a C.A.W app decodes. '
+      'Ask through the AI connector of a C.A.W app in the session.';
+
+  @override
+  String? patternText(String pattern) => throw const EditRefused(_noNotes);
+
+  @override
+  Map<String, Object?>? readNotes(String node) => throw const EditRefused(_noNotes);
+
+  @override
+  Map<String, Object?>? harmony(Map<String, Object?> args) => throw const EditRefused(_noNotes);
+
+  @override
+  Map<String, Object?>? clipTimes(String node) => null;
+
   @override
   AgentRenderer get renderer => const UnavailableRenderer('The server has no renderer yet: render in your own tools, or '
       'ask a person in the session to play it');

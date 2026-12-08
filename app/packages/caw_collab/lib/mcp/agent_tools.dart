@@ -1,11 +1,12 @@
-// C.A.W's tools for AI clients: read the open project (summary, tracks, any node, pattern code, the schema, templates
-// and components), change it through higher-level tools (add a track, write a pattern, set a parameter, a track's mix,
-// add a device) or tree ops, follow and undo its own edits, the connector's status, and render and analyse
-// (unavailable until the headless engine path exists). Every call passes the user's permissions first.
+// C.A.W's tools for AI clients: read the open project (summary, tracks, any node, pattern text, notes in bars and
+// beats, harmony, the schema, templates and components), change it through higher-level tools (add a track, write a
+// pattern, set a parameter, a track's mix, add a device) or tree ops, follow and undo its own edits, the connector's
+// status and guide, and render and analyse. Every call passes the user's permissions first.
 import 'dart:convert';
 
 import '../ids.dart' show rootId;
 import '../tree.dart';
+import 'agent_guide.dart';
 import 'edits.dart';
 import 'more_tools.dart';
 import 'permissions.dart';
@@ -13,24 +14,11 @@ import 'settings.dart';
 import 'tools.dart';
 import 'workspace.dart';
 
-/// The guide every client gets (`instructions` in `server/discover` and `initialize`): how the tools fit together. Its
-/// first paragraph stands on its own within 512 characters, the part ChatGPT is advised to rely on ([Fact] OpenAI's
-/// "Add custom MCP server" guide, checked 2026-12-08); the rest is detail.
-const String cawAgentInstructions = '''
-C.A.W is a code-driven music workspace; these tools read and edit the music project open in the user's C.A.W app.
-Start with caw_status and caw_project_summary, and read before you change. An edit the user has not allowed in advance
-waits for their answer in C.A.W: the result says "pending" with a request id; check it later with caw_edit_status.
-You cannot answer requests yourself. Your edits can be undone with caw_undo_edit.
-
-Prefer the higher-level tools: caw_add_track (from caw_list_templates), caw_write_pattern, caw_set_parameter (devices'
-parameters from caw_list_components), caw_set_track and caw_add_device. For anything else, send tree ops to
-caw_propose_edit to see the diff, then to caw_apply_edit; caw_schema explains the tree. Undo your own edits with
-caw_undo_edit. For plain requests ("put a kick here") read caw_context first and place with caw_place. Change
-what is there with caw_edit_notes (move, resize, delete, velocity, quantize), caw_set_clip (move, trim, loop, fades,
-gain, mute), caw_set_tempo (tempo, tempo changes, time signature), caw_set_automation (lanes) and caw_set_track (mix,
-output, sends). Listen with
-caw_analyse (levels, loudness, spectrum, onsets) and save audio with caw_render; renders may ask the user first, and
-when something needs their ears, say so.''';
+/// The guide every client gets (`instructions` in `server/discover` and `initialize`): [cawGuideLead] (it stands on
+/// its own within 512 characters), the workflow, the facts and one line per tool. The examples and pitfalls are in
+/// caw_help, to keep `instructions` short ([Assumption]: no client documents a limit; ChatGPT relies on the first 512
+/// characters).
+final String cawAgentInstructions = cawGuide(CawAgentTools.toolNames);
 
 /// The first paragraph of caw-server's guide, put before [cawAgentInstructions].
 const String cawServerInstructionsLead = 'On caw-server these tools read one live session and cannot change it yet.';
@@ -114,14 +102,35 @@ class CawAgentTools implements McpToolHost {
           'project): kind, fields and children, to depth 0-3. Large field values are left out; pass "field" to read one '
           'whole.', inputSchema: _obj({'id': _str, 'depth': {'type': 'integer', 'minimum': 0, 'maximum': 3}, 'field': _str}, ['id']),
           readOnly: true, idempotent: true), AgentCategory.read),
-      (McpTool(name: 'caw_read_code', title: 'Read pattern code', description: 'A pattern\'s source by node id; without '
-          'an id, every pattern with its name and source length.', inputSchema: _obj({'id': _str}),
+      (McpTool(name: 'caw_read_code', title: 'Read pattern text', description: 'A pattern\'s text by node id: the '
+          'piano roll\'s Text view (header, then "at note(s) len vel extras" lines; at and len in sixteenth steps), '
+          'decoded from the MIDI the project stores; caw_write_pattern takes the same text back. Without an id, every '
+          'pattern with its name and text length.', inputSchema: _obj({'id': {..._str, 'description': 'a pattern node id'}}),
           readOnly: true, idempotent: true), AgentCategory.read),
+      (McpTool(name: 'caw_read_notes', title: 'Read notes', description: 'A pattern\'s notes (by pattern or clip node '
+          'id): its pattern text, its length in bars and beats, and each note with bar and beat (1-based, within the '
+          'pattern), name and MIDI number, length in beats, velocity, and MPE bend in semitones over the note; plus the '
+          'clips that play it with their song bars.',
+          inputSchema: _obj({'id': {..._str, 'description': 'a pattern or clip node id'}}, ['id']),
+          readOnly: true, idempotent: true), AgentCategory.read),
+      (McpTool(name: 'caw_harmony', title: 'Harmony', description: 'What sounds across the pitched, unmuted tracks over '
+          'a span (default the loop range, else the first 32 bars), per step (default one beat) and per bar: the '
+          'pitches with MPE bends and the instrument\'s transpose applied, the bass, a chord label, and the key the notes '
+          'play (Krumhansl-Kessler estimate with confidence, the bass tonic and mode) against the project\'s key field.',
+          inputSchema: _obj({
+            'start': positionSchema,
+            'end': {...positionSchema, 'description': 'where it ends, not included ({"bar": 17} ends after bar 16)'},
+            'length_beats': {'type': 'number', 'exclusiveMinimum': 0, 'description': 'instead of end'},
+            'step_beats': {'type': 'number', 'minimum': 0.25, 'maximum': 64, 'description': 'one row per this many beats (default 1)'},
+            'tracks': {'type': 'array', 'items': _str, 'description': 'track node ids (default: every track)'},
+          }), readOnly: true, idempotent: true), AgentCategory.read),
       (const McpTool(name: 'caw_schema', title: 'Project schema', description: 'The project tree\'s node kinds and the '
           'lists each holds, the node-id format and the op format.', inputSchema: _empty, readOnly: true, idempotent: true),
           AgentCategory.read),
       (const McpTool(name: 'caw_list_templates', title: 'Track templates', description: 'The track templates '
-          'caw_add_track can start from.', inputSchema: _empty, readOnly: true, idempotent: true), AgentCategory.read),
+          'caw_add_track can start from: the starters, the user\'s own, and one per built-in instrument (Piano and the '
+          'other Starling, Nightingale, Curlew and Woodpecker models, the organ, drums, synths) with its presets.',
+          inputSchema: _empty, readOnly: true, idempotent: true), AgentCategory.read),
       (const McpTool(name: 'caw_list_components', title: 'Components', description: 'The instruments and effects a '
           'device can be, with their parameters (id, range, default).', inputSchema: _empty, readOnly: true, idempotent: true),
           AgentCategory.read),
@@ -133,9 +142,15 @@ class CawAgentTools implements McpToolHost {
           inputSchema: _obj({'ops': _opsSchema, 'label': {'type': 'string', 'maxLength': 80}}, ['ops', 'label']),
           destructive: true), null),
       (McpTool(name: 'caw_add_track', title: 'Add a track', description: 'Adds a track, empty or from a track template '
-          '(caw_list_templates), at the end.', inputSchema: _obj({'name': _str, 'template': _str})), null),
-      (McpTool(name: 'caw_write_pattern', title: 'Write a pattern', description: 'Replaces a pattern\'s source (what '
-          'plays too), or adds a pattern when no id is given.', inputSchema: _obj({'id': _str, 'name': _str, 'source': _str}, ['source']),
+          '(caw_list_templates; an instrument template takes one of its presets), at the end. A new track asks the user '
+          'at the default level.', inputSchema: _obj({'name': _str, 'template': {..._str, 'description': 'a template id '
+          'from caw_list_templates'}, 'preset': {..._str, 'description': 'an instrument template\'s preset name'}})), null),
+      (McpTool(name: 'caw_write_pattern', title: 'Write a pattern', description: 'Replaces a pattern\'s notes with '
+          'pattern text (what caw_read_code and caw_read_notes give: a header between --- lines with name and length, '
+          'then "at note(s) len vel extras" lines, at and len in sixteenth steps), or adds a pattern when no id is given '
+          '(it plays once a clip uses it: caw_place with pattern).',
+          inputSchema: _obj({'id': {..._str, 'description': 'a pattern node id; left out: a new pattern'}, 'name': _str,
+            'source': {..._str, 'description': 'the whole pattern text, header included'}}, ['source']),
           destructive: true), null),
       (McpTool(name: 'caw_set_parameter', title: 'Set a parameter', description: 'Sets one parameter of a device '
           '(its node id) to a value in the parameter\'s range.',
@@ -169,8 +184,13 @@ class CawAgentTools implements McpToolHost {
           'library. Returns the path, duration, peak, RMS and integrated loudness. One render at a time.',
           inputSchema: _renderSchema), AgentCategory.render),
       (const McpTool(name: 'caw_analyse', title: 'Analyse audio', description: 'Renders a span of the mix or one track '
-          'without keeping it and measures it: peak, RMS, integrated loudness (LUFS), octave-band levels and onset '
-          'times.', inputSchema: _analyseSchema, readOnly: true, idempotent: true), AgentCategory.render),
+          'without keeping it and measures it: peak, RMS, integrated loudness (LUFS), octave-band levels, onset '
+          'times, the strongest pitch classes per beat and the audio\'s root and key. Default span: the loop range, else '
+          'the song, cut to 20 s (the result says so); keep spans short so the reply arrives through the tunnel.',
+          inputSchema: _analyseSchema, readOnly: true, idempotent: true), AgentCategory.read),
+      (const McpTool(name: 'caw_help', title: 'Guide', description: 'The full guide: the workflow, the facts about '
+          'C.A.W\'s projects (pattern text, MPE bends, loop range, clip loops, what asks the user, render limits) and '
+          'every tool with an example call and its pitfalls.', inputSchema: _empty, readOnly: true, idempotent: true), null),
       ...moreToolDefs,
     ])
       d.$1.name: d,
@@ -178,6 +198,9 @@ class CawAgentTools implements McpToolHost {
 
   @override
   List<McpTool> get tools => [for (final d in _defs.values) d.$1];
+
+  /// Every tool's name, in the order tools/list gives them.
+  static Iterable<String> get toolNames => _defs.keys;
 
   /// The permission category a tool's calls are checked as (null: always allowed, or checked by the edit it makes).
   static AgentCategory? categoryOf(String tool) => _defs[tool]?.$2;
@@ -204,7 +227,8 @@ class CawAgentTools implements McpToolHost {
   static String _gateLabel(String tool, Map<String, Object?> a) {
     final id = a['id'];
     return switch (tool) {
-      'caw_read_node' || 'caw_read_code' => id is String ? 'Read $id' : 'Read the patterns',
+      'caw_read_node' || 'caw_read_code' || 'caw_read_notes' => id is String ? 'Read $id' : 'Read the patterns',
+      'caw_harmony' => 'Read the harmony',
       'caw_render' => 'Render audio',
       'caw_analyse' => 'Analyse audio',
       _ => 'Read: $tool',
@@ -227,7 +251,8 @@ class CawAgentTools implements McpToolHost {
         return _withTree((t) {
           if (t.node(id) == null || !t.isVisible(id)) return null;
           if (field != null) return {'id': id, 'field': field, 'value': t.node(id)!.fields[field]};
-          return _node(t, id, depth);
+          final times = const {'clip', 'audio_clip'}.contains(t.node(id)!.kind) ? workspace.clipTimes(id) : null;
+          return {..._node(t, id, depth), 'time': ?times};
         }, missing: 'No node $id');
       case 'caw_read_code':
         final id = _text(a, 'id', required: false);
@@ -236,14 +261,26 @@ class CawAgentTools implements McpToolHost {
             return {
               'patterns': [
                 for (final p in t.children(rootId, 'patterns'))
-                  {'id': p, 'name': t.node(p)!.fields['name'], 'sourceLength': _len(t.node(p)!.fields['source'])},
+                  {'id': p, 'name': t.node(p)!.fields['name'], 'sourceLength': _len(_textOrNull(t, p))},
               ]
             };
           }
           final n = t.node(id);
           if (n == null || n.kind != 'pattern' || !t.isVisible(id)) return null;
-          return {'id': id, 'name': n.fields['name'], 'source': n.fields['source']};
+          return {'id': id, 'name': n.fields['name'], 'source': _patternText(t, id), 'format': 'pattern text: a header '
+              'between --- lines, then "at note(s) len vel extras" lines, at and len in sixteenth steps (4 a beat)'};
         }, missing: 'No pattern $id');
+      case 'caw_read_notes':
+        final id = _text(a, 'id')!;
+        if (workspace.readTree() == null) return ToolResult.error('No project is open in C.A.W');
+        final notes = workspace.readNotes(id);
+        return notes == null ? ToolResult.error('No pattern or clip $id (caw_context lists them)') : _data(notes);
+      case 'caw_harmony':
+        final h = workspace.harmony(a);
+        return h == null ? ToolResult.error('No project is open in C.A.W') : _data(h);
+      case 'caw_help':
+        final guide = cawGuide(toolNames, full: true);
+        return ToolResult.data({'guide': guide}, guide);
       case 'caw_schema':
         return _withTree((t) => {
               'schema': jsonDecode(t.schema.describe()),
@@ -272,7 +309,9 @@ class CawAgentTools implements McpToolHost {
         return _submit(book.preview(_ops(a), agent: agent), label, name, caller);
       case 'caw_add_track':
         final template = _text(a, 'template', required: false), trackName = _text(a, 'name', required: false);
-        return _action(AddTrackAction(templateId: template, name: trackName),
+        final preset = _text(a, 'preset', required: false);
+        if (preset != null && template == null) throw ArgumentError('preset goes with an instrument template');
+        return _action(AddTrackAction(templateId: template, name: trackName, preset: preset),
             'Add track ${trackName ?? template ?? ''}'.trim(), name, caller);
       case 'caw_write_pattern':
         final source = a['source'];
@@ -373,6 +412,10 @@ class CawAgentTools implements McpToolHost {
       'patterns': [for (final id in t.children(rootId, 'patterns')) _brief(t, id)],
       'masterDevices': [for (final id in t.children(rootId, 'master_devices')) _brief(t, id)],
       'lanes': t.children(rootId, 'lanes').length,
+      'units': 'Fields ending in _steps count sixteenth notes (4 a beat). loop_bars is the song\'s minimum length, not '
+          'the loop range (loop_start_steps to loop_end_steps). key is a label the user set: caw_context and '
+          'caw_harmony give the key the notes play, and every span in bars and beats. "midi" is the stored pattern: '
+          'read it as text with caw_read_code or caw_read_notes.',
     };
   }
 
@@ -420,6 +463,20 @@ class CawAgentTools implements McpToolHost {
       };
 
   static int _len(Object? v) => v is String ? v.length : 0;
+
+  String? _textOrNull(CollabTree t, String id) {
+    try {
+      return _patternText(t, id);
+    } on EditRefused {
+      return null;
+    }
+  }
+
+  /// Pattern [id]'s text: the tree's `source` when it holds one, else the workspace's reading of its stored MIDI.
+  String? _patternText(CollabTree t, String id) {
+    final s = t.node(id)?.fields['source'];
+    return s is String ? s : workspace.patternText(id);
+  }
 
   ToolResult _withTree(Map<String, Object?>? Function(CollabTree) f, {String missing = 'Not found'}) {
     final t = workspace.readTree();
