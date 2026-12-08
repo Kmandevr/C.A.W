@@ -1,0 +1,15 @@
+// The AI connector's core (MCP), in one import: settings and token, the protocol and its HTTP listener, C.A.W's tools,
+// the AI's edits with their approval queue and undo, and the prompt the user copies into an AI client. Pure Dart: the
+// app supplies the workspace (lib/model/ai/).
+library;
+
+export 'mcp/agent_tools.dart';
+export 'mcp/edits.dart';
+export 'mcp/http_server.dart';
+export 'mcp/prompt.dart';
+export 'mcp/rpc.dart';
+export 'mcp/server_core.dart';
+export 'mcp/settings.dart';
+export 'mcp/token.dart';
+export 'mcp/tools.dart';
+export 'mcp/workspace.dart';

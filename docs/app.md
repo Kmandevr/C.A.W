@@ -2,7 +2,7 @@
 title: App
 summary: The built Flutter app: three sections (Build, Files, Arrange), shared engine state, the project library, portable files, performance profiles, the Benchmark, storage and CI.
 covers: [app/, scripts/dart-test-summary.js, scripts/dart-test-summary.test.js, scripts/dart-test-shard.js, scripts/dart-test-shard.test.js, scripts/dart-test-times.js, scripts/dart-test-times.test.js, engine/include/caw.h, engine/src/worker_api.cpp, engine/src/hardware.*, engine/src/execution.*, engine/src/scheduler.*]
-updated: 2026-12-04
+updated: 2026-12-08
 ---
 
 # App
@@ -340,6 +340,7 @@ The project model stores C++ component entries alongside existing project module
   - **App state** (`lib/model/app_state.dart`): the `AppState` class keeps its fields, lifecycle, listener callbacks and the members tests override; its other methods live in extensions by area under `lib/model/app_state/` (`playback.dart`, `engine_sync.dart`, `projects.dart`, `library.dart`, `arrange.dart`).
   - Slider drags and typing update only the widgets that show them, not the whole app ([performance](performance.md#app-audit-2026-10-28)).
   - Volume, pan, send levels and param changes go straight to the engine. Everything else (mute and solo too, which reach through folders and buses) re-sends the project, and the engine applies only what changed.
+- **AI connector** (`lib/model/ai/`, built, not wired): a local MCP server an AI client can read and edit the open project through; see [AI connector](ai-connector.md).
 - **Saving files:** projects, settings, latency offsets, C++ versions, the native build cache and trust choices are written through `lib/model/atomic_file.dart`: a temporary file renamed over the old one, one write at a time per path, so overlapping saves can no longer leave a broken or older file (`test/atomic_file_test.dart`).
 - **Model:** `lib/model/project.dart` holds the project.
   - Each pattern keeps its editor text (`source`) and the text last run (`run_source`). The engine only ever gets the text last run, so other edits never parse half-typed notes.
