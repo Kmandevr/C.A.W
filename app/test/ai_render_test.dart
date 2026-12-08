@@ -304,22 +304,51 @@ void main() {
       expect(out.data['phoneSpeaker'], isA<Map>());
     });
 
-    test('into the project and onto a track: an asset and an audio clip as the AI\'s change', () async {
+    test('into the project and onto a track: an asset and an audio clip as one AI edit, listed and undoable', () async {
       final r = AppAgentRenderer(host, starter: fake);
-      final tree = AppAgentWorkspace(_RenderOnlyHost(host)).readTree()!;
-      final track = nodeOfProjectId(tree, 'track', 'drums')!;
-      final out = await r.render({'length_seconds': 2, 'track': track, 'place_track': track, 'place_at': {'bar': 3}});
-      expect(out.available, true, reason: out.reason);
+      final ws = AppAgentWorkspace(_RenderOnlyHost(host), renderer: r);
+      final settings = ConnectorSettings(approvalWaitSeconds: 0)..autoAllow = AutoAllow.everything;
+      final book = AgentEditBook(workspace: ws, settings: () => settings);
+      final tools = CawAgentTools(workspace: ws, book: book, settings: () => settings);
+      const caller = McpCaller(clientName: 'Test', protocolVersion: '2026-07-28');
+      final track = nodeOfProjectId(ws.readTree()!, 'track', 'drums')!;
+      final res = await tools.call('caw_render',
+          {'length_seconds': 2, 'track': track, 'place_track': track, 'place_at': {'bar': 3}}, caller);
+      expect(res.isError, false, reason: res.text);
+      final out = res.structured!;
       expect(requests.single['layers'], ['drums']);
+      expect(out['status'], 'applied');
       final asset = host.project.assets.single;
-      expect(asset.path, out.data['path']);
+      expect(asset.path, out['path']);
+      expect(asset.id, out['asset']);
       final clip = host.project.layers.single.audioClips.single;
-      expect((clip.assetId, clip.startSteps, clip.lengthSeconds), (asset.id, 32.0, 0.5));
+      expect((clip.id, clip.assetId, clip.startSteps, clip.lengthSeconds), (out['clip'], asset.id, 32.0, 0.5));
       expect(host.hashed, [asset.id]);
-      expect(host.touched.single, isA<ProjectDelete>());
+      final listed = (await tools.call('caw_list_edits', const {}, caller)).structured!['requests'] as List;
+      expect((listed.last as Map)['id'], out['edit']);
+      expect((listed.last as Map)['tool'], 'caw_render');
+      final undo = await tools.call('caw_undo_edit', {'id': out['edit']}, caller);
+      expect(undo.structured!['status'], 'applied', reason: undo.text);
+      expect(host.project.assets, isEmpty);
+      expect(host.project.layers.single.audioClips, isEmpty);
       // Placing needs an existing track, and never in a live session.
       host.liveSession = true;
       expect((await r.render({'length_beats': 1, 'place_track': track})).reason, contains('live session'));
+    });
+
+    test('a render the user allows ends done, not "allowed"', () async {
+      final ws = AppAgentWorkspace(_RenderOnlyHost(host), renderer: AppAgentRenderer(host, starter: fake));
+      final settings = ConnectorSettings(approvalWaitSeconds: 0);
+      final book = AgentEditBook(workspace: ws, settings: () => settings);
+      final tools = CawAgentTools(workspace: ws, book: book, settings: () => settings);
+      const caller = McpCaller(clientName: 'Test', protocolVersion: '2026-07-28');
+      final asked = await tools.call('caw_render', {'length_beats': 1, 'destination': 'library', 'folder': 'x'}, caller);
+      final id = asked.structured!['id'] as String;
+      book.allowOnce(id);
+      expect(book.byId(id)!.status, RequestStatus.allowed);
+      final ran = await tools.call('caw_render', {'length_beats': 1, 'destination': 'library', 'folder': 'x'}, caller);
+      expect(ran.isError, false, reason: ran.text);
+      expect(book.byId(id)!.status, RequestStatus.done);
     });
 
     test('analysis renders without keeping the file and gives the spectrum and onsets', () async {

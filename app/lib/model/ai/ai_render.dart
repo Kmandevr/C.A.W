@@ -14,7 +14,7 @@ import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_collab/mcp.dart';
 
 import '../audio_clips.dart';
-import '../collab/project_ops.dart' show ProjectDelete, ProjectOp;
+import '../collab/project_ops.dart' show ProjectOp;
 import '../collab/project_tree.dart';
 import '../project.dart';
 import '../song_export.dart' show SongRenderStarter, startNativeSongRender;
@@ -285,18 +285,12 @@ class AppAgentRenderer implements AgentRenderer {
       };
       if (keep && destination == 'project') {
         final asset = AudioAssetDoc(id: newId('a'), path: path, name: name, seconds: seconds, channels: 2, sourceRate: rate);
-        final next = ProjectDoc.fromJson(jsonDecode(jsonEncode(p.toJson())) as Map<String, dynamic>);
-        next.assets.add(asset);
-        final touched = <ProjectDelete>[];
-        if (placeLayer != null) {
-          final clip = AudioClipDoc(id: newId('ac'), assetId: asset.id, startSteps: placeStep!, lengthSeconds: seconds, name: name);
-          next.layers.firstWhere((l) => l.id == placeLayer).audioClips.add(clip);
-          touched.add(ProjectDelete(clip.id));
-          data['clip'] = clip.id;
-        }
-        host.applyAgentProject(next, touched, agent);
+        final clipId = placeLayer == null ? null : newId('ac');
         host.assetAdded(asset);
         data['asset'] = asset.id;
+        if (clipId != null) data['clip'] = clipId;
+        return RenderOutcome.done(data, addToProject: RenderedAudio(asset: asset.toJson(), layer: placeLayer,
+            atStep: placeStep, clipId: clipId, name: name));
       }
       if (keep && destination == 'library') data['folder'] = dir.path;
       return RenderOutcome.done(data);

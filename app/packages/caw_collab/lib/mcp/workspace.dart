@@ -220,6 +220,22 @@ class AddDeviceAction extends AgentAction {
   AgentCategory get atLeast => replacesThirdParty ? AgentCategory.destructive : AgentCategory.edit;
 }
 
+/// A rendered file to add to the project: its [asset] (the project file's form), and a clip of it on project track
+/// [layer] at song step [atStep] with id [clipId] when it goes onto the timeline.
+class RenderedAudio {
+  const RenderedAudio({required this.asset, this.layer, this.atStep, this.clipId, this.name = ''});
+  final Map<String, Object?> asset;
+  final String? layer, clipId;
+  final double? atStep;
+  final String name;
+}
+
+/// Adds a rendered file (and its clip) to the project ([RenderedAudio]).
+class AddAudioAction extends AgentAction {
+  const AddAudioAction(this.audio);
+  final RenderedAudio audio;
+}
+
 /// A sidechain key: track [track] (its node id) heard [pre] or post its fader.
 class AgentKey {
   const AgentKey(this.track, {this.pre = true});
@@ -439,14 +455,19 @@ class SetAutomationAction extends AgentAction {
 class RenderOutcome {
   const RenderOutcome.unavailable(this.reason)
       : available = false,
-        data = const {};
-  const RenderOutcome.done(this.data)
+        data = const {},
+        addToProject = null;
+  const RenderOutcome.done(this.data, {this.addToProject})
       : available = true,
         reason = null;
 
   final bool available;
   final String? reason;
   final Map<String, Object?> data;
+
+  /// A file rendered into the project, for the connector to add as one undoable edit (the render was allowed: the
+  /// edit applies at once).
+  final RenderedAudio? addToProject;
 
   Map<String, Object?> toJson() => {'available': available, if (reason != null) 'reason': reason, ...data};
 }

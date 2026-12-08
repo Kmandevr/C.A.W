@@ -346,6 +346,21 @@ class CawAgentTools implements McpToolHost {
         return ToolResult.error(e.message);
       }
       if (!g.allowed) return _request(g.request!);
+      final allowed = g.request;
+      if (allowed != null) {
+        // The allowed request ends when the call it let through does.
+        try {
+          final r = await _run(name, a, caller);
+          book.finished(allowed, failure: r.isError ? r.text : null);
+          return r;
+        } on EditRefused catch (e) {
+          book.finished(allowed, failure: e.message);
+          return ToolResult.error(e.message);
+        } catch (e) {
+          book.finished(allowed, failure: '$e');
+          rethrow;
+        }
+      }
     }
     try {
       return await _run(name, a, caller);
@@ -554,9 +569,9 @@ class CawAgentTools implements McpToolHost {
           if (a.length != 1) throw ArgumentError('job goes alone');
           final f = job is String ? _jobs[job] : null;
           if (f == null) return ToolResult.error('No render job $job (a job\'s result is given once)');
-          return _awaitRender(f, name, job as String);
+          return _awaitRender(f, name, caller, job as String);
         }
-        return _awaitRender(name == 'caw_render' ? workspace.renderer.render(a) : workspace.renderer.analyse(a), name);
+        return _awaitRender(name == 'caw_render' ? workspace.renderer.render(a) : workspace.renderer.analyse(a), name, caller);
       case 'caw_context':
         final c = workspace.context();
         return c == null ? ToolResult.error('No project is open in C.A.W') : _data(c);
@@ -804,6 +819,7 @@ class CawAgentTools implements McpToolHost {
           : 'Waiting for the user to allow it in C.A.W. Call this tool again later.',
       RequestStatus.allowed => 'The user allowed it once: call the tool again.',
       RequestStatus.applied => 'Applied. Undo with caw_undo_edit if needed.',
+      RequestStatus.done => 'Done.',
       RequestStatus.denied => 'The user denied it.',
       RequestStatus.expired => 'Nobody answered in time.',
       RequestStatus.failed => 'It no longer applies to the project as it is now.',
@@ -817,7 +833,7 @@ class CawAgentTools implements McpToolHost {
   }
 
   /// [f]'s result when it comes within [renderReplyWait]; else "rendering" with a job id to call [tool] again with.
-  Future<ToolResult> _awaitRender(Future<RenderOutcome> f, String tool, [String? job]) async {
+  Future<ToolResult> _awaitRender(Future<RenderOutcome> f, String tool, McpCaller caller, [String? job]) async {
     final RenderOutcome out;
     try {
       out = await f.timeout(renderReplyWait);
@@ -831,7 +847,18 @@ class CawAgentTools implements McpToolHost {
         'next': 'Still rendering in C.A.W. Call $tool with {"job": "$id"} for the result.'});
     }
     if (job != null) _jobs.remove(job);
-    return _render(out);
+    final audio = out.addToProject;
+    if (audio == null) return _render(out);
+    // The file goes into the project as one of the AI's edits: in caw_list_edits, undone with caw_undo_edit (which
+    // takes the asset and its clip out again). The render was allowed, so it applies at once.
+    try {
+      final p = book.previewAction(AddAudioAction(audio), agent);
+      final r = book.submit(p, label: 'Render "${plainAiText(audio.name, 60)}" into the project', tool: tool, agent: agent,
+          client: caller.label, preAllowed: true);
+      return _data({...out.toJson(), 'edit': r.id, 'status': r.status.wire, if (r.reason != null) 'reason': r.reason});
+    } on EditRefused catch (e) {
+      return ToolResult.error('The file rendered but could not go into the project: ${e.message}');
+    }
   }
 
   static ToolResult _render(RenderOutcome r) => r.available

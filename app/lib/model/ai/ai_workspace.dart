@@ -20,7 +20,7 @@ import '../cpp_component.dart';
 import '../files_catalog.dart';
 import '../native_trust.dart';
 import '../pattern_doc.dart' show PatternDoc;
-import '../audio_clips.dart' show AudioAssetDoc;
+import '../audio_clips.dart' show AudioAssetDoc, AudioClipDoc;
 import '../audio_edit.dart';
 import '../sample_packs.dart';
 import '../collab/rights.dart' show sessionOnlyReason;
@@ -734,6 +734,16 @@ class AppAgentWorkspace implements AgentWorkspace {
           }
         }
         if (action.key != null) _setKey(copy, current, use, action.key);
+      case AddAudioAction(:final audio):
+        final asset = AudioAssetDoc.fromJson(audio.asset);
+        if (asset == null) throw ArgumentError('The rendered file has no usable asset');
+        copy.assets.add(asset);
+        if (audio.layer != null) {
+          final l = copy.layers.where((l) => l.id == audio.layer).firstOrNull;
+          if (l == null || l.isFolder) throw ArgumentError('The track to place the render on is gone');
+          l.audioClips.add(AudioClipDoc(id: audio.clipId ?? newId('ac'), assetId: asset.id, startSteps: audio.atStep ?? 0,
+              lengthSeconds: asset.seconds, name: audio.name));
+        }
       case SetDeviceAction(:final device, :final preset, :final bypass, :final key, :final clearKey):
         final use = _devices(copy).where((d) => d.uid == device).firstOrNull;
         if (use == null) throw ArgumentError('No device $device (caw_context lists them)');
