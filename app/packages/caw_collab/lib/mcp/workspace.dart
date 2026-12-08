@@ -190,7 +190,10 @@ class AgentSend {
 /// Adds a device of component [component] to [track] (or the master when null), as its instrument or an effect.
 class AddDeviceAction extends AgentAction {
   const AddDeviceAction({this.track, required this.component, this.instrument = false, this.replace = false, this.preset,
-      this.replacesThirdParty = false});
+      this.replacesThirdParty = false, this.key});
+
+  /// The new effect's sidechain key.
+  final AgentKey? key;
   final String? track;
   final String component;
 
@@ -208,11 +211,30 @@ class AddDeviceAction extends AgentAction {
   AgentCategory get atLeast => replacesThirdParty ? AgentCategory.destructive : AgentCategory.edit;
 }
 
+/// A sidechain key: track [track] (its node id) heard [pre] or post its fader.
+class AgentKey {
+  const AgentKey(this.track, {this.pre = true});
+  final String track;
+  final bool pre;
+
+  /// Reads `{"track": id, "tap": "pre" | "post"}` (tap defaults to pre, as the app's key picker).
+  static AgentKey parse(Object? v) {
+    if (v is! Map || v['track'] is! String) throw ArgumentError('key is {"track": <track node id>, "tap": "pre" or "post"}');
+    final tap = v['tap'] ?? 'pre';
+    if (tap != 'pre' && tap != 'post') throw ArgumentError('key.tap is "pre" or "post"');
+    return AgentKey(v['track'] as String, pre: tap == 'pre');
+  }
+}
+
 /// Loads preset [preset] ([AgentWorkspace.presets]' `preset`) into device [device] (its node id), and/or sets its
 /// [bypass]: one undoable edit.
 class SetDeviceAction extends AgentAction {
-  const SetDeviceAction({required this.device, this.preset, this.bypass});
+  const SetDeviceAction({required this.device, this.preset, this.bypass, this.key, this.clearKey = false});
   final String device;
+
+  /// A sidechain key to set, or [clearKey] to remove the one it has.
+  final AgentKey? key;
+  final bool clearKey;
   final String? preset;
   final bool? bypass;
 }

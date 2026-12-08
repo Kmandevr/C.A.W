@@ -31,6 +31,8 @@ import 'ai_edits.dart';
 import 'ai_music.dart' as music;
 import 'ai_render.dart';
 import '../project.dart';
+import '../routing.dart' show ComponentKeyDoc, RoutingPlan;
+import '../routing_edit.dart' show componentKeyParams;
 import '../user_presets.dart';
 import '../templates.dart';
 
@@ -727,11 +729,13 @@ class AppAgentWorkspace implements AgentWorkspace {
             l.components.add(use);
           }
         }
-      case SetDeviceAction(:final device, :final preset, :final bypass):
+        if (action.key != null) _setKey(copy, current, use, action.key);
+      case SetDeviceAction(:final device, :final preset, :final bypass, :final key, :final clearKey):
         final use = _devices(copy).where((d) => d.uid == device).firstOrNull;
         if (use == null) throw ArgumentError('No device $device (caw_context lists them)');
         if (preset != null) _loadPreset(use, preset);
         if (bypass != null) use.bypass = bypass;
+        if (key != null || clearKey) _setKey(copy, current, use, key);
       case PlaceAction():
         applyPlace(copy, current, action, host.view);
       case EditNotesAction():
@@ -749,6 +753,24 @@ class AppAgentWorkspace implements AgentWorkspace {
     }
     final next = ProjectTree.toTree(copy, author: AgentIdentity.local.id);
     return treeDiff(current, next, author: AgentIdentity.local.id);
+  }
+
+  /// Keys effect [use] from [key]'s track (null: no key), as the app's key picker does (RoutingEdit.setComponentKey:
+  /// the loop check, and the parameters a compressor, gate, ducker or ring mod changes with it).
+  void _setKey(ProjectDoc copy, CollabTree current, ComponentUseDoc use, AgentKey? key) {
+    final layer = copy.layers.where((l) => l.components.contains(use)).firstOrNull;
+    if (layer == null) throw ArgumentError('Only an effect on a track takes a sidechain key');
+    String? source;
+    if (key != null) {
+      source = _projectIdOf(current, key.track, 'track');
+      if (source == null) throw ArgumentError('No track ${key.track}');
+      if (!RoutingPlan.of(copy).canKey(layer, source)) {
+        throw ArgumentError('${layer.name} can\'t be keyed from that track: it is the same track, plays nothing, or '
+            'the key would make a loop');
+      }
+    }
+    use.params.addAll(componentKeyParams(use, source != null));
+    use.key = source == null ? null : ComponentKeyDoc(source, pre: key!.pre);
   }
 
   /// The project's own id of node [node] of [kind] (a track's or pattern's `id` field).

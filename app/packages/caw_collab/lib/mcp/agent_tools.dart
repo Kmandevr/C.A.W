@@ -228,12 +228,20 @@ class CawAgentTools implements McpToolHost {
           inputSchema: _obj({'track': _str, 'component': _str, 'instrument': {'type': 'boolean'},
             'replace': {'type': 'boolean', 'description': 'with instrument: in place of the track\'s instrument (asks '
                 'when that one is a third-party or C++ component)'},
-            'preset': {..._str, 'description': 'a preset of the component: its "preset" from caw_list_presets'}},
+            'preset': {..._str, 'description': 'a preset of the component: its "preset" from caw_list_presets'},
+            'key': {'description': 'a sidechain key: {"track": <track id>, "tap": "pre" or "post"}', 'type': 'object',
+              'properties': {'track': _str, 'tap': {'type': 'string', 'enum': ['pre', 'post']}}, 'required': ['track'],
+              'additionalProperties': false},},
               ['component'])), null),
       (McpTool(name: 'caw_set_device', title: 'Set a device', description: 'Loads a preset (built-in or the user\'s '
-          'own, caw_list_presets) into a device, every value at once, and/or bypasses it. One undoable edit.',
+          'own, caw_list_presets) into a device, every value at once, bypasses it, or sets its sidechain key. One undoable '
+          'edit.',
           inputSchema: _obj({'device': {..._str, 'description': 'the device\'s node id'},
-            'preset': {..._str, 'description': 'its "preset" from caw_list_presets'}, 'bypass': {'type': 'boolean'}},
+            'preset': {..._str, 'description': 'its "preset" from caw_list_presets'}, 'bypass': {'type': 'boolean'},
+            'key': {'description': 'a sidechain key {"track": <track id>, "tap": "pre" or "post"}, or false to remove '
+                'it', 'anyOf': [{'type': 'boolean', 'const': false}, {'type': 'object',
+              'properties': {'track': _str, 'tap': {'type': 'string', 'enum': ['pre', 'post']}}, 'required': ['track'],
+              'additionalProperties': false}]}},
               ['device']), idempotent: true), null),
       (McpTool(name: 'caw_list_presets', title: 'Presets', description: 'Presets to apply: the built-in ones and the '
           'user\'s own device and track presets ("My presets"), each with the "preset" value caw_add_device and '
@@ -507,16 +515,21 @@ class CawAgentTools implements McpToolHost {
         final preset = _text(a, 'preset', required: false);
         return _action(
             AddDeviceAction(track: track, component: component, instrument: inst == true, replace: replace == true,
-                preset: preset, replacesThirdParty: replace == true && track != null && _thirdPartyInstrument(track)),
+                preset: preset, replacesThirdParty: replace == true && track != null && _thirdPartyInstrument(track),
+                key: a['key'] == null ? null : AgentKey.parse(a['key'])),
             '${replace == true ? 'Swap the instrument of' : 'Add $component${preset == null ? '' : ' ($preset)'} to'} '
                 '${track == null ? 'the master' : _nameOf(track)}${replace == true ? ' for $component' : ''}',
             name, caller);
       case 'caw_set_device':
         final device = _text(a, 'device')!, preset = _text(a, 'preset', required: false), bypass = _flag(a, 'bypass');
-        if (preset == null && bypass == null) throw ArgumentError('give preset, bypass or both');
-        return _action(SetDeviceAction(device: device, preset: preset, bypass: bypass),
+        final rawKey = a['key'];
+        final key = rawKey == null || rawKey == false ? null : AgentKey.parse(rawKey);
+        if (preset == null && bypass == null && !a.containsKey('key')) throw ArgumentError('give preset, bypass or key');
+        return _action(SetDeviceAction(device: device, preset: preset, bypass: bypass, key: key, clearKey: rawKey == false),
             [if (preset != null) 'Load preset $preset into ${_nameOf(device)}',
-              if (bypass != null) '${bypass ? 'Bypass' : 'Un-bypass'} ${_nameOf(device)}'].join('; '), name, caller);
+              if (bypass != null) '${bypass ? 'Bypass' : 'Un-bypass'} ${_nameOf(device)}',
+              if (key != null) 'Key ${_nameOf(device)} from ${_nameOf(key.track)} (${key.pre ? 'pre' : 'post'} fader)',
+              if (rawKey == false) 'Remove the key of ${_nameOf(device)}'].join('; '), name, caller);
       case 'caw_list_presets':
         final kind = _text(a, 'kind', required: false);
         if (kind != null && kind != 'device' && kind != 'track') throw ArgumentError('kind is device or track');

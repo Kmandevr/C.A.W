@@ -120,8 +120,9 @@ const Map<String, ToolHelp> cawToolHelp = {
       'preset; replace: true swaps the track\'s instrument in one step.',
       '{"track": "l0k3x9q2a", "component": "org.caw.starling", "instrument": true, "replace": true, "preset": "Grand piano"}',
       'Swapping out a third-party or C++ instrument asks the user (its state goes).'),
-  'caw_set_device': ToolHelp('Load a preset into a device that is already there, or bypass it.',
-      '{"device": "d0k3x9q2a", "preset": "user:up_1765190000_3_77"}',
+  'caw_set_device': ToolHelp('Load a preset into a device that is already there, bypass it, or key it from another '
+      'track (sidechain: a compressor or ducker on the bass keyed from the kick).',
+      '{"device": "d0k3x9q2a", "key": {"track": "l0k3x9q2a", "tap": "pre"}}',
       'A preset sets every value: the ones it leaves out go to their defaults.'),
   'caw_list_presets': ToolHelp('Find a preset: the built-in ones and the user\'s own ("My presets": device and track '
       'presets). Use the user\'s when they name one ("my kick").', '{"component": "org.caw.drums"}',

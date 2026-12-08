@@ -436,6 +436,25 @@ void main() {
       expect(b['id'], a['id']);
     });
 
+    test('a sidechain key through caw_add_device and caw_set_device, as the key picker sets it', () async {
+      host.components = [...host.components,
+        const NativeComponentInfo(id: 'org.caw.compressor', name: 'Compressor', role: 'effect', builtin: true)];
+      final r = await ok('caw_add_device', {'track': node('track', 'lbass'), 'component': 'org.caw.compressor',
+        'key': {'track': node('track', 'ldrums'), 'tap': 'post'}});
+      expect(r['status'], 'applied', reason: '$r');
+      var comp = host.project.layers.firstWhere((l) => l.id == 'lbass').components.single;
+      expect(comp.key!.layer, 'ldrums');
+      expect(comp.key!.pre, false);
+      expect(comp.params['sidechain'], 1, reason: 'a compressor listens to its key (Sidechain: External)');
+      final self = await tools.call('caw_set_device', {'device': comp.uid, 'key': {'track': node('track', 'lbass')}}, caller);
+      expect(self.isError, true);
+      final off = await ok('caw_set_device', {'device': comp.uid, 'key': false});
+      expect(off['status'], 'applied', reason: '$off');
+      comp = host.project.layers.firstWhere((l) => l.id == 'lbass').components.single;
+      expect(comp.key, isNull);
+      expect(comp.params['sidechain'], 0);
+    });
+
     test('labels name tracks and devices, and say which values change', () async {
       final r = await ok('caw_set_track', {'track': node('track', 'lbass'), 'volume': 0.5, 'mute': true});
       final req = (await ok('caw_list_edits', const {}))['requests'] as List;
