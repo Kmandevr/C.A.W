@@ -251,6 +251,8 @@ class AppAgentRenderer implements AgentRenderer {
       final bassChroma = measured.remove('bassChroma') as List<double>?;
       final totalChroma = measured.remove('chroma') as List<double>?;
       final lufs = file?['lufs'];
+      final engineLufs = lufs is num && lufs > -200 ? _r(lufs.toDouble()) : null;
+      final measuredLufs = measured.remove('measuredLufs') as double?;
       final data = <String, Object?>{
         if (keep) 'path': path,
         'seconds': _r(seconds),
@@ -258,8 +260,10 @@ class AppAgentRenderer implements AgentRenderer {
         'source': spec.layer == null ? 'mix' : 'track',
         'span': {'start': agentPosition(p, spec.startStep), 'end': agentPosition(p, spec.endStep), 'tailSeconds': spec.tailSeconds},
         ...measured,
-        'integratedLufs': lufs is num && lufs > -200 ? _r(lufs.toDouble()) : null,
-        'loudnessBy': 'the engine (ITU-R BS.1770-5, as the Export sheet measures)',
+        'integratedLufs': engineLufs ?? measuredLufs,
+        'loudnessBy': engineLufs != null
+            ? 'the engine (ITU-R BS.1770-5, as the Export sheet measures)'
+            : 'the connector, from the rendered file (ITU-R BS.1770 gating and K-weighting)',
         'span_note': ?shortened,
         if (chroma != null && totalChroma != null) 'pitch': audioPitch(p, beatSteps, chroma, totalChroma, bassChroma!),
       };
@@ -293,8 +297,7 @@ const List<double> octaveBands = [31.5, 63, 125, 250, 500, 1000, 2000, 4000, 800
 
 /// Reads a WAV (PCM 16/24/32 or 32-bit float, any channels; the extensible form too) in blocks and measures it:
 /// sample peak and RMS (dBFS, all channels), and with [full] also octave-band levels (dB, a band-pass per band on the
-/// mono mix) and onset times (a 10 ms energy envelope rising 9 dB over the last 50 ms and above -50 dBFS, 50 ms
-/// apart, at most 500). Throws [FormatException] for a file it can't read.
+/// mono mix) and onset times ([OnsetDetector]: spectral flux with adaptive peak picking). Throws [FormatException] for a file it can't read.
 ///
 /// With [full] and [beats] (each beat's start in seconds into the file), also a chromagram: the energy of each pitch
 /// class (a 4096-point FFT per block, 55 Hz to 5 kHz, equal temperament at A4 = 440 Hz) per beat (`chromaByBeat`),
@@ -354,7 +357,7 @@ Map<String, Object?> analyseWavFile(String path, {bool full = true, List<double>
                   3 => ((b.getUint8(o) | b.getUint8(o + 1) << 8 | b.getInt8(o + 2) << 16)) / 8388608,
                   _ => b.getInt32(o, Endian.little) / 2147483648,
                 };
-          m.sample(x);
+          m.sample(x, c);
           mono += x;
         }
         m.frame(mono / channels);
@@ -376,7 +379,6 @@ class _Meter {
       final a0 = 1 + alpha;
       _bands.add(_Band(fc, alpha / a0, -alpha / a0, -2 * math.cos(w) / a0, (1 - alpha) / a0));
     }
-    _hop = math.max(1, rate ~/ 100);
   }
 
   static double _sinh(double x) => (math.exp(x) - math.exp(-x)) / 2;
@@ -386,16 +388,16 @@ class _Meter {
   final List<double> beats;
   final _bands = <_Band>[];
   late final _chroma = _Chroma(rate, beats);
+  late final _onsets = OnsetDetector(rate);
   double _peak = 0, _sum = 0;
-  int _samples = 0, _frames = 0;
-  late final int _hop;
-  double _hopSum = 0;
-  int _hopN = 0;
-  final _recent = <double>[];
-  final onsets = <double>[];
-  double _lastOnset = -1;
+  int _samples = 0;
 
-  void sample(double x) {
+  late final _loud = Loudness(rate);
+  late final _phone = Loudness(rate, highPassHz: phoneHighPassHz);
+
+  void sample(double x, int channel) {
+    _loud.add(x, channel);
+    if (full) _phone.add(x, channel);
     final a = x.abs();
     if (a > _peak) _peak = a;
     _sum += x * x;
@@ -403,27 +405,14 @@ class _Meter {
   }
 
   void frame(double mono) {
-    _frames++;
+    _loud.endFrame();
+    if (full) _phone.endFrame();
     if (!full) return;
     if (beats.isNotEmpty) _chroma.add(mono);
     for (final b in _bands) {
       b.run(mono);
     }
-    _hopSum += mono * mono;
-    if (++_hopN < _hop) return;
-    final db = _db(math.sqrt(_hopSum / _hopN));
-    _hopSum = 0;
-    _hopN = 0;
-    final t = _frames / rate;
-    if (_recent.isNotEmpty) {
-      final avg = _recent.reduce((x, y) => x + y) / _recent.length;
-      if (db > -50 && db - avg >= 9 && t - _lastOnset >= 0.05 && onsets.length < 500) {
-        onsets.add(((t - _hop / rate) * 1000).roundToDouble() / 1000);
-        _lastOnset = t;
-      }
-    }
-    _recent.add(math.max(db, -120));
-    if (_recent.length > 5) _recent.removeAt(0);
+    _onsets.add(mono);
   }
 
   static double _db(double v) => v <= 1e-10 ? -200 : 20 * math.log(v) / math.ln10;
@@ -433,9 +422,120 @@ class _Meter {
         'peakDb': _r(_db(_peak)),
         'rmsDb': _r(_db(_samples == 0 ? 0 : math.sqrt(_sum / _samples))),
         if (full) 'octaveBandsDb': {for (final b in _bands) '${b.fc}': _r(_db(b.frames == 0 ? 0 : math.sqrt(b.sum / b.frames)))},
-        if (full) 'onsetsSeconds': onsets,
+        if (full) 'onsetsSeconds': _onsets.onsets(),
+        'measuredLufs': _loud.integrated(),
+        if (full)
+          'phoneSpeaker': {
+            'lufs': _phone.integrated(),
+            'rmsDb': _r(_db(_phone.rms)),
+            'curve': 'a ${phoneHighPassHz.round()} Hz high-pass, 24 dB per octave (two 2nd-order Butterworth stages): '
+                'roughly what a phone speaker leaves of the low end',
+          },
         if (full && beats.isNotEmpty) ..._chroma.result(),
       };
+}
+
+/// Onsets by spectral flux (the half-wave rectified rise of each STFT bin's log magnitude, summed over the bins:
+/// Dixon, "Onset Detection Revisited", DAFx-06, checked 2026-12-08), which finds a kick on every beat even while the
+/// one before is still ringing (an 808's 1.4 s tail hid them from the energy envelope used before).
+///
+/// A frame of [size] samples (about 21 ms at 48 kHz, Hann) every 10 ms. Peak picking, adaptive: a frame is an onset
+/// when its flux is the largest within 30 ms either side, at least the mean of the 100 ms before and 30 ms after plus
+/// 5% of the file's largest flux, over an absolute floor, louder than -60 dBFS and louder than 20 ms before (an
+/// abrupt stop splatters too), and 30 ms after the last onset. The file is taken to start after silence, so sound
+/// at its very start is an onset at 0.
+/// [Assumption] those constants are this detector's own, tuned on synthetic click and kick trains (the tests); the
+/// paper's evaluation sets were not run. Its time is the frame's centre. At most 2000 onsets.
+class OnsetDetector {
+  OnsetDetector(this.rate)
+      : size = rate <= 24000 ? 512 : rate <= 50000 ? 1024 : 2048,
+        hop = math.max(1, rate ~/ 100) {
+    _window = Float64List(size);
+    var sum = 0.0;
+    for (var i = 0; i < size; i++) {
+      _window[i] = 0.5 - 0.5 * math.cos(2 * math.pi * i / size);
+      sum += _window[i];
+    }
+    _scale = 2 / sum;  // a full-scale sine's bin reads 1
+    _ring = Float64List(size);
+    _re = Float64List(size);
+    _im = Float64List(size);
+    _prev = Float64List(size ~/ 2);
+  }
+
+  final int rate, size, hop;
+  late final Float64List _window, _ring, _re, _im, _prev;
+  late final double _scale;
+  int _n = 0, _sinceHop = 0;
+  final _flux = <double>[], _level = <double>[];
+
+  /// The log magnitude's compression: log10(1 + gamma * amplitude).
+  static const gamma = 1000.0;
+
+  /// The least flux (summed log10 units, per frame) an onset has, whatever the rest of the file is.
+  static const floor = 1.0;
+
+  void add(double x) {
+    // The ring starts as silence, so a sound at the very start is an onset like any other.
+    _ring[_n++ % size] = x;
+    if (++_sinceHop < hop) return;
+    _sinceHop = 0;
+    var energy = 0.0;
+    for (var i = 0; i < size; i++) {
+      final v = _ring[(_n + i) % size];
+      energy += v * v;
+      _re[i] = v * _window[i];
+      _im[i] = 0;
+    }
+    fft(_re, _im);
+    var flux = 0.0;
+    for (var k = 1; k < size ~/ 2; k++) {
+      final mag = math.log(1 + gamma * _scale * math.sqrt(_re[k] * _re[k] + _im[k] * _im[k])) / math.ln10;
+      if (mag > _prev[k]) flux += mag - _prev[k];
+      _prev[k] = mag;
+    }
+    _flux.add(flux);
+    _level.add(energy / size);
+    _frameEnd.add(_n);
+  }
+
+  final _frameEnd = <int>[];
+
+  /// The onset times in seconds (rounded to the millisecond).
+  List<double> onsets() {
+    final out = <double>[];
+    if (_flux.isEmpty) return out;
+    final most = _flux.reduce(math.max);
+    final hopS = hop / rate;
+    final near = (0.03 / hopS).round(), before = (0.1 / hopS).round();
+    var last = -1e9;
+    for (var i = 0; i < _flux.length && out.length < 2000; i++) {
+      final f = _flux[i];
+      if (f < floor || f < 0.05 * most) continue;
+      if (_level[i] < 1e-6) continue;  // -60 dBFS
+      // A sound that stops abruptly splatters too: an onset adds energy.
+      if (i >= 2 && _level[i] <= _level[i - 2]) continue;
+      var peak = true;
+      for (var j = math.max(0, i - near); j <= math.min(_flux.length - 1, i + near); j++) {
+        if (_flux[j] > f || (_flux[j] == f && j < i)) {
+          peak = false;
+          break;
+        }
+      }
+      if (!peak) continue;
+      var sum = 0.0, count = 0;
+      for (var j = math.max(0, i - before); j <= math.min(_flux.length - 1, i + near); j++) {
+        sum += _flux[j];
+        count++;
+      }
+      if (f < sum / count + 0.05 * most) continue;
+      final t = math.max(0, _frameEnd[i] - size / 2) / rate;
+      if (t - last < 0.03) continue;
+      out.add((t * 1000).roundToDouble() / 1000);
+      last = t;
+    }
+    return out;
+  }
 }
 
 /// A chromagram: blocks of [size] mono samples, Hann-windowed, through an FFT; each bin from 55 Hz to 5 kHz adds its
@@ -560,6 +660,119 @@ Map<String, Object?> audioPitch(ProjectDoc p, List<double> beatSteps, List<List<
         'Krumhansl-Kessler profiles. Overtones and drums blur it: caw_harmony reads the notes exactly.',
   };
 }
+
+/// Where [Loudness]'s phone-speaker view cuts the lows. [Assumption] a phone's speaker gives little below about
+/// 150 Hz (the owner's report, 2026-12-08: a kick inaudible on the phone); the curve is a simple stand-in, not a
+/// measured phone response.
+const double phoneHighPassHz = 150;
+
+/// Integrated loudness (ITU-R BS.1770: K-weighting, 400 ms blocks overlapping by 75%, the absolute gate at -70 LUFS
+/// and the relative gate 10 LU under the gated mean), every channel weighted 1 (mono or stereo files). With
+/// [highPassHz], the signal first goes through a 24 dB per octave Butterworth high-pass there. The K-weighting
+/// filters are the BS.1770 analogue prototypes (a +4 dB shelf at 1681.97 Hz, Q 0.7072, and a high-pass at
+/// 38.14 Hz, Q 0.5003) through the bilinear transform; at 48 kHz they give BS.1770's own coefficient table (a test
+/// checks). [Assumption] the prototype values and formulas are Brecht De Man's derivation (as libebur128 and
+/// pyloudnorm use them), recalled rather than re-read; the test's match with the 48 kHz table is what vouches for them.
+class Loudness {
+  Loudness(this.rate, {double? highPassHz}) {
+    _stages = [
+      if (highPassHz != null) ...[
+        _Biquad.highPass(rate, highPassHz, 0.54119610),  // 4th-order Butterworth: Q 0.5412 and 1.3066
+        _Biquad.highPass(rate, highPassHz, 1.30656296),
+      ],
+      ..._kWeighting(rate),
+    ];
+    _sub = math.max(1, (rate * 0.1).round());
+  }
+
+  final int rate;
+  late final List<_Biquad> _stages;
+  late final int _sub;
+  final _state = <int, List<List<double>>>{};
+  double _subSum = 0, _allSum = 0;
+  int _subFrames = 0, _allFrames = 0;
+  final _subs = <double>[];
+
+  /// The two K-weighting stages for [rate]: the shelf, then the high-pass.
+  static List<_Biquad> _kWeighting(int rate) {
+    // Stage 1, the high shelf.
+    const f0 = 1681.974450955533, g = 3.999843853973347, q = 0.7071752369554196;
+    final k = math.tan(math.pi * f0 / rate);
+    final vh = math.pow(10, g / 20).toDouble(), vb = math.pow(vh, 0.4996667741545416).toDouble();
+    final a0 = 1 + k / q + k * k;
+    final shelf = _Biquad((vh + vb * k / q + k * k) / a0, 2 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0,
+        2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0);
+    // Stage 2, the high-pass.
+    const f1 = 38.13547087602444, q1 = 0.5003270373238773;
+    final k1 = math.tan(math.pi * f1 / rate);
+    final d = 1 + k1 / q1 + k1 * k1;
+    final hp = _Biquad(1, -2, 1, 2 * (k1 * k1 - 1) / d, (1 - k1 / q1 + k1 * k1) / d);
+    return [shelf, hp];
+  }
+
+  /// One sample of [channel] (call [endFrame] after each frame's channels).
+  void add(double x, int channel) {
+    final st = _state.putIfAbsent(channel, () => [for (final _ in _stages) List<double>.filled(4, 0)]);
+    var y = x;
+    for (var i = 0; i < _stages.length; i++) {
+      y = _stages[i].run(y, st[i]);
+    }
+    _subSum += y * y;
+  }
+
+  void endFrame() {
+    _subFrames++;
+    if (_subFrames < _sub) return;
+    _subs.add(_subSum / _subFrames);
+    _allSum += _subSum;
+    _allFrames += _subFrames;
+    _subSum = 0;
+    _subFrames = 0;
+  }
+
+  /// The weighted signal's RMS over the whole file, every channel summed (linear).
+  double get rms => _allFrames == 0 ? 0 : math.sqrt(_allSum / _allFrames / math.max(1, _state.length));
+
+  /// The integrated loudness in LUFS, or null for a file under 400 ms or silent past the gates.
+  double? integrated() {
+    final blocks = [for (var i = 0; i + 4 <= _subs.length; i++) (_subs[i] + _subs[i + 1] + _subs[i + 2] + _subs[i + 3]) / 4];
+    double lufs(double z) => -0.691 + 10 * math.log(z) / math.ln10;
+    final abs = [for (final z in blocks) if (z > 0 && lufs(z) > -70) z];
+    if (abs.isEmpty) return null;
+    final gate = lufs(abs.reduce((a, b) => a + b) / abs.length) - 10;
+    final rel = [for (final z in abs) if (lufs(z) > gate) z];
+    if (rel.isEmpty) return null;
+    return _r(lufs(rel.reduce((a, b) => a + b) / rel.length));
+  }
+}
+
+/// A biquad (direct form I); its state lives with the caller, per channel.
+class _Biquad {
+  _Biquad(this.b0, this.b1, this.b2, this.a1, this.a2);
+
+  /// An RBJ-cookbook high-pass at [fc] with quality [q].
+  factory _Biquad.highPass(int rate, double fc, double q) {
+    final w = 2 * math.pi * fc / rate, alpha = math.sin(w) / (2 * q), c = math.cos(w), a0 = 1 + alpha;
+    return _Biquad((1 + c) / 2 / a0, -(1 + c) / a0, (1 + c) / 2 / a0, -2 * c / a0, (1 - alpha) / a0);
+  }
+
+  final double b0, b1, b2, a1, a2;
+
+  /// [s] is x1, x2, y1, y2.
+  double run(double x, List<double> s) {
+    final y = b0 * x + b1 * s[0] + b2 * s[1] - a1 * s[2] - a2 * s[3];
+    s[1] = s[0];
+    s[0] = x;
+    s[3] = s[2];
+    s[2] = y;
+    return y;
+  }
+
+  List<double> get coefficients => [b0, b1, b2, a1, a2];
+}
+
+/// The K-weighting coefficients [Loudness] uses at [rate] (b0, b1, b2, a1, a2 per stage), for tests.
+List<List<double>> kWeightingCoefficients(int rate) => [for (final b in Loudness._kWeighting(rate)) b.coefficients];
 
 class _Band {
   _Band(this.fc, this.b0, this.b2, this.a1, this.a2);

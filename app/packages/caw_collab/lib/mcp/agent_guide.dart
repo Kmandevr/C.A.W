@@ -52,6 +52,9 @@ Facts:
   and caw_context give the stated key beside the sounding one.
 - Ask the user first: plain edits land at the default level; new tracks, deletes, renders and native code wait for
   the user's answer in C.A.W (the call says "pending"). Reads and caw_analyse never ask.
+- caw_analyse's phoneSpeaker is the same audio through a 150 Hz high-pass at 24 dB per octave, a rough stand-in for
+  a phone's speaker: a kick or bass that is loud in integratedLufs but far quieter there will barely be heard on a
+  phone. Give it upper harmonics (drive, a click, a higher note) rather than more level.
 - Rendering costs time: caw_analyse renders up to 20 s by default and says when it shortened the span. A render or
   analysis still running after a minute answers {"status": "rendering", "job": id}: call the same tool with
   {"job": id} for the result (through the public link a reply must come within about 100 s). The app must stay

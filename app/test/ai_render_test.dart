@@ -99,7 +99,7 @@ void main() {
   tearDown(() => dir.delete(recursive: true));
 
   group('measuring', () {
-    test('a 1 kHz sine at half scale: peak -6.02 dBFS, RMS -9.03 dBFS, the 1 kHz band loudest, no onsets', () {
+    test('a 1 kHz sine at half scale: peak -6.02 dBFS, RMS -9.03 dBFS, the 1 kHz band loudest, one onset at its start', () {
       final path = '${dir.path}/sine.wav';
       writeFloatWav(path, sine(1000, 0.5, 48000));
       final m = analyseWavFile(path);
@@ -110,7 +110,69 @@ void main() {
       expect(loudest.key, '1000.0');
       expect(bands['1000.0']!, closeTo(-9.03, 1.0));
       expect(bands['125.0']! < -30, true);
-      expect(m['onsetsSeconds'], isEmpty);
+      // The file is taken to start after silence: the tone's start is an onset (a kick on beat 1 is one); held
+      // steady, it makes no more.
+      expect(m['onsetsSeconds'], [0.0]);
+    });
+
+    test('a click train and an 808 kick on every beat at 120 BPM: one onset per beat, on time', () {
+      const rate = 48000, beats = 32;  // 8 bars of 4/4
+      final click = List<double>.filled(rate * beats ~/ 2 + rate, 0);
+      final kick = List<double>.filled(click.length, 0);
+      for (var b = 0; b < beats; b++) {
+        final at = b * rate ~/ 2;
+        for (var i = 0; i < 48; i++) {
+          click[at + i] += 0.5 * (1 - i / 48);
+        }
+        // An 808: 47 Hz with a 1.4 s decay (it rings under the next ones) and a short pitch drop and click.
+        var phase = 0.0;
+        for (var i = 0; at + i < kick.length && i < rate * 3; i++) {
+          final t = i / rate;
+          phase += 2 * math.pi * (47 + 120 * math.exp(-t / 0.015)) / rate;
+          kick[at + i] += 0.45 * math.exp(-t * 6.9 / 1.4) * math.sin(phase);
+        }
+      }
+      // The kicks under a held chord as loud as they are (A3, C#4, E4), which starts with the file.
+      final padded = [
+        for (var i = 0; i < kick.length; i++)
+          kick[i] + 0.15 * (math.sin(2 * math.pi * 220 * i / rate) + math.sin(2 * math.pi * 277.18 * i / rate) +
+              math.sin(2 * math.pi * 329.63 * i / rate)),
+      ];
+      for (final (name, signal) in [('click', click), ('kick', kick), ('kick under a pad', padded)]) {
+        final path = '${dir.path}/$name.wav';
+        writeFloatWav(path, signal);
+        final onsets = (analyseWavFile(path)['onsetsSeconds'] as List).cast<double>();
+        expect(onsets, hasLength(beats), reason: '$name: $onsets');
+        for (var b = 0; b < beats; b++) {
+          expect(onsets[b], closeTo(b * 0.5, 0.015), reason: '$name beat ${b + 1}');
+        }
+      }
+    });
+
+    test('loudness: BS.1770\'s 48 kHz K-weighting table, a -23 dBFS stereo 1 kHz sine at -23 LUFS, and the phone view', () {
+      // ITU-R BS.1770's coefficients at 48 kHz (its tables 1 and 2), as stage (b0, b1, b2, a1, a2).
+      const table = [
+        [1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585],
+        [1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621],
+      ];
+      final k = kWeightingCoefficients(48000);
+      for (var st = 0; st < 2; st++) {
+        for (var i = 0; i < 5; i++) {
+          expect(k[st][i], closeTo(table[st][i], 1e-8), reason: 'stage ${st + 1} coefficient $i');
+        }
+      }
+      // EBU Tech 3341's first case: a stereo 1 kHz sine at -23 dBFS reads -23 LUFS (within 0.1).
+      final path = '${dir.path}/minus23.wav';
+      writeFloatWav(path, sine(1000, math.pow(10, -23 / 20).toDouble(), 48000 * 5));
+      final m = analyseWavFile(path);
+      expect(m['measuredLufs'] as double, closeTo(-23, 0.1));
+      final phone = m['phoneSpeaker'] as Map;
+      expect(phone['lufs'] as double, closeTo(-23, 0.2), reason: '1 kHz passes the phone view');
+      // A 50 Hz sine at the same level: the phone view loses most of it.
+      final low = '${dir.path}/low.wav';
+      writeFloatWav(low, sine(50, math.pow(10, -23 / 20).toDouble(), 48000 * 5));
+      final l = analyseWavFile(low);
+      expect((l['measuredLufs'] as double) - ((l['phoneSpeaker'] as Map)['lufs'] as double), greaterThan(20));
     });
 
     test('a burst after silence is an onset at its start', () {
@@ -190,6 +252,26 @@ void main() {
       final req = requests.single;
       expect((req['start_steps'], req['end_steps'], req['mix'], req['bit_depth']), (16, 32, true, 32));
       expect(host.project.assets, isEmpty);  // the library is not the project
+    });
+
+    test('a render the engine gives no loudness for (one track) still reports LUFS, measured from the file', () async {
+      SongRenderHandle noLufs(String projectJson, String requestJson) {
+        final r = jsonDecode(requestJson) as Map<String, dynamic>;
+        Future<String?> run() async {
+          final path = '${r['out_dir']}/${r['pattern']}.wav';
+          writeFloatWav(path, sine(1000, 0.5, 48000));
+          return jsonEncode({'ok': true, 'files': [{'path': path, 'frames': 48000, 'peak_db': -6.02}]});
+        }
+        return _Handle(run());
+      }
+      final tree = AppAgentWorkspace(_RenderOnlyHost(host)).readTree()!;
+      final out = await AppAgentRenderer(host, starter: noLufs)
+          .analyse({'length_seconds': 1, 'track': nodeOfProjectId(tree, 'track', 'drums')!});
+      expect(out.available, true, reason: out.reason);
+      expect(out.data['source'], 'track');
+      expect(out.data['integratedLufs'] as double, closeTo(-6.02, 0.1));
+      expect(out.data['loudnessBy'], contains('connector'));
+      expect(out.data['phoneSpeaker'], isA<Map>());
     });
 
     test('into the project and onto a track: an asset and an audio clip as the AI\'s change', () async {
