@@ -67,8 +67,11 @@ class _AiPromptHostState extends State<AiPromptHost> {
     final next = pending.where((r) => !_putOff.contains(r.id)).firstOrNull;
     if (next == null) return;
     _showing = next.id;
-    // After this frame: the change may come while the tree is building.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _show(c, next));
+    // After a frame (asked for here: a request over the network comes while nothing else draws), as the change may
+    // come while the tree is building.
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) => _show(c, next))
+      ..ensureVisualUpdate();
   }
 
   Future<void> _show(AiConnector c, AgentRequest r) async {

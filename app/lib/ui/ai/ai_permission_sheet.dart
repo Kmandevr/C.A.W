@@ -59,9 +59,11 @@ class _AiPermissionSheetState extends State<AiPermissionSheet> {
   void _close() {
     if (_closing || !mounted) return;
     _closing = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) Navigator.of(context).maybePop();
-    });
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (mounted) Navigator.of(context).maybePop();
+      })
+      ..ensureVisualUpdate();
   }
 
   void _answer(void Function(String id) act) {

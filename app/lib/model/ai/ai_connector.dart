@@ -14,9 +14,10 @@ import 'ai_settings_store.dart';
 import 'ai_workspace.dart';
 
 class AiConnector extends ChangeNotifier {
-  AiConnector._(this.store, this.history, this._settings, this.workspace, {required String appVersion}) {
+  AiConnector._(this.store, this.history, this._settings, this.workspace,
+      {required String appVersion, DateTime Function()? clock}) {
     log.enabled = _settings.activityLog;
-    book = AgentEditBook(workspace: workspace, settings: () => _settings);
+    book = AgentEditBook(workspace: workspace, settings: () => _settings, clock: clock);
     tools = CawAgentTools(workspace: workspace, book: book, settings: () => _settings, agent: agent);
     core = McpServer(
       tools: tools,
@@ -41,8 +42,10 @@ class AiConnector extends ChangeNotifier {
     required String appVersion,
     AiHistoryStore? history,
     Duration historyDelay = const Duration(seconds: 2),
+    DateTime Function()? clock,
   }) async {
-    final c = AiConnector._(store, history ?? AiHistoryStore(null), await store.load(), workspace, appVersion: appVersion)
+    final c = AiConnector._(store, history ?? AiHistoryStore(null), await store.load(), workspace,
+        appVersion: appVersion, clock: clock)
       .._historyDelay = historyDelay;
     if (c._settings.activityLog) {
       final kept = await c.history.load();

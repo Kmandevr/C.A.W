@@ -110,7 +110,7 @@ void main() {
     // The merged ids were duplicates: their one place stays.
     expect(mergedSettings.keys.where(ids.contains), isEmpty);
     expect(SettingsSection.values.map((s) => s.title),
-        ['Sound', 'Editing', 'Appearance and feel', 'Projects and export', 'App']);
+        ['Sound', 'Editing', 'Appearance and feel', 'Projects and export', 'AI', 'App']);
     expect(SettingsSection.sound.cards.map((c) => c.title), [
       'Audio devices', 'Quality and buffer', 'Latency and Bluetooth', 'Recording and metronome', 'MIDI and controllers',
     ]);
@@ -129,7 +129,7 @@ void main() {
     expect(settingEntry('about.diagnostics')!.card, SettingsCard.about);
   });
 
-  testWidgets('the list shows the five sections with a summary; each page has every row in its card', (tester) async {
+  testWidgets('the list shows the six sections with a summary; each page has every row in its card', (tester) async {
     final s = Settings();
     await _pump(tester, s);
     for (final section in SettingsSection.values) {
