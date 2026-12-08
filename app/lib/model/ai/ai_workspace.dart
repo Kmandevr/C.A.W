@@ -369,8 +369,9 @@ class AppAgentWorkspace implements AgentWorkspace {
   }
 
   @override
-  List<Map<String, Object?>> components({String? role, List<String>? ids}) {
+  List<Map<String, Object?>> components({String? role, List<String>? ids, String? search, int offset = 0}) {
     bool wanted(String id, String r) => (ids == null || ids.contains(id)) && (role == null || role == r);
+    final q = search?.toLowerCase();
     return [
       for (final c in host.components)
         if (wanted(c.id, c.role))
@@ -385,19 +386,64 @@ class AppAgentWorkspace implements AgentWorkspace {
             if (c.presets.isNotEmpty) 'presets': [for (final p in c.presets.take(ids == null ? 12 : 64)) p.name],
             if (c.presets.length > 12 && ids == null) 'presetCount': c.presets.length,
             'parameterCount': c.parameters.length,
-            if (ids != null)
-              'parameters': [
-                for (final p in c.parameters.take(maxListedParams))
-                  {'id': p.id, 'name': p.name, 'min': p.min, 'max': p.max, 'default': p.defaultValue,
-                    if (p.choices.isNotEmpty) 'choices': p.choices},
-              ],
-            if (ids != null && c.parameters.length > maxListedParams)
-              'parametersCut': 'the first $maxListedParams of ${c.parameters.length}',
+            if (ids != null) ...parameterPage(c, search: q, offset: offset),
           },
       for (final c in host.project.cppComponents)
         if (wanted(c.componentId, 'project C++ component'))
           {'id': c.componentId, 'name': c.name, 'role': 'project C++ component', 'source': 'project C++'},
     ];
+  }
+
+  /// One page of [c]'s parameters for `caw_list_components` with ids: each with its range, unit, a choice
+  /// parameter's value labels (`values`, value: label, from the descriptor's choices as the device pages show them),
+  /// and what leaves it inert ([inertWhen]).
+  static Map<String, Object?> parameterPage(NativeComponentInfo c, {String? search, int offset = 0}) {
+    final matching = [
+      for (final p in c.parameters)
+        if (search == null || '${p.id} ${p.name} ${p.group}'.toLowerCase().contains(search)) p,
+    ];
+    final page = matching.skip(offset).take(maxListedParams).toList();
+    final gates = inertWhen(c);
+    String num(double v) => v == v.roundToDouble() ? v.toInt().toString() : '$v';
+    return {
+      'parameters': [
+        for (final p in page)
+          {
+            'id': p.id, 'name': p.name, 'min': p.min, 'max': p.max, 'default': p.defaultValue,
+            if (p.unit.isNotEmpty) 'unit': p.unit,
+            if (p.choices.isNotEmpty) 'values': {for (final (i, l) in p.choices.indexed) num(p.min + i): l},
+            'inert_when': ?gates[p.id],
+          },
+      ],
+      if (search != null || offset > 0 || matching.length > page.length)
+        'page': {'from': offset, 'shown': page.length, 'of': matching.length,
+          if (offset + page.length < matching.length) 'next_offset': offset + page.length,
+          'hint': 'search narrows by id, name or group ("kit_drive", "b3_")'},
+    };
+  }
+
+  /// Parameters a switch leaves inert, with when: a choice parameter whose first value is "Off" turns off the others
+  /// of its group (Rook's kit_drive_type over kit_drive and kit_drive_mix) when its id ends in _type, _mode or _on or
+  /// names the group (Flock's filter); an "_on" switch with no group turns off the parameters sharing its id prefix
+  /// (the EQ's b1_on over b1_freq...). [Assumption] read from the descriptor's groups and ids: the descriptor states no
+  /// dependencies, so a device can differ.
+  static Map<String, String> inertWhen(NativeComponentInfo c) {
+    final out = <String, String>{};
+    for (final g in c.parameters) {
+      if (g.choices.length < 2 || !const {'off', 'none'}.contains(g.choices.first.toLowerCase())) continue;
+      final groupTail = g.group.split('/').last;
+      final gateLike = RegExp(r'_(type|mode|on)$').hasMatch(g.id) || (g.group.isNotEmpty && g.id == groupTail);
+      if (!gateLike) continue;
+      final when = '${g.id} is ${g.min == g.min.roundToDouble() ? g.min.toInt() : g.min} (${g.choices.first})';
+      final prefix = g.id.endsWith('_on') ? g.id.substring(0, g.id.length - 2) : null;
+      for (final p in c.parameters) {
+        if (p.id == g.id) continue;
+        final sameGroup = g.group.isNotEmpty && p.group == g.group;
+        final samePrefix = g.group.isEmpty && prefix != null && p.id.startsWith(prefix);
+        if (sameGroup || samePrefix) out[p.id] = when;
+      }
+    }
+    return out;
   }
 
   @override

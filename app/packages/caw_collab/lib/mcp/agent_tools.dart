@@ -150,13 +150,15 @@ class CawAgentTools implements McpToolHost {
           'other Starling, Nightingale, Curlew and Woodpecker models, the organ, drums, synths) with its presets.',
           inputSchema: _empty, readOnly: true, idempotent: true), AgentCategory.read),
       (const McpTool(name: 'caw_list_components', title: 'Components', description: 'The instruments and effects a '
-          'device can be: id, name, role, a one-line description, models and presets. Parameters (id, range, default) '
-          'only for the ids asked.', inputSchema: {
+          'device can be: id, name, role, a one-line description, models and presets. Parameters (range, unit, choice '
+          'labels, what leaves one inert) only for the ids asked.', inputSchema: {
             'type': 'object',
             'properties': {
               'role': {'type': 'string', 'description': 'only this role: instrument, effect, event_processor, utility...'},
               'ids': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 16,
-                'description': 'these components, with their parameters'},
+                'description': 'these components, with their parameters (64 a page)'},
+              'search': {'type': 'string', 'description': 'with ids: only parameters whose id, name or group holds this'},
+              'offset': {'type': 'integer', 'minimum': 0, 'description': 'with ids: skip this many parameters'},
             },
             'additionalProperties': false,
           }, readOnly: true, idempotent: true), AgentCategory.read),
@@ -357,7 +359,8 @@ class CawAgentTools implements McpToolHost {
           throw ArgumentError('ids is a list of 1-16 component ids');
         }
         return _data({
-          'components': workspace.components(role: role, ids: (ids as List?)?.cast<String>()),
+          'components': workspace.components(role: role, ids: (ids as List?)?.cast<String>(),
+              search: _text(a, 'search', required: false), offset: math.max(0, _int(a, 'offset') ?? 0)),
           if (ids == null) 'next': 'Pass ids (up to 16) for their parameters and ranges.',
         });
       case 'caw_propose_edit':

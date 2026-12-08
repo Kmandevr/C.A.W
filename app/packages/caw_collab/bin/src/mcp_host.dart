@@ -71,7 +71,7 @@ class ServerWorkspace implements AgentWorkspace {
   List<Map<String, Object?>> trackTemplates() => const [];
 
   @override
-  List<Map<String, Object?>> components({String? role, List<String>? ids}) => const [];
+  List<Map<String, Object?>> components({String? role, List<String>? ids, String? search, int offset = 0}) => const [];
 
   @override
   List<Map<String, Object?>> presets({String? component, String? kind}) => const [];

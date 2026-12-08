@@ -5,6 +5,7 @@
 // project's key field), caw_context's whole-song picture and loop warnings, caw_place over the loop range, and the
 // instrument templates (a real piano).
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:caw/engine/component_info.dart';
 import 'package:caw/model/ai/ai_actions.dart';
@@ -395,6 +396,28 @@ void main() {
       final r = await ok('caw_set_track', {'track': node('track', 'lbass'), 'volume': 0.5, 'mute': true});
       final req = (await ok('caw_list_edits', const {}))['requests'] as List;
       expect((req.last as Map)['label'], 'Change Bass: volume 0.5 (-6.0 dB), mute on', reason: '$r');
+    });
+  });
+
+  group('parameter detail', () {
+    final builtin = NativeComponentInfo.listFromJson(
+        jsonDecode(File('test/fixtures/builtin_components.json').readAsStringSync()) as Map<String, dynamic>);
+    test('choice values are labelled, a switch\'s inert parameters say so, and search finds one past the first page', () async {
+      host.components = builtin;
+      final drums = ((await ok('caw_list_components', {'ids': ['org.caw.drums'], 'search': 'kit_drive'}))['components'] as List)
+          .single as Map;
+      final params = {for (final p in (drums['parameters'] as List).cast<Map>()) p['id']: p};
+      expect((params['kit_drive_type'] as Map)['values'], containsPair('0', 'Off'));
+      expect((params['kit_drive'] as Map)['inert_when'], 'kit_drive_type is 0 (Off)');
+      expect((params['kit_drive_type'] as Map).containsKey('inert_when'), false);
+      final eq = ((await ok('caw_list_components', {'ids': ['org.caw.eq'], 'search': 'b8_'}))['components'] as List).single as Map;
+      final eqp = {for (final p in (eq['parameters'] as List).cast<Map>()) p['id']: p};
+      expect(((eqp['b8_type'] as Map)['values'] as Map)['1'], 'Low shelf');
+      expect((eqp['b8_freq'] as Map)['inert_when'], 'b8_on is 0 (Off)');
+      expect((eqp['b8_freq'] as Map)['unit'], 'Hz');
+      final page = ((await ok('caw_list_components', {'ids': ['org.caw.eq'], 'offset': 64}))['components'] as List).single as Map;
+      expect((page['page'] as Map)['from'], 64);
+      expect((page['parameters'] as List).length, (page['page'] as Map)['shown']);
     });
   });
 

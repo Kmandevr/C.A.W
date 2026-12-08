@@ -51,7 +51,8 @@ abstract interface class AgentWorkspace {
   /// Components a device can be, compact: each `{id, name, role, source (built-in, third-party, project C++),
   /// description, presets}`, only those of [role] when
   /// given. With [ids], only those, each with its `parameters: [{id, name, min, max, default}]`.
-  List<Map<String, Object?>> components({String? role, List<String>? ids});
+  /// [search] keeps the parameters whose id, name or group holds it; [offset] skips that many (a page is 64).
+  List<Map<String, Object?>> components({String? role, List<String>? ids, String? search, int offset = 0});
 
   /// Presets an AI can apply, built-in and the user's own: each `{preset, name, kind, source, component}` (a track
   /// preset's `template` for caw_add_track), only those of [component] or [kind] (`device` or `track`) when given.

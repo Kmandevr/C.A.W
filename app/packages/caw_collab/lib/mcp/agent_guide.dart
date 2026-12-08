@@ -87,7 +87,11 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_list_templates': ToolHelp('Track templates for caw_add_track: starters, the user\'s own, and one per built-in '
       'instrument (Starling\'s piano, strings, winds, organ, mallets, drums, synths) with its presets.', '{}',
       'For "add a piano" pick the Piano template, not Keys (a synth pad).'),
-  'caw_list_components': ToolHelp('The instruments and effects a device can be, with parameter ranges.', '{}'),
+  'caw_list_components': ToolHelp('The instruments and effects a device can be; with ids, their parameters: range, unit, '
+      'a choice parameter\'s values ({"0": "Off", "1": "Soft"...}) and inert_when (a switch that turns it off).',
+      '{"ids": ["org.caw.drums"], "search": "kit_drive"}',
+      'A device can have hundreds of parameters: 64 a page, so search or page with offset. A knob whose inert_when '
+      'holds does nothing until that switch is changed (Rook\'s kit_drive while kit_drive_type is 0, Off).'),
   'caw_propose_edit': ToolHelp('Check raw tree ops without changing anything.',
       '{"ops": [{"op": "set", "node": "l0k3x9q2a", "field": "volume", "value": 0.7}]}'),
   'caw_apply_edit': ToolHelp('Raw tree ops as one undoable edit, when no higher-level tool fits.',
