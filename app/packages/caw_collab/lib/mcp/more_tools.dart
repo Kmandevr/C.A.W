@@ -75,7 +75,31 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
         'grid_beats': {..._num, 'description': 'quantize: the grid (default 0.25, sixteenths)'},
         'amount': {..._num, 'description': 'humanize: how much, 0-1 (default 0.1)'},
       }, ['action']), destructive: true), null),
+  (McpTool(name: 'caw_set_clip', title: 'Change a clip', description: 'Changes a pattern clip or an audio clip by its '
+      'node id: only what is given. Move it (start, or track for another track), trim its length, loop it, start it '
+      'later in its pattern, mute, lock or name it; an audio clip also takes fades and gain. A locked clip must be '
+      'unlocked (lock: false) before it moves. One undoable edit.',
+      inputSchema: _obj({
+        'clip': {..._str, 'description': 'a clip or audio clip node id (caw_context, caw_read_node)'},
+        'start': {...positionSchema, 'description': 'where it starts: ${positionSchema['description']}'},
+        'track': {..._str, 'description': 'a track node id to move it to'},
+        'length_beats': _num,
+        'loop': {'type': 'boolean'},
+        'loop_beats': {..._num, 'description': 'a pattern clip\'s own loop length; 0 loops at its pattern\'s length'},
+        'offset_beats': {..._num, 'description': 'a pattern clip: how far into its pattern it starts'},
+        'fade_in_seconds': _num,
+        'fade_out_seconds': _num,
+        'fade_in_curve': {'type': 'string', 'enum': fadeCurves},
+        'fade_out_curve': {'type': 'string', 'enum': fadeCurves},
+        'gain_db': {..._num, 'description': 'an audio clip\'s gain, -60 (silent) to 12'},
+        'mute': {'type': 'boolean'},
+        'lock': {'type': 'boolean'},
+        'name': _str,
+      }, ['clip']), idempotent: true), null),
 ];
+
+/// The curves an audio clip's fades take (the project file's names).
+const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
 
 /// The action and label of [name]'s call with arguments [a] when it is one of this file's edit tools, else null.
 /// Throws [ArgumentError] for arguments that don't fit.
@@ -101,6 +125,8 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
       );
     case 'caw_edit_notes':
       return _editNotes(a);
+    case 'caw_set_clip':
+      return _setClip(a);
   }
   return null;
 }
@@ -164,6 +190,47 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
     _ => '${kind.wire[0].toUpperCase()}${kind.wire.substring(1)}',
   };
   return (action, '$verb $what $where');
+}
+
+(AgentAction, String) _setClip(Map<String, Object?> a) {
+  final clip = _text(a, 'clip')!;
+  double? number(String k, double lo, double hi, {bool positive = false}) {
+    final v = a[k];
+    if (v == null) return null;
+    if (v is! num || !v.isFinite || v < lo || v > hi || (positive && v <= 0)) {
+      throw ArgumentError('$k must be a number ${positive ? 'above' : 'from'} $lo to $hi');
+    }
+    return v.toDouble();
+  }
+  bool? flag(String k) {
+    final v = a[k];
+    if (v != null && v is! bool) throw ArgumentError('$k must be true or false');
+    return v as bool?;
+  }
+  String? curve(String k) {
+    final v = a[k];
+    if (v != null && !fadeCurves.contains(v)) throw ArgumentError('$k must be one of ${fadeCurves.join(', ')}');
+    return v as String?;
+  }
+  final action = SetClipAction(
+    clip: clip,
+    start: a['start'] == null ? null : AgentPosition.parse(a['start']),
+    track: _text(a, 'track', required: false),
+    lengthBeats: number('length_beats', 0, 1048576, positive: true),
+    loop: flag('loop'),
+    loopBeats: number('loop_beats', 0, 1048576),
+    offsetBeats: number('offset_beats', 0, 1048576),
+    fadeIn: number('fade_in_seconds', 0, 3600),
+    fadeOut: number('fade_out_seconds', 0, 3600),
+    fadeInCurve: curve('fade_in_curve'),
+    fadeOutCurve: curve('fade_out_curve'),
+    gainDb: number('gain_db', -60, 12),
+    mute: flag('mute'),
+    lock: flag('lock'),
+    name: _text(a, 'name', required: false),
+  );
+  if (a.keys.every((k) => k == 'clip')) throw ArgumentError('give at least one thing to change');
+  return (action, 'Change clip $clip');
 }
 
 String _where(AgentPosition at) =>

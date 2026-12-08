@@ -235,6 +235,21 @@ class EditNotesAction extends AgentAction {
   AgentCategory get atLeast => kind == NoteEditKind.delete ? AgentCategory.destructive : AgentCategory.edit;
 }
 
+/// Changes a clip (a pattern clip or an audio clip, by node id): only the fields given. [start] moves it in time and
+/// [track] to another track; [lengthBeats] trims its end; [loop], [loopBeats] (a pattern clip's own loop length, 0
+/// for its pattern's) and [offsetBeats] (where in its pattern it starts) set how it repeats; fades (seconds, with
+/// their curves) and [gainDb] are an audio clip's.
+class SetClipAction extends AgentAction {
+  const SetClipAction({required this.clip, this.start, this.track, this.lengthBeats, this.loop, this.loopBeats,
+      this.offsetBeats, this.fadeIn, this.fadeOut, this.fadeInCurve, this.fadeOutCurve, this.gainDb, this.mute, this.lock,
+      this.name});
+  final String clip;
+  final AgentPosition? start;
+  final String? track, fadeInCurve, fadeOutCurve, name;
+  final double? lengthBeats, loopBeats, offsetBeats, fadeIn, fadeOut, gainDb;
+  final bool? loop, mute, lock;
+}
+
 /// What a render or an analysis gives back.
 class RenderOutcome {
   const RenderOutcome.unavailable(this.reason)

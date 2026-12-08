@@ -1,8 +1,12 @@
 // The AI connector's plain edits of what is already in the project, made with the app's own model on a copy of it
-// (the workspace diffs the copy into tree ops): notes in a pattern (caw_edit_notes).
+// (the workspace diffs the copy into tree ops): notes in a pattern (caw_edit_notes) and a clip's place, length, loop,
+// fades, gain and mute (caw_set_clip).
+import 'dart:math' as math;
+
 import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_collab/mcp.dart';
 
+import '../audio_clips.dart';
 import '../comping.dart' show midiCompAt;
 import '../pattern_doc.dart';
 import '../project.dart';
@@ -115,6 +119,90 @@ void _write(ModuleDoc m, PatternDoc doc) {
   m
     ..source = text
     ..runSource = text;
+}
+
+/// [SetClipAction] on [copy], [current] its tree.
+void applySetClip(ProjectDoc copy, CollabTree current, SetClipAction a, AgentView view) {
+  final n = current.node(a.clip);
+  final kind = n?.kind;
+  if (n == null || !current.isVisible(a.clip) || (kind != 'clip' && kind != 'audio_clip')) {
+    throw ArgumentError('No clip ${a.clip}');
+  }
+  final id = n.fields['id'];
+  final from = copy.layers.where((l) => kind == 'clip' ? l.clips.any((c) => c.id == id) : l.audioClips.any((c) => c.id == id)).first;
+  final moves = a.start != null || a.track != null || a.lengthBeats != null || a.offsetBeats != null;
+  final start = a.start == null ? null : resolvePosition(copy, a.start!, view);
+  if (start != null && (start < 0 || start >= copy.maxArrangementSteps)) throw ArgumentError('That start is outside the song');
+  final to = a.track == null ? null : trackOf(copy, current, a.track!);
+
+  if (kind == 'clip') {
+    final c = from.clips.firstWhere((c) => c.id == id);
+    if (moves && c.lock && a.lock != false) throw ArgumentError('Clip ${a.clip} is locked: unlock it (lock: false) first');
+    if (a.fadeIn != null || a.fadeOut != null || a.fadeInCurve != null || a.fadeOutCurve != null || a.gainDb != null) {
+      throw ArgumentError('A pattern clip has no fades or gain: change its notes\' velocity, the track\'s volume '
+          '(caw_set_track) or its automation (caw_set_automation)');
+    }
+    if (to != null && to.isAudio) throw ArgumentError('Track ${a.track} is an audio track: a pattern clip can\'t go there');
+    if (start != null) c.startSteps = start.round();
+    if (a.lengthBeats != null) c.lengthSteps = math.max(1, (a.lengthBeats! * 4).round());
+    c.lengthSteps = c.lengthSteps.clamp(1, copy.maxArrangementSteps - c.startSteps).toInt();
+    if (a.loop != null) c.loop = a.loop!;
+    if (a.loopBeats != null) c.loopSteps = a.loopBeats! <= 0 ? null : math.max(1, (a.loopBeats! * 4).round());
+    if (a.offsetBeats != null) c.sourceOffsetSteps = (a.offsetBeats! * 4).round();
+    if (a.mute != null) c.mute = a.mute!;
+    if (a.lock != null) c.lock = a.lock!;
+    if (a.name != null) c.name = a.name;
+    if (to != null && to != from) {
+      from.clips.remove(c);
+      to.clips.add(c);
+    }
+    return;
+  }
+
+  final c = from.audioClips.firstWhere((c) => c.id == id);
+  if (moves && c.lock && a.lock != false) throw ArgumentError('Clip ${a.clip} is locked: unlock it (lock: false) first');
+  if (a.loopBeats != null || a.offsetBeats != null) {
+    throw ArgumentError('loop_beats and offset_beats are a pattern clip\'s; an audio clip loops its file with loop');
+  }
+  if (to != null && (to.clips.isNotEmpty || to.instrument != null || to.midiOut != null)) {
+    throw ArgumentError('Track ${a.track} plays notes: an audio clip goes on an audio track or an empty one');
+  }
+  if (start != null) c.startSteps = start;
+  if (a.lengthBeats != null) {
+    final steps = math.max(AudioClipDoc.minLengthSteps, a.lengthBeats! * 4);
+    if (c.fixed) {
+      c.lengthSeconds = copy.tempo.secondsAt((c.startSteps + steps) / 4) - copy.tempo.secondsAt(c.startSteps / 4);
+    } else {
+      c.setLength(steps, copy.bpm);
+    }
+  }
+  if (a.loop != null) c.loop = a.loop!;
+  final asset = copy.asset(c.assetId);
+  if (asset != null && asset.seconds > 0 && !c.loop &&
+      c.offsetSeconds + c.sourceSeconds(copy.bpm, asset.bpm) > asset.seconds + 1e-3) {
+    throw ArgumentError('That runs past the end of its file (${(asset.seconds * 1000).round() / 1000} s): loop it, '
+        'or make it shorter');
+  }
+  final seconds = c.fixed
+      ? c.lengthSeconds
+      : copy.tempo.secondsAt((c.startSteps + c.lengthAt(copy.bpm)) / 4) - copy.tempo.secondsAt(c.startSteps / 4);
+  final fadeIn = a.fadeIn ?? c.fadeIn, fadeOut = a.fadeOut ?? c.fadeOut;
+  if (fadeIn + fadeOut > seconds + 1e-6) {
+    throw ArgumentError('The fades (${_n(fadeIn)} s and ${_n(fadeOut)} s) are longer than the clip (${_n(seconds)} s)');
+  }
+  c
+    ..fadeIn = fadeIn
+    ..fadeOut = fadeOut;
+  if (a.fadeInCurve != null) c.fadeInCurve = FadeCurve.parse(a.fadeInCurve);
+  if (a.fadeOutCurve != null) c.fadeOutCurve = FadeCurve.parse(a.fadeOutCurve);
+  if (a.gainDb != null) c.gain = dbToGain(a.gainDb!).clamp(0.0, AudioClipDoc.maxGain).toDouble();
+  if (a.mute != null) c.mute = a.mute!;
+  if (a.lock != null) c.lock = a.lock!;
+  if (a.name != null) c.name = a.name;
+  if (to != null && to != from) {
+    from.audioClips.remove(c);
+    to.audioClips.add(c);
+  }
 }
 
 /// The track node [node] names in [current], as [copy]'s layer; throws [ArgumentError] when it is none or a folder.

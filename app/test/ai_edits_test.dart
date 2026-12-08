@@ -1,8 +1,9 @@
 // The AI connector's plain edits of what is in the project (lib/model/ai/ai_edits.dart) over a real ProjectDoc:
 // caw_edit_notes adding, moving, resizing, deleting (as a delete), velocity and the note tools, by a track's clip at a
-// position or by pattern; each one undoable edit with a summary.
+// position or by pattern; caw_set_clip moving, trimming, looping, fading, gain and mute; each one undoable edit.
 import 'package:caw/model/ai/ai_actions.dart';
 import 'package:caw/model/ai/ai_workspace.dart';
+import 'package:caw/model/audio_clips.dart';
 import 'package:caw/model/pattern_doc.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/tempo_map.dart';
@@ -18,7 +19,8 @@ ProjectDoc _project() => ProjectDoc(id: 'song', name: 'Song', bpm: 120,
       // The clip starts at bar 2, so its pattern's step 0 is song step 16.
       LayerDoc(id: 'drums', name: 'Drums', color: 0, clips: [ClipDoc(id: 'clip1', patternId: 'pat', startSteps: 16, lengthSteps: 32)]),
       LayerDoc(id: 'bass', name: 'Bass', color: 1),
-    ]);
+      LayerDoc(id: 'vox', name: 'Vox', color: 2, audioClips: [AudioClipDoc(id: 'ac1', assetId: 'a1', startSteps: 0, lengthSeconds: 2)]),
+    ], assets: [AudioAssetDoc(id: 'a1', path: '/a1.wav', name: 'a1', seconds: 4)]);
 
 void main() {
   late FakeAgentHost host;
@@ -101,6 +103,50 @@ void main() {
 
   test('caw_edit_notes add on a track places like caw_place', () async {
     await edit({'action': 'add', 'track': node('track', 'bass'), 'at': {'bar': 1}, 'notes': [{'pitch': 40}]});
-    expect(host.project.layers.last.clips.single.startSteps, 0);
+    expect(host.project.layers[1].clips.single.startSteps, 0);
+  });
+
+  Future<Map<String, Object?>> clip(Map<String, Object?> a) async {
+    final r = await tools.call('caw_set_clip', a, caller);
+    expect(r.isError, false, reason: r.text);
+    expect(r.structured!['status'], 'applied', reason: r.text);
+    expect(r.structured!['category'], 'edit');
+    return r.structured!;
+  }
+
+  test('caw_set_clip moves, trims, loops and mutes a pattern clip, and moves it to another track', () async {
+    final id = node('clip', 'clip1');
+    final r = await clip({'clip': id, 'start': {'bar': 3}, 'length_beats': 6, 'loop_beats': 2, 'offset_beats': 1, 'mute': true});
+    final c = host.project.layers.first.clips.single;
+    expect((c.startSteps, c.lengthSteps, c.loopSteps, c.sourceOffsetSteps, c.mute), (32, 24, 8, 4, true));
+    await clip({'clip': id, 'track': node('track', 'bass'), 'loop_beats': 0});
+    expect(host.project.layers.first.clips, isEmpty);
+    expect(host.project.layers[1].clips.single.loopSteps, isNull);
+    expect((await tools.call('caw_undo_edit', {'id': r['id']}, caller)).structured!['status'], isNot('applied'),
+        reason: 'the later edit changed the clip since');
+  });
+
+  test('caw_set_clip fades, gains and trims an audio clip, within its file and its length', () async {
+    final id = node('audio_clip', 'ac1');
+    await clip({'clip': id, 'fade_in_seconds': 0.5, 'fade_out_seconds': 1, 'fade_out_curve': 'equal_power', 'gain_db': -6});
+    final c = host.project.layers.last.audioClips.single;
+    expect((c.fadeIn, c.fadeOut, c.fadeOutCurve), (0.5, 1.0, FadeCurve.equalPower));
+    expect(gainToDb(c.gain), closeTo(-6, 1e-9));
+    await clip({'clip': id, 'length_beats': 3});  // 120 BPM: 1.5 s
+    expect(host.project.layers.last.audioClips.single.lengthSeconds, closeTo(1.5, 1e-9));
+    Future<String> refused(Map<String, Object?> a) async {
+      final r = await tools.call('caw_set_clip', a, caller);
+      expect(r.isError, true, reason: '$a');
+      return r.text;
+    }
+    expect(await refused({'clip': id, 'length_beats': 16}), contains('past the end of its file'));
+    expect(await refused({'clip': id, 'fade_in_seconds': 1.5}), contains('longer than the clip'));
+    expect(await refused({'clip': node('clip', 'clip1'), 'gain_db': -3}), contains('no fades or gain'));
+    expect(await refused({'clip': id, 'track': node('track', 'drums')}), contains('plays notes'));
+    await clip({'clip': node('clip', 'clip1'), 'lock': true});
+    expect(await refused({'clip': node('clip', 'clip1'), 'start': {'bar': 5}}), contains('locked'));
+    await clip({'clip': node('clip', 'clip1'), 'lock': false, 'start': {'bar': 5}});
+    await expectLater(tools.call('caw_set_clip', {'clip': id}, caller), throwsArgumentError);
+    await expectLater(tools.call('caw_set_clip', {'clip': id, 'fade_in_curve': 'wobbly'}, caller), throwsArgumentError);
   });
 }
