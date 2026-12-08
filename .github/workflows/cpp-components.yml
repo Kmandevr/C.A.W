@@ -160,13 +160,13 @@ jobs:
           cmake --build "$RUNNER_TEMP/caw-clap-build" --config Release --parallel 4  # bounded: unlimited with Makefiles ran the runner out of memory (cc1plus killed, 2026-11-25)
           find "$RUNNER_TEMP/caw-clap-build/artifacts" -name '*.clap' | grep -q .
           find "$RUNNER_TEMP/caw-clap-build/artifacts" -path '*caw-minimal.vst3/Contents/*' -type f | grep -q .
-      - name: Run the CLAP and VST3 test hosts against the engine registry, and the CLAP hosting adapter's tests
+      - name: Run the CLAP and VST3 test hosts against the engine registry, and the CLAP and VST3 hosting adapters' tests
         if: matrix.test
         run: |
           cmake -S engine -B "$RUNNER_TEMP/caw-clap-tests" -DCMAKE_BUILD_TYPE=Release -DCAW_AUDIO=OFF -DCAW_CLAP=ON \
             -DCAW_VST3=ON -DCAW_PLUGIN_HOSTING=ON
-          cmake --build "$RUNNER_TEMP/caw-clap-tests" --target caw_clap_tests caw_vst3_tests caw_clap_hosting_tests --parallel 4  # bounded: unlimited with Makefiles ran the runner out of memory (cc1plus killed, 2026-11-25)
-          ctest --test-dir "$RUNNER_TEMP/caw-clap-tests" -R 'caw_(clap|vst3|clap_hosting)_tests' --output-on-failure
+          cmake --build "$RUNNER_TEMP/caw-clap-tests" --target caw_clap_tests caw_vst3_tests caw_clap_hosting_tests caw_vst3_hosting_tests --parallel 4  # bounded: unlimited with Makefiles ran the runner out of memory (cc1plus killed, 2026-11-25)
+          ctest --test-dir "$RUNNER_TEMP/caw-clap-tests" -R 'caw_(clap|vst3|clap_hosting|vst3_hosting)_tests' --output-on-failure
       - name: Upload the CLAP plug-in
         uses: actions/upload-artifact@v7
         with:
