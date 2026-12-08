@@ -69,8 +69,8 @@ class McpHttpServer {
   final ConnectorSettings Function() settings;
   final DateTime Function() _clock;
 
-  /// Whether the host puts this listener on the internet the way the secret link is for: in the app, while its public
-  /// tunnel is ready; on a server with a stable address, always. Read per request.
+  /// Whether the host puts this listener on the internet: in the app, while its public tunnel is ready; on a server
+  /// with a stable address, always. Gates the secret link and a cloud AI's foreign Origin. Read per request.
   final bool Function() _linkReachable;
   static bool _never() => false;
 
@@ -82,6 +82,15 @@ class McpHttpServer {
   bool get linkActive => _linkActive(settings());
 
   bool _linkActive(ConnectorSettings s) => s.linkAccess && s.bind == ConnectorBind.localhost && _linkReachable();
+
+  /// Whether a cloud AI can be reaching this listener now: bound to this device and reachable from the internet, with
+  /// the secret link or the public tunnel on. Only then can a foreign Origin be let through (with valid credentials).
+  bool _cloudReachable(ConnectorSettings s) =>
+      s.bind == ConnectorBind.localhost && _linkReachable() && (s.linkAccess || s.publicTunnel);
+
+  /// The app's public tunnel is on and up (never on a server, which ignores the setting): a bearer request may then
+  /// come from a cloud AI.
+  bool _tunnelUp(ConnectorSettings s) => s.publicTunnel && s.bind == ConnectorBind.localhost && _linkReachable();
 
   HttpServer? _server;
   int _inFlight = 0;
@@ -146,8 +155,11 @@ class McpHttpServer {
       if (!_hostAllowed(req, s)) return await _send(res, 403, _noIdError('Forbidden host'));
       final origin = req.headers.value('origin');
       final originOk = origin == null || s.allowedOrigins.contains(origin);
-      if (!originOk) return await _send(res, 403, _noIdError('Forbidden origin'));
-      if (origin != null) {
+      // A cloud AI (ChatGPT, claude.ai) may send an Origin no one listed. Such a request is let through only when it
+      // came the cloud's way and proves it below: the secret link, or the bearer token while the public tunnel is up.
+      // Everything else with a foreign Origin is refused here, as before, and gets no CORS headers either way.
+      if (!originOk && !_cloudReachable(s)) return await _send(res, 403, _noIdError('Forbidden origin'));
+      if (origin != null && originOk) {
         res.headers
           ..set('Access-Control-Allow-Origin', origin)
           ..set('Vary', 'Origin');
@@ -165,10 +177,14 @@ class McpHttpServer {
             return await _send(res, 429, _noIdError('Too many failed attempts'));
           }
           _failedAuth.hit(HttpLimits.failedAuthPerMinute);
+          if (!originOk) return await _send(res, 403, _noIdError('Forbidden origin'));
           return await _send(res, 404, null);
         }
       }
-      if (req.method == 'OPTIONS' && origin != null) {
+      if (!originOk && !viaLink && !(_tunnelUp(s) && _authorized(req, s))) {
+        return await _send(res, 403, _noIdError('Forbidden origin'));
+      }
+      if (req.method == 'OPTIONS' && origin != null && originOk) {
         res.headers
           ..set('Access-Control-Allow-Methods', 'POST')
           ..set('Access-Control-Allow-Headers',

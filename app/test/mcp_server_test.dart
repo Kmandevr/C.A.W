@@ -491,4 +491,57 @@ void main() {
       expect(bad.token, settings.token);
     });
   });
+
+  group('a cloud AI\'s Origin', () {
+    const foreign = {'Origin': 'https://chatgpt.com'};
+    final ping = {'jsonrpc': '2.0', 'id': 1, 'method': 'ping'};
+
+    test('with a valid secret link it passes, with no CORS headers', () async {
+      settings.linkAccess = true;
+      final (status, headers, _) = await post(ping, path: mcpLinkPath(settings.linkSecret), auth: false, headers: foreign);
+      expect(status, 200);
+      expect(headers.value('access-control-allow-origin'), isNull);
+    });
+
+    test('with a valid bearer token while the public tunnel is up it passes, with no CORS headers', () async {
+      settings.publicTunnel = true;
+      var (status, headers, _) = await post(ping, headers: foreign);
+      expect(status, 200);
+      expect(headers.value('access-control-allow-origin'), isNull);
+      (status, _, _) = await post(null, method: 'OPTIONS', headers: foreign, auth: false);
+      expect(status, 403, reason: 'a preflight carries no token');
+      reachable = false;
+      (status, _, _) = await post(ping, headers: foreign);
+      expect(status, 403, reason: 'tunnel not up');
+    });
+
+    test('with a valid bearer token on the local network, or with no tunnel, it is 403 as before', () async {
+      settings
+        ..publicTunnel = true
+        ..bind = ConnectorBind.lan;
+      expect((await post(ping, headers: foreign)).$1, 403);
+      settings
+        ..bind = ConnectorBind.localhost
+        ..publicTunnel = false;
+      expect((await post(ping, headers: foreign)).$1, 403);
+      settings.linkAccess = true;
+      expect((await post(ping, headers: foreign)).$1, 403, reason: 'the link alone does not excuse a bearer request');
+    });
+
+    test('with no or wrong credentials it is 403 as before, and a wrong link still counts', () async {
+      settings
+        ..publicTunnel = true
+        ..linkAccess = true;
+      expect((await post(ping, headers: foreign, auth: false)).$1, 403);
+      expect((await post(ping, headers: foreign, token: 'caw_mcp_wrong')).$1, 403);
+      for (var i = 0; i < HttpLimits.failedAuthPerMinute; i++) {
+        expect((await post(ping, path: mcpLinkPath(newLinkSecret()), auth: false, headers: foreign)).$1, 403);
+      }
+      expect((await post(ping, path: '/mcp/x', auth: false)).$1, 429, reason: 'wrong links with an Origin were counted');
+      settings
+        ..publicTunnel = false
+        ..linkAccess = false;
+      expect((await post(ping, headers: foreign)).$1, 403);
+    });
+  });
 }
