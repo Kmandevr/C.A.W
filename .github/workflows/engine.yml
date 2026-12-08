@@ -64,12 +64,12 @@ jobs:
             ccache-engine-${{ matrix.name }}-
       - name: Configure (Linux)
         if: runner.os == 'Linux'
-        run: cmake -S engine -B engine/build -DCMAKE_BUILD_TYPE=Release ${{ matrix.flags }} -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        run: cmake -S engine -B engine/build -DCMAKE_BUILD_TYPE=Release ${{ matrix.flags }} -DCAW_ISOLATED_HOST=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Configure (Windows)
         if: runner.os == 'Windows'
         run: |
           cmake --version
-          cmake -S engine -B engine/build ${{ matrix.flags }}
+          cmake -S engine -B engine/build ${{ matrix.flags }} -DCAW_ISOLATED_HOST=ON
       - name: Build
         run: cmake --build engine/build --config Release --parallel ${{ matrix.jobs }}
       - name: Test
@@ -205,7 +205,7 @@ jobs:
       - name: Configure (Clang, CAW_TSAN)
         run: |
           clang++ --version | head -1
-          cmake -S engine -B engine/build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCAW_TSAN=ON \
+          cmake -S engine -B engine/build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCAW_TSAN=ON -DCAW_ISOLATED_HOST=ON \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
       - name: Build
         run: cmake --build engine/build-tsan --target caw_tests --parallel -- -k  # every compile error at once
@@ -221,5 +221,5 @@ jobs:
           engine/build-tsan/caw_tests fifo
           engine/build-tsan/caw_tests stress_  # the Benchmark: two engines profiling at once, cancel, ramps
           engine/build-tsan/caw_tests component_bench  # the plug-in benchmark: sections on other threads, jobs
-          engine/build-tsan/caw_tests isolation  # 1.1.5: the isolation ring's producer and consumer on two threads
+          engine/build-tsan/caw_tests isolation  # 1.1.5: the isolation ring on two threads; isolation_process_*: the host
           engine/build-tsan/caw_tests stretchers_arrive  # 1.0.4: Signalsmith stretchers published to a playing track
