@@ -254,6 +254,36 @@ void main() {
       expect(host.project.assets, isEmpty);  // the library is not the project
     });
 
+    test('a silent render while notes play is tried again, then reported, never measured as -200 dB', () async {
+      host.project = ProjectDoc(id: 'song', name: 'Song', bpm: 120, modules: [
+        ModuleDoc(id: 'mk', name: 'Kick', source: '---\ncaw: 1\nkind: pattern\nname: Kick\nlength: 16\n---\n0 C2 1 1\n4 C2 1 1\n'),
+      ], layers: [
+        LayerDoc(id: 'drums', name: 'Drums', color: 0, clips: [ClipDoc(id: 'c1', patternId: 'mk', startSteps: 0, lengthSteps: 64)]),
+      ]);
+      var silentFor = 1;
+      SongRenderHandle flaky(String projectJson, String requestJson) {
+        final r = jsonDecode(requestJson) as Map<String, dynamic>;
+        requests.add(r);
+        Future<String?> run() async {
+          final path = '${r['out_dir']}/${r['pattern']}.wav';
+          writeFloatWav(path, silentFor-- > 0 ? List.filled(24000, 0.0) : sine(1000, 0.5, 24000));
+          return jsonEncode({'ok': true, 'files': [{'path': path, 'frames': 24000}]});
+        }
+        return _Handle(run());
+      }
+      final r = AppAgentRenderer(host, starter: flaky);
+      final out = await r.analyse({'start': {'bar': 1}, 'length_beats': 4});
+      expect(out.available, true, reason: out.reason);
+      expect(requests.length, 2);
+      expect(out.data['peakDb'] as double, closeTo(-6.02, 0.02));
+      expect(out.data['noteOnsSeconds'], [0.0, 0.5]);
+      silentFor = 5;
+      final bad = await r.analyse({'start': {'bar': 1}, 'length_beats': 4});
+      expect(bad.available, false);
+      expect(bad.reason, contains('silent'));
+      expect(bad.reason, contains('notes on Drums'));
+    });
+
     test('a render the engine gives no loudness for (one track) still reports LUFS, measured from the file', () async {
       SongRenderHandle noLufs(String projectJson, String requestJson) {
         final r = jsonDecode(requestJson) as Map<String, dynamic>;

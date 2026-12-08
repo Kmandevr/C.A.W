@@ -52,6 +52,8 @@ Facts:
   and caw_context give the stated key beside the sounding one.
 - Ask the user first: plain edits land at the default level; new tracks, deletes, renders and native code wait for
   the user's answer in C.A.W (the call says "pending"). Reads and caw_analyse never ask.
+- caw_analyse's onsetsSeconds are where the audio's spectrum jumps (a slow pad's swell may have none); noteOnsSeconds
+  are where the notes start, from the patterns. A silent render while notes play is retried once, then an error.
 - caw_analyse's phoneSpeaker is the same audio through a 150 Hz high-pass at 24 dB per octave, a rough stand-in for
   a phone's speaker: a kick or bass that is loud in integratedLufs but far quieter there will barely be heard on a
   phone. Give it upper harmonics (drive, a click, a higher note) rather than more level.

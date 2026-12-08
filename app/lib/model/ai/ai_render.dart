@@ -19,6 +19,7 @@ import '../collab/project_tree.dart';
 import '../project.dart';
 import '../song_export.dart' show SongRenderStarter, startNativeSongRender;
 import 'ai_actions.dart';
+import 'ai_music.dart' show soundingNotes, trackSounds;
 import 'music_theory.dart';
 
 /// What the renderer needs from the app.
@@ -167,7 +168,7 @@ class AppAgentRenderer implements AgentRenderer {
     }
   }
 
-  Future<RenderOutcome> _render(Map<String, Object?> a, {required bool keep}) async {
+  Future<RenderOutcome> _render(Map<String, Object?> a, {required bool keep, bool retried = false}) async {
     final blocked = host.renderBlocked;
     if (blocked != null) return RenderOutcome.unavailable(blocked);
     final p = host.project;
@@ -247,6 +248,19 @@ class AppAgentRenderer implements AgentRenderer {
       final t0 = p.secondsAtStep(spec.startStep);
       final beatSeconds = [for (final s in beatSteps) p.secondsAtStep(s) - t0];
       final measured = await Isolate.run(() => analyseWavFile(path, full: !keep, beats: beatSeconds));
+      // A render that came back silent while notes or audio play in the span (seen intermittently, 2026-12-08: every
+      // value -200 dB, fine on a re-run) is tried once more, then reported rather than measured as silence.
+      final expected = expectedSound(p, spec.startStep, spec.endStep, spec.layer);
+      if ((measured['peakDb'] as double) <= -199 && expected.isNotEmpty) {
+        await f.delete().catchError((_) => f);
+        if (!retried) return await _render(a, keep: keep, retried: true);
+        return RenderOutcome.unavailable('The render came back silent twice although ${expected.join(', ')} play in this '
+            'span: the engine may be busy (playback, loading): try again in a moment');
+      }
+      final noteOns = <double>{
+        for (final n in soundingNotes(p, spec.startStep, spec.endStep, only: spec.layer == null ? null : {spec.layer!}))
+          if (n.start >= spec.startStep) _r(p.secondsAtStep(n.start) - p.secondsAtStep(spec.startStep)),
+      }.toList()..sort();
       final chroma = measured.remove('chromaByBeat') as List<List<double>>?;
       final bassChroma = measured.remove('bassChroma') as List<double>?;
       final totalChroma = measured.remove('chroma') as List<double>?;
@@ -265,6 +279,8 @@ class AppAgentRenderer implements AgentRenderer {
             ? 'the engine (ITU-R BS.1770-5, as the Export sheet measures)'
             : 'the connector, from the rendered file (ITU-R BS.1770 gating and K-weighting)',
         'span_note': ?shortened,
+        if (measured.containsKey('onsetsSeconds'))
+          'noteOnsSeconds': noteOns.length > 500 ? noteOns.sublist(0, 500) : noteOns,
         if (chroma != null && totalChroma != null) 'pitch': audioPitch(p, beatSteps, chroma, totalChroma, bassChroma!),
       };
       if (keep && destination == 'project') {
@@ -291,6 +307,25 @@ class AppAgentRenderer implements AgentRenderer {
 }
 
 double _r(double v) => (v * 100).roundToDouble() / 100;
+
+/// What should sound from [from] to [to] (steps), on track [layer] or the whole mix: "3 notes on Bass", "an audio
+/// clip on Vox". Empty when nothing plays there.
+List<String> expectedSound(ProjectDoc p, double from, double to, String? layer) {
+  final out = <String>[];
+  final byTrack = <String, int>{};
+  for (final n in soundingNotes(p, from, to, only: layer == null ? null : {layer})) {
+    byTrack[n.layer.name] = (byTrack[n.layer.name] ?? 0) + 1;
+  }
+  for (final e in byTrack.entries) {
+    out.add('${e.value} note${e.value == 1 ? '' : 's'} on ${e.key}');
+  }
+  for (final l in p.layers) {
+    if ((layer != null && l.id != layer) || !trackSounds(p, l)) continue;
+    final clips = l.audioClips.where((c) => !c.mute && c.startSteps < to && c.endAt(p.bpm) > from).length;
+    if (clips > 0) out.add('$clips audio clip${clips == 1 ? '' : 's'} on ${l.name}');
+  }
+  return out;
+}
 
 /// The octave bands' centres (Hz) the spectrum reports.
 const List<double> octaveBands = [31.5, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
