@@ -65,6 +65,7 @@ enum SettingsSection {
           final a => [
               a.enabled ? 'AI connector on' : 'AI connector off',
               a.bind.wire == 'lan' ? 'local network' : 'this device only',
+              if (a.publicTunnel) 'public link',
               'without asking: ${levelShort(a.autoAllow).toLowerCase()}',
             ].join(' · '),
         },
@@ -349,6 +350,9 @@ const List<SettingEntry> settingEntries = [
       ['ai', 'mcp', 'claude', 'assistant', 'agent', 'connector', 'llm']),
   _E('ai.listen', _C.aiConnector, 'Where it listens', 'This device only, or the local network over TLS',
       ['ai', 'lan', 'network', 'wifi', 'localhost', 'tls']),
+  _E('ai.tunnel', _C.aiConnector, 'Public link for cloud AIs (Cloudflare)',
+      'A Cloudflare link so claude.ai and other cloud AIs can reach this device, also on mobile data',
+      ['ai', 'tunnel', 'cloudflare', 'public', 'claude.ai', 'cloud', 'internet', 'mobile data', 'link']),
   _E('ai.autoAllow', _C.aiConnector, 'Runs without asking', 'What an AI may do before C.A.W asks you',
       ['ai', 'permission', 'allow', 'ask', 'level']),
   _E('ai.rules', _C.aiAccess, 'Always allowed', 'What you allowed always, with revoke', ['ai', 'rule', 'revoke', 'permission']),

@@ -6,9 +6,12 @@ import 'package:flutter/material.dart';
 
 import '../../model/ai/ai_app.dart';
 import '../../model/ai/ai_connector.dart';
+import '../../model/ai/ai_tunnel.dart';
 import '../ai/ai_words.dart';
 import '../kit/controls.dart';
+import '../glass.dart';
 import '../theme.dart';
+import '../tokens.dart';
 import 'settings_deps.dart';
 import 'settings_registry.dart';
 import 'settings_widgets.dart';
@@ -63,6 +66,22 @@ class AiSettings extends StatelessWidget {
             ),
             const KitNote(lanWarning),
           ]),
+        ),
+        SettingRow(
+          id: 'ai.tunnel',
+          child: KitRow(
+            title: 'Public link for cloud AIs (Cloudflare)',
+            subtitle: _tunnelLine(c),
+            trailing: KitSwitch(
+              key: const ValueKey('ai-tunnel'),
+              value: s?.publicTunnel ?? false,
+              label: 'Public link for cloud AIs',
+              // On the local network it would be refused: it can only be turned off there.
+              onChanged: c == null || (s!.bind == ConnectorBind.lan && !s.publicTunnel)
+                  ? null
+                  : (v) => _setTunnel(context, c, v),
+            ),
+          ),
         ),
         SettingRow(
           id: 'ai.autoAllow',
@@ -143,4 +162,62 @@ class AiSettings extends StatelessWidget {
       ]),
     ]);
   }
+
+  /// The public link's line: what it is for, what it needs, and where it is while on.
+  static String _tunnelLine(AiConnector? c) {
+    final s = c?.settings;
+    if (s == null) return 'Lets claude.ai and other cloud AIs reach this device; needs "This device only"';
+    if (s.bind == ConnectorBind.lan) return 'Needs "This device only": it is refused on the local network';
+    if (!s.publicTunnel) return 'Lets claude.ai and other cloud AIs reach this device, also on mobile data. Off by default';
+    if (!s.enabled) return 'Starts with the AI connector';
+    final t = c!.tunnel.status.value;
+    return switch (t.phase) {
+      TunnelPhase.starting => 'Starting…',
+      TunnelPhase.ready => 'Ready: copy the link from the AI helper',
+      TunnelPhase.failed => 'Failed: ${t.reason}',
+      TunnelPhase.stopped => 'Stopped',
+    };
+  }
+
+  /// Turns the public link on or off; the first time on, after the warning is confirmed (it shows once).
+  Future<void> _setTunnel(BuildContext context, AiConnector c, bool on) async {
+    if (on && !deps.settings.tunnelWarned) {
+      final ok = await confirmTunnel(context);
+      if (ok != true) return;
+      deps.settings
+        ..tunnelWarned = true
+        ..save();
+    }
+    await c.update((x) => x.publicTunnel = on);
+  }
 }
+
+/// The public link's one-time warning, with Turn on and Cancel; true when confirmed.
+Future<bool?> confirmTunnel(BuildContext context) => showGlassSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (c) => Padding(
+        key: const ValueKey('ai-tunnel-warning'),
+        padding: const EdgeInsets.fromLTRB(Space.l, 0, Space.l, Space.l),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text('Before the public link goes on',
+              style: TextStyle(fontSize: TypeScale.title, fontWeight: FontWeight.w700)),
+          const SizedBox(height: Space.s),
+          const KitNote(tunnelWarning),
+          const SizedBox(height: Space.m),
+          Row(children: [
+            Expanded(child: KitButton(label: 'Cancel', onPressed: () => Navigator.pop(c, false))),
+            const SizedBox(width: Space.s),
+            Expanded(
+              child: KitButton(
+                key: const ValueKey('ai-tunnel-confirm'),
+                label: 'Turn on',
+                tone: KitTone.primary,
+                onPressed: () => Navigator.pop(c, true),
+              ),
+            ),
+          ]),
+        ]),
+      ),
+    );
