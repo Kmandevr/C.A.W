@@ -264,6 +264,41 @@ class SetTempoAction extends AgentAction {
   final int? removeSignatureBar;
 }
 
+/// A point an AI puts in an automation lane: [value] at [at], with the [curve] from it to the next.
+class AgentAutomationPoint {
+  const AgentAutomationPoint({required this.at, required this.value, this.curve});
+  final AgentPosition at;
+  final double value;
+  final String? curve;
+
+  /// The curves a segment takes (the project file's names).
+  static const curves = ['linear', 'slow', 'fast', 's', 'step'];
+
+  /// The most points one call sets.
+  static const maxPerCall = 1000;
+
+  static AgentAutomationPoint parse(Object? v) {
+    if (v is! Map) throw ArgumentError('each point is an object {at, value, curve?}');
+    final value = v['value'], curve = v['curve'];
+    if (value is! num || !value.isFinite) throw ArgumentError('each point needs a value (a number)');
+    if (curve != null && !curves.contains(curve)) throw ArgumentError('curve must be one of ${curves.join(', ')}');
+    if (v['at'] == null) throw ArgumentError('each point needs at (a position)');
+    return AgentAutomationPoint(at: AgentPosition.parse(v['at']), value: value.toDouble(), curve: curve as String?);
+  }
+}
+
+/// Sets ([clear] false) or clears points of an automation lane: track [track]'s `volume` or `pan` ([target]), or
+/// parameter [param] of device [device]. Setting makes the lane when there is none (flat at the value the control
+/// holds); clearing removes the points from [from] to [to], or the whole lane when neither is given.
+class SetAutomationAction extends AgentAction {
+  const SetAutomationAction({this.track, this.target, this.device, this.param, this.clear = false, this.points = const [],
+      this.from, this.to});
+  final String? track, target, device, param;
+  final bool clear;
+  final List<AgentAutomationPoint> points;
+  final AgentPosition? from, to;
+}
+
 /// What a render or an analysis gives back.
 class RenderOutcome {
   const RenderOutcome.unavailable(this.reason)

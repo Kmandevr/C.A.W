@@ -311,6 +311,12 @@ class AppAgentWorkspace implements AgentWorkspace {
         applySetClip(copy, current, action, host.view);
       case SetTempoAction():
         applySetTempo(copy, action, host.view);
+      case SetAutomationAction():
+        applySetAutomation(copy, current, action, host.view, (component, param) {
+          final p = host.components.where((c) => c.id == component).firstOrNull?.parameters
+              .where((p) => p.id == param).firstOrNull;
+          return p == null ? null : (min: p.min, max: p.max, defaultValue: p.defaultValue);
+        });
     }
     final next = ProjectTree.toTree(copy, author: AgentIdentity.local.id);
     return treeDiff(current, next, author: AgentIdentity.local.id);

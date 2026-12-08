@@ -1,7 +1,7 @@
 // The AI connector's plain edits of what is in the project (lib/model/ai/ai_edits.dart) over a real ProjectDoc:
 // caw_edit_notes adding, moving, resizing, deleting (as a delete), velocity and the note tools, by a track's clip at a
 // position or by pattern; caw_set_clip moving, trimming, looping, fading, gain and mute; caw_set_tempo's tempo, tempo changes and time
-// signatures; each one undoable edit.
+// signatures; caw_set_automation's track and device lanes; each one undoable edit.
 import 'package:caw/model/ai/ai_actions.dart';
 import 'package:caw/model/ai/ai_workspace.dart';
 import 'package:caw/model/audio_clips.dart';
@@ -21,7 +21,7 @@ ProjectDoc _project() => ProjectDoc(id: 'song', name: 'Song', bpm: 120,
       LayerDoc(id: 'drums', name: 'Drums', color: 0, clips: [ClipDoc(id: 'clip1', patternId: 'pat', startSteps: 16, lengthSteps: 32)]),
       LayerDoc(id: 'bass', name: 'Bass', color: 1),
       LayerDoc(id: 'vox', name: 'Vox', color: 2, audioClips: [AudioClipDoc(id: 'ac1', assetId: 'a1', startSteps: 0, lengthSeconds: 2)]),
-    ], assets: [AudioAssetDoc(id: 'a1', path: '/a1.wav', name: 'a1', seconds: 4)]);
+    ], masterComponents: [ComponentUseDoc('caw.gain')], assets: [AudioAssetDoc(id: 'a1', path: '/a1.wav', name: 'a1', seconds: 4)]);
 
 void main() {
   late FakeAgentHost host;
@@ -174,6 +174,52 @@ void main() {
     }
     for (final bad in [<String, Object?>{}, {'bpm': 0}, {'ramp': true}, {'time_signature': 'waltz'}, {'bar': 2}]) {
       await expectLater(tools.call('caw_set_tempo', bad, caller), throwsArgumentError, reason: '$bad');
+    }
+  });
+
+  test('caw_set_automation sets a track volume lane and a device parameter\'s, clears a span, removes a lane', () async {
+    Future<Map<String, Object?>> auto(Map<String, Object?> a) async {
+      final r = await tools.call('caw_set_automation', a, caller);
+      expect(r.isError, false, reason: r.text);
+      return r.structured!;
+    }
+    final drums = node('track', 'drums');
+    var r = await auto({'action': 'set', 'track': drums, 'target': 'volume', 'points': [
+      {'at': {'bar': 2}, 'value': 0.2}, {'at': {'bar': 3}, 'value': 1, 'curve': 's'},
+    ]});
+    expect((r['status'], r['category']), ('applied', 'edit'));
+    final lane = host.project.layers.first.automation.single;
+    expect([for (final p in lane.points) (p.step, p.value)], [(0.0, 0.8), (16.0, 0.2), (32.0, 1.0)]);
+    expect(lane.points.last.curve.json, 's');
+    await auto({'action': 'clear', 'track': drums, 'target': 'volume', 'from': {'bar': 2}, 'to': {'bar': 2, 'beat': 4}});
+    expect(host.project.layers.first.automation.single.points.map((p) => p.step), [0.0, 32.0]);
+
+    final gain = host.project.masterComponents.single.uid;
+    r = await auto({'action': 'set', 'device': gain, 'param': 'gain', 'points': [{'at': {'steps': 8}, 'value': 1.5}]});
+    expect(r['status'], 'applied');
+    final dl = host.project.automation.single;
+    expect((dl.targetType, dl.layerId, dl.component, dl.device), ('component', null, 0, gain));
+    expect([for (final p in dl.points) (p.step, p.value)], [(0.0, 1.0), (8.0, 1.5)]);
+
+    // Removing a whole lane deletes it: it waits for the user.
+    r = await auto({'action': 'clear', 'device': gain, 'param': 'gain'});
+    expect((r['status'], r['category']), ('pending', 'destructive'));
+    expect(host.project.automation, hasLength(1));
+
+    for (final bad in [
+      {'action': 'set', 'device': gain, 'param': 'gain', 'points': [{'at': 'playhead', 'value': 3}]},
+      {'action': 'set', 'device': gain, 'param': 'drive', 'points': [{'at': 'playhead', 'value': 1}]},
+      {'action': 'clear', 'track': node('track', 'bass'), 'target': 'pan'},
+    ]) {
+      expect((await tools.call('caw_set_automation', bad, caller)).isError, true, reason: '$bad');
+    }
+    for (final bad in [
+      {'action': 'set', 'track': drums, 'target': 'width', 'points': [{'at': 'playhead', 'value': 1}]},
+      {'action': 'set', 'track': drums, 'target': 'pan'},
+      {'action': 'clear', 'track': drums, 'target': 'pan', 'from': 'playhead'},
+      {'action': 'set', 'device': gain, 'points': [{'at': 'playhead', 'value': 1}]},
+    ]) {
+      await expectLater(tools.call('caw_set_automation', bad, caller), throwsArgumentError, reason: '$bad');
     }
   });
 }

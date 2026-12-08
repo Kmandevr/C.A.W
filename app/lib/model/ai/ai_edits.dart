@@ -1,6 +1,7 @@
 // The AI connector's plain edits of what is already in the project, made with the app's own model on a copy of it
 // (the workspace diffs the copy into tree ops): notes in a pattern (caw_edit_notes) and a clip's place, length, loop,
-// fades, gain and mute (caw_set_clip), and the tempo map and time signatures (caw_set_tempo).
+// fades, gain and mute (caw_set_clip), the tempo map and time signatures (caw_set_tempo), and automation lanes
+// (caw_set_automation).
 import 'dart:math' as math;
 
 import 'package:caw_collab/caw_collab.dart';
@@ -8,6 +9,8 @@ import 'package:caw_collab/mcp.dart';
 
 import '../arrange_tempo.dart' show roundBpm;
 import '../audio_clips.dart';
+import '../automation_curve.dart';
+import '../automation_edit.dart' show erasePoints;
 import '../comping.dart' show midiCompAt;
 import '../pattern_doc.dart';
 import '../project.dart';
@@ -245,6 +248,94 @@ void applySetTempo(ProjectDoc copy, SetTempoAction a, AgentView view) {
     final bar = a.bar - 1;
     copy.timeSignatures = [for (final s in copy.timeSignatures) if (s.bar != bar) s, TimeSignature(bar, 0, num, den)];
   }
+}
+
+/// A device parameter's range and default, or null when the app doesn't know the component's parameters.
+typedef ParamRange = ({double min, double max, double defaultValue})? Function(String componentId, String param);
+
+/// [SetAutomationAction] on [copy], [current] its tree; [range] checks a device parameter's values.
+void applySetAutomation(ProjectDoc copy, CollabTree current, SetAutomationAction a, AgentView view, ParamRange range) {
+  late final List<AutomationPointDoc> Function() points;
+  late final void Function(List<AutomationPointDoc>) setPoints;
+  late final bool Function() exists;
+  late final void Function() make, remove;
+  final double lo, hi, start;
+  final String what;
+
+  if (a.track != null) {
+    final l = trackOf(copy, current, a.track!, folderOk: true);
+    if (l.isFolder && !l.busEnabled) throw ArgumentError('Track ${a.track} is a folder without a bus: it has no mix to automate');
+    final target = a.target!;
+    AutomationLaneDoc? lane() => l.automation.where((x) => x.target == target).firstOrNull;
+    (lo, hi) = target == 'volume' ? (0.0, kMaxMixGain) : (-1.0, 1.0);
+    start = target == 'volume' ? l.volume : l.pan;
+    what = '$target of track ${a.track}';
+    exists = () => lane() != null;
+    points = () => lane()!.points;
+    setPoints = (p) => lane()!.points = p;
+    make = () => l.automation.add(AutomationLaneDoc(target: target, points: []));
+    remove = () => l.automation.remove(lane());
+  } else {
+    // The device and where it sits: the master's chain, or a track's instrument, effects or per-note effects.
+    ({String type, String? layer, int? index, ComponentUseDoc use})? found;
+    for (final (i, u) in copy.masterComponents.indexed) {
+      if (u.uid == a.device) found = (type: 'component', layer: null, index: i, use: u);
+    }
+    for (final l in copy.layers) {
+      if (l.instrument?.uid == a.device) found = (type: 'instrument', layer: l.id, index: null, use: l.instrument!);
+      for (final (i, u) in l.components.indexed) {
+        if (u.uid == a.device) found = (type: 'component', layer: l.id, index: i, use: u);
+      }
+      for (final (i, u) in l.noteComponents.indexed) {
+        if (u.uid == a.device) found = (type: 'noteComponent', layer: l.id, index: i, use: u);
+      }
+    }
+    final f = found;
+    if (f == null) throw ArgumentError('No device ${a.device}');
+    final param = a.param!;
+    final r = range(f.use.id, param);
+    if (r == null && !copy.cppComponents.any((c) => c.componentId == f.use.id)) {
+      throw ArgumentError('${f.use.id} has no parameter $param (caw_list_components)');
+    }
+    (lo, hi) = r == null ? (-1000000.0, 1000000.0) : (r.min, r.max);
+    start = f.use.params[param] ?? r?.defaultValue ?? 0;
+    what = '$param of device ${a.device}';
+    bool same(ProjectAutomationLaneDoc x) => x.targetType == f.type && x.target == param && x.layerId == f.layer &&
+        (f.type == 'instrument' || (x.device != null ? x.device == f.use.uid : x.component == f.index));
+    ProjectAutomationLaneDoc? lane() => copy.automation.where(same).firstOrNull;
+    exists = () => lane() != null;
+    points = () => lane()!.points;
+    setPoints = (p) => lane()!.points = p;
+    make = () => copy.automation.add(ProjectAutomationLaneDoc(targetType: f.type, target: param, layerId: f.layer,
+        component: f.index, device: f.type == 'instrument' ? null : f.use.uid, points: []));
+    remove = () => copy.automation.remove(lane());
+  }
+
+  if (a.clear) {
+    if (!exists()) throw ArgumentError('There is no automation of $what');
+    if (a.from == null) {
+      remove();
+      return;
+    }
+    final from = resolvePosition(copy, a.from!, view), to = resolvePosition(copy, a.to!, view);
+    setPoints(erasePoints(points(), from, to));
+    return;
+  }
+  final made = [
+    for (final p in a.points)
+      if (p.value < lo || p.value > hi)
+        throw ArgumentError('$what takes values from ${_n(lo)} to ${_n(hi)}')
+      else
+        AutomationPointDoc(step: resolvePosition(copy, p.at, view), value: p.value, curve: AutomationCurve.parse(p.curve)),
+  ];
+  if (made.any((p) => p.step < 0 || p.step >= copy.maxArrangementSteps)) throw ArgumentError('A point is outside the song');
+  if (!exists()) {
+    // A new lane holds the control's value until the first point, as the automation picker makes one.
+    make();
+    setPoints([AutomationPointDoc(step: 0, value: start.clamp(lo, hi).toDouble())]);
+  }
+  final kept = [for (final p in points()) if (!made.any((m) => (m.step - p.step).abs() < 1e-6)) p.copy()];
+  setPoints([...kept, ...made]..sort((x, y) => x.step.compareTo(y.step)));
 }
 
 /// The track node [node] names in [current], as [copy]'s layer; throws [ArgumentError] when it is none or a folder.

@@ -109,6 +109,26 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
         'bar': {'type': 'integer', 'minimum': 1},
         'remove_time_signature_bar': {'type': 'integer', 'minimum': 2},
       }), idempotent: true), null),
+  (McpTool(name: 'caw_set_automation', title: 'Set automation', description: 'Sets or clears points of an '
+      'automation lane: a track\'s volume (0-3.98, 1 is 0 dB) or pan (-1 to 1) with track and target, or a '
+      'device\'s parameter (in its range, caw_list_components) with device and param. set adds the points (one at the '
+      'same place is replaced), making the lane when there is none; clear removes the points from..to, or the whole '
+      'lane without them (a delete: it asks the user). One undoable edit.',
+      inputSchema: _obj({
+        'action': {'type': 'string', 'enum': ['set', 'clear']},
+        'track': _str,
+        'target': {'type': 'string', 'enum': ['volume', 'pan']},
+        'device': {..._str, 'description': 'a device node id'},
+        'param': _str,
+        'points': {
+          'type': 'array',
+          'maxItems': AgentAutomationPoint.maxPerCall,
+          'items': _obj({'at': positionSchema, 'value': _num,
+            'curve': {'type': 'string', 'enum': AgentAutomationPoint.curves}}, ['at', 'value']),
+        },
+        'from': positionSchema,
+        'to': positionSchema,
+      }, ['action']), destructive: true), null),
 ];
 
 /// The curves an audio clip's fades take (the project file's names).
@@ -142,6 +162,8 @@ const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
       return _setClip(a);
     case 'caw_set_tempo':
       return _setTempo(a);
+    case 'caw_set_automation':
+      return _setAutomation(a);
   }
   return null;
 }
@@ -289,6 +311,45 @@ const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
       if (sig != null) 'Time signature ${sig.$1}/${sig.$2} from bar ${action.bar}',
       if (action.removeSignatureBar != null) 'Remove the time signature change at bar ${action.removeSignatureBar}',
     ].join('; '),
+  );
+}
+
+(AgentAction, String) _setAutomation(Map<String, Object?> a) {
+  final verb = a['action'];
+  if (verb != 'set' && verb != 'clear') throw ArgumentError('action must be set or clear');
+  final track = _text(a, 'track', required: false), device = _text(a, 'device', required: false);
+  final target = a['target'], param = _text(a, 'param', required: false);
+  if (track != null) {
+    if (device != null || param != null) throw ArgumentError('give track and target, or device and param');
+    if (target != 'volume' && target != 'pan') throw ArgumentError('target must be volume or pan');
+  } else {
+    if (device == null || param == null || target != null) throw ArgumentError('give track and target, or device and param');
+  }
+  final raw = a['points'];
+  if (raw != null && raw is! List) throw ArgumentError('points must be an array');
+  final list = (raw as List?) ?? const [];
+  if (list.length > AgentAutomationPoint.maxPerCall) throw ArgumentError('at most ${AgentAutomationPoint.maxPerCall} points a call');
+  final clear = verb == 'clear';
+  if (!clear && list.isEmpty) throw ArgumentError('set needs points');
+  if (clear && list.isNotEmpty) throw ArgumentError('clear takes from and to, not points');
+  if (!clear && (a['from'] != null || a['to'] != null)) throw ArgumentError('from and to go with clear');
+  if (clear && (a['from'] == null) != (a['to'] == null)) throw ArgumentError('give both from and to, or neither');
+  final action = SetAutomationAction(
+    track: track,
+    target: target as String?,
+    device: device,
+    param: param,
+    clear: clear,
+    points: [for (final p in list) AgentAutomationPoint.parse(p)],
+    from: a['from'] == null ? null : AgentPosition.parse(a['from']),
+    to: a['to'] == null ? null : AgentPosition.parse(a['to']),
+  );
+  final lane = track != null ? '$target of track $track' : '$param of device $device';
+  return (
+    action,
+    clear
+        ? (action.from == null ? 'Remove the automation of $lane' : 'Clear automation of $lane')
+        : 'Automate $lane (${list.length} point${list.length == 1 ? '' : 's'})',
   );
 }
 
