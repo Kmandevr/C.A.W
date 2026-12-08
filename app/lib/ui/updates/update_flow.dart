@@ -1,5 +1,6 @@
-// What pressing Update does: for an older version, the honest warnings and a backup offer first; then the download
-// with progress and Cancel, and the platform's install (or the download link where there is none).
+// What pressing Update does: for an older version, the honest warnings and a backup offer first; then the service's
+// one update task (its progress card shows the download, Cancel and the install), or the download link where there
+// is no file for this device.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -7,7 +8,6 @@ import 'package:flutter/services.dart';
 
 import '../../model/app_state.dart';
 import 'package:caw_services/updates/releases.dart';
-import 'package:caw_services/updates/update_fetch.dart';
 import '../../model/updates/update_service.dart';
 import '../adaptive_sheet.dart';
 import '../theme.dart';
@@ -21,7 +21,8 @@ Future<void> copyDownloadLink(BuildContext context, ReleaseInfo r) async {
 }
 
 /// Installs [r] after the user pressed Update (the prompt, Update now, or a version picked in Install another
-/// version). Nothing downloads or runs without that press.
+/// version). Nothing downloads or runs without that press. It starts the service's one update task, which the
+/// progress card and the top bar's chip show (update_progress.dart); while another update runs it says so instead.
 Future<void> startUpdate(BuildContext context, UpdateService service, ReleaseInfo r, {AppState? state}) async {
   if (service.isDowngrade(r)) {
     final go = await showDowngradeWarning(context, service, r, state: state);
@@ -31,93 +32,11 @@ Future<void> startUpdate(BuildContext context, UpdateService service, ReleaseInf
     await copyDownloadLink(context, r);
     return;
   }
-  final outcome = await showDialog<UpdateOutcomeView>(
-    context: context,
-    barrierDismissible: false,
-    builder: (c) => _DownloadDialog(service: service, release: r),
-  );
-  if (outcome == null || !context.mounted) return;
-  if (outcome.needsPermission) {
-    final open = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Allow C.A.W to install updates'),
-        content: const Text('Android asks you to allow "Install unknown apps" for C.A.W once. Turn it on, come back, '
-            'and press Update again.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Not now')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Open settings')),
-        ],
-      ),
-    );
-    if (open == true) await service.installer.openInstallPermission();
+  if (!service.task.canStart) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('An update is already running: ${service.task.shortLabel}.')));
     return;
   }
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(outcome.message), duration: const Duration(seconds: 8)));
-}
-
-/// What the download dialog ended with.
-class UpdateOutcomeView {
-  const UpdateOutcomeView(this.message, {this.needsPermission = false});
-  final String message;
-  final bool needsPermission;
-}
-
-class _DownloadDialog extends StatefulWidget {
-  const _DownloadDialog({required this.service, required this.release});
-  final UpdateService service;
-  final ReleaseInfo release;
-
-  @override
-  State<_DownloadDialog> createState() => _DownloadDialogState();
-}
-
-class _DownloadDialogState extends State<_DownloadDialog> {
-  final _cancel = DownloadCancel();
-  int _got = 0, _total = -1;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_run());
-  }
-
-  Future<void> _run() async {
-    UpdateOutcomeView view;
-    try {
-      final o = await widget.service.downloadAndInstall(widget.release, cancel: _cancel, progress: (got, total) {
-        if (mounted) {
-          setState(() {
-            _got = got;
-            _total = total;
-          });
-        }
-      });
-      view = UpdateOutcomeView(o.message, needsPermission: o.needsPermission);
-    } on DownloadCancelled {
-      view = const UpdateOutcomeView('Download cancelled.');
-    } catch (e) {
-      view = UpdateOutcomeView('The update did not download ($e).');
-    }
-    if (mounted) Navigator.pop(context, view);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final mb = (_got / 1048576).toStringAsFixed(1);
-    final of = _total > 0 ? ' of ${(_total / 1048576).toStringAsFixed(1)} MB' : ' MB';
-    return AlertDialog(
-      title: Text('Downloading ${widget.release.label}'),
-      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        LinearProgressIndicator(value: _total > 0 ? _got / _total : null),
-        const SizedBox(height: 8),
-        Text('$mb$of', style: const TextStyle(color: Neon.dim, fontSize: 12)),
-      ]),
-      actions: [
-        TextButton(key: const ValueKey('update-cancel'), onPressed: _cancel.cancel, child: const Text('Cancel')),
-      ],
-    );
-  }
+  unawaited(service.start(r));
 }
 
 /// Before an older version: what the platform allows, that newer projects may not open in it, and a backup.

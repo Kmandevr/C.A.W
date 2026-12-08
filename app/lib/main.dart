@@ -33,6 +33,7 @@ import 'platform/display_rate.dart';
 import 'platform/haptics_device.dart';
 import 'platform/mic_permission.dart';
 import 'platform/update_installer.dart';
+import 'platform/update_notification.dart';
 import 'platform/app_close.dart';
 import 'platform/media_controls.dart';
 import 'platform/notification_silence.dart';
@@ -120,6 +121,7 @@ Future<void> main(List<String> args) async {
       source: CompanionUpdateSource(companion, GitHubReleasesSource(fetcher)),
       fetcher: fetcher,
       installer: updateInstaller,
+      notifier: platformUpdateNotifier(),
       store: settings.dir == null ? null : File('${settings.dir!.path}${Platform.pathSeparator}updates.json'),
     );
     await updates.load();
