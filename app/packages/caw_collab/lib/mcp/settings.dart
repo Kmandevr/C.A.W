@@ -94,8 +94,9 @@ class ConnectorSettings {
   /// Whether clients of MCP revisions before 2026-07-28 (the `initialize` handshake) are served too.
   bool legacyClients;
 
-  /// [Proposal] Whether to expose the connector to cloud AIs through an opt-in public tunnel (a Cloudflare Quick
-  /// Tunnel is the plan). Off by default; nothing reads it yet: no tunnel is built.
+  /// Whether the app puts the connector on the internet through a Cloudflare Quick Tunnel, so a cloud AI (a
+  /// claude.ai custom connector) can reach it (off by default; the app's AiTunnel runs it while the connector is on
+  /// and bound to this device). The dedicated server ignores it.
   bool publicTunnel;
 
   /// The LAN listener's key and certificate (`HostCertificate.toJson`), made when LAN is first used. Secret.

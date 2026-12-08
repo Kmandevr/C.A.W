@@ -190,6 +190,17 @@ class MainActivity : FlutterActivity() {
             if (call.method == "toBackground") result.success(moveTaskToBack(true)) else result.notImplemented()
         }
 
+        // The AI connector's public tunnel (lib/platform/tunnel_binary.dart): cloudflared, which CI packs as
+        // libcloudflared.so because Android 10+ executes only files the APK installs in nativeLibraryDir. Dart runs it.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "caw/tunnel").setMethodCallHandler { call, result ->
+            if (call.method == "executable") {
+                val exe = java.io.File(applicationInfo.nativeLibraryDir, "libcloudflared.so")
+                result.success(if (exe.isFile) exe.absolutePath else null)
+            } else {
+                result.notImplemented()
+            }
+        }
+
         // Background playback: the foreground service and its notification's buttons (PlaybackService.kt).
         val playbackChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PLAYBACK_METHOD_CHANNEL)
         val pb = PlaybackChannel(this, playbackChannel)

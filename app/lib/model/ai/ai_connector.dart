@@ -1,6 +1,6 @@
-// The AI connector in the app: its settings (saved), the MCP server on this device while it is on, the AI's requests
-// waiting for the user or settled, the allow rules, the activity log and history (kept across restarts while the log
-// setting is on) and the prompt to copy. No widgets: the screens come later.
+// The AI connector in the app: its settings (saved), the MCP server on this device while it is on, the opt-in public
+// tunnel in front of it, the AI's requests waiting for the user or settled, the allow rules, the activity log and
+// history (kept across restarts while the log setting is on) and the prompt to copy. No widgets: the screens come later.
 import 'dart:async';
 import 'dart:io';
 
@@ -11,10 +11,12 @@ import 'package:flutter/foundation.dart';
 import '../app_state.dart';
 import 'ai_history_store.dart';
 import 'ai_settings_store.dart';
+import 'ai_tunnel.dart';
 import 'ai_workspace.dart';
 
 class AiConnector extends ChangeNotifier {
-  AiConnector._(this.store, this.history, this._settings, this.workspace, {required String appVersion}) {
+  AiConnector._(this.store, this.history, this._settings, this.workspace, this.tunnel, {required String appVersion}) {
+    tunnel.status.addListener(notifyListeners);
     log.enabled = _settings.activityLog;
     book = AgentEditBook(workspace: workspace, settings: () => _settings);
     tools = CawAgentTools(workspace: workspace, book: book, settings: () => _settings, agent: agent);
@@ -40,9 +42,11 @@ class AiConnector extends ChangeNotifier {
     required AgentWorkspace workspace,
     required String appVersion,
     AiHistoryStore? history,
+    AiTunnel? tunnel,
     Duration historyDelay = const Duration(seconds: 2),
   }) async {
-    final c = AiConnector._(store, history ?? AiHistoryStore(null), await store.load(), workspace, appVersion: appVersion)
+    final c = AiConnector._(store, history ?? AiHistoryStore(null), await store.load(), workspace,
+        tunnel ?? AiTunnel(home: null), appVersion: appVersion)
       .._historyDelay = historyDelay;
     if (c._settings.activityLog) {
       final kept = await c.history.load();
@@ -60,12 +64,17 @@ class AiConnector extends ChangeNotifier {
         store: AiSettingsStore.inDirectory(state.settings.dir),
         history: AiHistoryStore.inDirectory(state.settings.dir),
         workspace: AppAgentWorkspace(AppStateAgentHost(state)),
+        tunnel: AiTunnel(home: state.settings.dir == null ? null : Directory('${state.settings.dir!.path}${Platform.pathSeparator}ai-tunnel')),
         appVersion: appVersion,
       );
 
   final AiSettingsStore store;
   final AiHistoryStore history;
   final AgentWorkspace workspace;
+
+  /// The public tunnel (a Cloudflare Quick Tunnel), running while the connector is on, bound to this device, and the
+  /// public-tunnel setting is on. Its [AiTunnel.status] is what the screen shows; this connector notifies on it too.
+  final AiTunnel tunnel;
 
   /// Who this connector's clients are, on every edit they make (one identity until AIs join as session members).
   final AgentIdentity agent = AgentIdentity.local;
@@ -99,10 +108,10 @@ class AiConnector extends ChangeNotifier {
   String? get certificateFingerprint => http.certificateFingerprint;
   String? get certificatePem => http.certificatePem;
 
-  /// Changes the settings, saves them, and restarts the server when what it binds changed. Leaving the local network
-  /// makes a new token, so one that crossed it stops working.
+  /// Changes the settings, saves them, and restarts the server (and the tunnel) when what it binds changed. Leaving the
+  /// local network makes a new token, so one that crossed it stops working; so does each start and stop of the tunnel.
   Future<void> update(void Function(ConnectorSettings s) change) async {
-    final before = (_settings.enabled, _settings.port, _settings.bind);
+    final before = (_settings.enabled, _settings.port, _settings.bind, _settings.publicTunnel);
     final logBefore = _settings.activityLog;
     change(_settings);
     if (before.$3 == ConnectorBind.lan && _settings.bind == ConnectorBind.localhost) _settings.regenerateToken();
@@ -116,7 +125,7 @@ class AiConnector extends ChangeNotifier {
       _saveHistorySoon();
     }
     await store.save(_settings);
-    final after = (_settings.enabled, _settings.port, _settings.bind);
+    final after = (_settings.enabled, _settings.port, _settings.bind, _settings.publicTunnel);
     if (before != after) {
       await _stop();
       if (_settings.enabled) await _start();
@@ -163,6 +172,29 @@ class AiConnector extends ChangeNotifier {
       _problem = null;
     } on SocketException catch (e) {
       _problem = 'Port ${_settings.port} is not available: ${e.osError?.message ?? e.message}';
+      return;
+    }
+    if (_settings.publicTunnel) await _startTunnel();
+  }
+
+  /// A new token for every tunnel: the one the AI is given has never been anywhere else, and (with [_stopTunnel])
+  /// one that crossed Cloudflare stops working when the tunnel does, even if the app was killed while it ran.
+  Future<void> _startTunnel() async {
+    if (_settings.bind != ConnectorBind.localhost) {
+      await tunnel.refuse('The public tunnel works only while the connector is on this device, not the local network');
+      return;
+    }
+    _settings.regenerateToken();
+    await store.save(_settings);
+    await tunnel.start(http.port ?? _settings.port);
+  }
+
+  Future<void> _stopTunnel() async {
+    final was = tunnel.status.value.phase;
+    await tunnel.stop();
+    if (was == TunnelPhase.starting || was == TunnelPhase.ready || was == TunnelPhase.failed) {
+      _settings.regenerateToken();
+      await store.save(_settings);
     }
   }
 
@@ -177,6 +209,7 @@ class AiConnector extends ChangeNotifier {
 
   Future<void> _stop() async {
     book.denyAll('The connector was stopped');
+    await _stopTunnel();
     await http.stop();
   }
 
@@ -196,11 +229,13 @@ class AiConnector extends ChangeNotifier {
     await w;
   }
 
-  /// The endpoint as this device names it, then, bound to the local network, as each of its IPv4 addresses does
-  /// (over TLS).
+  /// The public tunnel's endpoint while it is ready, then the endpoint as this device names it, then, bound to the
+  /// local network, as each of its IPv4 addresses does (over TLS).
   Future<List<String>> urls() async {
     final port = http.port ?? _settings.port;
     final out = <String>[];
+    final public = tunnel.status.value.endpoint;
+    if (public != null) out.add(public);
     if (_settings.bind == ConnectorBind.lan) {
       final scheme = http.scheme;
       try {
@@ -212,11 +247,19 @@ class AiConnector extends ChangeNotifier {
       } on SocketException {
         // No interfaces to list.
       }
-      if (out.isEmpty) out.add('$scheme://127.0.0.1:$port$mcpPath');
+      if (out.length == (public == null ? 0 : 1)) out.add('$scheme://127.0.0.1:$port$mcpPath');
     } else {
       out.add('http://127.0.0.1:$port$mcpPath');
     }
     return out;
+  }
+
+  /// While the tunnel is ready: what the user pastes into claude.ai's custom connector (the endpoint and the
+  /// `Authorization: Bearer` header; [withToken] false leaves the token out, for a shared screen). Null otherwise.
+  String? tunnelText({bool withToken = true}) {
+    final endpoint = tunnel.status.value.endpoint;
+    if (endpoint == null) return null;
+    return AiTunnel.connectorText(endpoint: endpoint, token: withToken ? _settings.token : '<the token from C.A.W>');
   }
 
   /// The text the user copies into an AI client ([withToken] false: the token is left out, for a shared screen).
@@ -234,6 +277,7 @@ class AiConnector extends ChangeNotifier {
     unawaited(_bookChanges.cancel());
     unawaited(_logAdded.cancel());
     if (_historyTimer?.isActive ?? false) unawaited(saveHistory());
+    tunnel.status.removeListener(notifyListeners);
     unawaited(_stop());
     super.dispose();
   }

@@ -15,8 +15,9 @@ import 'token.dart';
 /// The path of the MCP endpoint.
 const String mcpPath = '/mcp';
 
-/// Requests over these come back with 503 or 429. In-flight is far under a Cloudflare Quick Tunnel's cap of 200
-/// ([Fact] coordinator's check, 2026-12-08), which a later tunnel puts in front.
+/// Requests over these come back with 503 or 429. In-flight is far under the cap of 200 of the Cloudflare Quick Tunnel
+/// the app can put in front ([Fact] coordinator's check, 2026-12-08). Through it every request arrives from loopback
+/// with Host 127.0.0.1 (cloudflared's --http-host-header), so the Host check below holds and the token is the gate.
 abstract final class HttpLimits {
   static const maxInFlight = 8;
 
