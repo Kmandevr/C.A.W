@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../engine/execution.dart';
 import '../../model/ai/ai_connector.dart';
 import '../../model/app_state.dart';
+import '../../model/collab/session.dart';
 import '../../model/settings.dart';
 import '../edge_fade.dart';
 import '../../actions/actions.dart';
@@ -19,6 +20,7 @@ import 'about_settings.dart';
 import 'ai_settings.dart';
 import 'audio_settings.dart';
 import 'code_settings.dart';
+import 'collab_settings.dart';
 import 'editing_settings.dart';
 import 'feel_settings.dart';
 import 'keys_settings.dart';
@@ -34,7 +36,7 @@ const settingsTwoPaneWidth = 900.0;
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage(
-      {super.key, required this.settings, this.state, this.engineProfile, this.executionPlan, this.onEditKeys, this.initial, this.ai});
+      {super.key, required this.settings, this.state, this.engineProfile, this.executionPlan, this.onEditKeys, this.initial, this.ai, this.collab});
   final Settings settings;
 
   /// The app, for the audio device, the test tone and storage; null where Settings opens alone (tests, goldens).
@@ -50,6 +52,9 @@ class SettingsPage extends StatefulWidget {
 
   /// The AI connector for the AI section ([AiApp.current] when null).
   final AiConnector? ai;
+
+  /// The live session for the Collaboration section (behind the collaboration flag).
+  final CollabSession? collab;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -68,6 +73,7 @@ class _SettingsPageState extends State<SettingsPage> {
         executionPlan: widget.executionPlan,
         onEditKeys: widget.onEditKeys,
         ai: widget.ai,
+        collab: widget.collab,
       );
 
   @override
@@ -145,7 +151,7 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
       const SizedBox(height: 8),
       if (results == null)
-        for (final section in SettingsSection.values)
+        for (final section in SettingsSection.values.where((s) => s.available))
           _SectionTile(
             section: section,
             summary: section.summary(widget.settings),
@@ -270,6 +276,7 @@ class SettingsSectionBody extends StatelessWidget {
                 ]),
               SettingsSection.projects => ProjectsSettings(deps: deps),
               SettingsSection.ai => AiSettings(deps: deps),
+              SettingsSection.collab => CollabSettings(deps: deps),
               SettingsSection.app => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                   PerformanceSettings(deps: deps),
                   CodeSettings(deps: deps),

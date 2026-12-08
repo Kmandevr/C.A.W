@@ -9,6 +9,7 @@ import 'dart:ui' as ui;
 
 import 'package:caw/engine/engine.dart';
 import 'package:caw/engine/stress.dart';
+import 'package:caw/model/collab/collab_flag.dart';
 import 'package:caw/model/app_state.dart';
 import 'package:caw/model/arrange_fx.dart';
 import 'package:caw/model/background_playback.dart';
@@ -432,6 +433,11 @@ void main() {
   // --- Settings ---
   for (final sec in SettingsSection.values) {
     _sweep('settings-${sec.name}', (c) async {
+      // Collaboration is behind its flag: on for its own sweep.
+      if (sec == SettingsSection.collab) {
+        CollabFlag.debugOverride = true;
+        addTearDown(() => CollabFlag.debugOverride = null);
+      }
       final t = await _telemetry(c.tester);
       Telemetry.current = t;
       addTearDown(() => Telemetry.current = null);

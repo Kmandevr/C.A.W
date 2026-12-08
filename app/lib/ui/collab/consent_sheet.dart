@@ -26,9 +26,23 @@ class JoinConsent {
 Future<JoinConsent?> showJoinConsent(BuildContext context, InviteLink invite, {String name = ''}) =>
     showDialogOrSheet<JoinConsent>(context: context, builder: (_) => JoinConsentSheet(invite: invite, name: name));
 
+/// Asks before joining a session at [host] (joined by address: no invite, so no rights named until the host's
+/// welcome, which the sheet then shows and asks about again).
+Future<JoinConsent?> showAddressJoinConsent(BuildContext context, {required String host, required String fingerprint}) =>
+    showDialogOrSheet<JoinConsent>(context: context, builder: (_) => JoinConsentSheet.at(host: host, fingerprint: fingerprint));
+
 class JoinConsentSheet extends StatefulWidget {
-  const JoinConsentSheet({super.key, required this.invite, this.name = ''});
-  final InviteLink invite;
+  JoinConsentSheet({super.key, required InviteLink invite, this.name = ''})
+      : host = '${invite.addresses.first}:${invite.port}',
+        fingerprint = invite.fingerprint,
+        terms = invite.terms;
+
+  /// A join by address: the host as typed, the key trusted for it, and no terms.
+  const JoinConsentSheet.at({super.key, required this.host, required this.fingerprint, this.terms, this.name = ''});
+
+  /// Where the host is, the key C.A.W pins, and the rights' word the invite named (null: none).
+  final String host, fingerprint;
+  final String? terms;
   final String name;
 
   @override
@@ -49,9 +63,9 @@ class _JoinConsentSheetState extends State<JoinConsentSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final rights = ContributionRights.byWire(widget.invite.terms);
+    final rights = ContributionRights.byWire(widget.terms);
     final shown = rights ?? ContributionRights.ownerReserved;
-    final pin = widget.invite.fingerprint;
+    final pin = widget.fingerprint;
     Widget para(String text, {Color color = Neon.text, double size = 13, Key? key}) => Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: Text(text, key: key, style: TextStyle(fontSize: size, color: color)),
@@ -61,7 +75,7 @@ class _JoinConsentSheetState extends State<JoinConsentSheet> {
       title: const Text('Join this session?'),
       scrollable: true,
       content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        para('Host ${widget.invite.addresses.first}:${widget.invite.port}, key ${pin.substring(0, 8)}…${pin.substring(56)}. '
+        para('Host ${widget.host}, key ${pin.substring(0, 8)}…${pin.substring(56)}. '
             'C.A.W checks this key before it sends anything.', color: Neon.dim, size: 12),
         Align(
           alignment: Alignment.centerLeft,
@@ -84,7 +98,7 @@ class _JoinConsentSheetState extends State<JoinConsentSheet> {
         const SizedBox(height: 4),
         para(shown.notice, key: const ValueKey('consent-notice')),
         if (rights == null)
-          para('The invite doesn\'t say which rights apply, so treat the song as all rights reserved.',
+          para('The host hasn\'t said which rights apply yet, so treat the song as all rights reserved.',
               color: Neon.dim, size: 12, key: const ValueKey('consent-unstated')),
         const Text('Who keeps the song', style: TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
