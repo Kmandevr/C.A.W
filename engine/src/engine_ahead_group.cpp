@@ -1,7 +1,5 @@
 // Play-ahead's groups (docs/engine.md, Play-ahead): routed tracks (folder buses, send receivers, keyed effects) and
 // everything that feeds them, formed together and rendered ahead by one producer in routing order.
-#include <chrono>
-#include <thread>
 
 #include "engine_impl.h"
 #include "params.h"
@@ -646,8 +644,9 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
     if (gTestChunkHold.load(std::memory_order_relaxed) > 0 && t.producing.load(std::memory_order_relaxed) == 1)
         if (const uint32_t n = gTestChunkHold.exchange(0, std::memory_order_relaxed); n > 0) {
             const uint64_t from = aheadCallbacksForTest_.load(std::memory_order_relaxed);
+            // (PlayAhead::nap: on time on Windows too; aheadRenderStaged's hold)
             for (int guard = 0; guard < 2000 && aheadCallbacksForTest_.load(std::memory_order_relaxed) < from + n; ++guard)
-                std::this_thread::sleep_for(std::chrono::microseconds(500));
+                PlayAhead::nap(500000LL);
         }
     TrackClock& c = t.clock;
     if (!t.loopTaken()) return 0;  // a loop change moved a wrap it rendered: nothing more (the callback drops it)

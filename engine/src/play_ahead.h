@@ -674,6 +674,9 @@ public:
     static constexpr int kMaxProducers = 8;
     // The calling thread's producer number (0 on any thread that is not a producer: the callback, tests' sync fills).
     static int currentProducer() noexcept;
+    // A short sleep on the calling thread: a producer's tuning::nap (on time on Windows too, where a sleep_for of under
+    // a millisecond lasts the system timer's ~15.6 ms), elsewhere sleep_for. Never on the callback.
+    static void nap(int64_t ns) noexcept;
     // Renders the track's next chunk (at most `most` frames, at most kBlock) into its ring; returns its frames.
     using RenderFn = int (*)(void* ctx, AheadTrack& t, int most) noexcept;
     // depth: each ring's frames; lead: the frames a track's ring holds when the thread takes it over (a batch is at
