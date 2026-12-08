@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../actions/actions.dart';
+import '../model/ai/ai_app.dart';
 import '../model/app_close.dart';
 import '../model/cpp_workbench.dart';
 import '../model/automation_writer.dart';
@@ -22,6 +23,7 @@ import '../model/audio_edit.dart' show audioExtensions;
 import '../platform/desktop_window.dart';
 import '../platform/system_bars.dart';
 import 'audio_file_actions.dart' show AudioSource, importAudioSources;
+import 'ai/ai_helper_sheet.dart';
 import 'arranger_screen.dart';
 import 'audio_record_ui.dart';
 import 'background_playback_ui.dart';
@@ -233,6 +235,7 @@ class _ShellState extends State<Shell> {
       },
       onResume: () => s.lifecycle(foreground: true),
       onExitRequested: () async {
+        await AiApp.close();
         await _dock.flush();
         await s.saveCppWorkbenches();
         await s.flush();
@@ -1047,6 +1050,19 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
                 if (outer.mounted) openSessionSheet(outer, s);
               },
             ),
+          // The AI connector's sheet, beside Live session (owner, 2026-12-08).
+          ListTile(
+            key: const ValueKey('project-ai'),
+            enabled: AiApp.current.value != null,
+            leading: const Icon(Icons.smart_toy_outlined, color: Neon.blue),
+            title: const Text('AI helper…'),
+            subtitle: Text(aiHelperSummary(AiApp.current.value), style: const TextStyle(color: Neon.dim)),
+            onTap: () {
+              Navigator.pop(context);
+              final ai = AiApp.current.value;
+              if (outer.mounted && ai != null) showAiHelperSheet(outer, ai);
+            },
+          ),
           if (!keep)
             const ListTile(
               key: ValueKey('project-session-only'),

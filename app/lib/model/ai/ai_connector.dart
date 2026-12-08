@@ -1,6 +1,6 @@
 // The AI connector in the app: its settings (saved), the MCP server on this device while it is on, the AI's requests
 // waiting for the user or settled, the allow rules, the activity log and history (kept across restarts while the log
-// setting is on) and the prompt to copy. No widgets: the screens come later.
+// setting is on) and the prompt to copy. The app makes one at start (ai_app.dart); the screens are in lib/ui/ai/.
 import 'dart:async';
 import 'dart:io';
 
@@ -229,8 +229,21 @@ class AiConnector extends ChangeNotifier {
         withToken: withToken,
       );
 
+  /// Stops cleanly (the app is closing): stops the server (waiting requests are denied), writes the kept history and
+  /// disposes this connector.
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    await _stop();
+    await saveHistory();
+    dispose();
+  }
+
+  bool _closed = false;
+
   @override
   void dispose() {
+    _closed = true;
     unawaited(_bookChanges.cancel());
     unawaited(_logAdded.cancel());
     if (_historyTimer?.isActive ?? false) unawaited(saveHistory());

@@ -3,10 +3,12 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../../model/ai/ai_app.dart';
 import '../../model/settings.dart';
 import '../../model/templates.dart' show templateLabel;
 import '../../platform/distribution.dart';
 import '../../version.dart';
+import '../ai/ai_words.dart' show levelShort;
 import '../theme.dart';
 
 /// The Settings sections, in the category list's order: by how often they are used (owner, 2026-11-18, #244).
@@ -15,6 +17,7 @@ enum SettingsSection {
   editing('Editing', Icons.edit_note),
   appearance('Appearance and feel', Icons.palette_outlined),
   projects('Projects and export', Icons.folder_outlined),
+  ai('AI', Icons.smart_toy_outlined),
   app('App', Icons.tune);
 
   const SettingsSection(this.title, this.icon);
@@ -57,6 +60,14 @@ enum SettingsSection {
           'new: ${templateLabel(s.newProjectTemplate)}',
           'export ${exportKindLabel(s.exportKind).toLowerCase()}',
         ].join(' · '),
+      ai => switch (AiApp.current.value?.settings) {
+          null => 'AI connector off',
+          final a => [
+              a.enabled ? 'AI connector on' : 'AI connector off',
+              a.bind.wire == 'lan' ? 'local network' : 'this device only',
+              'without asking: ${levelShort(a.autoAllow).toLowerCase()}',
+            ].join(' · '),
+        },
       app => [s.performanceMode.label, 'v$appVersion'].join(' · '),
     };
   }
@@ -82,6 +93,8 @@ enum SettingsCard {
   newProjects(SettingsSection.projects, 'New projects', Icons.add_box_outlined),
   export(SettingsSection.projects, 'Export', Icons.ios_share),
   storage(SettingsSection.projects, 'Storage', Icons.storage),
+  aiConnector(SettingsSection.ai, 'AI connector', Icons.smart_toy_outlined),
+  aiAccess(SettingsSection.ai, 'Access', Icons.key_outlined),
   performance(SettingsSection.app, 'Performance', Icons.speed),
   code(SettingsSection.app, 'Code editor', Icons.code),
   keys(SettingsSection.app, 'Keys and shortcuts', Icons.keyboard_alt_outlined),
@@ -332,6 +345,15 @@ const List<SettingEntry> settingEntries = [
       ['name', 'file', 'naming', 'date']),
   _E('projects.storage', _C.storage, 'Storage used', 'What projects, restore points, themes and caches take', ['space', 'disk', 'size']),
   _E('projects.clearCaches', _C.storage, 'Clear caches', 'Deletes temporary renders waiting to be saved', ['cache', 'space', 'temp']),
+  _E('ai.enabled', _C.aiConnector, 'AI connector', 'Lets an AI client you already use read and edit the open song',
+      ['ai', 'mcp', 'claude', 'assistant', 'agent', 'connector', 'llm']),
+  _E('ai.listen', _C.aiConnector, 'Where it listens', 'This device only, or the local network over TLS',
+      ['ai', 'lan', 'network', 'wifi', 'localhost', 'tls']),
+  _E('ai.autoAllow', _C.aiConnector, 'Runs without asking', 'What an AI may do before C.A.W asks you',
+      ['ai', 'permission', 'allow', 'ask', 'level']),
+  _E('ai.rules', _C.aiAccess, 'Always allowed', 'What you allowed always, with revoke', ['ai', 'rule', 'revoke', 'permission']),
+  _E('ai.token', _C.aiAccess, 'Token', 'Make a new token; clients using the old one are refused', ['ai', 'token', 'key', 'secret']),
+  _E('ai.log', _C.aiAccess, 'Activity log', 'Keeps which client did what and the AI\'s edits', ['ai', 'history', 'log']),
   _E('performance.profile', _C.performance, 'Performance profile', 'Full Experience, Balanced, Lightweight or Minimal',
       ['battery', 'speed', 'light mode', 'voices']),
   _E('performance.frameRate', _C.performance, 'Frame rate',
