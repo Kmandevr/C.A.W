@@ -356,8 +356,10 @@ Map<String, Object?> soundingKey(ProjectDoc p, List<SoundingNote> notes, double 
   }
   final est = estimateKey(pcs);
   final stated = MusicKey.parse(p.key);
+  final unset = statedKeyIsDefault(p);
+  final statedOut = {'stated': unset ? 'unset (default ${p.key})' : p.key};
   if (est == null) {
-    return {'stated': p.key, 'sounding': null, 'note': 'Nothing pitched sounds in this span'};
+    return {...statedOut, 'sounding': null, 'note': 'Nothing pitched sounds in this span'};
   }
   // The bass's longest pitch class; a tie goes to the first bass note heard.
   var tonic = firstBass ?? 0;
@@ -368,7 +370,7 @@ Map<String, Object?> soundingKey(ProjectDoc p, List<SoundingNote> notes, double 
   final ordered = [for (var i = 0; i < 12; i++) if (used.contains((tonic + i) % 12)) (tonic + i) % 12];
   final mode = modeOf(tonic, used);
   final out = <String, Object?>{
-    'stated': p.key,
+    ...statedOut,
     'sounding': est.toJson(),
     'bass_tonic': pitchClassNames[tonic],
     'pitch_classes_from_bass_tonic': ordered.map((i) => pitchClassNames[i]).join(' '),
@@ -376,7 +378,10 @@ Map<String, Object?> soundingKey(ProjectDoc p, List<SoundingNote> notes, double 
     'method': 'pitch-class durations (bends and transpose applied) correlated with the Krumhansl-Kessler key '
         'profiles; the bass tonic is the pitch class the lowest sounding note holds longest (a tie: the first)',
   };
-  if (stated == null) {
+  if (unset) {
+    out['note'] = 'Nobody has set the project\'s key (${p.key} is the default every project starts with); the notes '
+        'fit ${est.key.name}${mode != null ? ' and read as $mode' : ''}';
+  } else if (stated == null) {
     out['note'] = 'The project\'s key field ("${p.key}") does not read as a key; go by what sounds';
   } else if (stated != est.key && est.correlationOf(stated) < est.correlation - 0.05) {
     out['note'] = 'The project\'s key field says ${stated.name}, but the notes fit ${est.key.name} better '
@@ -387,6 +392,11 @@ Map<String, Object?> soundingKey(ProjectDoc p, List<SoundingNote> notes, double 
   }
   return out;
 }
+
+/// Whether the project's key field still holds the default every project starts with (`ProjectDoc.key`'s default),
+/// so the user most likely never set it. The file keeps no "set" flag, so a user who picked that same key reads as
+/// unset too: the AI is told it is the default, not that it is wrong.
+bool statedKeyIsDefault(ProjectDoc p) => p.key == ProjectDoc.defaultKey;
 
 /// `caw_harmony`: the sounding pitches across the pitched, unmuted tracks over a span, per step (default a beat) and
 /// per bar, each with a chord label, and the key they play.
@@ -535,13 +545,15 @@ Map<String, Object?> songPicture(ProjectDoc p, CollabTree t) {
         {
           'id': nodeOf('track', l.id),
           'name': l.name,
-          'kind': l.isFolder ? 'folder' : l.isAudio ? 'audio' : 'instrument',
+          'kind': l.isFolder ? (l.busEnabled ? 'folder bus (mixes its tracks)' : 'folder (a group only)')
+              : l.isAudio ? 'audio' : 'instrument',
           if (l.parentId != null) 'in_folder': nodeOf('track', l.parentId!),
           if (l.instrument != null) 'instrument': deviceLabel(l.instrument!),
           if (instrumentTranspose(l).from.isNotEmpty) 'transpose_semitones': instrumentTranspose(l).semitones,
           if (l.noteComponents.isNotEmpty) 'note_effects': [for (final d in l.noteComponents) deviceLabel(d)],
           if (l.components.isNotEmpty) 'effects': [for (final d in l.components) deviceLabel(d)],
           'volume': l.volume,
+          'volume_db': l.volume <= 0 ? '-inf' : _r(20 * math.log(l.volume) / math.ln10, 1),
           if (l.pan != 0) 'pan': l.pan,
           if (l.mute) 'muted': true,
           if (l.solo) 'soloed': true,

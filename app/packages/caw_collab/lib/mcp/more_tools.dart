@@ -116,7 +116,7 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
         'remove_time_signature_bar': {'type': 'integer', 'minimum': 2},
       }), idempotent: true), null),
   (McpTool(name: 'caw_set_automation', title: 'Set automation', description: 'Sets or clears points of an '
-      'automation lane: a track\'s volume (0-3.98, 1 is 0 dB) or pan (-1 to 1) with track and target, or a '
+      'automation lane: a track\'s volume (linear gain 0-3.98: 1 is 0 dB, 3.98 is +12 dB) or pan (-1 to 1) with track and target, or a '
       'device\'s parameter (in its range, caw_list_components) with device and param. set adds the points (one at the '
       'same place is replaced), making the lane when there is none; clear removes the points from..to, or the whole '
       'lane without them (a delete: it asks the user). One undoable edit.',

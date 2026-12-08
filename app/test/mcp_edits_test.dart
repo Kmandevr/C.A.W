@@ -445,8 +445,9 @@ void main() {
       expect((await call('caw_write_pattern', {'id': 'pbeat0001', 'source': '0 C3 1 1'})).structured!['status'], 'applied');
       expect(ws.tree.node('pbeat0001')!.fields['source'], '0 C3 1 1');
       expect(ws.opsForCalls, 2);
-      // A bad argument is the protocol's invalid params (McpServer turns the ArgumentError into -32602).
-      expect(() => call('caw_set_track', {'track': 'tbass0001', 'volume': 3}),
+      // A bad argument is the protocol's invalid params (McpServer turns the ArgumentError into -32602); volume tops out at
+      // 3.98 (+12 dB).
+      expect(() => call('caw_set_track', {'track': 'tbass0001', 'volume': 5}),
           throwsA(isA<ArgumentError>().having((e) => '${e.message}', 'message', contains('volume'))));
       final refused = await call('caw_add_track', const {'template': 'nope'});
       expect(refused.isError, true);
@@ -473,7 +474,7 @@ void main() {
       });
       expect(r.structured!['status'], 'applied');
       final id = (r.structured!['createdIds'] as List).single as String;
-      expect(id, startsWith('t'));
+      expect(id, startsWith('l'), reason: 'tracks are layers: the app\'s own prefix');
       expect(NodeIds.isValid(id), true);
       expect(ws.tree.children(rootId, 'tracks').last, id);
       expect(ws.tree.node(id)!.fields['id'], id);

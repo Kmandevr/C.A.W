@@ -155,9 +155,16 @@ void main() {
       expect(tracks.firstWhere((t) => t['name'] == 'Pad')['transpose_semitones'], 12.0);
       expect(tracks.firstWhere((t) => t['name'] == 'Drums')['left_out'], contains('drums'));
       final key = h['key'] as Map;
-      expect(key['stated'], 'A minor');
+      expect(key['stated'], 'unset (default A minor)');
       expect(key['bass_tonic'], 'E');
-      expect(key['note'], isA<String>());  // the stated key and what sounds disagree
+      expect(key['note'], contains('Nobody has set'));
+    });
+
+    test('a key the user set is stated as it is, and a disagreement is noted', () async {
+      host.project.key = 'A major';
+      final key = (await ok('caw_harmony', {}))['key'] as Map;
+      expect(key['stated'], 'A major');
+      expect(key['note'], contains('write to what sounds'));
     });
 
     test('step_beats, an explicit span, and refusals', () async {
@@ -226,7 +233,7 @@ void main() {
       final patterns = (c['patterns'] as List).cast<Map>();
       expect(patterns.firstWhere((p) => p['name'] == 'Bass')['text'], contains('A#1'));
       expect(jsonEncode(c), isNot(contains('"midi"')));
-      expect((c['key'] as Map)['stated'], 'A minor');
+      expect((c['key'] as Map)['stated'], 'unset (default A minor)');
     });
 
     test('caw_read_node gives a clip\'s times in bars', () async {
@@ -313,6 +320,22 @@ void main() {
       expect(track['fields'], containsAll(['id', 'name', 'volume']));
       expect(track['exampleId'], node('track', 'lbass'));
       expect(((s['kinds'] as Map)['pattern'] as Map)['fields'], contains('midi'));
+    });
+  });
+
+  group('mix ranges', () {
+    test('track volume takes the app\'s whole range: up to +12 dB, the same as sends and the faders', () async {
+      expect(agentMaxTrackGain, kMaxMixGain);
+      expect(AgentSend.maxLevel, kMaxMixGain);
+      settings.autoAllow = AutoAllow.editsAndDeletes;
+      final r = await tools.call('caw_set_track', {'track': node('track', 'lbass'), 'volume': 1.5}, caller);
+      expect(r.isError, false, reason: r.text);
+      expect(host.project.layers.firstWhere((l) => l.id == 'lbass').volume, 1.5);
+      await expectLater(tools.call('caw_set_track', {'track': node('track', 'lbass'), 'volume': 4.5}, caller),
+          throwsArgumentError);
+      final c = await ok('caw_context', {});
+      final bass = ((c['tracks'] as List).cast<Map>()).firstWhere((t) => t['name'] == 'Bass');
+      expect(bass['volume_db'], closeTo(3.5, 0.05));
     });
   });
 }

@@ -38,11 +38,18 @@ Facts:
   down seven semitones. caw_read_notes and caw_harmony resolve bends to the pitches that sound.
 - loop_bars is the song's minimum length in bars, not the loop range. The loop range is loop_start_steps to
   loop_end_steps; caw_context gives it as bars.
-- A clip plays its pattern from its start and repeats it every loop length (its own loop_steps, else the pattern's
-  length) until the clip ends. Patterns can differ in length; caw_place with "at": {"loop": true} fills the loop range
-  with the loop length the other clips use.
-- The project's key field is a label the user set; the notes may play in another key or mode. caw_harmony and
-  caw_context say which.
+- A clip plays its pattern from its start and repeats it every loop length until the clip ends: "loop": true with no
+  loop_steps loops by the pattern's own length (the header's "length: 16" is 16 steps, "length: 4 bars" four bars;
+  without one, the whole bars that cover its notes). Patterns can differ in length; caw_place with "at":
+  {"loop": true} fills the loop range with the loop length the other clips use.
+- A track's own length_steps (sixteenths, 0 follows the loop) matters only to an old track with no clips; clips set
+  what plays. "bus": true on a folder track mixes its tracks through the folder's volume, effects and sends; false
+  makes it only a group. Other tracks ignore it.
+- Gains (track volume, sends, volume automation) are linear: 1 is 0 dB, 0.5 about -6 dB, 0 silent, 3.98 the most
+  (+12 dB). Pan is -1 to 1.
+- The project's key field is only a stored label: every project starts at A minor and nothing but the user changes
+  it, so "unset (default A minor)" means nobody chose a key. The notes may play in another key or mode; caw_harmony
+  and caw_context give the stated key beside the sounding one.
 - Ask the user first: plain edits land at the default level; new tracks, deletes, renders and native code wait for
   the user's answer in C.A.W (the call says "pending"). Reads and caw_analyse never ask.
 - Rendering costs time: caw_analyse renders up to 20 s by default and says when it shortened the span. A render or
@@ -68,10 +75,10 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_read_node': ToolHelp('One node of the tree, e.g. a device\'s parameters; clips also get their times in bars.',
       '{"id": "c0k3x9q2a", "depth": 1}', 'Large fields are left out; pass "field" to read one. Never decode "midi".'),
   'caw_read_code': ToolHelp('A pattern\'s text (the same text caw_write_pattern takes), or every pattern\'s size.',
-      '{"id": "p0k3x9q2a"}'),
+      '{"id": "m0k3x9q2a"}'),
   'caw_read_notes': ToolHelp('A pattern\'s notes: the text, plus each note in bars and beats with its name, length, '
       'velocity and bend in semitones, and the clips that play it. Read it before editing or writing beside a part.',
-      '{"id": "p0k3x9q2a"}', 'Bars and beats count within the pattern, not the song; played_by gives the song bars.'),
+      '{"id": "m0k3x9q2a"}', 'Bars and beats count within the pattern, not the song; played_by gives the song bars.'),
   'caw_harmony': ToolHelp('What sounds across the tracks over a span (default the loop range), per beat and per bar: '
       'pitches with bends and transpose applied, chord labels, and the key the notes play. Read it before writing a '
       'part, and after, to check it fits.', '{"start": {"bar": 9}, "end": {"bar": 17}, "step_beats": 1}',
@@ -82,34 +89,34 @@ const Map<String, ToolHelp> cawToolHelp = {
       'For "add a piano" pick the Piano template, not Keys (a synth pad).'),
   'caw_list_components': ToolHelp('The instruments and effects a device can be, with parameter ranges.', '{}'),
   'caw_propose_edit': ToolHelp('Check raw tree ops without changing anything.',
-      '{"ops": [{"op": "set", "node": "t0k3x9q2a", "field": "volume", "value": 0.7}]}'),
+      '{"ops": [{"op": "set", "node": "l0k3x9q2a", "field": "volume", "value": 0.7}]}'),
   'caw_apply_edit': ToolHelp('Raw tree ops as one undoable edit, when no higher-level tool fits.',
-      '{"ops": [{"op": "set", "node": "t0k3x9q2a", "field": "volume", "value": 0.7}], "label": "Quieter bass"}',
+      '{"ops": [{"op": "set", "node": "l0k3x9q2a", "field": "volume", "value": 0.7}], "label": "Quieter bass"}',
       'Ops must keep the tree a valid project; prefer the higher-level tools.'),
   'caw_add_track': ToolHelp('A new track, empty or from a template (an instrument with a preset).',
       '{"template": "instrument:org.caw.starling:0", "name": "Piano", "preset": "Grand piano"}',
       'A new track asks the user at the default level.'),
   'caw_write_pattern': ToolHelp('Replace a pattern\'s notes with pattern text, or add a pattern (no id).',
-      '{"id": "p0k3x9q2a", "source": "---\\ncaw: 1\\nkind: pattern\\nname: Piano\\nlength: 4 bars\\n---\\n0 E3,G3,B3 16 0.7\\n"}',
+      '{"id": "m0k3x9q2a", "source": "---\\ncaw: 1\\nkind: pattern\\nname: Piano\\nlength: 4 bars\\n---\\n0 E3,G3,B3 16 0.7\\n"}',
       'Keep the header; at and len are sixteenth steps. A new pattern plays only once a clip uses it (caw_place).'),
   'caw_set_parameter': ToolHelp('One device parameter, in its range.', '{"device": "d0k3x9q2a", "param": "cutoff", "value": 0.4}'),
   'caw_set_track': ToolHelp('A track\'s name, volume, pan, mute, solo, colour, output and sends.',
-      '{"track": "t0k3x9q2a", "volume": 0.6, "pan": -0.2}', 'Removing a send asks the user.'),
+      '{"track": "l0k3x9q2a", "volume": 0.6, "pan": -0.2}', 'Removing a send asks the user.'),
   'caw_add_device': ToolHelp('An instrument or effect on a track, or an effect on the master.',
-      '{"track": "t0k3x9q2a", "component": "org.caw.reverb"}'),
+      '{"track": "l0k3x9q2a", "component": "org.caw.reverb"}'),
   'caw_place': ToolHelp('Notes (or a clip of a pattern) on a track at a position; "at": {"loop": true} makes a clip '
       'that fills the loop range exactly.',
-      '{"track": "t0k3x9q2a", "at": {"bar": 9, "beat": 1}, "notes": [{"pitch": 52, "start_beats": 0, "length_beats": 2, "velocity": 0.7}]}',
+      '{"track": "l0k3x9q2a", "at": {"bar": 9, "beat": 1}, "notes": [{"pitch": 52, "start_beats": 0, "length_beats": 2, "velocity": 0.7}]}',
       'Notes go into the clip already playing there (every clip of its pattern hears them); start_beats counts from at.'),
   'caw_edit_notes': ToolHelp('Move, resize, delete, velocity, quantize... notes picked by pitch and start.',
-      '{"action": "move", "track": "t0k3x9q2a", "at": {"bar": 9}, "notes": [{"pitch": 52, "start_beats": 0}], "by_semitones": -1}',
+      '{"action": "move", "track": "l0k3x9q2a", "at": {"bar": 9}, "notes": [{"pitch": 52, "start_beats": 0}], "by_semitones": -1}',
       'Changes the pattern: every clip of it hears the change. delete asks the user.'),
   'caw_set_clip': ToolHelp('Move, trim, loop, offset, mute, fade or rename a clip.',
       '{"clip": "c0k3x9q2a", "start": {"bar": 9}, "length_beats": 32, "loop_beats": 16}',
       'A locked clip moves only after lock: false.'),
   'caw_set_tempo': ToolHelp('The tempo, tempo changes and time signatures.', '{"bpm": 92}'),
   'caw_set_automation': ToolHelp('Points of a volume, pan or parameter lane.',
-      '{"action": "set", "track": "t0k3x9q2a", "target": "volume", "points": [{"at": {"bar": 9}, "value": 0.5}]}',
+      '{"action": "set", "track": "l0k3x9q2a", "target": "volume", "points": [{"at": {"bar": 9}, "value": 0.5}]}',
       'Clearing a whole lane asks the user.'),
   'caw_edit_status': ToolHelp('Where a pending request stands.', '{"id": "r1"}'),
   'caw_list_edits': ToolHelp('Your recent requests and edits.', '{}'),

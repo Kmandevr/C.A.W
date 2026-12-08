@@ -181,16 +181,17 @@ class CawAgentTools implements McpToolHost {
           '(its node id) to a value in the parameter\'s range.',
           inputSchema: _obj({'device': _str, 'param': _str, 'value': {'type': 'number'}}, ['device', 'param', 'value']),
           idempotent: true), null),
-      (McpTool(name: 'caw_set_track', title: 'Set a track', description: 'Changes a track\'s name, volume (0-1), pan '
-          '(-1 to 1), mute, solo, colour (0-7) and routing: only what is given. output sends its sound to a bus '
-          'folder (its track node id), "master", or "default" (its folder\'s bus, else the master); sends adds or '
-          'changes its send to a track (level 0-3.98, 1 is 0 dB; pre fader; mute) or removes it (remove: true, a '
-          'delete that asks the user). Routing that would loop is refused.',
-          inputSchema: _obj({'track': _str, 'name': _str, 'volume': {'type': 'number'}, 'pan': {'type': 'number'},
+      (McpTool(name: 'caw_set_track', title: 'Set a track', description: 'Changes only the given parts of a track: name, '
+          'volume and pan, mute, solo, colour, output (a bus folder\'s track id, "master" or "default") and sends. '
+          'Gains are linear: 1 is 0 dB, 0.5 about -6 dB, 3.98 the most (+12 dB). Routing that would loop is refused.',
+          inputSchema: _obj({'track': _str, 'name': _str, 'volume': {'type': 'number', 'minimum': 0, 'maximum': agentMaxTrackGain, 'description': 'Linear gain: 1 is 0 dB, 0 silent, 3.98 is +12 dB.'},
+            'pan': {'type': 'number', 'minimum': -1, 'maximum': 1},
             'mute': {'type': 'boolean'}, 'solo': {'type': 'boolean'}, 'color': {'type': 'integer', 'minimum': 0, 'maximum': 7},
             'output': _str,
-            'sends': {'type': 'array', 'maxItems': 8, 'items': _obj({'to': _str, 'level': {'type': 'number'},
-              'pre': {'type': 'boolean'}, 'mute': {'type': 'boolean'}, 'remove': {'type': 'boolean'}}, ['to'])}},
+            'sends': {'type': 'array', 'maxItems': 8, 'items': _obj({'to': _str,
+              'level': {'type': 'number', 'minimum': 0, 'maximum': AgentSend.maxLevel, 'description': 'Linear gain as volume.'},
+              'pre': {'type': 'boolean', 'description': 'Pre fader.'}, 'mute': {'type': 'boolean'},
+              'remove': {'type': 'boolean', 'description': 'Removes the send (a delete: asks the user).'}}, ['to'])}},
             ['track']), idempotent: true, destructive: true), null),
       (McpTool(name: 'caw_add_device', title: 'Add a device', description: 'Adds a device of a component '
           '(caw_list_components) to a track as its instrument or an effect, or to the master without a track.',
@@ -388,7 +389,7 @@ class CawAgentTools implements McpToolHost {
         final sends = a['sends'];
         if (sends != null && (sends is! List || sends.length > 8)) throw ArgumentError('sends must be an array of at most 8');
         return _action(
-            SetTrackAction(track: track, name: _text(a, 'name', required: false), volume: num01('volume', 0, 1),
+            SetTrackAction(track: track, name: _text(a, 'name', required: false), volume: num01('volume', 0, agentMaxTrackGain),
                 pan: num01('pan', -1, 1), mute: flag('mute'), solo: flag('solo'), color: color as int?,
                 output: _text(a, 'output', required: false),
                 sends: [for (final s in (sends as List?) ?? const []) AgentSend.parse(s)]),

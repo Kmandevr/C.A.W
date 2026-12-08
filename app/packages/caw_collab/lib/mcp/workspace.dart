@@ -125,6 +125,10 @@ class SetParameterAction extends AgentAction {
   final double value;
 }
 
+/// The most a track's volume gains: +12 dB, 10^(12/20), as the app's faders and the engine hold it (the app's
+/// `kMaxMixGain`; a test keeps the two equal). 1 is 0 dB.
+const double agentMaxTrackGain = 3.9810717055349722;
+
 /// Changes a track's mix, name, colour and routing: only the fields given. [output] is a bus folder's track node id,
 /// `master` or `default` (its folder's bus, else the master); [sends] add, change or remove its sends.
 class SetTrackAction extends AgentAction {

@@ -42,10 +42,10 @@ enum RequestStatus {
 
 /// The node-id prefix for a kind, as the app's project tree uses them (lib/model/collab/project_tree.dart).
 const Map<String, String> kindPrefixes = {
-  'track': 't',
+  'track': 'l',
   'clip': 'c',
   'audio_clip': 'ac',
-  'pattern': 'p',
+  'pattern': 'm',
   'device': 'd',
   'send': 's',
   'lane': 'al',
