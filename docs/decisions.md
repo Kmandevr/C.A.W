@@ -6,6 +6,14 @@ updated: 2026-12-08
 
 # Decisions
 
+## 2026-12-08: Hosting across networks on screen: the Live session sheet's network sections and Settings › Collaboration (owner's layout; the details are Claude's choices)
+
+- **Owner (2026-12-08, "Extend Live session sheet"):** the existing Live session… sheet gains **Who can join** (this network only / people with an invite / with a password; beyond this network it hosts on mobile data and says so: "Works on mobile data: people join over the internet with your invite."), the invite link with copy and share, **Join by address**, and **Saved servers** with pairing a server by QR or code; a new **Settings › Collaboration** holds port opening, STUN with its consent, auto-switch and a collapsed Advanced (relays, limits). Every element plain-worded, with a clear reach state, and on mobile data an explanation of how to host instead of a silent failure.
+- **Chosen:** the choice lives on the draft (`HostDraft.who`) and maps to the admission policy: invite and password are both `internetInvited` with a private lobby (the password one with a password of 10 characters or 4 words); `internetOpen` is not offered, so the sheet never opens a session to anyone who reaches it. The last choice is saved as `CrossNetworkSettings.admission` and shown next time; a draft with no choice (older callers, tests) hosts under the saved policy as before.
+- **Chosen:** "reachable" is said only when a path from outside was seen working; a plausible but untestable path (an opened port the router can't loop back, a global IPv6 address behind a carrier's firewall, a relay) is *Probably reachable over the internet*, because a device can't test itself from outside (`HostReach.of`).
+- **Chosen:** "by QR" means the link the server's QR code carries, read by the phone's camera app and pasted; no camera or QR-scanning dependency and no camera permission were added. A pairing code alone pairs a server whose address was checked and whose key was trusted in Join by address, so the key is always pinned. **[Open]** whether the owner wants an in-app scanner (a new dependency and the camera permission) or `caw://` links opening the app.
+- **Chosen:** forwarders and STUN servers stay editable only in `collab-network.json` (rare, and a wrong forwarder weakens the off-network limits); everything else in the settings is on the screen.
+
 ## 2026-12-08: The AI connector's screens and the first control kit pieces (owner's look; placement is Claude's)
 
 - **Owner (2026-12-08):** an **AI** settings section; an **AI helper…** sheet beside Live session…; a permission bottom sheet from anywhere while the music plays, naming the category in plain words ("make sure the permissions aren't hyper specific, or too broad"), with Allow always storing a rule for that category for this AI and saying exactly what it covers; and "Use the kit now", building only what these screens need.

@@ -110,7 +110,11 @@ void main() {
     // The merged ids were duplicates: their one place stays.
     expect(mergedSettings.keys.where(ids.contains), isEmpty);
     expect(SettingsSection.values.map((s) => s.title),
-        ['Sound', 'Editing', 'Appearance and feel', 'Projects and export', 'AI', 'App']);
+        ['Sound', 'Editing', 'Appearance and feel', 'Projects and export', 'AI', 'Collaboration', 'App']);
+    // Collaboration is behind the collaboration flag (off in tests): its section and settings are out of this build.
+    expect(SettingsSection.collab.available, isFalse);
+    expect(settingEntries.where((e) => e.section == SettingsSection.collab && settingAvailable(e)), isEmpty);
+    expect(searchSettings('stun'), isEmpty);
     expect(SettingsSection.sound.cards.map((c) => c.title), [
       'Audio devices', 'Quality and buffer', 'Latency and Bluetooth', 'Recording and metronome', 'MIDI and controllers',
     ]);
@@ -132,7 +136,8 @@ void main() {
   testWidgets('the list shows the six sections with a summary; each page has every row in its card', (tester) async {
     final s = Settings();
     await _pump(tester, s);
-    for (final section in SettingsSection.values) {
+    expect(find.byKey(const ValueKey('section-collab'), skipOffstage: false), findsNothing, reason: 'behind the flag');
+    for (final section in SettingsSection.values.where((s) => s.available)) {
       final tile = find.byKey(ValueKey('section-${section.name}'));
       await tester.scrollUntilVisible(tile, 100, scrollable: find.byType(Scrollable).first);
       expect(find.descendant(of: tile, matching: find.text(section.title)), findsOneWidget);

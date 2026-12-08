@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../model/ai/ai_app.dart';
+import '../../model/collab/collab_flag.dart';
 import '../../model/settings.dart';
 import '../../model/templates.dart' show templateLabel;
 import '../../platform/distribution.dart';
@@ -18,14 +19,21 @@ enum SettingsSection {
   appearance('Appearance and feel', Icons.palette_outlined),
   projects('Projects and export', Icons.folder_outlined),
   ai('AI', Icons.smart_toy_outlined),
+  collab('Collaboration', Icons.groups_outlined),
   app('App', Icons.tune);
 
   const SettingsSection(this.title, this.icon);
   final String title;
   final IconData icon;
 
-  /// The section's accent, cycling through the theme's neon colours.
-  Color get color => [Neon.green, Neon.blue, Neon.pink, Neon.yellow, Neon.violet][index % 5];
+  /// Whether the section is in this build: Collaboration only behind the collaboration flag.
+  bool get available => this != collab || CollabFlag.enabled;
+
+  /// The section's accent, cycling through the theme's neon colours; Collaboration, added later, takes violet and
+  /// leaves the others theirs.
+  Color get color => this == collab
+      ? Neon.violet
+      : [Neon.green, Neon.blue, Neon.pink, Neon.yellow, Neon.violet][(index > collab.index ? index - 1 : index) % 5];
 
   /// The section's cards, in page order.
   List<SettingsCard> get cards => [for (final c in SettingsCard.values) if (c.section == this) c];
@@ -69,6 +77,7 @@ enum SettingsSection {
               'without asking: ${levelShort(a.autoAllow).toLowerCase()}',
             ].join(' · '),
         },
+      collab => 'Hosting across networks · STUN · path switching',
       app => [s.performanceMode.label, 'v$appVersion'].join(' · '),
     };
   }
@@ -96,6 +105,7 @@ enum SettingsCard {
   storage(SettingsSection.projects, 'Storage', Icons.storage),
   aiConnector(SettingsSection.ai, 'AI connector', Icons.smart_toy_outlined),
   aiAccess(SettingsSection.ai, 'Access', Icons.key_outlined),
+  collabNetwork(SettingsSection.collab, 'Across networks', Icons.public),
   performance(SettingsSection.app, 'Performance', Icons.speed),
   code(SettingsSection.app, 'Code editor', Icons.code),
   keys(SettingsSection.app, 'Keys and shortcuts', Icons.keyboard_alt_outlined),
@@ -358,6 +368,29 @@ const List<SettingEntry> settingEntries = [
   _E('ai.rules', _C.aiAccess, 'Always allowed', 'What you allowed always, with revoke', ['ai', 'rule', 'revoke', 'permission']),
   _E('ai.token', _C.aiAccess, 'Token', 'Make a new token; clients using the old one are refused', ['ai', 'token', 'key', 'secret']),
   _E('ai.log', _C.aiAccess, 'Activity log', 'Keeps which client did what and the AI\'s edits', ['ai', 'history', 'log']),
+  _E('collab.portOpening', _C.collabNetwork, 'Open a port on the router',
+      'When you host for people on other networks, C.A.W asks the router to let them in (UPnP, NAT-PMP, PCP)',
+      ['upnp', 'nat', 'port', 'router', 'forwarding', 'internet', 'hosting', 'mobile data']),
+  _E('collab.stun', _C.collabNetwork, 'Find my internet address (STUN)',
+      'Ask a public STUN server which address your connection comes from: ask first, on or off',
+      ['stun', 'public address', 'ip', 'nat', 'cloudflare', 'consent']),
+  _E('collab.autoSwitch', _C.collabNetwork, 'Switch to a better connection by itself',
+      'In a session, move to a clearly faster path to the host without a gap',
+      ['path', 'switch', 'roaming', 'wifi', 'mobile data', 'seamless']),
+  _E.more('collab.fixedPort', _C.collabNetwork, 'Fixed port', 'Host on one port (7420) instead of any free one: for a manual router rule',
+      ['port', '7420', 'router', 'forwarding']),
+  _E.more('collab.listed', _C.collabNetwork, 'Show the session to people who ask',
+      'Off: someone who asks your address from outside learns nothing of the session', ['listed', 'unlisted', 'name', 'privacy']),
+  _E.more('collab.kinds', _C.collabNetwork, 'Addresses in invites', 'Which kinds of address invites carry',
+      ['invite', 'ipv6', 'lan', 'relay', 'address', 'candidates']),
+  _E.more('collab.selfTest', _C.collabNetwork, 'Test the router port', 'Try the outside address from this device once the port is open',
+      ['test', 'reachability', 'hairpin']),
+  _E.more('collab.keyPerNetwork', _C.collabNetwork, 'A new host key per network',
+      'Harder to recognise this device across networks; people trust a new key each time', ['key', 'fingerprint', 'privacy', 'certificate']),
+  _E.more('collab.relays', _C.collabNetwork, 'Relays', 'Forwarders you run that pass connections through to this device',
+      ['relay', 'forwarder', 'proxy', 'vps', 'server']),
+  _E.more('collab.limits', _C.collabNetwork, 'Connection limits', 'How many connections at once, from outside and per address',
+      ['limits', 'connections', 'flood', 'rate']),
   _E('performance.profile', _C.performance, 'Performance profile', 'Full Experience, Balanced, Lightweight or Minimal',
       ['battery', 'speed', 'light mode', 'voices']),
   _E('performance.frameRate', _C.performance, 'Frame rate',
@@ -435,6 +468,7 @@ const androidOnlySettings = {'audio.background', 'audio.bufferTuning', 'audio.si
 
 /// Whether [e]'s row is on its page on this platform and build (the Play build has no Updates rows).
 bool settingAvailable(SettingEntry e) =>
+    e.section.available &&
     (!androidOnlySettings.contains(e.id) || Platform.isAndroid) && (selfUpdates || !e.id.startsWith('about.updates'));
 
 /// The entries matching [query], grouped by section in page order.

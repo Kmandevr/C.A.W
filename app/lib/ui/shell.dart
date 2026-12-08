@@ -1123,7 +1123,7 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
               nav.pop();
               await nav.push(panelRoute<void>(nav.context, (_) => GlassPage(child: SettingsPage(settings: s.settings, state: s,
                   engineProfile: s.hardwareProfile, executionPlan: s.auditionPlan,
-                  onEditKeys: keys == null ? null : (c) => keys.showKeyBindings(c)))));
+                  onEditKeys: keys == null ? null : (c) => keys.showKeyBindings(c), collab: collab))));
               s.settings.commitLook();
             },
           ),
