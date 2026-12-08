@@ -1,6 +1,6 @@
 # Handoff
 
-Commit: aa68468 (Main; the version PR 1.1.4-alpha.4 sits on top) (#344 merged: Main fix, B3 isolated host, B7 CLAP, B9 scan; Telemetry #1 merged, NOT deployed; Flutter /opt/fl/flutter/bin)
+Commit: c2e8703 (session branch, PR #347 over Main 45d2a27 = #346; 1.1.4-alpha.4 released; Flutter /opt/fl/flutter/bin)
 Branch: ccr-bd7ac4df-86w0bh (the only branch this session may push, in both repositories; restart it from Main after each merge, never force-push)
 
 ## Goal
@@ -13,8 +13,7 @@ The main session coordinates only: plan, merge, record decisions, keep this file
 - Sub-agents: routine work (docs, merges, version bumps, CI fixes) on Sonnet; engine, real-time, design and risky reviews on the strongest model.
 
 ## Done and verified
-- Main: 1.1.3-alpha.22; #333 (G5, G9, G12); #334 (G6, G13, G14 + 10 security fixes); 1.1.4-alpha.1 released; #336 (G8, 15 review fixes).
-- #337 G7, swipe-close, notification silence, MEDIA audio; #338 1.1.4-alpha.2; #339 G15 (LAN host refuses non-Wi-Fi, NSD flood limits; 2 security rounds).
+- Main through #346 (1.1.4 combined: network, server, AI connector, agent members, tunnel); 1.1.4-alpha.4 released.
 
 ## Owner decisions 2026-12-03 (recorded in AutoStacc-Hub docs/caw/decisions.md, ad23a10 / c4c61e9 on its ccr branch)
 - UI: fit the theme, all settings visible but digestible (2026-12-08: the UI audit's kit, mockup first). Bring-your-own AI = a prompt the user pastes into their own AI.
@@ -22,11 +21,12 @@ The main session coordinates only: plan, merge, record decisions, keep this file
 - Telemetry: nothing of the song; session counts, device types, collaboration diagnostics (change C.A.W-Telemetry PLAN.md in the same session).
 - Away (owner): raise Arm64 cost ceilings only (overshoot + margin, documented); release 1.1.4-alpha.N after each merged batch (collab UI hidden until done); if usage runs low, merge what's built first, then G15, then UI.
 
-## In flight
-- Version PR 1.1.4-alpha.4 (alpha.3 tag is the owner's empty release): merge when green, dispatch app.yml installables+release, confirm assets.
-- Local branch integ-next (worktree .claude/worktrees/integ-next, not pushed: only the session branch may be) = B8 VST3 + A network groundwork + B port mapping + G MCP AI connector, each security-reviewed and fixed; 602 tests pass. Goes onto the session branch as the next PR after alpha.4.
-- Agents in worktrees off integ-next: server-ck (caw-server, pairing, admin protocol, caw-mcp bridge, release assets, GHCR), wire-d (hosting across networks, STUN with consent, join by address, path switching), agent-member (AI as its owner's session member). Merge each into integ-next; security-review server-ck and wire-d.
-- Owner priorities (2026-12-08, Hub decisions.md): 1) 1.1.4 AI and server work, 2) 1.1.5 plug-in hosting, 3) the UI rework (Hub docs/caw/ui-audit.md). Screens 1 and 2 need are built to the audit's kit. Kit mockup sent to the owner for review (an artifact from 2026-12-08); build none of the kit before the owner's OK.
+## In flight (2026-12-08, 20:00 UTC)
+- Priority (owner): collaboration and the AI helper finished first; deadline 2026-12-11 for the AI collaborator on the S22+ over mobile data. Plan: AutoStacc-Hub docs/caw/ai-helper-plan.md; decisions there 2026-12-08 (incl. "one way to connect every AI, as the user sees it").
+- PR #347 (session branch, head c2e8703): AI screens (kit, Settings › AI, AI helper sheet with "Let an AI in" and one link, permission sheet), the secret link, Origin fix, AI tools (landing rules with the new `structure` category, caw_context, caw_place, caw_render, caw_analyse), Windows play-ahead test fix. Last CI failures fixed (ai_words switch, tests assuming the old "reads" default, dock_shell Export scroll). Merge when green; then dispatch app.yml installables.
+- Next: AI tools item 4 (caw_edit_notes, caw_set_clip, caw_set_tempo, caw_set_automation, sends) in app/packages/caw_collab/lib/mcp/more_tools.dart and app/lib/model/ai/ai_actions.dart; item 5 the catalogue coverage test; selected notes in caw_context; render placement undo. Then release 1.1.4-alpha.5 and send the owner phone test steps.
+- Later: collab screens (worktree collab-ui; Live session sheet plus Settings › Collaboration), local branches, read-little tools, C++ build tool, own-key chat panel, other members' AIs waiting, plug-ins for the AI.
+- UI-pass notes: "Edits and deletes" label now also covers new tracks; Let an AI in from the helper resets a LAN connector to this-device without asking; the help line's text size.
 
 ## Next
 1. After the three agents: Hub plan collab-network-plan.md batches L (live projects on the server), E (relay), N (no-server reach), O (tunnel), M (server engine), H (screens, after the kit OK), J (C.A.W-Telemetry PLAN.md diagnostics).
