@@ -278,7 +278,7 @@ class AppAgentWorkspace implements AgentWorkspace {
           if (value < p.min || value > p.max) throw ArgumentError('$param must be from ${p.min} to ${p.max}');
         }
         use.params[param] = value;
-      case SetTrackAction(:final track, :final name, :final volume, :final pan, :final mute, :final solo):
+      case SetTrackAction(:final track, :final name, :final volume, :final pan, :final mute, :final solo, :final color):
         final l = copy.layers.where((l) => l.id == _projectIdOf(current, track, 'track')).firstOrNull;
         if (l == null) throw ArgumentError('No track $track');
         if (name != null) l.name = name;
@@ -286,6 +286,12 @@ class AppAgentWorkspace implements AgentWorkspace {
         if (pan != null) l.pan = pan;
         if (mute != null) l.mute = mute;
         if (solo != null) l.solo = solo;
+        if (color != null) {
+          l
+            ..color = color
+            ..ownColor = true;
+        }
+        applyRouting(copy, current, l, action);
       case AddDeviceAction(:final track, :final component, :final instrument):
         final known = host.components.any((c) => c.id == component) ||
             copy.cppComponents.any((c) => c.componentId == component);

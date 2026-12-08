@@ -98,13 +98,45 @@ class SetParameterAction extends AgentAction {
   final double value;
 }
 
-/// Changes a track's mix and name: only the fields given.
+/// Changes a track's mix, name, colour and routing: only the fields given. [output] is a bus folder's track node id,
+/// `master` or `default` (its folder's bus, else the master); [sends] add, change or remove its sends.
 class SetTrackAction extends AgentAction {
-  const SetTrackAction({required this.track, this.name, this.volume, this.pan, this.mute, this.solo});
+  const SetTrackAction({required this.track, this.name, this.volume, this.pan, this.mute, this.solo, this.color,
+      this.output, this.sends = const []});
   final String track;
-  final String? name;
+  final String? name, output;
   final double? volume, pan;
   final bool? mute, solo;
+  final int? color;
+  final List<AgentSend> sends;
+}
+
+/// A send an AI adds, changes ([level], [pre], [mute]) or [remove]s: the track's send to track [to].
+class AgentSend {
+  const AgentSend({required this.to, this.level, this.pre, this.mute, this.remove = false});
+  final String to;
+  final double? level;
+  final bool? pre, mute;
+  final bool remove;
+
+  /// The loudest a send is: +12 dB, as the mixer's.
+  static const maxLevel = 3.9810717055349722;
+
+  static AgentSend parse(Object? v) {
+    if (v is! Map) throw ArgumentError('each send is an object {to, level?, pre?, mute?, remove?}');
+    final to = v['to'], level = v['level'];
+    if (to is! String || to.isEmpty || to.length > 256) throw ArgumentError('each send needs to (a track node id)');
+    if (level != null && (level is! num || !level.isFinite || level < 0 || level > maxLevel)) {
+      throw ArgumentError('a send\'s level must be from 0 to $maxLevel (1 is 0 dB)');
+    }
+    bool? flag(String k) {
+      final x = v[k];
+      if (x != null && x is! bool) throw ArgumentError('a send\'s $k must be true or false');
+      return x as bool?;
+    }
+    return AgentSend(to: to, level: (level as num?)?.toDouble(), pre: flag('pre'), mute: flag('mute'),
+        remove: flag('remove') ?? false);
+  }
 }
 
 /// Adds a device of component [component] to [track] (or the master when null), as its instrument or an effect.

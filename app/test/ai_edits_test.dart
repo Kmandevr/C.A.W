@@ -1,7 +1,8 @@
 // The AI connector's plain edits of what is in the project (lib/model/ai/ai_edits.dart) over a real ProjectDoc:
 // caw_edit_notes adding, moving, resizing, deleting (as a delete), velocity and the note tools, by a track's clip at a
 // position or by pattern; caw_set_clip moving, trimming, looping, fading, gain and mute; caw_set_tempo's tempo, tempo changes and time
-// signatures; caw_set_automation's track and device lanes; each one undoable edit.
+// signatures; caw_set_automation's track and device lanes; caw_set_track's colour, output and sends; each one
+// undoable edit.
 import 'package:caw/model/ai/ai_actions.dart';
 import 'package:caw/model/ai/ai_workspace.dart';
 import 'package:caw/model/audio_clips.dart';
@@ -20,6 +21,7 @@ ProjectDoc _project() => ProjectDoc(id: 'song', name: 'Song', bpm: 120,
       // The clip starts at bar 2, so its pattern's step 0 is song step 16.
       LayerDoc(id: 'drums', name: 'Drums', color: 0, clips: [ClipDoc(id: 'clip1', patternId: 'pat', startSteps: 16, lengthSteps: 32)]),
       LayerDoc(id: 'bass', name: 'Bass', color: 1),
+      LayerDoc(id: 'bus', name: 'Reverb bus', color: 3, isFolder: true),
       LayerDoc(id: 'vox', name: 'Vox', color: 2, audioClips: [AudioClipDoc(id: 'ac1', assetId: 'a1', startSteps: 0, lengthSeconds: 2)]),
     ], masterComponents: [ComponentUseDoc('caw.gain')], assets: [AudioAssetDoc(id: 'a1', path: '/a1.wav', name: 'a1', seconds: 4)]);
 
@@ -221,5 +223,33 @@ void main() {
     ]) {
       await expectLater(tools.call('caw_set_automation', bad, caller), throwsArgumentError, reason: '$bad');
     }
+  });
+
+  test('caw_set_track routes a track: its colour, output to a bus or the master, and its sends', () async {
+    final drums = node('track', 'drums'), bus = node('track', 'bus'), bass = node('track', 'bass');
+    Future<Map<String, Object?>> track(Map<String, Object?> a) async {
+      final r = await tools.call('caw_set_track', a, caller);
+      expect(r.isError, false, reason: r.text);
+      return r.structured!;
+    }
+    var r = await track({'track': drums, 'color': 5, 'output': 'master', 'sends': [{'to': bus, 'level': 0.3, 'pre': true}]});
+    expect((r['status'], r['category']), ('applied', 'edit'));
+    final l = host.project.layers.first;
+    expect((l.color, l.ownColor, l.output), (5, true, LayerDoc.toMaster));
+    expect([for (final s in l.sends) (s.to, s.level, s.pre)], [('bus', 0.3, true)]);
+    await track({'track': drums, 'sends': [{'to': bus, 'mute': true}]});
+    expect(host.project.layers.first.sends.single.mute, true);
+    await track({'track': bass, 'output': bus});
+    expect(host.project.layers[1].output, 'bus');
+    await track({'track': bass, 'output': 'default'});
+    expect(host.project.layers[1].output, isNull);
+    // A send that would loop back, and an output that is no bus, are refused.
+    expect((await tools.call('caw_set_track', {'track': bus, 'sends': [{'to': drums}]}, caller)).isError, true);
+    expect((await tools.call('caw_set_track', {'track': bass, 'output': drums}, caller)).isError, true);
+    // Removing a send deletes it: it waits for the user.
+    r = await track({'track': drums, 'sends': [{'to': bus, 'remove': true}]});
+    expect((r['status'], r['category']), ('pending', 'destructive'));
+    await expectLater(tools.call('caw_set_track', {'track': drums, 'sends': [{'level': 1}]}, caller), throwsArgumentError);
+    await expectLater(tools.call('caw_set_track', {'track': drums, 'color': 9}, caller), throwsArgumentError);
   });
 }

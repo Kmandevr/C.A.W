@@ -1,7 +1,7 @@
 // The AI connector's plain edits of what is already in the project, made with the app's own model on a copy of it
 // (the workspace diffs the copy into tree ops): notes in a pattern (caw_edit_notes) and a clip's place, length, loop,
 // fades, gain and mute (caw_set_clip), the tempo map and time signatures (caw_set_tempo), and automation lanes
-// (caw_set_automation).
+// (caw_set_automation), and a track's output and sends (caw_set_track).
 import 'dart:math' as math;
 
 import 'package:caw_collab/caw_collab.dart';
@@ -14,6 +14,7 @@ import '../automation_edit.dart' show erasePoints;
 import '../comping.dart' show midiCompAt;
 import '../pattern_doc.dart';
 import '../project.dart';
+import '../routing.dart';
 import '../tempo_map.dart';
 import 'ai_actions.dart';
 
@@ -336,6 +337,49 @@ void applySetAutomation(ProjectDoc copy, CollabTree current, SetAutomationAction
   }
   final kept = [for (final p in points()) if (!made.any((m) => (m.step - p.step).abs() < 1e-6)) p.copy()];
   setPoints([...kept, ...made]..sort((x, y) => x.step.compareTo(y.step)));
+}
+
+/// A [SetTrackAction]'s routing on [l] (in [copy]): its output and sends, checked as the mixer checks them (a bus
+/// folder that plays, no loop, at most [SendDoc.maxSends] sends).
+void applyRouting(ProjectDoc copy, CollabTree current, LayerDoc l, SetTrackAction a) {
+  final out = a.output;
+  if (out != null) {
+    if (out == 'default') {
+      l.output = null;
+    } else if (out == 'master') {
+      l.output = LayerDoc.toMaster;
+    } else {
+      final bus = trackOf(copy, current, out, folderOk: true);
+      if (!RoutingPlan.of(copy).canOutput(l, bus.id)) {
+        throw ArgumentError('Track $out is not a bus folder this track can play into (a folder with its bus on, '
+            'that doesn\'t lead back to this track)');
+      }
+      l.output = bus.id;
+    }
+  }
+  for (final s in a.sends) {
+    final to = trackOf(copy, current, s.to, folderOk: true);
+    final i = l.sends.indexWhere((x) => x.to == to.id);
+    if (s.remove) {
+      if (i < 0) throw ArgumentError('Track ${a.track} has no send to ${s.to}');
+      l.sends.removeAt(i);
+      continue;
+    }
+    final SendDoc send;
+    if (i >= 0) {
+      send = l.sends[i];
+    } else {
+      if (l.sends.length >= SendDoc.maxSends) throw ArgumentError('A track has at most ${SendDoc.maxSends} sends');
+      if (to.id == l.id || !RoutingPlan.of(copy).canSend(l, to.id)) {
+        throw ArgumentError('Track ${a.track} can\'t send to ${s.to}: it would loop back, or that track takes no input');
+      }
+      send = SendDoc(to.id);
+      l.sends.add(send);
+    }
+    if (s.level != null) send.level = s.level!.clamp(0.0, kMaxMixGain).toDouble();
+    if (s.pre != null) send.pre = s.pre!;
+    if (s.mute != null) send.mute = s.mute!;
+  }
 }
 
 /// The track node [node] names in [current], as [copy]'s layer; throws [ArgumentError] when it is none or a folder.
