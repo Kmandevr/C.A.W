@@ -16,6 +16,8 @@ import 'dart:isolate';
 import 'dart:math';
 
 import 'package:caw_collab/caw_collab.dart';
+import 'package:caw_collab/net/path_switch.dart' as caw_net show localNetworks;
+import 'package:caw_services/sha256.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../platform/nsd.dart';
@@ -31,14 +33,18 @@ import 'rights.dart';
 /// Where a member connects: the host's candidates (updated when it announces new ones), its session and the pinned
 /// certificate fingerprint.
 class _Target {
-  _Target(this.candidates, this.sessionId, this.fingerprint);
+  _Target(this.candidates, this.sessionId, this.fingerprint) : ports = {for (final c in candidates) c.port};
   List<InviteCandidate> candidates;
   final String sessionId, fingerprint;
+
+  /// The ports the invite or the typed address named: announced candidates may use only these.
+  final Set<int> ports;
 }
 
 /// What joining by address found before joining: the host's status, and whether its key is trusted.
 class AddressCheck {
-  const AddressCheck({required this.address, required this.status, required this.trust, this.savedName, this.versionProblem});
+  const AddressCheck(
+      {required this.address, required this.status, required this.trust, this.savedName, this.versionProblem, this.conflicts = const []});
   final HostAddress address;
   final HostStatus status;
 
@@ -51,6 +57,14 @@ class AddressCheck {
   final VersionRefusal? versionProblem;
 
   String get fingerprint => status.fingerprint;
+
+  /// [fingerprint] in groups of four: on first use, compare it with what the host's own screen shows
+  /// ([LiveCollabLink.hostFingerprint]) over a channel you trust before trusting it.
+  String get fingerprintText => status.fingerprintText;
+
+  /// Other saved servers that last led to the same IP address and port with another key: someone else may be
+  /// answering there. Shown as a warning with the first-use question.
+  final List<KnownHost> conflicts;
 }
 
 /// The waits between tries to reach the host again after a dropped connection; null once they are used up.
@@ -98,7 +112,9 @@ class LiveCollabLink implements CollabLink, SongLink {
     CrossNetworkSettings? network,
     this.pathProber = const TcpPathProber(),
     this.pathPolicy = const PathSwitchPolicy(),
-  })  : networkStore = networkStore ?? NetworkSettingsStore(null),
+    Future<List<NetPrefix>> Function()? localNetworks,
+  })  : localNetworks = localNetworks ?? caw_net.localNetworks,
+        networkStore = networkStore ?? NetworkSettingsStore(null),
         keptRoot = keptRoot ?? Directory('${cacheRoot.parent.path}${Platform.pathSeparator}kept') {
     _network = network;
     _hostingSub = hosting.changes.listen((_) => _changed());
@@ -135,6 +151,9 @@ class LiveCollabLink implements CollabLink, SongLink {
   /// How a joined member probes the host's other paths, and when it moves ([PathMonitor]).
   final PathProber pathProber;
   final PathSwitchPolicy pathPolicy;
+
+  /// This device's own networks, which an announced `lan` candidate must be in ([filterAnnouncedCandidates]).
+  final Future<List<NetPrefix>> Function() localNetworks;
 
   CrossNetworkSettings? _network;
   KnownHosts? _known;
@@ -275,8 +294,10 @@ class LiveCollabLink implements CollabLink, SongLink {
     _changed();
     try {
       final id = _id ??= await identity();
-      final cert = _cert = await id.hostCertificate();
       final network = await networkSettings();
+      final weak = draft.lobby == Lobby.private ? network.passwordProblem(draft.password) : null;
+      if (weak != null) throw CollabLinkError(weak);
+      final cert = _cert = await id.hostCertificate(scope: network.newKeyPerNetwork ? await _keyScope(network.admission) : null);
       hosting.crossNetwork = network;
       final sessionId = _randomSessionId();
       final ownerToken = randomSecret();
@@ -329,6 +350,17 @@ class LiveCollabLink implements CollabLink, SongLink {
       throw CollabLinkError(_problem!);
     }
   }
+
+  /// The certificate scope for "a new host key per network and policy": the policy and a hash of this device's
+  /// networks (never stored as such).
+  Future<String> _keyScope(NetAdmission admission) async {
+    final nets = [for (final p in await localNetworks()) '${p.bytes.join('.')}/${p.bits}']..sort();
+    return '${admission.name.toLowerCase()}-${sha256Hex(nets.join(',').codeUnits).substring(0, 16)}';
+  }
+
+  /// The host certificate's fingerprint in groups of four while hosting, to read out to someone joining by address
+  /// (`AddressCheck.fingerprintText`).
+  String? get hostFingerprint => _phase == SessionPhase.hosting && _cert != null ? formatFingerprint(_cert!.fingerprint) : null;
 
   static String _randomSessionId() {
     const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
@@ -665,6 +697,7 @@ class LiveCollabLink implements CollabLink, SongLink {
         status: status,
         trust: known.check(address, status.fingerprint),
         savedName: known[address]?.name,
+        conflicts: known.conflicts(address, status.remoteAddress, status.fingerprint),
         versionProblem: status.versionFit(VersionInfo(
             appVersion: appVersion,
             format: ProjectFormat(fileVersion: ProjectDoc.fileVersion, schemaHash: projectSchema.hash),
@@ -675,7 +708,7 @@ class LiveCollabLink implements CollabLink, SongLink {
   Future<void> trustHost(AddressCheck check) async {
     final known = await _knownHosts();
     final named = check.status.sessions.where((s) => s.name != null).firstOrNull?.name;
-    known.trust(check.address, check.fingerprint, name: named ?? check.savedName);
+    known.trust(check.address, check.fingerprint, name: named ?? check.savedName, ip: check.status.remoteAddress);
     await networkStore.saveServers(known);
   }
 
@@ -702,10 +735,11 @@ class LiveCollabLink implements CollabLink, SongLink {
     if (session < 0 || session >= check.status.sessions.length) throw const CollabLinkError('That host has no such session.');
     final s = check.status.sessions[session];
     final id = s.sessionId;
-    if (s.access == HostAccess.invite || id == null) throw const CollabLinkError('This session needs an invite: ask the host for one.');
+    if (s.access == HostAccess.invite) throw const CollabLinkError('This session needs an invite: ask the host for one.');
+    if (id == null) throw const CollabLinkError('This session is unlisted: ask the host for an invite, or to list it.');
     if (s.access == HostAccess.password && (password == null || password.isEmpty)) throw const CollabLinkError('This session needs its password.');
     await _joinTo(_Target([check.address.candidate], id, check.fingerprint), name: name, password: password);
-    known.seen(check.address, name: s.name);
+    known.seen(check.address, name: s.name, ip: check.status.remoteAddress);
     await networkStore.saveServers(known);
   }
 
@@ -725,16 +759,25 @@ class LiveCollabLink implements CollabLink, SongLink {
   /// Listens to [l] for the host's new candidates and, with seamless switching on and more than one path, watches
   /// the others.
   void _watchPaths(NetClientLink l) {
-    l.onCandidates = (c) {
-      _target?.candidates = c;
-      _paths?.setCandidates(c);
-    };
+    l.onCandidates = _onAnnounced;
     _stopPaths();
     final t = _target, s = _network;
     if (t == null || !(s?.seamlessSwitching ?? true) || _phase != SessionPhase.joined) return;
     final m = _paths = PathMonitor(candidates: t.candidates, current: l.via, prober: pathProber, policy: pathPolicy);
     m.onBetter = (c) => unawaited(switchPath(c));
     m.start();
+  }
+
+  /// The host announced its candidates: only those [filterAnnouncedCandidates] allows (literals, the invite's ports,
+  /// `lan` only on this device's own networks) become reconnect and switch targets; none left keeps the old ones.
+  Future<void> _onAnnounced(List<InviteCandidate> announced) async {
+    final t = _target;
+    if (t == null) return;
+    final ok = filterAnnouncedCandidates(announced, ports: t.ports, local: await localNetworks());
+    if (ok.isEmpty || !identical(_target, t)) return;
+    t.candidates = ok;
+    _paths?.setCandidates(ok);
+    _changed();
   }
 
   void _stopPaths() {
@@ -759,14 +802,12 @@ class LiveCollabLink implements CollabLink, SongLink {
       }
       final paths = _paths;
       _link = l;
-      l.onCandidates = (cs) {
-        _target?.candidates = cs;
-        _paths?.setCandidates(cs);
-      };
+      l.onCandidates = _onAnnounced;
       paths?.moved(to);
       _changed();
       return true;
     } on NetJoinError {
+      _paths?.failed(to);
       return false;
     } finally {
       _switching = false;

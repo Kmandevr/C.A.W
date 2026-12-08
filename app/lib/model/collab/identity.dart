@@ -54,11 +54,39 @@ class CollabIdentity {
   }
 
   /// The certificate this device hosts with, made on first use and the same at every later run, so members'
-  /// pins keep matching.
-  Future<HostCertificate> hostCertificate() async {
+  /// pins keep matching. With [scope] (1 to 40 of `a-z0-9-`; the setting "a new host key per network and policy"),
+  /// one of its own for that scope, kept as `host_certificate_<scope>.json`; at most [maxScopes] are kept, the least
+  /// recently used deleted first.
+  Future<HostCertificate> hostCertificate({String? scope}) async {
+    if (scope != null) return _scoped(scope);
     final have = _certificate;
     if (have != null) return have;
-    final f = _certFile(_dir);
+    return _certificate = await _load(_certFile(_dir));
+  }
+
+  static const maxScopes = 16;
+  static final _scope = RegExp(r'^[a-z0-9-]{1,40}$');
+
+  Future<HostCertificate> _scoped(String scope) async {
+    if (!_scope.hasMatch(scope)) throw ArgumentError.value(scope, 'scope');
+    final f = File('${_dir.path}${_sep}host_certificate_$scope.json');
+    final cert = await _load(f);
+    try {
+      await f.setLastModified(DateTime.now());
+      final all = [
+        for (final e in _dir.listSync())
+          if (e is File && RegExp(r'host_certificate_[a-z0-9-]+\.json$').hasMatch(e.path)) e,
+      ]..sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
+      for (final old in all.skip(maxScopes)) {
+        old.deleteSync();
+      }
+    } on FileSystemException {
+      // Pruned at the next use.
+    }
+    return cert;
+  }
+
+  Future<HostCertificate> _load(File f) async {
     HostCertificate? cert;
     if (await f.exists()) {
       try {
@@ -73,7 +101,7 @@ class CollabIdentity {
       cert = HostCertificate.generate();
       await writeFileAtomically(f, jsonEncode(cert.toJson()));
     }
-    return _certificate = cert;
+    return cert;
   }
 
   static Future<void> _setAside(File f) async {

@@ -51,6 +51,16 @@ Future<String?> _secondLoopback() async {
   return null;
 }
 
+/// A new connection that never reaches the host (its hello is lost), for the failed-move tests.
+class _DeadEnd implements ClientTransport {
+  final sent = <ClientMessage>[];
+  bool closed = false;
+  @override
+  void send(ClientMessage message) => sent.add(message);
+  @override
+  void close() => closed = true;
+}
+
 void main() {
   final a = InviteCandidate(InviteCandidateKind.lan, '192.168.1.5', 7420);
   final b = InviteCandidate(InviteCandidateKind.v6, '2a00:1450::5', 7420);
@@ -130,6 +140,73 @@ void main() {
       expect(p.asked.toSet(), {a, b, r}, reason: 'one probe each, the live path included');
       expect(const PathSwitchPolicy().probeInterval, greaterThanOrEqualTo(const Duration(seconds: 15)),
           reason: 'a few pings a minute');
+    });
+  });
+
+  group('a failed move', () {
+    test('backs the candidate off, growing and capped, and a move to it clears that', () async {
+      var now = 0;
+      final p = _FakeProber()
+        ..rtt[a] = const Duration(milliseconds: 200)
+        ..rtt[b] = const Duration(milliseconds: 5);
+      final m = PathMonitor(candidates: [a, b], current: a, prober: p, clock: () => now);
+      final moves = <InviteCandidate>[];
+      m.onBetter = moves.add;
+      m.failed(b);
+      expect(m.backingOff(b), isTrue);
+      for (var i = 0; i < 10; i++) {
+        await m.probeNow();
+      }
+      expect(moves, isEmpty, reason: 'a candidate that just failed is not tried again at once');
+      const policy = PathSwitchPolicy();
+      now += policy.failedBackoff.inMilliseconds + 1;
+      expect(m.backingOff(b), isFalse);
+      m.failed(b); // the second failure waits twice as long
+      now += policy.failedBackoff.inMilliseconds + 1;
+      expect(m.backingOff(b), isTrue);
+      now += policy.failedBackoff.inMilliseconds;
+      expect(m.backingOff(b), isFalse);
+      for (var i = 0; i < 30; i++) {
+        m.failed(b);
+      }
+      now += policy.maxFailedBackoff.inMilliseconds + 1;
+      expect(m.backingOff(b), isFalse, reason: 'capped');
+      m.failed(b);
+      m.moved(b);
+      expect(m.backingOff(b), isFalse);
+    });
+  });
+
+  group('announced candidates', () {
+    final home = [NetPrefix(const [192, 168, 1, 0], 24)];
+    InviteCandidate c(InviteCandidateKind k, String h, [int port = 7420]) => InviteCandidate(k, h, port);
+
+    test('keep only routable literals of the right kind on the invite\'s ports', () {
+      final ok = [
+        c(InviteCandidateKind.lan, '192.168.1.9'),
+        c(InviteCandidateKind.v6, '2a00:1450::5'),
+        c(InviteCandidateKind.ext, '8.8.4.4'),
+        c(InviteCandidateKind.relay, '1.1.1.1'),
+      ];
+      final bad = [
+        c(InviteCandidateKind.lan, '127.0.0.1'), // loopback
+        c(InviteCandidateKind.lan, '169.254.3.4'), // link-local
+        c(InviteCandidateKind.v6, 'fe80::1'),
+        c(InviteCandidateKind.ext, '224.0.0.1'), // multicast
+        c(InviteCandidateKind.ext, '0.0.0.0'), // unspecified
+        c(InviteCandidateKind.v6, '::'),
+        c(InviteCandidateKind.ext, 'evil.example.org'), // a DNS name
+        c(InviteCandidateKind.lan, '10.0.0.5'), // private but not the member's network
+        c(InviteCandidateKind.ext, '192.168.1.9'), // private as ext
+        c(InviteCandidateKind.lan, '8.8.8.8'), // public as lan
+        c(InviteCandidateKind.v6, '8.8.8.8'), // IPv4 as v6
+        c(InviteCandidateKind.ext, '8.8.4.4', 22), // another port
+        c(InviteCandidateKind.ext, '::ffff:8.8.8.8'), // mapped
+      ];
+      expect(filterAnnouncedCandidates([...bad, ...ok, ok.first], ports: {7420}, local: home), ok);
+      expect(filterAnnouncedCandidates([c(InviteCandidateKind.ext, '8.8.4.4', 22)], ports: {7420, 22}, local: home), hasLength(1),
+          reason: 'a port the invite named');
+      expect(filterAnnouncedCandidates([ok.first], ports: {7420}, local: const []), isEmpty, reason: 'off any private network');
     });
   });
 
@@ -230,5 +307,61 @@ void main() {
       expect(client.connected, isTrue);
       second.close();
     });
+
+    for (final how in ['dies', 'gets no welcome']) {
+      test('a move whose new connection $how before its welcome goes back to the old one, losing and doubling nothing', () async {
+        useTestFloor();
+        final net = NetHost(certificate: cert, settings: _fast, admission: NetAdmission.lan, classify: (_) => NetAddressClass.loopback);
+        final cfg = SessionConfig(sessionId: 'sess1', owner: key.memberId, hostApp: appVersion, fileVersion: 7, lobby: Lobby.public);
+        final host = HostCore.create(
+            config: cfg, schema: hostSchema, storage: MemoryHostStorage(), outbox: net.outboxFor('sess1'), ownerToken: ownerToken,
+            passwordCheck: inlineCheck);
+        net.attach('sess1', host);
+        await net.start();
+        addTearDown(net.shutdown);
+        var now = 0;
+        final client = SyncClient.create(
+            schema: hostSchema, member: key.memberId, store: MemoryClientStore(), version: goodVersion(), token: ownerToken,
+            clock: () => now);
+        final rejected = <Change>[];
+        client.onChange = (ch) {
+          if (ch.status == ChangeStatus.rejected) rejected.add(ch);
+        };
+        final first = await NetClientLink.connect(
+            candidates: [InviteCandidate(InviteCandidateKind.lan, '127.0.0.1', net.port)], sessionId: 'sess1',
+            fingerprint: cert.fingerprint, key: key, client: client, settings: _fast);
+        await until(() => client.joined, what: 'joined');
+        var made = 0;
+        void edits(int n) {
+          for (var i = 0; i < n; i++) {
+            client.edit(InsertOp(
+                parent: rootId, list: 'tracks', node: nid(++made), key: 'V', kind: 'track', fields: {'name': 'n$made'},
+                author: 'x', clientSeq: 0, baseSeq: 0));
+          }
+        }
+
+        edits(5);
+        await until(() => host.seq == 5 && client.settled, what: 'the first edits');
+        final dead = _DeadEnd();
+        client.connect(dead);
+        edits(5); // in the move window: pending, not sent anywhere yet
+        expect(client.drafts, isEmpty, reason: 'a move is not going offline');
+        if (how == 'dies') {
+          client.closed(dead, 'lost');
+        } else {
+          now += const ClientSettings().joinTimeoutMs;
+          client.tick();
+          expect(dead.closed, isTrue);
+        }
+        expect(client.joined && client.connected, isTrue, reason: 'back on the old connection at once');
+        expect(first.isClosed, isFalse);
+        edits(5);
+        await until(() => client.settled && host.seq == 15, what: 'every edit confirmed over the old connection');
+        expect(rejected, isEmpty);
+        expect(host.tree.children(rootId, 'tracks').toSet(), {for (var i = 1; i <= 15; i++) nid(i)});
+        expect(client.lastRefusal, isNull);
+        first.close();
+      });
+    }
   });
 }

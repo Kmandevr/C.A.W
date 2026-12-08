@@ -138,6 +138,16 @@ class _Peer {
 
   /// Its first hello reached the host core.
   bool helloSeen = false;
+
+  /// Its hello asked the host core to check a password (the transport's password budget counted it).
+  bool passwordTried = false;
+}
+
+/// One address group's wrong passwords and lockout ([NetSettings.passwordFailuresBeforeLockout]).
+class _Lockout {
+  final fails = <int>[];
+  int until = 0;
+  int count = 0;
 }
 
 /// The network listener for one or more sessions' hosts. As a [HostTransport]: give each session's [HostCore]
@@ -184,7 +194,9 @@ class NetHost implements HostTransport {
         _random = random ?? Random.secure(),
         _accepts = NetRateLimit(perSecond: settings.newConnectionsPerSecond, burst: settings.newConnectionBurst),
         _lanAccepts = NetRateLimit(perSecond: settings.newLanConnectionsPerSecond, burst: settings.newLanConnectionBurst),
-        _statusAnswers = NetRateLimit(perSecond: settings.statusAnswersPerSecond, burst: settings.statusAnswerBurst);
+        _statusAnswers = NetRateLimit(perSecond: settings.statusAnswersPerSecond, burst: settings.statusAnswerBurst),
+        _offPasswordTries = NetRateLimit(
+            perSecond: settings.offNetworkPasswordTriesPerMinute / 60, burst: settings.offNetworkPasswordTriesPerMinute);
 
   final HostCertificate certificate;
   final NetSettings settings;
@@ -220,7 +232,13 @@ class NetHost implements HostTransport {
 
   /// Status answers ([NetSettings.statusPath]), all askers together.
   final NetRateLimit _statusAnswers;
+  final _statusGroups = <String, NetRateLimit>{};
   final _listings = <String, ({String? name, bool listed})>{};
+
+  /// Password tries from off the network, all together, and each address group's lockout.
+  final NetRateLimit _offPasswordTries;
+  final _lockouts = <String, _Lockout>{};
+  static const _maxTracked = 1024;
   RawServerSocket? _server;
   Timer? _sweeper;
   final _hosts = <String, HostCore>{};
@@ -519,11 +537,17 @@ class NetHost implements HostTransport {
   /// needed, and its name and member counts as [describe] allows; never an invite, token, owner or member id.
   /// Rate-limited for all askers together ([NetSettings.statusAnswersPerSecond]).
   void _answerStatus(_Peer p) {
-    if (!_statusAnswers.take()) return _refuseJoin(p, NetRefusal.busy, 'Too many status queries: try again shortly.');
+    final key = _passwordGroup(p);
+    if (!_statusGroups.containsKey(key) && _statusGroups.length >= _maxTracked) _statusGroups.remove(_statusGroups.keys.first);
+    final mine = _statusGroups.putIfAbsent(
+        key, () => NetRateLimit(perSecond: settings.statusAnswersPerGroupPerSecond, burst: settings.statusAnswerGroupBurst));
+    // The group's own bucket first, so one group's flood doesn't drain the global ceiling for everyone.
+    if (!mine.take() || !_statusAnswers.take()) return _refuseJoin(p, NetRefusal.busy, 'Too many status queries: try again shortly.');
     final running = [for (final e in _hosts.entries) if (e.value.state == HostState.running) e];
     final first = running.isEmpty ? null : running.first.value;
     final text = jsonEncode(statusMessage(
-        appVersion: first?.config.hostApp ?? '',
+        // The app version only helps a scanner fingerprint the device: off the network it is left out.
+        appVersion: p.offNetwork ? '' : first?.config.hostApp ?? '',
         protocol: collabProtocol,
         fileVersion: first?.config.fileVersion ?? 0,
         schemaHash: first?.schema.hash ?? ('0' * 64),
@@ -543,9 +567,11 @@ class NetHost implements HostTransport {
             : HostAccess.invite;
     final l = _listings[id];
     final show = !offNetwork || (l?.listed ?? false);
+    // Off the network an unlisted session's id stays with its invites: without it, nobody outside can even start
+    // guessing its password (security review, 2026-12-08).
     return HostSessionStatus(
         access: access,
-        sessionId: access == HostAccess.invite ? null : id,
+        sessionId: access == HostAccess.invite || !show ? null : id,
         name: show ? l?.name : null,
         members: show ? h.connectedMembers.length : null,
         maxMembers: show ? h.settings.maxMembers : null);
@@ -566,6 +592,48 @@ class NetHost implements HostTransport {
   }
 
   // -------------------------------------------------------------------------------------------------------------
+  // Password tries (security review, 2026-12-08)
+
+  /// What password tries and status answers count against: an off-network IPv4 peer's /24 (one subscriber or
+  /// scanner rarely has more), an off-network IPv6 peer's group (/56 by default), and a local peer's own group, so
+  /// strangers can't lock out the host's own network.
+  String _passwordGroup(_Peer p) {
+    if (!p.offNetwork) return 'lan:${p.group}';
+    final a = InternetAddress.tryParse(p.group);
+    if (a != null && a.type == InternetAddressType.IPv4) return 'off:${a.rawAddress.take(3).join('.')}.0/24';
+    return 'off:${p.group}';
+  }
+
+  int get _nowMs => DateTime.now().millisecondsSinceEpoch;
+
+  /// Null when [p]'s password try may reach the host core, else why not: its address group is locked out, or (from
+  /// off the network) the off-network budget is spent.
+  String? _passwordGate(_Peer p) {
+    final l = _lockouts[_passwordGroup(p)];
+    if (l != null && l.until > _nowMs) return 'Too many wrong passwords from your network: wait and try again later.';
+    if (p.offNetwork && !_offPasswordTries.take()) return 'Too many password tries: wait a minute and try again.';
+    p.passwordTried = true;
+    return null;
+  }
+
+  void _passwordFailed(_Peer p) {
+    final now = _nowMs;
+    if (_lockouts.length >= _maxTracked) _lockouts.removeWhere((_, l) => l.until <= now && l.fails.every((t) => now - t > settings.maxPasswordLockout.inMilliseconds));
+    if (_lockouts.length >= _maxTracked) _lockouts.remove(_lockouts.keys.first);
+    final l = _lockouts.putIfAbsent(_passwordGroup(p), _Lockout.new);
+    final window = settings.passwordLockout.inMilliseconds;
+    l.fails
+      ..removeWhere((t) => now - t > window)
+      ..add(now);
+    if (l.fails.length >= settings.passwordFailuresBeforeLockout) {
+      l.count++;
+      final ms = (window * (1 << (l.count - 1).clamp(0, 20))).clamp(window, settings.maxPasswordLockout.inMilliseconds);
+      l.until = now + ms;
+      l.fails.clear();
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
   // The session
 
   void _sessionMessage(_Peer p, String text) {
@@ -578,6 +646,11 @@ class NetHost implements HostTransport {
     }
     if (m is Hello && m.member != p.member) {
       return _endSession(p, Refused.unauthorized, 'A hello must name the member id of the device that joined.');
+    }
+    if (m is Hello && !p.welcomed && !p.passwordTried && m.password != null && p.invite == null &&
+        m.member != host.config.owner && !host.knownMembers.contains(m.member)) {
+      final refusal = _passwordGate(p);
+      if (refusal != null) return _endSession(p, Refused.rateLimited, refusal);
     }
     if (++p.queued > settings.maxQueuedMessages) return _endSession(p, Refused.rateLimited, 'Too many messages: reconnect shortly.');
     p.chain = p.chain.then((_) async {
@@ -622,6 +695,7 @@ class NetHost implements HostTransport {
   void _send(String connection, HostMessage message) {
     final p = _peers[connection];
     if (p == null || p.stage != _Stage.admitted) return;
+    if (message is Refused && message.reason == Refused.wrongPassword && p.passwordTried) _passwordFailed(p);
     if (message is Welcome && !p.welcomed) {
       p.welcomed = true;
       p.deadline?.cancel();

@@ -295,6 +295,10 @@ class SyncClient {
   /// The connection [connect] replaced, open until the new one is welcomed or ends.
   ClientTransport? _retiring;
 
+  /// The connection gone back to after a move failed ([_revert]): a `replaced` refusal on it means the host had
+  /// already moved the member, a lost connection rather than the end of the session.
+  ClientTransport? _reverted;
+
   /// A move from a joined connection to another is under way ([connect]).
   bool _moving = false;
 
@@ -476,10 +480,34 @@ class SyncClient {
 
   /// The transport lost [transport] (or the host ended it).
   void closed(ClientTransport transport, String reason) {
+    if (identical(transport, _retiring)) {
+      _retiring = null; // the old connection ended during a move: nothing to go back to
+      return;
+    }
     if (identical(transport, _transport)) {
+      if (_revert()) return;
       _closed();
       notifyDiagnostics(diagnostics, (d) => d.dropped(reason == 'the host went quiet' ? CollabCodes.idle : CollabCodes.lost));
     }
+  }
+
+  /// A move whose new connection ended (or got no welcome) goes back to the connection it replaced, still joined at
+  /// the host unless the new hello reached it (the host then closes the old one, which ends as any drop): what the
+  /// old one carried meanwhile was ignored, so the client asks for it again, and unacked ops go again (deduplicated
+  /// by clientSeq). False when there is nothing to go back to.
+  bool _revert() {
+    final back = _retiring;
+    if (back == null || !_moving || _joined) return false;
+    _retiring = null;
+    _moving = false;
+    _reverted = back;
+    _transport = back;
+    _joined = true;
+    _inFlight.clear();
+    _connectedAt = clock();
+    resync();
+    _pump();
+    return true;
   }
 
   void _closed() {
@@ -498,6 +526,13 @@ class SyncClient {
     _backoff = false;
     final t = _transport;
     if (t == null) return;
+    if (_moving && !_joined && now - _connectedAt >= settings.joinTimeoutMs) {
+      // The move's new connection got no welcome in time: back to the old one.
+      if (_revert()) {
+        t.close();
+        return;
+      }
+    }
     if ((!_joined || !hasState || _fullResync) && now - _connectedAt >= settings.joinTimeoutMs) {
       // No welcome (lost, or refused without word), or no state to resume from: a fresh connection asks again.
       if (!hasState) _fullResync = true;
@@ -583,7 +618,7 @@ class SyncClient {
 
   void _handle(HostMessage m) {
     if (m is Refused) {
-      lastRefusal = m;
+      if (!(m.reason == Refused.replaced && identical(_transport, _reverted))) lastRefusal = m;
       _joined = false;
       return;
     }
@@ -617,6 +652,7 @@ class SyncClient {
   void _welcome(Welcome m) {
     _retire();
     _moving = false;
+    _reverted = null;
     if (_joined) return;
     final t = m.token;
     if (t != null && (t.length < minProposedToken || t.length > 256)) throw const CollabDecodeError('the issued token is malformed');

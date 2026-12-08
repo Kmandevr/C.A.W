@@ -26,6 +26,7 @@ const _fast = NetSettings(
   pingInterval: Duration(milliseconds: 200),
   maxHostInboundBytes: 256 * 1024,
   maxUnjoinedPerAddress: 8,
+  statusAnswerGroupBurst: 20, // these tests ask one host many times from one address
 );
 
 late HostCertificate cert;
@@ -54,6 +55,20 @@ Future<NetHost> _host(
   await net.start();
   addTearDown(net.shutdown);
   return net;
+}
+
+/// One join with [password] from a fresh device key: the refusal's reason, or null once welcomed.
+Future<String?> _tryPassword(NetHost net, String password) async {
+  final k = await DeviceKey.generate();
+  final c = SyncClient.create(
+      schema: hostSchema, member: k.memberId, store: MemoryClientStore(), version: goodVersion(), password: password);
+  final link = await NetClientLink.connect(
+      candidates: [InviteCandidate(InviteCandidateKind.lan, '127.0.0.1', net.port)], sessionId: 'sess1',
+      fingerprint: cert.fingerprint, key: k, client: c, settings: _fast);
+  await until(() => c.joined || c.lastRefusal != null, what: 'an answer to the password');
+  final answer = c.joined ? null : c.lastRefusal!.reason;
+  link.close();
+  return answer;
 }
 
 Future<HostStatus> _status(NetHost net) => queryHostStatus(HostAddress('127.0.0.1', net.port), settings: _fast);
@@ -123,11 +138,13 @@ void main() {
       final one = s.sessions.single;
       expect((one.access, one.sessionId, one.name, one.members), (HostAccess.invite, null, null, null));
       s = await _status(await _host(admission: NetAdmission.internetInvited, cls: NetAddressClass.public, lobby: Lobby.private, password: 'pw'));
-      expect(s.sessions.single.access, HostAccess.password);
-      s = await _status(await _host(cls: NetAddressClass.public, listed: true));
-      expect((s.sessions.single.access, s.sessions.single.name), (HostAccess.open, 'Kim\'s jam'));
+      expect((s.sessions.single.access, s.sessions.single.sessionId), (HostAccess.password, null),
+          reason: 'an unlisted password session\'s id is not given to strangers to guess at');
+      expect(s.appVersion, isEmpty, reason: 'no app version off the network');
+      s = await _status(await _host(cls: NetAddressClass.public, listed: true, lobby: Lobby.private, password: 'pw'));
+      expect((s.sessions.single.access, s.sessions.single.sessionId, s.sessions.single.name), (HostAccess.password, 'sess1', 'Kim\'s jam'));
       s = await _status(await _host(cls: NetAddressClass.public));
-      expect(s.sessions.single.name, isNull, reason: 'unlisted by default');
+      expect((s.sessions.single.name, s.sessions.single.sessionId), (null, null), reason: 'unlisted by default');
     });
 
     test('never carries an invite, token, owner or member id', () async {
@@ -137,6 +154,13 @@ void main() {
         expect(text, isNot(contains(secret)));
       }
       expect(text, contains('"t":"status"'));
+    });
+
+    test('is rate-limited per address group, under a ceiling for all askers', () async {
+      final net = await _host(settings: const NetSettings(
+          handshakeTimeout: Duration(seconds: 3), statusAnswerGroupBurst: 1, statusAnswersPerGroupPerSecond: 0.01, maxUnjoinedPerAddress: 8));
+      await _status(net);
+      await expectLater(_status(net), throwsA(isA<AddressJoinError>().having((e) => e.reason, 'reason', AddressJoinError.busy)));
     });
 
     test('is rate-limited for all askers together', () async {
@@ -174,6 +198,66 @@ void main() {
     });
   });
 
+  group('password tries', () {
+    test('wrong ones lock the address group out, for longer each time, the right password included', () async {
+      final net = await _host(
+          cls: NetAddressClass.public, listed: true, lobby: Lobby.private, password: 'right',
+          settings: const NetSettings(
+              handshakeTimeout: Duration(seconds: 3), maxUnjoinedPerAddress: 8, statusAnswerGroupBurst: 20,
+              passwordFailuresBeforeLockout: 2, passwordLockout: Duration(milliseconds: 600), maxPasswordLockout: Duration(seconds: 5)));
+      expect(await _tryPassword(net, 'no'), Refused.wrongPassword);
+      expect(await _tryPassword(net, 'no'), Refused.wrongPassword);
+      expect(await _tryPassword(net, 'right'), Refused.rateLimited, reason: 'locked out: fresh device keys don\'t help');
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(await _tryPassword(net, 'no'), Refused.wrongPassword);
+      expect(await _tryPassword(net, 'no'), Refused.wrongPassword);
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(await _tryPassword(net, 'right'), Refused.rateLimited, reason: 'the second lockout is twice as long');
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(await _tryPassword(net, 'right'), isNull);
+    });
+
+    test('off the network they have their own budget, apart from the LAN\'s', () async {
+      var cls = NetAddressClass.public;
+      useTestFloor();
+      final net = NetHost(
+          certificate: cert, address: InternetAddress.loopbackIPv4, admission: NetAdmission.internetOpen, classify: (_) => cls,
+          settings: const NetSettings(
+              handshakeTimeout: Duration(seconds: 3), maxUnjoinedPerAddress: 8, offNetworkPasswordTriesPerMinute: 1,
+              passwordFailuresBeforeLockout: 100));
+      final cfg = SessionConfig(
+          sessionId: 'sess1', owner: ownerKey.memberId, hostApp: appVersion, fileVersion: 7, lobby: Lobby.private,
+          password: PasswordHash.create('right', iterations: 50));
+      net.attach(
+          'sess1',
+          HostCore.create(
+              config: cfg, schema: hostSchema, storage: MemoryHostStorage(), outbox: net.outboxFor('sess1'), ownerToken: ownerToken,
+              passwordCheck: inlineCheck));
+      await net.start();
+      addTearDown(net.shutdown);
+      expect(await _tryPassword(net, 'no'), Refused.wrongPassword);
+      expect(await _tryPassword(net, 'right'), Refused.rateLimited, reason: 'the off-network budget is spent');
+      cls = NetAddressClass.private;
+      expect(await _tryPassword(net, 'no'), Refused.wrongPassword, reason: 'the LAN still gets its tries');
+      expect(await _tryPassword(net, 'right'), isNull);
+    });
+  });
+
+  test('fingerprints are shown in groups; saved servers remember the IP they were reached at', () {
+    expect(formatFingerprint('ab' * 32), List.filled(16, 'abab').join(' '));
+    final k = KnownHosts();
+    k.trust(HostAddress('a.example.org', 7420), 'a' * 64, ip: '203.0.113.5');
+    k.trust(HostAddress('b.example.org', 7420), 'a' * 64, ip: '203.0.113.5');
+    k.trust(HostAddress('c.example.org', 7421), 'b' * 64, ip: '203.0.113.5');
+    final back = KnownHosts.fromJson(k.toJson());
+    expect(back[HostAddress('a.example.org', 7420)]!.ip, '203.0.113.5');
+    expect(back.conflicts(HostAddress('d.example.org', 7420), '203.0.113.5', 'a' * 64), isEmpty, reason: 'same key');
+    expect(back.conflicts(HostAddress('d.example.org', 7420), '203.0.113.5', 'c' * 64).map((h) => h.address.host),
+        unorderedEquals(['a.example.org', 'b.example.org']), reason: 'another port is another host');
+    expect(back.conflicts(HostAddress('a.example.org', 7420), '203.0.113.5', 'c' * 64).map((h) => h.address.host), ['b.example.org'],
+        reason: 'not itself');
+  });
+
   test('saved servers: trust on first use, a changed key, bounds', () {
     final k = KnownHosts();
     final a = HostAddress('jam.example.org', 7420);
@@ -203,18 +287,19 @@ void main() {
     setUp(() => dir = Directory.systemTemp.createTempSync('caw_address_join_'));
     tearDown(() => dir.deleteSync(recursive: true));
 
-    LiveCollabLink device(String name, {CrossNetworkEnv? env, NetworkSettingsStore? store}) {
+    LiveCollabLink device(String name, {CrossNetworkEnv? env, NetworkSettingsStore? store, CrossNetworkSettings? network}) {
       final discovery = FakeDiscovery();
       final base = Directory('${dir.path}/$name')..createSync();
       final link = LiveCollabLink(
-          hosting: SessionHosting(service: FakeService(), discovery: discovery, dataDir: Directory('${base.path}/hosted'), crossEnv: env),
+          hosting: SessionHosting(service: FakeService(), discovery: discovery, dataDir: Directory('${base.path}/hosted'), crossEnv: env, netSettings: _fast),
           discovery: discovery,
           identity: () => CollabIdentity.open(base: base),
           cacheRoot: Directory('${base.path}/cache'),
           appVersion: '1.1.4-test',
           net: _fast,
           networkStore: store ?? NetworkSettingsStore(base),
-          network: CrossNetworkSettings(seamlessSwitching: false));
+          network: network ?? CrossNetworkSettings(seamlessSwitching: false),
+          localNetworks: () async => [NetPrefix(const [10, 9, 9, 0], 24)]);
       addTearDown(link.dispose);
       return link;
     }
@@ -228,6 +313,10 @@ void main() {
 
       final check = await kim.checkAddress('127.0.0.1:$port');
       expect(check.trust, HostTrust.firstUse);
+      expect(check.fingerprintText, host.hostFingerprint, reason: 'what the member compares with the host\'s screen');
+      expect(check.fingerprintText.split(' ').length, 16);
+      expect(check.status.remoteAddress, '127.0.0.1');
+      expect(check.conflicts, isEmpty);
       expect(check.versionProblem, isNull);
       expect(check.status.sessions.single.access, HostAccess.open);
       expect(check.status.sessions.single.name, 'Open jam', reason: 'asked from this device\'s own network');
@@ -241,10 +330,11 @@ void main() {
       expect((await kim.savedHosts()).single.name, 'Open jam');
       expect(kim.hostCandidates, [InviteCandidate(InviteCandidateKind.lan, '127.0.0.1', port)]);
 
-      // The host's addresses change: the member hears it over its live link.
-      addresses = [InternetAddress('10.9.9.9')];
+      // The host's addresses change: the member hears it over its live link (10.9.9.9 is on kim's network).
+      addresses = [InternetAddress('10.9.9.9'), InternetAddress('192.168.50.5')];
       await host.networkChanged();
       await until(() => kim.hostCandidates.any((c) => c.host == '10.9.9.9'), what: 'the announcement at the member');
+      expect(kim.hostCandidates.any((c) => c.host == '192.168.50.5'), isFalse, reason: 'not on kim\'s network');
       await kim.leave();
 
       // Another key at the same address (a new host, or someone in the middle): refused until the user trusts it.
@@ -261,6 +351,28 @@ void main() {
       await kim2.trustHost(again);
       await kim2.joinAddress(again, name: 'Kim');
       expect(kim2.phase, SessionPhase.joined);
+      await kim2.leave();
+
+      // A first use under another name for the same IP and port, where a saved server had another key: a warning.
+      final known2 = await store.loadServers();
+      known2.trust(HostAddress('jam.example.org', port), 'f' * 64, ip: '127.0.0.1');
+      await store.saveServers(known2);
+      final kim3 = device('kim3', store: store);
+      final other = await kim3.checkAddress('localhost:$port');
+      expect(other.trust, HostTrust.firstUse);
+      expect(other.conflicts.map((h) => h.address.host), ['jam.example.org']);
+    });
+
+    test('a session open to other networks needs a strong password', () async {
+      final host = device('weak', network: CrossNetworkSettings(admission: NetAdmission.internetInvited, openRouterPort: false, stun: StunMode.off));
+      await expectLater(host.host(HostDraft(lobby: Lobby.private, password: 'short')),
+          throwsA(isA<CollabLinkError>().having((e) => e.message, 'message', contains('at least 10'))));
+      expect(host.phase, SessionPhase.idle);
+      final s = CrossNetworkSettings(admission: NetAdmission.internetOpen);
+      expect(s.passwordProblem('0123456789'), isNull);
+      expect(s.passwordProblem('red fox big sky'), isNull, reason: 'a passphrase');
+      expect(s.passwordProblem('red fox'), isNotNull);
+      expect(CrossNetworkSettings().passwordProblem('a'), isNull, reason: 'LAN only: any password');
     });
 
     test('an invite-only session by address asks for an invite; a password session needs its password', () async {

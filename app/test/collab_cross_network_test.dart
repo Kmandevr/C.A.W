@@ -350,6 +350,25 @@ void main() {
       expect(d.candidateKinds, InviteCandidateKind.values.toSet());
       expect(d.listenPort, 0, reason: 'any free port unless fixed');
       expect(d.copyWith(fixedPort: true).listenPort, netDefaultPort);
+      expect(d.newKeyPerNetwork, isFalse, reason: 'one stable host key unless asked');
+    });
+
+    test('a host key per network: its own per scope, stable, bounded', () async {
+      final id = await CollabIdentity.open(base: dir);
+      final main = await id.hostCertificate();
+      final a = await id.hostCertificate(scope: 'internetopen-0123456789abcdef');
+      expect(a.fingerprint, isNot(main.fingerprint));
+      expect((await id.hostCertificate(scope: 'internetopen-0123456789abcdef')).fingerprint, a.fingerprint);
+      expect((await CollabIdentity.open(base: dir)).hostCertificate(scope: 'internetopen-0123456789abcdef').then((c) => c.fingerprint),
+          completion(a.fingerprint), reason: 'kept across restarts');
+      expect(id.hostCertificate(scope: '../x'), throwsArgumentError);
+      for (var i = 0; i < CollabIdentity.maxScopes + 3; i++) {
+        await id.hostCertificate(scope: 's$i');
+      }
+      final kept = dir.listSync(recursive: true).where((e) => RegExp(r'host_certificate_[a-z0-9-]+\.json$').hasMatch(e.path));
+      expect(kept.length, CollabIdentity.maxScopes);
+      expect((await id.hostCertificate()).fingerprint, main.fingerprint, reason: 'the main key is never pruned');
+      expect(CrossNetworkSettings.fromJson(CrossNetworkSettings(newKeyPerNetwork: true).toJson()).newKeyPerNetwork, isTrue);
     });
 
     test('round-trip through the store, and hostile files fall back field by field', () async {

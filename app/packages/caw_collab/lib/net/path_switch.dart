@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'address.dart';
 import 'invite.dart';
 import 'join.dart';
 
@@ -45,6 +46,57 @@ List<InviteCandidate>? parseNetCandidates(String text) {
     if (!out.contains(c)) out.add(c);
   }
   return out.isEmpty ? null : out;
+}
+
+/// Whether [a] is a unicast address a member may be sent to: not unspecified, multicast, broadcast, loopback,
+/// link-local, 0/8 or 240/4.
+bool _routableUnicast(InternetAddress a) {
+  final b = a.rawAddress;
+  if (a.isLoopback || a.isLinkLocal || a.isMulticast || b.every((x) => x == 0)) return false;
+  if (b.length == 4) return b[0] != 0 && b[0] < 240;
+  final mapped = b.sublist(0, 10).every((x) => x == 0) && b[10] == 0xff && b[11] == 0xff;
+  return !mapped; // an IPv4-mapped literal is announced as plain IPv4 or not at all
+}
+
+/// The announced [candidates] a member may use, so a host can't make its members connect anywhere (security
+/// review, 2026-12-08): IP literals only (no DNS names), never loopback, link-local, multicast or unspecified ones;
+/// only on [ports] (those the invite or the typed address named); `lan` only for a private literal inside one of
+/// the member's own networks [local]; `v6` only for a public IPv6 literal; `ext` and `relay` only for public ones.
+List<InviteCandidate> filterAnnouncedCandidates(List<InviteCandidate> candidates,
+    {required Set<int> ports, required List<NetPrefix> local}) {
+  final out = <InviteCandidate>[];
+  for (final c in candidates) {
+    final a = InternetAddress.tryParse(c.host);
+    if (a == null || !_routableUnicast(a) || !ports.contains(c.port)) continue;
+    final cls = netAddressClass(a, local: local);
+    final ok = switch (c.kind) {
+      InviteCandidateKind.lan => cls == NetAddressClass.private && local.any((p) => p.contains(a)),
+      InviteCandidateKind.v6 => a.type == InternetAddressType.IPv6 && cls == NetAddressClass.public,
+      InviteCandidateKind.ext || InviteCandidateKind.relay => cls == NetAddressClass.public,
+    };
+    if (ok && !out.contains(c)) out.add(c);
+  }
+  return out;
+}
+
+/// This device's own networks, for [filterAnnouncedCandidates]: each private IPv4 address's subnet (its prefix
+/// length as `dart:io` reports it) and each unique local IPv6 address's ([NetPrefix.ofInterface]).
+Future<List<NetPrefix>> localNetworks() async {
+  try {
+    final out = <NetPrefix>[];
+    for (final i in await NetworkInterface.list(includeLoopback: false, type: InternetAddressType.any)) {
+      for (final a in i.addresses) {
+        if (a.type == InternetAddressType.IPv4 && netAddressClass(a) == NetAddressClass.private && !a.isLinkLocal) {
+          out.add(NetPrefix(a.rawAddress, a.prefixLength));
+        } else if (isUniqueLocal(a)) {
+          out.add(NetPrefix.ofInterface(a, a.prefixLength));
+        }
+      }
+    }
+    return out;
+  } on Object {
+    return const [];
+  }
 }
 
 // -----------------------------------------------------------------------------------------------------------------
@@ -114,6 +166,8 @@ class PathSwitchPolicy {
     this.maxLoss = 0.1,
     this.degradedLoss = 0.5,
     this.holdDown = const Duration(seconds: 60),
+    this.failedBackoff = const Duration(minutes: 1),
+    this.maxFailedBackoff = const Duration(minutes: 30),
   });
 
   /// How often each candidate is probed (three a minute by default).
@@ -134,6 +188,11 @@ class PathSwitchPolicy {
 
   /// No move sooner than this after the last one, unless the live path is degraded.
   final Duration holdDown;
+
+  /// A candidate a move to failed is not chosen again for [failedBackoff], doubling with each further failure up
+  /// to [maxFailedBackoff].
+  final Duration failedBackoff;
+  final Duration maxFailedBackoff;
 }
 
 /// Watches the host's candidates while a member is connected through [current] and says when to move. It never
@@ -162,6 +221,7 @@ class PathMonitor {
   Timer? _timer;
   bool _probing = false, _liveLost = false;
   int _lastMove = -1 << 52;
+  final _failed = <InviteCandidate, ({int until, int count})>{};
 
   /// Called when a candidate is clearly better than the live path.
   void Function(InviteCandidate better)? onBetter;
@@ -176,6 +236,7 @@ class PathMonitor {
   void setCandidates(List<InviteCandidate> candidates) {
     _candidates = [...candidates.take(InviteLink.maxCandidates)];
     _stats.removeWhere((c, _) => c != _current && !_candidates.contains(c));
+    _failed.removeWhere((c, _) => !_candidates.contains(c));
   }
 
   /// Starts probing every [PathSwitchPolicy.probeInterval].
@@ -197,8 +258,20 @@ class PathMonitor {
     unawaited(probeNow());
   }
 
+  /// A move to [to] failed: it is left out for a while ([PathSwitchPolicy.failedBackoff]).
+  void failed(InviteCandidate to) {
+    final count = (_failed[to]?.count ?? 0) + 1;
+    final base = policy.failedBackoff.inMilliseconds;
+    final ms = (base * (1 << (count - 1).clamp(0, 20))).clamp(base, policy.maxFailedBackoff.inMilliseconds);
+    _failed[to] = (until: _clock() + ms, count: count);
+  }
+
+  /// Whether [c] is backing off after a failed move.
+  bool backingOff(InviteCandidate c) => (_failed[c]?.until ?? 0) > _clock();
+
   /// The move to [to] is done.
   void moved(InviteCandidate to) {
+    _failed.remove(to);
     _current = to;
     _liveLost = false;
     _lastMove = _clock();
@@ -230,7 +303,7 @@ class PathMonitor {
     InviteCandidate? best;
     double? bestRtt;
     for (final c in _candidates) {
-      if (c == _current) continue;
+      if (c == _current || backingOff(c)) continue;
       final s = _stats[c];
       if (s == null || s.samples < policy.minSamples || s.rttMs == null || s.loss > policy.maxLoss) continue;
       if (bestRtt == null || s.rttMs! < bestRtt) {

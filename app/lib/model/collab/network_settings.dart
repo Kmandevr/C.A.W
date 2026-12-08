@@ -42,6 +42,7 @@ class CrossNetworkSettings {
     this.newConnectionBurst = 32,
     this.seamlessSwitching = true,
     this.selfTest = true,
+    this.newKeyPerNetwork = false,
   })  : candidateKinds = Set.unmodifiable(candidateKinds ?? InviteCandidateKind.values.toSet()),
         stunServers = List.unmodifiable(stunServers ?? defaultStunServers),
         forwarders = List.unmodifiable(forwarders),
@@ -87,6 +88,26 @@ class CrossNetworkSettings {
   /// Try the outside address from this device once a mapping is made (`CrossNetworkHost.selfTest`).
   final bool selfTest;
 
+  /// Host with a certificate of its own for each admission policy and network, rather than one for every session
+  /// (default off). The one certificate's fingerprint is stable, so under an internet policy a scanner that saw it
+  /// once can recognise this device wherever it hosts; a key per network hides that, at the cost of members
+  /// trusting a new key whenever the host is on another network or policy (security review, 2026-12-08).
+  final bool newKeyPerNetwork;
+
+  /// The fewest characters a session password needs under a policy that takes devices from off the network, unless
+  /// it is a passphrase of [minPassphraseWords] words (security review, 2026-12-08).
+  static const minPasswordChars = 10, minPassphraseWords = 4;
+
+  /// Why [password] is too weak for a session hosted under [admission] (this setting's when null), or null when it
+  /// will do. Under the LAN policy any non-empty password will do.
+  String? passwordProblem(String password, {NetAdmission? admission}) {
+    if ((admission ?? this.admission) == NetAdmission.lan || password.isEmpty) return null;
+    final words = password.trim().split(RegExp(r'\s+')).where((w) => w.length >= 2).length;
+    if (password.runes.length >= minPasswordChars || words >= minPassphraseWords) return null;
+    return 'A session open to other networks needs a password of at least $minPasswordChars characters, '
+        'or a passphrase of $minPassphraseWords words.';
+  }
+
   static const maxForwarders = 8, maxRelays = 4, maxStunServers = 8;
 
   /// The port a host listens on: [port] when fixed, else any free one.
@@ -126,6 +147,12 @@ class CrossNetworkSettings {
         connectTimeout: base.connectTimeout,
         statusAnswersPerSecond: base.statusAnswersPerSecond,
         statusAnswerBurst: base.statusAnswerBurst,
+        statusAnswersPerGroupPerSecond: base.statusAnswersPerGroupPerSecond,
+        statusAnswerGroupBurst: base.statusAnswerGroupBurst,
+        offNetworkPasswordTriesPerMinute: base.offNetworkPasswordTriesPerMinute,
+        passwordFailuresBeforeLockout: base.passwordFailuresBeforeLockout,
+        passwordLockout: base.passwordLockout,
+        maxPasswordLockout: base.maxPasswordLockout,
       );
 
   CrossNetworkSettings copyWith({
@@ -147,6 +174,7 @@ class CrossNetworkSettings {
     int? newConnectionBurst,
     bool? seamlessSwitching,
     bool? selfTest,
+    bool? newKeyPerNetwork,
   }) =>
       CrossNetworkSettings(
         admission: admission ?? this.admission,
@@ -167,6 +195,7 @@ class CrossNetworkSettings {
         newConnectionBurst: newConnectionBurst ?? this.newConnectionBurst,
         seamlessSwitching: seamlessSwitching ?? this.seamlessSwitching,
         selfTest: selfTest ?? this.selfTest,
+        newKeyPerNetwork: newKeyPerNetwork ?? this.newKeyPerNetwork,
       );
 
   Map<String, Object?> toJson() => {
@@ -189,6 +218,7 @@ class CrossNetworkSettings {
         'new_burst': newConnectionBurst,
         'seamless_switching': seamlessSwitching,
         'self_test': selfTest,
+        'key_per_network': newKeyPerNetwork,
       };
 
   /// From untrusted [j]: anything missing, malformed or out of range takes its default.
@@ -233,6 +263,7 @@ class CrossNetworkSettings {
       newConnectionBurst: count('new_burst', d.newConnectionBurst, 1, 1000),
       seamlessSwitching: pick<bool>('seamless_switching', d.seamlessSwitching, (_) => true),
       selfTest: pick<bool>('self_test', d.selfTest, (_) => true),
+      newKeyPerNetwork: pick<bool>('key_per_network', d.newKeyPerNetwork, (_) => true),
     );
   }
 

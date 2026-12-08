@@ -52,6 +52,12 @@ class NetSettings {
     this.connectTimeout = const Duration(seconds: 20),
     this.statusAnswersPerSecond = 2,
     this.statusAnswerBurst = 8,
+    this.statusAnswersPerGroupPerSecond = 0.2,
+    this.statusAnswerGroupBurst = 3,
+    this.offNetworkPasswordTriesPerMinute = 10,
+    this.passwordFailuresBeforeLockout = 5,
+    this.passwordLockout = const Duration(minutes: 1),
+    this.maxPasswordLockout = const Duration(hours: 1),
   });
 
   /// From the first byte to admission or a knock: TLS, the WebSocket upgrade and the signed join (a slow-loris
@@ -158,6 +164,22 @@ class NetSettings {
   /// average and [statusAnswerBurst] at once; past it an asker is refused as busy. On top of the connection limits.
   final double statusAnswersPerSecond;
   final int statusAnswerBurst;
+
+  /// Status answers to one address group (`NetHost`'s password group: an IPv4 /24 off the network, else the
+  /// connection's group), under the global ceiling above.
+  final double statusAnswersPerGroupPerSecond;
+  final int statusAnswerGroupBurst;
+
+  /// Password tries from off the network, all addresses together, that the transport passes to the host core per
+  /// minute: below the host core's own global limit (`HostSettings.passwordTriesPerMinuteGlobal`, 30), so strangers
+  /// can't use up the tries of devices on the host's network.
+  final int offNetworkPasswordTriesPerMinute;
+
+  /// After this many wrong passwords from one address group within a lockout's length, the group's password tries
+  /// are refused for [passwordLockout], doubling with each further lockout up to [maxPasswordLockout].
+  final int passwordFailuresBeforeLockout;
+  final Duration passwordLockout;
+  final Duration maxPasswordLockout;
 
   /// The most bytes the host queues for a welcomed member that does not read; past it the connection is dropped
   /// (the member catches up when it rejoins): its catch-up ([maxClientInboundBytes]) plus one member-sized message

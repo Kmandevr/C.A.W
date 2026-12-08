@@ -11,6 +11,7 @@ import '../codec.dart';
 import '../host/session.dart';
 import '../host/versions.dart';
 import '../limits.dart' show CollabDecodeError;
+import 'address.dart' show netAddressText;
 import 'certificate.dart';
 import 'channel.dart';
 import 'invite.dart';
@@ -136,7 +137,8 @@ class HostStatus {
       required this.protocol,
       required this.fileVersion,
       required this.schemaHash,
-      required this.sessions});
+      required this.sessions,
+      this.remoteAddress});
 
   /// The host certificate's SHA-256 (64 hex digits), as the TLS handshake presented it: not yet trusted.
   final String fingerprint;
@@ -146,11 +148,21 @@ class HostStatus {
   final String schemaHash;
   final List<HostSessionStatus> sessions;
 
+  /// The IP address the query reached (a name resolved), for [KnownHosts.conflicts]; null when unknown.
+  final String? remoteAddress;
+
+  /// [fingerprint] in groups of four, to read out and compare with the host's own screen ([fingerprintText]).
+  String get fingerprintText => formatFingerprint(fingerprint);
+
   /// Why [mine] can't join this host, or null when the versions fit ([versionRefusal]).
   VersionRefusal? versionFit(VersionInfo mine) => versionRefusal(
       VersionInfo(appVersion: appVersion, format: ProjectFormat(fileVersion: fileVersion, schemaHash: schemaHash), protocol: protocol),
       mine);
 }
+
+/// [fingerprint] (64 hex digits) as 16 groups of four, the form people compare out of band.
+String formatFingerprint(String fingerprint) =>
+    [for (var i = 0; i < fingerprint.length; i += 4) fingerprint.substring(i, i + 4 > fingerprint.length ? fingerprint.length : i + 4)].join(' ');
 
 /// The most sessions one status answer names.
 const int maxStatusSessions = 8;
@@ -177,7 +189,7 @@ Map<String, Object?> statusMessage(
 
 /// A status answer from untrusted [text] read over a certificate with [fingerprint]; null when anything is
 /// malformed or out of bounds. Names are stripped of control and direction characters and cut to 64 characters.
-HostStatus? parseStatusMessage(String text, String fingerprint) {
+HostStatus? parseStatusMessage(String text, String fingerprint, {String? remoteAddress}) {
   try {
     final m = parseJsonLimited(text, maxChars: _maxStatusChars, maxDepth: 3);
     if (m is! Map || m['t'] != 'status' || m['v'] != netProtocolVersion) return null;
@@ -204,7 +216,8 @@ HostStatus? parseStatusMessage(String text, String fingerprint) {
           members: members as int?, maxMembers: max as int?));
     }
     return HostStatus(
-        fingerprint: fingerprint, appVersion: app, protocol: protocol, fileVersion: fv, schemaHash: schema, sessions: sessions);
+        fingerprint: fingerprint, appVersion: app, protocol: protocol, fileVersion: fv, schemaHash: schema, sessions: sessions,
+        remoteAddress: remoteAddress);
   } on CollabDecodeError {
     return null;
   }
@@ -221,6 +234,12 @@ Future<HostStatus> queryHostStatus(HostAddress address, {NetSettings settings = 
   try {
     final work = () async {
       final raw = await RawSocket.connect(address.host, address.port, timeout: settings.handshakeTimeout);
+      String? ip;
+      try {
+        ip = netAddressText(raw.remoteAddress.address);
+      } on Object {
+        ip = null;
+      }
       final ctx = SecurityContext(withTrustedRoots: false)..minimumTlsProtocolVersion = TlsProtocolVersion.tls1_3;
       String? seen;
       final s = secure = await RawSecureSocket.secure(raw, host: address.host, context: ctx, onBadCertificate: (cert) {
@@ -245,7 +264,7 @@ Future<HostStatus> queryHostStatus(HostAddress address, {NetSettings settings = 
         throw AddressJoinError(refusal['reason'] == NetRefusal.busy ? AddressJoinError.busy : AddressJoinError.protocol,
             refusal['reason'] == NetRefusal.busy ? 'The host is busy: try again shortly.' : 'The host does not answer status queries.');
       }
-      final status = parseStatusMessage(text, fp);
+      final status = parseStatusMessage(text, fp, remoteAddress: ip);
       if (status == null) throw const AddressJoinError(AddressJoinError.protocol, 'The host\'s answer is malformed.');
       return status;
     }();
@@ -276,8 +295,9 @@ Future<HostStatus> queryHostStatus(HostAddress address, {NetSettings settings = 
 /// A server this device has trusted: the [address] typed, the [name] its status gave (or the user's), the
 /// certificate [fingerprint] trusted for it and when it was [lastSeen].
 class KnownHost {
-  KnownHost({required this.address, required this.fingerprint, this.name, required this.lastSeen}) {
+  KnownHost({required this.address, required this.fingerprint, this.name, required this.lastSeen, this.ip}) {
     if (!_hash.hasMatch(fingerprint)) throw ArgumentError.value(fingerprint, 'fingerprint');
+    if (ip != null && InternetAddress.tryParse(ip!) == null) throw ArgumentError.value(ip, 'ip');
   }
 
   final HostAddress address;
@@ -285,22 +305,28 @@ class KnownHost {
   final String? name;
   final DateTime lastSeen;
 
-  KnownHost copyWith({String? fingerprint, String? name, DateTime? lastSeen}) => KnownHost(
-      address: address, fingerprint: fingerprint ?? this.fingerprint, name: name ?? this.name, lastSeen: lastSeen ?? this.lastSeen);
+  /// The IP address [address] led to when it was last trusted or seen.
+  final String? ip;
 
-  Map<String, Object?> toJson() =>
-      {'address': address.key, 'fingerprint': fingerprint, 'name': ?name, 'seen': lastSeen.toUtc().millisecondsSinceEpoch};
+  KnownHost copyWith({String? fingerprint, String? name, DateTime? lastSeen, String? ip}) => KnownHost(
+      address: address, fingerprint: fingerprint ?? this.fingerprint, name: name ?? this.name, lastSeen: lastSeen ?? this.lastSeen,
+      ip: ip ?? this.ip);
+
+  Map<String, Object?> toJson() => {
+        'address': address.key, 'fingerprint': fingerprint, 'name': ?name, 'seen': lastSeen.toUtc().millisecondsSinceEpoch, 'ip': ?ip,
+      };
 
   /// One from untrusted [j], or null when malformed.
   static KnownHost? fromJson(Object? j) {
     if (j is! Map) return null;
-    final a = j['address'], f = j['fingerprint'], n = j['name'], seen = j['seen'];
+    final a = j['address'], f = j['fingerprint'], n = j['name'], seen = j['seen'], ip = j['ip'];
     if (a is! String || f is! String || !_hash.hasMatch(f) || seen is! int) return null;
     if (n != null && (n is! String || n.length > 64)) return null;
+    if (ip != null && (ip is! String || ip.length > 64)) return null;
     try {
       return KnownHost(
           address: HostAddress.parse(a), fingerprint: f, name: n as String?,
-          lastSeen: DateTime.fromMillisecondsSinceEpoch(seen, isUtc: true));
+          lastSeen: DateTime.fromMillisecondsSinceEpoch(seen, isUtc: true), ip: ip as String?);
     } on Object {
       return null;
     }
@@ -342,17 +368,27 @@ class KnownHosts {
   }
 
   /// Trusts [fingerprint] for [address] (a first use, or the user accepting a changed key).
-  void trust(HostAddress address, String fingerprint, {String? name, DateTime? now}) {
+  void trust(HostAddress address, String fingerprint, {String? name, String? ip, DateTime? now}) {
     final old = _hosts[address.key];
-    _hosts[address.key] = KnownHost(address: address, fingerprint: fingerprint, name: name ?? old?.name, lastSeen: now ?? DateTime.now());
+    _hosts[address.key] = KnownHost(
+        address: address, fingerprint: fingerprint, name: name ?? old?.name, lastSeen: now ?? DateTime.now(), ip: ip ?? old?.ip);
     _trim();
   }
 
-  /// Records that the trusted host at [address] answered again.
-  void seen(HostAddress address, {String? name, DateTime? now}) {
+  /// Records that the trusted host at [address] answered again (from [ip]).
+  void seen(HostAddress address, {String? name, String? ip, DateTime? now}) {
     final h = _hosts[address.key];
-    if (h != null) _hosts[address.key] = h.copyWith(name: name, lastSeen: now ?? DateTime.now());
+    if (h != null) _hosts[address.key] = h.copyWith(name: name, lastSeen: now ?? DateTime.now(), ip: ip);
   }
+
+  /// Saved servers under other addresses that last led to [ip] on the same port with another key than
+  /// [fingerprint]: a warning sign for a first use (someone else answering where a known host was), shown with
+  /// the fingerprint to compare out of band.
+  List<KnownHost> conflicts(HostAddress address, String? ip, String fingerprint) => [
+        if (ip != null)
+          for (final h in _hosts.values)
+            if (h.address != address && h.ip == ip && h.address.port == address.port && h.fingerprint != fingerprint) h,
+      ];
 
   bool forget(HostAddress address) => _hosts.remove(address.key) != null;
 
