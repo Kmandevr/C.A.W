@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <thread>
@@ -15,6 +16,7 @@
 #endif
 #include "clap_plugin.h"
 #include "clap_processor.h"
+#include "fp_environment.h"
 #include "module_registry.h"
 #include "test.h"
 
@@ -370,8 +372,31 @@ TEST(clap_host_answers_thread_checks_from_recorded_threads) {
         CHECK(p->saveState(bytes).error == ClapError::WrongState);
     });
     other.join();
-    p->deactivate();  // stop_processing then deactivate, here
-    CHECK(p->isAudioThread());  // the main thread was the audio thread for stop_processing
+    p->deactivate();  // stop_processing then deactivate, here (this thread is the audio thread for that call only)
+    CHECK(!p->isAudioThread());  // afterwards no thread is
+
+    // Another thread takes over as the main thread (with the bundle), then hands it back.
+    std::atomic<bool> savedThere{false}, mainHere{true};
+    std::thread owner([&] {
+        p->bindMainThread();
+        std::vector<uint8_t> bytes;
+        savedThere = p->saveState(bytes).ok;
+        p->bindMainThread();  // no-op here; the hand-back is below
+    });
+    owner.join();
+    CHECK(savedThere.load());
+    std::vector<uint8_t> bytes;
+    CHECK(p->saveState(bytes).error == ClapError::WrongState);  // not this thread's any more
+    p->bindMainThread();
+    CHECK(p->saveState(bytes).ok);
+    CHECK(bundle->onMainThread());
+    // A plug-in is created only on its bundle's main thread.
+    std::thread stranger([&] {
+        ClapResult r;
+        mainHere = ClapPlugin::create(bundle, kDrive, r) != nullptr || r.error != ClapError::WrongState;
+    });
+    stranger.join();
+    CHECK(!mainHere.load());
 }
 
 TEST(clap_host_takes_parameter_changes_while_another_thread_processes) {
@@ -444,6 +469,161 @@ TEST(clap_host_process_never_allocates) {
 }
 
 #endif
+
+TEST(clap_host_passes_controllers_pitch_bend_and_program_changes_as_midi) {
+    constexpr uint32_t kFrames = 64;
+    auto bundle = openFixture();
+    if (!bundle) return;
+    auto plugin = make(bundle, kSynth);
+    if (!plugin) return;
+    ClapProcessor hosted(std::move(plugin));
+    CHECK(hosted.activate(kRate, kFrames));
+    // What midi_device.cpp makes of MIDI 1.0 (midi1ToUmp2): UMP type 4 with 32-bit values.
+    auto ump = [](uint32_t frame, uint32_t status, uint32_t index, uint32_t value) {
+        Event e;
+        e.frame = frame;
+        e.kind = EventKind::Midi;
+        e.data[0] = (0x4u << 28) | (status << 20) | (2u << 16) | (index << 8);  // channel 3
+        e.data[1] = value;
+        return e;
+    };
+    const uint32_t bend = 8192 + 100;
+    const Event events[5] = {ump(1, 0xB, 64, 127u << 25), ump(2, 0xE, 0, bend << 18), ump(3, 0xC, 0, 5u << 24),
+                             ump(4, 0xD, 0, 90u << 25), ump(5, 0xA, 61, 33u << 25)};
+    EventInput in{events, 5};
+    Stereo out(kFrames);
+    ChannelBufferView view{out.outs(), 2, kFrames};
+    ProcessBlock b;
+    b.frames = kFrames;
+    b.sampleRate = kRate;
+    b.audioOut = &view;
+    b.audioOutCount = 1;
+    b.eventIn = &in;
+    b.eventInCount = 1;
+    CHECK(hosted.processPorts(b));
+    CHECK_EQ(hosted.droppedNotes(), uint64_t(0));
+    // The fixture synth echoes every event it gets; the CLAP export sends MIDI 1.0 back as CLAP MIDI.
+    const uint8_t expected[5][3] = {{0xB2, 64, 127}, {0xE2, 100, 64}, {0xC2, 5, 0}, {0xD2, 90, 0}, {0xA2, 61, 33}};
+    uint32_t found = 0;
+    ClapOutputEvent e;
+    for (uint32_t k = 0; hosted.plugin().outputEvent(k, e); ++k)
+        for (const auto& want : expected)
+            if (e.type == CLAP_EVENT_MIDI && std::memcmp(e.midi, want, 3) == 0) ++found;
+    CHECK_EQ(found, 5u);
+}
+
+TEST(clap_host_values_queued_before_a_deactivate_do_not_override_later_ones) {
+    auto bundle = openFixture();
+    if (!bundle) return;
+    auto p = make(bundle, kDrive);
+    if (!p) return;
+    CHECK(p->activate(kRate, 1, 64).ok);
+    CHECK(p->setParameter(fnv("mix"), 0.2).ok);  // queued: no block takes it
+    p->deactivate();                              // flushed here, in order
+    CHECK(p->setParameter(fnv("mix"), 0.6).ok);  // inactive: flushed at once
+    CHECK(p->activate(kRate, 1, 64).ok);
+    Stereo in = sine(64, 0), out(64);
+    CHECK(p->process(in.ins(), out.outs(), 64, nullptr, 0));
+    p->deactivate();
+    double v = 0.0;
+    CHECK(p->parameterValue(fnv("mix"), v) && std::fabs(v - 0.6) < 1e-12);
+}
+
+TEST(clap_host_component_resends_engine_values_after_a_state_load_and_counts_dropped_notes) {
+    constexpr uint32_t kFrames = 64;
+    auto bundle = openFixture();
+    if (!bundle) return;
+    auto source = make(bundle, kDrive);
+    if (!source) return;
+    CHECK(source->setParameter(fnv("mix"), 0.3).ok);
+    std::vector<uint8_t> saved;
+    CHECK(source->saveState(saved).ok);
+
+    auto plugin = make(bundle, kDrive);
+    if (!plugin) return;
+    ClapProcessor hosted(std::move(plugin));
+    CHECK(hosted.activate(kRate, kFrames));
+    const ParameterValue values[3] = {{nullptr, 2.0}, {nullptr, 0.0}, {nullptr, 0.5}};
+    Stereo in = sine(kFrames, 0), out(kFrames);
+    CHECK(runEffect(hosted, in, out, kFrames, values));
+    CHECK(hosted.loadState(saved.data(), static_cast<uint32_t>(saved.size()), 1));  // the plug-in now holds 0.3
+    CHECK(runEffect(hosted, in, out, kFrames, values));  // the engine's 0.5 again, though unchanged
+    hosted.deactivate();
+    double v = 0.0;
+    CHECK(hosted.plugin().parameterValue(fnv("mix"), v) && std::fabs(v - 0.5) < 1e-12);
+
+    // More notes than the list holds: the rest are counted, the parameters still go.
+    auto synthPlugin = make(bundle, kSynth);
+    if (!synthPlugin) return;
+    ClapProcessor synth(std::move(synthPlugin));
+    CHECK(synth.activate(kRate, kFrames));
+    std::vector<Event> many(kClapEventCapacity + 10, note(0, true, 60, 0.5, 0));
+    many.push_back(Event{});  // an empty word: not a message, dropped and counted
+    EventInput in2{many.data(), static_cast<uint32_t>(many.size())};
+    ChannelBufferView view{out.outs(), 2, kFrames};
+    ProcessBlock b;
+    b.frames = kFrames;
+    b.sampleRate = kRate;
+    b.audioOut = &view;
+    b.audioOutCount = 1;
+    b.eventIn = &in2;
+    b.eventInCount = 1;
+    CHECK(synth.processPorts(b));
+    CHECK_EQ(synth.droppedNotes(), uint64_t(11));
+}
+
+TEST(clap_host_opens_a_relative_name_from_the_current_folder_not_the_search_path) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("caw-clap-relative-" + std::to_string(fnv(CAW_CLAP_MINIMAL)));
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    fs::copy_file(CAW_CLAP_MINIMAL, dir / "relative.clap", fs::copy_options::overwrite_existing, ec);
+    CHECK(!ec);
+    const fs::path before = fs::current_path();
+    fs::current_path(dir);
+    ClapResult r;
+    auto bundle = ClapBundle::open("relative.clap", r);  // a bare name dlopen would look up on its search path
+    fs::current_path(before);
+    CHECK(r.ok && bundle);
+    CHECK(bundle && fs::path(bundle->path()).is_absolute());
+    CHECK(bundle && bundle->find("org.caw.examples.minimal") != nullptr);
+    bundle.reset();
+    fs::remove_all(dir, ec);
+}
+
+TEST(clap_host_restores_the_fp_control_register_and_drops_audio_thread_logs) {
+    ClapResult r;
+    auto bundle = ClapBundle::open(CAW_HOSTING_FIXTURE, r);
+    CHECK(r.ok && bundle);
+    if (!bundle) return;
+    CHECK_EQ(bundle->plugins().size(), size_t(2));
+    CHECK_EQ(bundle->skipped().size(), size_t(1));  // the descriptor without an id
+    CHECK(!ClapPlugin::create(bundle, "org.caw.tests.hosting.broken", r) && r.error == ClapError::CreateFailed);
+    auto p = ClapPlugin::create(bundle, "org.caw.tests.hosting.fpflip", r);
+    CHECK(r.ok && p);
+    if (!p) return;
+    std::vector<std::string> messages;
+    p->setLogSink([&](int32_t, std::string_view m) { messages.emplace_back(m); });
+    CHECK(p->activate(kRate, 1, 64).ok);
+    CHECK(messages.size() == 1 && messages[0] == "activate");
+    // A sink that throws: the message is dropped, nothing reaches the plug-in's C frames.
+    p->deactivate();
+    p->setLogSink([](int32_t, std::string_view) { throw 1; });
+    const uint64_t droppedBefore = p->droppedLogMessages();
+    CHECK(p->activate(kRate, 1, 64).ok);
+    CHECK_EQ(p->droppedLogMessages(), droppedBefore + 1);
+
+    const uint64_t control = readFpControl() & ~kFpFlushToZeroBits;
+    writeFpControl(control);
+    Stereo out(64);
+    CHECK(p->process(nullptr, out.outs(), 64, nullptr, 0));
+    const uint64_t after = readFpControl();
+    writeFpControl(control);
+    CHECK_EQ(after, control);                              // restored after the call
+    if (kHasFpControlGuard) CHECK_EQ(out.l[0], 1.0f);     // the plug-in ran with flush-to-zero on
+    CHECK_EQ(out.r[0], 1.0f);                             // and was told it is on the audio thread
+    CHECK_EQ(p->droppedLogMessages(), droppedBefore + 2);  // its log from process was dropped
+}
 
 TEST(clap_host_deactivates_reactivates_and_destroys_cleanly) {
     std::unique_ptr<ClapPlugin> p;

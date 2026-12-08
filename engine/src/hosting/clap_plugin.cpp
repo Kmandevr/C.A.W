@@ -1,9 +1,12 @@
 // Host-side CLAP adapter: loading a .clap, its minimal clap_host and one instance's lifecycle, parameters, state and process.
 #include "clap_plugin.h"
 
+#include "fp_environment.h"
+
 #include <clap/clap.h>
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -117,12 +120,20 @@ std::shared_ptr<ClapBundle> ClapBundle::open(const std::string& path, ClapResult
         result = fail(ClapError::LoadFailed, "not a file: " + path);
         return nullptr;
     }
+    // Always an absolute path: given a bare name, the system loader would search its library path (LD_LIBRARY_PATH,
+    // the system folders, PATH) instead of opening the file checked here.
+    const std::filesystem::path absolute = std::filesystem::absolute(native, ec);
+    if (ec || !absolute.is_absolute()) {
+        result = fail(ClapError::LoadFailed, "no absolute path for " + path);
+        return nullptr;
+    }
     std::shared_ptr<ClapBundle> bundle(new ClapBundle());
-    bundle->path_ = path;
+    bundle->mainThread_ = std::this_thread::get_id();
+    const std::u8string absoluteText = absolute.u8string();
+    bundle->path_.assign(reinterpret_cast<const char*>(absoluteText.data()), absoluteText.size());
 #if defined(_WIN32)
     // The plug-in's own dependencies come from its folder and the system folders, never the current folder or PATH.
-    const std::filesystem::path absolute = std::filesystem::absolute(native, ec);
-    HMODULE module = LoadLibraryExW((ec ? native : absolute).c_str(), nullptr,
+    HMODULE module = LoadLibraryExW(absolute.c_str(), nullptr,
                                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!module) {
         result = fail(ClapError::LoadFailed, "LoadLibrary failed with Windows error " + std::to_string(GetLastError()));
@@ -132,7 +143,7 @@ std::shared_ptr<ClapBundle> ClapBundle::open(const std::string& path, ClapResult
     const auto* entry = reinterpret_cast<const clap_plugin_entry_t*>(GetProcAddress(module, "clap_entry"));
 #else
     dlerror();
-    void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* handle = dlopen(bundle->path_.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
         const char* detail = dlerror();
         result = fail(ClapError::LoadFailed, std::string("dlopen failed: ") + (detail ? detail : "unknown error"));
@@ -156,7 +167,7 @@ std::shared_ptr<ClapBundle> ClapBundle::open(const std::string& path, ClapResult
         return nullptr;
     }
     bundle->entry_ = entry;
-    if (!entry->init(path.c_str())) {
+    if (!entry->init(bundle->path_.c_str())) {
         result = fail(ClapError::InitFailed, "clap_entry.init returned false");
         return nullptr;
     }
@@ -206,6 +217,8 @@ std::shared_ptr<ClapBundle> ClapBundle::open(const std::string& path, ClapResult
 }
 
 ClapBundle::~ClapBundle() {
+    // Closed on its main thread (deinit and the unload run the plug-in's code; never on the audio thread).
+    assert(onMainThread());
     if (initialised_) static_cast<const clap_plugin_entry_t*>(entry_)->deinit();
 #if defined(_WIN32)
     if (handle_) FreeLibrary(static_cast<HMODULE>(handle_));
@@ -213,6 +226,11 @@ ClapBundle::~ClapBundle() {
     if (handle_) dlclose(handle_);
 #endif
 }
+
+bool ClapBundle::onMainThread() const noexcept {
+    return std::this_thread::get_id() == mainThread_.load(std::memory_order_acquire);
+}
+void ClapBundle::bindMainThread() noexcept { mainThread_.store(std::this_thread::get_id(), std::memory_order_release); }
 
 const ClapPluginInfo* ClapBundle::find(std::string_view id) const noexcept {
     for (const ClapPluginInfo& p : plugins_)
@@ -238,11 +256,11 @@ struct ClapPlugin::Impl {
     std::vector<ClapParamInfo> paramInfo;
     std::vector<std::pair<uint32_t, uint32_t>> paramIndex;  // (id, index in paramInfo), sorted by id
 
-    std::thread::id mainThread;
+    std::atomic<std::thread::id> mainThread{};  // bindMainThread may move it; the plug-in may ask from any thread
     std::atomic<std::thread::id> audioThread{};
     std::atomic<bool> inAudioCall{false};
 
-    bool active = false;
+    std::atomic<bool> active{false};  // written on the main thread, read by setParameter from any thread
     bool processing = false;  // audio thread while active; main thread otherwise
     uint32_t maxFrames = 0;
     uint32_t latency = 0;
@@ -256,6 +274,7 @@ struct ClapPlugin::Impl {
     // Event lists (preallocated at activate).
     std::vector<AnyEvent> events;
     uint32_t eventCount = 0;
+    uint32_t delivered = 0;  // the caller's events placed in the last block's list (0 when it failed before)
     clap_input_events_t inList{};
     std::vector<AnyEvent> outEvents;
     uint32_t outCount = 0;
@@ -277,7 +296,11 @@ struct ClapPlugin::Impl {
     std::mutex logMutex;
     LogSink logSink;
 
-    bool onMain() const noexcept { return std::this_thread::get_id() == mainThread; }
+    // Parameter info held fixed while a ClapProcessor keeps views of it: a rescan is only recorded.
+    bool infoLocked = false;
+    std::atomic<bool> rescanNeeded{false};
+
+    bool onMain() const noexcept { return std::this_thread::get_id() == mainThread.load(std::memory_order_acquire); }
     bool onAudio() const noexcept { return std::this_thread::get_id() == audioThread.load(std::memory_order_acquire); }
     void request(uint32_t bits) noexcept {
         pending.fetch_or(bits, std::memory_order_acq_rel);
@@ -294,6 +317,7 @@ struct ClapPlugin::Impl {
         latency = active && latencyExt ? latencyExt->get(plugin) : 0;
     }
     bool stopProcessing() noexcept;
+    void drainQueue() noexcept;
     void destroy() noexcept;
 };
 
@@ -314,11 +338,16 @@ void CLAP_ABI hostLog(const clap_host_t* host, clap_log_severity severity, const
         s->droppedLogs.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    std::string text;
-    if (message) text.assign(message, strnlen(message, kMaxClapText));
-    std::lock_guard<std::mutex> lock(s->logMutex);
-    if (s->logSink) s->logSink(severity, text);
-    else s->droppedLogs.fetch_add(1, std::memory_order_relaxed);
+    // Nothing may throw back into the plug-in's C frames: a failure (no memory, a throwing sink) drops the message.
+    try {
+        std::string text;
+        if (message) text.assign(message, strnlen(message, kMaxClapText));
+        std::lock_guard<std::mutex> lock(s->logMutex);
+        if (s->logSink) s->logSink(severity, text);
+        else s->droppedLogs.fetch_add(1, std::memory_order_relaxed);
+    } catch (...) {
+        s->droppedLogs.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 const clap_host_log_t kHostLog = {hostLog};
 
@@ -449,7 +478,11 @@ int64_t CLAP_ABI stateWrite(const clap_ostream_t* stream, const void* buffer, ui
         return -1;
     }
     const auto* b = static_cast<const uint8_t*>(buffer);
-    k->bytes->insert(k->bytes->end(), b, b + size);
+    try {  // never throw into the plug-in's C frames
+        k->bytes->insert(k->bytes->end(), b, b + size);
+    } catch (...) {
+        return -1;
+    }
     return static_cast<int64_t>(size);
 }
 struct StateSource {
@@ -527,8 +560,26 @@ bool ClapPlugin::Impl::stopProcessing() noexcept {
     // thread for this call (clap/ext/thread-check.h lets a host mark any thread, the main one included).
     audioThread.store(std::this_thread::get_id(), std::memory_order_release);
     plugin->stop_processing(plugin);
+    audioThread.store(std::thread::id{}, std::memory_order_release);  // no thread is the audio thread now
     processing = false;
     return true;
+}
+
+// The changes setParameter queued that no block took: flushed now (main thread, inactive), in order, so a value set
+// after them is not overridden at the next activate.
+void ClapPlugin::Impl::drainQueue() noexcept {
+    const clap_output_events_t out{nullptr, discardPush};
+    uint32_t head = queueHead.load(std::memory_order_relaxed);
+    while (head != queueTail.load(std::memory_order_acquire)) {
+        const Change change = queue[head];
+        head = (head + 1) % static_cast<uint32_t>(queue.size());
+        queueHead.store(head, std::memory_order_release);
+        if (const ClapParamInfo* p = findParam(change.id); p && params) {
+            SingleEvent one;
+            paramEvent(one.event, 0, *p, change.value);
+            params->flush(plugin, &one.api, &out);
+        }
+    }
 }
 
 void ClapPlugin::Impl::destroy() noexcept {
@@ -543,7 +594,14 @@ void ClapPlugin::Impl::destroy() noexcept {
 ClapPlugin::ClapPlugin(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
 ClapPlugin::~ClapPlugin() {
+    // Destroyed on its main thread (clap_plugin.destroy is [main-thread]); the bundle may close here too.
+    assert(!impl_ || impl_->onMain());
     if (impl_) impl_->destroy();
+}
+
+void ClapPlugin::bindMainThread() noexcept {
+    impl_->mainThread.store(std::this_thread::get_id(), std::memory_order_release);
+    if (impl_->bundle) impl_->bundle->bindMainThread();
 }
 
 std::unique_ptr<ClapPlugin> ClapPlugin::create(std::shared_ptr<ClapBundle> bundle, std::string_view id,
@@ -565,8 +623,12 @@ std::unique_ptr<ClapPlugin> ClapPlugin::create(std::shared_ptr<ClapBundle> bundl
     auto impl = std::make_unique<Impl>();
     Impl& s = *impl;
     s.bundle = bundle;
+    if (!bundle->onMainThread()) {
+        result = fail(ClapError::WrongState, "create is a call on the bundle's main thread");
+        return nullptr;
+    }
     s.info = *listed;
-    s.mainThread = std::this_thread::get_id();
+    s.mainThread.store(std::this_thread::get_id(), std::memory_order_release);
     s.host.clap_version = CLAP_VERSION;
     s.host.host_data = &s;
     s.host.name = "C.A.W";
@@ -687,7 +749,9 @@ ClapResult ClapPlugin::activate(double sampleRate, uint32_t minFrames, uint32_t 
     };
     layout(s.inputs, s.inStore, s.inChannels, s.inBuffers);
     layout(s.outputs, s.outStore, s.outChannels, s.outBuffers);
-    s.events.assign(kClapEventCapacity, AnyEvent{});
+    // Room for every caller event (kClapEventCapacity) and one value per parameter (the engine's), so the queue
+    // never crowds them out (process() drains the queue into what is left).
+    s.events.assign(kClapEventCapacity + s.paramInfo.size(), AnyEvent{});
     s.outEvents.assign(kClapOutputEventCapacity, AnyEvent{});
     s.eventCount = s.outCount = 0;
     s.inList = {&s, inSize, inGet};
@@ -705,16 +769,18 @@ ClapResult ClapPlugin::activate(double sampleRate, uint32_t minFrames, uint32_t 
 
 void ClapPlugin::deactivate() noexcept {
     Impl& s = *impl_;
-    if (!s.active) return;
+    assert(s.onMain());
+    if (!s.active || !s.onMain()) return;
     s.stopProcessing();
     s.plugin->deactivate(s.plugin);
     s.active = false;
     s.latency = 0;
+    s.drainQueue();
 }
 
 bool ClapPlugin::parameterValue(uint32_t id, double& value) const noexcept {
     const Impl& s = *impl_;
-    if (!s.params || !s.findParam(id)) return false;
+    if (!s.onMain() || !s.params || !s.findParam(id)) return false;  // get_value is [main-thread]
     double v = 0.0;
     if (!s.params->get_value(s.plugin, id, &v) || !std::isfinite(v)) return false;
     value = v;
@@ -802,8 +868,50 @@ void ClapPlugin::idle() {
     }
     if (s.active && (s.pending.fetch_and(~kRequestLatency, std::memory_order_acq_rel) & kRequestLatency)) s.readLatency();
     // Parameter info is read by the audio thread while active, so it is read again only while inactive.
-    if (!s.active && (s.pending.fetch_and(~kRequestParamInfo, std::memory_order_acq_rel) & kRequestParamInfo))
-        s.readParameters();
+    // While a ClapProcessor holds the parameter list (lockParameterInfo), a rescan is recorded instead.
+    if (!s.active && (s.pending.fetch_and(~kRequestParamInfo, std::memory_order_acq_rel) & kRequestParamInfo)) {
+        if (s.infoLocked) s.rescanNeeded.store(true, std::memory_order_release);
+        else s.readParameters();
+    }
+}
+
+void ClapPlugin::lockParameterInfo() noexcept { impl_->infoLocked = true; }
+bool ClapPlugin::parameterRescanNeeded() const noexcept { return impl_->rescanNeeded.load(std::memory_order_acquire); }
+uint32_t ClapPlugin::deliveredEvents() const noexcept { return impl_->delivered; }
+
+bool ClapPlugin::outputEvent(uint32_t index, ClapOutputEvent& out) const noexcept {
+    const Impl& s = *impl_;
+    if (index >= s.outCount) return false;
+    const AnyEvent& e = s.outEvents[index];
+    out = ClapOutputEvent{};
+    out.frame = e.header.time;
+    out.spaceId = e.header.space_id;
+    out.type = e.header.type;
+    if (e.header.space_id != CLAP_CORE_EVENT_SPACE_ID) return true;
+    switch (e.header.type) {
+        case CLAP_EVENT_NOTE_ON:
+        case CLAP_EVENT_NOTE_OFF:
+        case CLAP_EVENT_NOTE_CHOKE:
+        case CLAP_EVENT_NOTE_END:
+            if (e.header.size >= sizeof(clap_event_note_t)) {
+                out.noteId = e.note.note_id;
+                out.channel = e.note.channel;
+                out.key = e.note.key;
+                out.value = e.note.velocity;
+            }
+            break;
+        case CLAP_EVENT_PARAM_VALUE:
+            if (e.header.size >= sizeof(clap_event_param_value_t)) {
+                out.paramId = e.value.param_id;
+                out.value = e.value.value;
+            }
+            break;
+        case CLAP_EVENT_MIDI:
+            if (e.header.size >= sizeof(clap_event_midi_t)) std::memcpy(out.midi, e.midi.data, 3);
+            break;
+        default: break;
+    }
+    return true;
 }
 
 // ---- Audio thread
@@ -813,6 +921,7 @@ void ClapPlugin::reset() noexcept {
     if (!s.active) return;
     s.audioThread.store(std::this_thread::get_id(), std::memory_order_release);
     s.inAudioCall.store(true, std::memory_order_release);
+    const FpControlGuard keep;
     s.plugin->reset(s.plugin);
     s.inAudioCall.store(false, std::memory_order_release);
 }
@@ -820,6 +929,7 @@ void ClapPlugin::reset() noexcept {
 bool ClapPlugin::process(const float* const* in, float* const* out, uint32_t frames, const ClapInputEvent* events,
                          uint32_t eventCount, const ClapTransport* transport) noexcept {
     Impl& s = *impl_;
+    s.delivered = 0;
     auto silence = [&] {
         if (out && out[0] && out[1])
             for (uint32_t c = 0; c < 2; ++c) std::memset(out[c], 0, sizeof(float) * frames);
@@ -831,6 +941,7 @@ bool ClapPlugin::process(const float* const* in, float* const* out, uint32_t fra
     s.audioThread.store(std::this_thread::get_id(), std::memory_order_release);
     s.inAudioCall.store(true, std::memory_order_release);
     if (!s.processing) {
+        const FpControlGuard keep;
         s.processing = s.plugin->start_processing(s.plugin);
         if (!s.processing) {
             s.inAudioCall.store(false, std::memory_order_release);
@@ -839,12 +950,15 @@ bool ClapPlugin::process(const float* const* in, float* const* out, uint32_t fra
         }
     }
 
-    // Input events: queued parameter changes at frame 0 (any past the capacity wait for the next block), then the
-    // caller's, kept in frame order and inside the block.
+    // Input events: queued parameter changes at frame 0, then the caller's, kept in frame order and inside the
+    // block. The caller's events have room first (the list holds kClapEventCapacity of theirs and one per
+    // parameter): the queue takes what is left, and a change that does not fit waits for the next block.
     s.eventCount = 0;
+    s.delivered = 0;
     const uint32_t capacity = static_cast<uint32_t>(s.events.size());
+    const uint32_t callerRoom = std::min(events ? eventCount : 0u, capacity);
     for (uint32_t head = s.queueHead.load(std::memory_order_relaxed);
-         head != s.queueTail.load(std::memory_order_acquire) && s.eventCount < capacity;) {
+         head != s.queueTail.load(std::memory_order_acquire) && s.eventCount < capacity - callerRoom;) {
         const Impl::Change change = s.queue[head];
         head = (head + 1) % static_cast<uint32_t>(s.queue.size());
         s.queueHead.store(head, std::memory_order_release);
@@ -906,6 +1020,7 @@ bool ClapPlugin::process(const float* const* in, float* const* out, uint32_t fra
         }
         if (ok) {
             ++s.eventCount;
+            ++s.delivered;
             lastFrame = frame;
         } else {
             s.droppedEvents.fetch_add(1, std::memory_order_relaxed);
@@ -913,9 +1028,8 @@ bool ClapPlugin::process(const float* const* in, float* const* out, uint32_t fra
     }
 
     // Audio: the caller's stereo into input port 0 (a mono port takes their mean), every other channel silent.
-    // (A side with no ports has no store: memset of its null data would be undefined even for 0 bytes.)
-    if (!s.inStore.empty()) std::memset(s.inStore.data(), 0, sizeof(float) * s.inStore.size());
-    if (!s.outStore.empty()) std::memset(s.outStore.data(), 0, sizeof(float) * s.outStore.size());
+    for (float* channel : s.inChannels) std::memset(channel, 0, sizeof(float) * frames);
+    for (float* channel : s.outChannels) std::memset(channel, 0, sizeof(float) * frames);
     if (in && in[0] && in[1] && !s.inputs.empty() && s.inputs[0].channels) {
         float* const* port = s.inBuffers[0].data32;
         if (s.inputs[0].channels == 1) {
@@ -953,7 +1067,11 @@ bool ClapPlugin::process(const float* const* in, float* const* out, uint32_t fra
     proc.out_events = &s.outList;
     s.outCount = 0;
     for (clap_audio_buffer_t& b : s.outBuffers) b.constant_mask = 0;
-    const clap_process_status status = s.plugin->process(s.plugin, &proc);
+    clap_process_status status;
+    {
+        const FpControlGuard keep;  // the caller's rounding and flush-to-zero, whatever the plug-in does to them
+        status = s.plugin->process(s.plugin, &proc);
+    }
     s.steadyTime += frames;
     s.inAudioCall.store(false, std::memory_order_release);
     if (status == CLAP_PROCESS_ERROR || s.outputs.empty() || s.outputs[0].channels == 0) {

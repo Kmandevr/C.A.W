@@ -6,10 +6,15 @@
 // isolated host process. Every call into the plug-in is untrusted: function pointers are checked before each call,
 // strings are copied with bounds, counts are clamped, and anything a plug-in gets wrong refuses with a reason.
 //
-// Threads follow CLAP's two symbolic threads (clap/ext/thread-check.h): the thread that creates a ClapPlugin is its
-// main thread for its whole life (open, create, activate, deactivate, parameters, state, idle); process() runs on
-// the audio thread, which is whichever thread calls it (one at a time). Only process() and setParameter() are
-// real-time safe: no allocation, lock, log or I/O (everything they use is preallocated by activate()).
+// Threads follow CLAP's two symbolic threads (clap/ext/thread-check.h). A bundle and every plug-in made from it share
+// one main thread: the thread that opened the bundle, until bindMainThread() moves it (call it on the new thread,
+// while no other thread uses them). Open, create, activate, deactivate, parameters, state, idle, destroying a plug-in
+// and closing the bundle (dropping its last reference, which runs deinit and unloads the code) happen there; a
+// debug build asserts it in the destructors, and the other calls refuse (WrongState) or do nothing elsewhere.
+// process() and reset() run on the audio thread, which is whichever thread calls them (one at a time). Only
+// process(), reset() and setParameter() (while active) are real-time safe: no allocation, lock, log or I/O
+// (everything they use is preallocated by activate()). Which thread is the main one when the engine wires this in
+// (the control thread in-process, the isolated host's loop) is the later batch's choice (docs/decisions.md).
 
 #include <atomic>
 #include <cstddef>
@@ -18,6 +23,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace caw::hosting {
@@ -87,7 +93,19 @@ struct ClapInputEvent {
     // ParamValue: a parameter id and its plain value (clamped to the parameter's range).
     uint32_t paramId = 0;
     double value = 0.0;
-    // Midi: a MIDI 1.0 message, sent as is to note port 0 when it takes the MIDI dialect (else dropped).
+    // Midi: a MIDI 1.0 channel message, sent as is to note port 0 when it takes the MIDI dialect (else dropped).
+    uint8_t midi[3] = {0, 0, 0};
+};
+
+// An event the plug-in pushed in the last block (its CLAP type and space; the fields its type has).
+struct ClapOutputEvent {
+    uint32_t frame = 0;
+    uint16_t spaceId = 0;
+    uint16_t type = 0;  // CLAP_EVENT_* in the core space
+    int32_t noteId = -1;
+    int16_t channel = -1, key = -1;
+    uint32_t paramId = 0;
+    double value = 0.0;  // a note's velocity or a parameter's value
     uint8_t midi[3] = {0, 0, 0};
 };
 
@@ -137,6 +155,9 @@ public:
     ClapPlugin(const ClapPlugin&) = delete;
     ClapPlugin& operator=(const ClapPlugin&) = delete;
 
+    // Makes the calling thread the main thread of this plug-in and its bundle (see the top of this file).
+    void bindMainThread() noexcept;
+
     const ClapPluginInfo& info() const noexcept;
     const std::vector<ClapPortInfo>& audioInputs() const noexcept;
     const std::vector<ClapPortInfo>& audioOutputs() const noexcept;
@@ -172,6 +193,11 @@ public:
 
     // Messages from the plug-in's log extension (called off the audio thread only; the sink must be thread-safe).
     void setLogSink(LogSink sink);
+
+    // While a holder keeps views of parameters() (ClapProcessor does), a rescan of parameter info the plug-in asks
+    // for is not done: parameterRescanNeeded() turns true instead, for the owner to recreate the holder.
+    void lockParameterInfo() noexcept;
+    bool parameterRescanNeeded() const noexcept;
     uint64_t droppedLogMessages() const noexcept;
 
     // ---- Audio thread
@@ -185,6 +211,9 @@ public:
     uint64_t droppedEvents() const noexcept;
     // Events the plug-in pushed in the last block (audio thread, valid until the next process()).
     uint32_t outputEventCount() const noexcept;
+    bool outputEvent(uint32_t index, ClapOutputEvent& out) const noexcept;
+    // How many of the caller's events the last process() put in the plug-in's list (0 when it failed before that).
+    uint32_t deliveredEvents() const noexcept;
 
     // The thread-check answers (exposed for tests).
     bool isMainThread() const noexcept;
@@ -213,6 +242,8 @@ public:
     const std::vector<ClapPluginInfo>& plugins() const noexcept { return plugins_; }
     const std::vector<std::string>& skipped() const noexcept { return skipped_; }
     const ClapPluginInfo* find(std::string_view id) const noexcept;
+    bool onMainThread() const noexcept;
+    void bindMainThread() noexcept;  // ClapPlugin::bindMainThread calls it
 
 private:
     friend class ClapPlugin;
@@ -222,6 +253,7 @@ private:
     const void* entry_ = nullptr;    // const clap_plugin_entry_t*
     const void* factory_ = nullptr;  // const clap_plugin_factory_t*
     bool initialised_ = false;
+    std::atomic<std::thread::id> mainThread_{};
     std::vector<ClapPluginInfo> plugins_;
     std::vector<std::string> skipped_;
 };

@@ -708,6 +708,13 @@ if(CAW_PLUGIN_HOSTING)
   target_link_libraries(caw_plugin_hosting PUBLIC CAW::SDK PRIVATE caw_clap_headers ${CMAKE_DL_LIBS})
   target_compile_options(caw_plugin_hosting PRIVATE ${CAW_FLAGS})
   if(CAW_CLAP AND CAW_TOOLS)
+    # A raw CLAP bundle of misbehaving plug-ins (flips flush-to-zero, logs from process, a missing function, no id).
+    add_library(caw_clap_hosting_fixture MODULE tests/clap_hosting_fixture.cpp)
+    target_include_directories(caw_clap_hosting_fixture PRIVATE src/hosting)
+    target_link_libraries(caw_clap_hosting_fixture PRIVATE caw_clap_headers)
+    set_target_properties(caw_clap_hosting_fixture PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME caw-hosting-fixture
+      CXX_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts"
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts")
     add_executable(caw_clap_hosting_tests tests/test_main.cpp tests/clap_host_test.cpp)
     # The allocation counter replaces the global allocation functions, which ThreadSanitizer's runtime defines too.
     if(NOT CAW_TSAN)
@@ -717,11 +724,13 @@ if(CAW_PLUGIN_HOSTING)
     target_compile_options(caw_clap_hosting_tests PRIVATE ${CAW_FLAGS})
     target_include_directories(caw_clap_hosting_tests PRIVATE src tests)
     target_link_libraries(caw_clap_hosting_tests PRIVATE caw_plugin_hosting caw_core caw_clap_headers)
-    add_dependencies(caw_clap_hosting_tests caw_clap_minimal caw_clap_fixture caw_clap_fixture_component)
+    add_dependencies(caw_clap_hosting_tests caw_clap_minimal caw_clap_fixture caw_clap_fixture_component
+      caw_clap_hosting_fixture)
     target_compile_definitions(caw_clap_hosting_tests PRIVATE
       "CAW_CLAP_MINIMAL=\"$<TARGET_FILE:caw_clap_minimal>\""
       "CAW_CLAP_FIXTURE=\"$<TARGET_FILE:caw_clap_fixture>\""
-      "CAW_CLAP_FIXTURE_COMPONENT=\"$<TARGET_FILE:caw_clap_fixture_component>\"")
+      "CAW_CLAP_FIXTURE_COMPONENT=\"$<TARGET_FILE:caw_clap_fixture_component>\""
+      "CAW_HOSTING_FIXTURE=\"$<TARGET_FILE:caw_clap_hosting_fixture>\"")
     add_test(NAME caw_clap_hosting_tests COMMAND caw_clap_hosting_tests)
   elseif(CAW_TOOLS)
     message(STATUS "CAW_PLUGIN_HOSTING without CAW_CLAP: the adapter builds, its tests need CAW_CLAP=ON")

@@ -13,12 +13,17 @@
 // order. latencyFrames is the plug-in's latency, filled in at activate.
 //
 // Parameters: the engine's resolved value for each parameter is sent to the plug-in as a CLAP_EVENT_PARAM_VALUE at
-// frame 0 of the block when it differs from the last value sent (block rate; ClapPlugin::process takes
-// sample-accurate changes for a host that has them). Notes: MIDI 2.0 (UMP type 4) and MIDI 1.0 (type 2) note on
-// and off become CLAP note events at their frames (note id n > 0 becomes CLAP note id n - 1, the reverse of the
-// CLAP export); other MIDI 1.0 channel messages pass as MIDI; anything else is dropped.
+// frame 0 of the block when it differs from the last value the plug-in received (block rate; ClapPlugin::process
+// takes sample-accurate changes for a host that has them). The event list always has room for one per parameter,
+// and after loadState every value is sent again. Notes: MIDI 2.0 (UMP type 4) and MIDI 1.0 (type 2) note on and
+// off become CLAP note events at their frames (note id n > 0 becomes CLAP note id n - 1, the reverse of the CLAP
+// export); MIDI 2.0 poly pressure, control change, program change, channel pressure and pitch bend become MIDI 1.0
+// bytes (values scaled down by dropping low bits), other MIDI 1.0 channel messages pass as they are; anything else,
+// and notes past the list's capacity, are dropped and counted (droppedNotes()).
 
+#include <atomic>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <string>
 #include <vector>
@@ -51,6 +56,8 @@ public:
     bool loadState(const uint8_t* source, uint32_t size, uint32_t version) noexcept override;
 
     ClapPlugin& plugin() noexcept { return *plugin_; }
+    // Events from the engine that did not reach the plug-in: past the list's capacity, or of a kind not passed on.
+    uint64_t droppedNotes() const noexcept { return droppedNotes_.load(std::memory_order_relaxed); }
 
 private:
     bool run(const float* const* in, float* const* out, uint32_t frames, const ParameterValue* parameters,
@@ -58,11 +65,14 @@ private:
 
     std::unique_ptr<ClapPlugin> plugin_;
     ModuleDescriptor descriptor_;
-    std::vector<std::string> strings_;  // the parameters' ids (decimal CLAP ids), stable for descriptor_
+    std::deque<std::string> strings_;  // the parameters' ids (decimal CLAP ids) and names, stable for descriptor_
     std::vector<PortDescriptor> ports_;
     std::vector<ParameterDescriptor> parameters_;
     std::vector<uint32_t> paramIds_;   // CLAP ids, in descriptor order
-    std::vector<double> lastSent_;     // the value last sent per parameter (NaN: none yet)
+    std::vector<double> lastSent_;     // the value last sent per parameter (NaN: none yet; audio thread)
+    std::vector<uint32_t> sentIndex_;  // per parameter event in a block, its parameter's index
+    std::atomic<bool> resend_{false};  // loadState: send every engine value again
+    std::atomic<uint64_t> droppedNotes_{0};
     std::vector<ClapInputEvent> events_;  // preallocated at activate
     bool notes_ = false;
     bool active_ = false;
