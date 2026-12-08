@@ -33,6 +33,12 @@ class FakeWorkspace implements AgentWorkspace {
   @override
   String? get editBlocked => blocked;
 
+  /// Whether the fake project is a live session's song.
+  bool live = false;
+
+  @override
+  bool get liveSession => live;
+
   @override
   String? check(CollabTree next) =>
       invalidWhen != null && next.node(rootId)!.fields.containsKey(invalidWhen) ? '$invalidWhen is not allowed' : null;

@@ -306,7 +306,7 @@ class AgentEditBook {
         throw EditRefused('op $i: ${e.message}');
       }
       final change = _describe(op, tree);
-      if (workspace.isNative(op, tree) && !workspace.nativeTrusted(op, tree)) {
+      if (workspace.isNative(op, tree) && (workspace.liveSession || !workspace.nativeTrusted(op, tree))) {
         category = AgentCategory.native;
         native.addAll(workspace.describeNative(op, tree));
       }
@@ -460,7 +460,9 @@ class AgentEditBook {
   AgentRequest _submit(EditPreview p, String label, String tool, AgentIdentity agent, String client,
       {String? undoOf, String? Function(CollabTree)? guard}) {
     _expire();
-    final direct = settings().allows(p.category, tool, agent) || _once.remove(_onceKey(p.category, tool, agent));
+    // In a live session native code always waits for the user: no level, rule or earlier trust lets it through.
+    final askNative = p.category == AgentCategory.native && workspace.liveSession;
+    final direct = !askNative && (settings().allows(p.category, tool, agent) || _once.remove(_onceKey(p.category, tool, agent)));
     if (!direct && pending.length >= maxPending) {
       throw const EditRefused('Too many requests are waiting for the user: wait for answers (caw_edit_status)');
     }

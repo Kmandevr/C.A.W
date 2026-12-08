@@ -4,12 +4,15 @@
 library;
 
 export 'blobs.dart';
+export 'client/agents.dart';
 export 'client/client_store.dart';
 export 'client/memory_link.dart';
 export 'client/sync_client.dart';
 export 'codec.dart';
 export 'diagnostics.dart';
 export 'fractional_key.dart';
+export 'host/agents.dart';
+export 'host/author_undo.dart';
 export 'host/crc32.dart';
 export 'host/file_storage.dart';
 export 'host/host_core.dart';

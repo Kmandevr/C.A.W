@@ -8,12 +8,14 @@
 // where it is here (its own file, the session cache, or a path never made while it is fetched) and in the session by
 // the path the tree has. A member never reads a path the session names: it asks the host for every sound the song
 // declares (whatever it holds, so the host learns nothing of its files) and declares only files it made in the
-// copy's own audio folder. Leaving with the song kept moves the session's fetched sounds into the library.
+// copy's own audio folder. Leaving with the song kept moves the session's fetched sounds into the library. An AI
+// connector's edit of the session's song goes up as the AI's own member's ops (agent_sink.dart), never as this user's.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:caw_collab/caw_collab.dart';
+import 'package:caw_collab/mcp.dart' show AgentIdentity;
 import 'package:caw_services/sha256.dart';
 import 'package:flutter/foundation.dart';
 
@@ -23,6 +25,7 @@ import '../audio_edit.dart' show AudioEdit, safeAudioName;
 import '../project.dart';
 import '../project_dependencies.dart';
 import '../project_package.dart' show ProjectPackaging;
+import 'agent_sink.dart';
 import 'assets.dart';
 import 'link.dart';
 import 'project_ops.dart';
@@ -36,7 +39,7 @@ const _localRootFields = {'id', 'created', 'time_spent_s', 'last_export', 'saved
 /// Kinds whose node keeps the project's own id in its `id` field (project_tree.dart).
 const _idKinds = {'track', 'clip', 'audio_clip', 'pattern'};
 
-class SongBridge extends ChangeNotifier {
+class SongBridge extends ChangeNotifier implements AgentSessionSink {
   SongBridge(this.state, this.session, {this.pushDelay = const Duration(milliseconds: 40)});
 
   final AppState state;
@@ -96,6 +99,7 @@ class SongBridge extends ChangeNotifier {
     session.addListener(_onSession);
     state.addListener(_onState);
     state.onProjectEdit = _edited;
+    state.agentSessionSink = this;
     session.onKeep = _keep;
     _sub = _link?.songChanges.listen(_onSong);
     _onSession();
@@ -107,6 +111,7 @@ class SongBridge extends ChangeNotifier {
       session.removeListener(_onSession);
       state.removeListener(_onState);
       if (state.onProjectEdit == _edited) state.onProjectEdit = null;
+      if (identical(state.agentSessionSink, this)) state.agentSessionSink = null;
       if (session.onKeep == _keep) session.onKeep = null;
       unawaited(_sub?.cancel());
     }
@@ -222,6 +227,7 @@ class SongBridge extends ChangeNotifier {
     _client = null;
     _dirty = false;
     _paused = false;
+    _agentEdits.clear();
     state.foreignSongId = null;
     notifyListeners();
   }
@@ -316,6 +322,101 @@ class SongBridge extends ChangeNotifier {
         _ => 'The host didn\'t take that change.',
       });
     }
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // AI members' edits up (agent_sink.dart)
+
+  @override
+  bool get takesAgentEdits => bridging;
+
+  @override
+  AgentMembers? get agents => switch (session.link) {
+        final AgentLink l => l.songAgents,
+        _ => null,
+      };
+
+  final _agentEdits = <SessionAgentEdit>[];
+
+  /// The most AI edits remembered per session (the oldest go first).
+  static const maxAgentEdits = 200;
+
+  @override
+  List<SessionAgentEdit> get agentEdits => List.unmodifiable(_agentEdits);
+
+  @override
+  Future<LocalAgent?> bringAgent(AgentIdentity agent, {List<Grant>? grants}) async {
+    final a = agents, c = _client;
+    if (a == null || c == null || !c.hostSupportsAgents) return null;
+    return a.bring(agent.id, agent.name, grants: grants);
+  }
+
+  @override
+  void dropAgent(AgentIdentity agent) => agents?.leave(agent.id);
+
+  @override
+  void pushAgentEdit(ProjectDoc next, AgentIdentity agent) {
+    final c = _client, a = agents;
+    if (c == null || !c.hasState || !bridging || a == null) throw StateError('The live session can\'t take this edit now');
+    if (!c.hostSupportsAgents) {
+      throw StateError('The session\'s host runs an older C.A.W that can\'t take AI members: the edit was not sent');
+    }
+    final me = a.mine[agent.id];
+    if (me == null || me.status != AgentStatus.joined) {
+      if (me?.status == AgentStatus.refused) throw StateError('The host refused the AI as a member: ${me!.message ?? me.reason}');
+      unawaited(a.bring(agent.id, agent.name, grants: me?.grants));
+      throw StateError('The AI is joining the session as its own member: try again in a moment');
+    }
+    // This user's own edits go up first, as theirs, so none of them rides in the AI's.
+    if (_dirty || _pushTimer != null) _push();
+    final CollabTree want;
+    try {
+      want = _shared(next, c.view);
+    } on Object {
+      throw StateError('This change is over the session\'s limits');
+    }
+    final made = <int>[];
+    for (final op in treeDiff(c.view, want, author: me.id)) {
+      try {
+        made.add(c.edit(op, as: me.id).id);
+      } on OpRejected catch (e) {
+        throw StateError('The session refused part of the edit: ${e.message}');
+      } on ClientFull {
+        throw StateError('Too many changes are waiting for the host');
+      }
+    }
+    if (made.isEmpty) return;
+    _agentEdits.add(SessionAgentEdit(agent, me.id, made));
+    if (_agentEdits.length > maxAgentEdits) _agentEdits.removeAt(0);
+    // The open project follows the session's view now, as the AI's change (no step of this user's undo), so the
+    // connector's next read sees it.
+    _pullTimer?.cancel();
+    _pullTimer = null;
+    _pull();
+  }
+
+  @override
+  Future<UndoOutcome> undoAgentEdit(SessionAgentEdit edit, {bool asAgent = false}) async {
+    final a = agents, c = _client;
+    if (a == null || c == null) return const UndoOutcome(done: false, reason: UndoAnswer.invalid, message: 'Not in a session.');
+    final seqs = <int>[];
+    for (final id in edit.changes) {
+      final s = c.change(id)?.seq;
+      if (s == null) {
+        return const UndoOutcome(done: false, reason: UndoAnswer.invalid, message: 'The host hasn\'t confirmed all of that edit yet.');
+      }
+      seqs.add(s);
+    }
+    final out = await a.undo(author: edit.agentId, seqs: seqs, asAgent: asAgent ? edit.agentId : null);
+    if (out.done) edit.undone = true;
+    return out;
+  }
+
+  @override
+  Future<UndoOutcome> undoByAuthor(String author, List<int> seqs) async {
+    final a = agents;
+    if (a == null) return const UndoOutcome(done: false, reason: UndoAnswer.invalid, message: 'Not in a session.');
+    return a.undo(author: author, seqs: seqs);
   }
 
   // ---------------------------------------------------------------------------------------------------------------
