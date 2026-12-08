@@ -2,6 +2,7 @@
 // beats, harmony, the schema, templates and components), change it through higher-level tools (add a track, write a
 // pattern, set a parameter, a track's mix, add a device) or tree ops, follow and undo its own edits, the connector's
 // status and guide, and render and analyse. Every call passes the user's permissions first.
+import 'dart:async';
 import 'dart:convert';
 
 import '../ids.dart' show rootId;
@@ -25,12 +26,21 @@ const String cawServerInstructionsLead = 'On caw-server these tools read one liv
 
 /// The connector's tool host, for one AI identity.
 class CawAgentTools implements McpToolHost {
-  CawAgentTools({required this.workspace, required this.book, required this.settings, this.agent = AgentIdentity.local});
+  CawAgentTools({required this.workspace, required this.book, required this.settings, this.agent = AgentIdentity.local,
+      this.renderReplyWait = const Duration(seconds: 60)});
 
   final AgentWorkspace workspace;
   final AgentEditBook book;
   final ConnectorSettings Function() settings;
   final AgentIdentity agent;
+
+  /// How long a render or analysis call waits before it answers "rendering" with a job id to ask again with: well
+  /// under the public tunnel's wait ([Assumption] Cloudflare's proxy gives up after about 100 s; its error 524 page
+  /// cites 100-120 s, checked 2026-12-08), so a long render never loses its answer.
+  final Duration renderReplyWait;
+
+  final _jobs = <String, Future<RenderOutcome>>{};
+  int _jobSeq = 0;
 
   /// The most characters one tool result carries.
   static const maxResultChars = 200000;
@@ -64,7 +74,13 @@ class CawAgentTools implements McpToolHost {
     'tail_seconds': {'type': 'number', 'maximum': 10},
   };
 
-  static const _analyseSchema = {'type': 'object', 'properties': _spanProps, 'additionalProperties': false};
+  static const _jobProp = {'type': 'string', 'description': 'a job id a call answered "rendering" with: its result'};
+
+  static const _analyseSchema = {
+    'type': 'object',
+    'properties': {..._spanProps, 'job': _jobProp},
+    'additionalProperties': false,
+  };
 
   static const _renderSchema = {
     'type': 'object',
@@ -76,6 +92,7 @@ class CawAgentTools implements McpToolHost {
       'name': {'type': 'string', 'maxLength': 64},
       'place_track': {'type': 'string', 'description': 'put the file on this track as an audio clip'},
       'place_at': positionSchema,
+      'job': _jobProp,
     },
     'additionalProperties': false,
   };
@@ -214,7 +231,9 @@ class CawAgentTools implements McpToolHost {
   @override
   Future<ToolResult> call(String name, Map<String, Object?> a, McpCaller caller) async {
     final category = categoryOf(name);
-    if (category != null) {
+    // Asking for a render's result is no new render: it was allowed when it started.
+    final polling = (name == 'caw_render' || name == 'caw_analyse') && a.length == 1 && a['job'] != null;
+    if (category != null && !polling) {
       final Gate g;
       try {
         g = await book.gate(category, name, agent, client: caller.label, label: _gateLabel(name, a));
@@ -389,10 +408,15 @@ class CawAgentTools implements McpToolHost {
         final u = book.undo(_text(a, 'id')!, byUser: false, agent: agent, client: caller.label);
         await book.waitFor(u, Duration(seconds: settings().approvalWaitSeconds));
         return _request(u);
-      case 'caw_render':
-        return _render(await workspace.renderer.render(a));
-      case 'caw_analyse':
-        return _render(await workspace.renderer.analyse(a));
+      case 'caw_render' || 'caw_analyse':
+        final job = a['job'];
+        if (job != null) {
+          if (a.length != 1) throw ArgumentError('job goes alone');
+          final f = job is String ? _jobs[job] : null;
+          if (f == null) return ToolResult.error('No render job $job (a job\'s result is given once)');
+          return _awaitRender(f, name, job as String);
+        }
+        return _awaitRender(name == 'caw_render' ? workspace.renderer.render(a) : workspace.renderer.analyse(a), name);
       case 'caw_context':
         final c = workspace.context();
         return c == null ? ToolResult.error('No project is open in C.A.W') : _data(c);
@@ -568,6 +592,24 @@ class CawAgentTools implements McpToolHost {
     return bad || (!r.isEdit && r.status == RequestStatus.pending)
         ? ToolResult(jsonEncode(data), structured: data, isError: true)
         : _data(data);
+  }
+
+  /// [f]'s result when it comes within [renderReplyWait]; else "rendering" with a job id to call [tool] again with.
+  Future<ToolResult> _awaitRender(Future<RenderOutcome> f, String tool, [String? job]) async {
+    final RenderOutcome out;
+    try {
+      out = await f.timeout(renderReplyWait);
+    } on TimeoutException {
+      final id = job ?? 'render${++_jobSeq}';
+      _jobs[id] = f;
+      while (_jobs.length > 8) {
+        _jobs.remove(_jobs.keys.first);
+      }
+      return _data({'status': 'rendering', 'job': id,
+        'next': 'Still rendering in C.A.W. Call $tool with {"job": "$id"} for the result.'});
+    }
+    if (job != null) _jobs.remove(job);
+    return _render(out);
   }
 
   static ToolResult _render(RenderOutcome r) => r.available

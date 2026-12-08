@@ -1,7 +1,10 @@
 // The AI's requests (packages/caw_collab/lib/mcp/edits.dart, permissions.dart and the tools): the auto-allow level,
-// Allow once / Allow always / Deny and revoking rules; reads asking when the level says so; native code at the top;
+// Allow once / Allow always / Deny and revoking rules; reads never asking; native code at the top; a long render
+// answering with a job to ask again with;
 // an undo classed by what it really does and refused when it would hide or overwrite later work, re-checked when
 // approved; settled edits dropping what they no longer need; history kept across restarts; the agent's identity.
+import 'dart:async';
+
 import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_collab/mcp.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -369,6 +372,34 @@ void main() {
     });
   });
 
+  group('long renders', () {
+    test('a render slower than the reply wait answers "rendering" with a job; asking with the job gives the result once',
+        () async {
+      final slow = _SlowRenderer();
+      ws.render = slow;
+      tools = CawAgentTools(workspace: ws, book: book, settings: () => settings,
+          renderReplyWait: const Duration(milliseconds: 20));
+      final first = await call('caw_analyse', const {});
+      expect(first.isError, false);
+      expect(first.structured!['status'], 'rendering');
+      final job = first.structured!['job'] as String;
+      expect((await call('caw_analyse', {'job': job})).structured!['status'], 'rendering');
+      slow.done.complete(const RenderOutcome.done({'peakDb': -6.0}));
+      final done = await call('caw_analyse', {'job': job});
+      expect(done.structured!['peakDb'], -6.0);
+      expect((await call('caw_analyse', {'job': job})).isError, true);  // given once
+      // Asking for a render's result doesn't ask the user again.
+      settings.autoAllow = AutoAllow.nothing;
+      slow.done = Completer();
+      settings.addRule(AgentCategory.render, AgentIdentity.local, tool: 'caw_render');
+      final r = await call('caw_render', const {});
+      settings.rules.clear();
+      expect(r.structured!['status'], 'rendering');
+      slow.done.complete(const RenderOutcome.done({'path': 'x.wav'}));
+      expect((await call('caw_render', {'job': r.structured!['job']})).structured!['path'], 'x.wav');
+    });
+  });
+
   group('memory and history', () {
     test('a settled edit drops the tree it was checked on and the before/after values', () async {
       settings.autoAllow = AutoAllow.edits;
@@ -497,4 +528,12 @@ void main() {
       expect((await call('caw_read_node', {'id': 'tmissing0'})).isError, true);
     });
   });
+}
+
+class _SlowRenderer implements AgentRenderer {
+  Completer<RenderOutcome> done = Completer();
+  @override
+  Future<RenderOutcome> render(Map<String, Object?> request) => done.future;
+  @override
+  Future<RenderOutcome> analyse(Map<String, Object?> request) => done.future;
 }

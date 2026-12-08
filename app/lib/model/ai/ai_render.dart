@@ -19,6 +19,7 @@ import '../collab/project_tree.dart';
 import '../project.dart';
 import '../song_export.dart' show SongRenderStarter, startNativeSongRender;
 import 'ai_actions.dart';
+import 'music_theory.dart';
 
 /// What the renderer needs from the app.
 abstract interface class AgentRenderHost {
@@ -56,6 +57,10 @@ abstract final class AgentRenderLimits {
 
   /// A ten-minute stereo 32-bit float file at 96 kHz is about 461 MB; anything bigger is refused before reading.
   static const maxFileBytes = 512 * 1024 * 1024;
+
+  /// caw_analyse's default span (the loop range or the song) is cut to this many seconds of audio, so the reply
+  /// comes back well within the tunnel's wait ([Assumption] a phone renders a 20 s mix in well under a minute).
+  static const analyseDefaultSeconds = 20.0;
 }
 
 /// The span, source and destination an AI's render request names, checked.
@@ -167,7 +172,17 @@ class AppAgentRenderer implements AgentRenderer {
     if (blocked != null) return RenderOutcome.unavailable(blocked);
     final p = host.project;
     final tree = ProjectTree.toTree(p, author: AgentIdentity.local.id);
-    final spec = AgentRenderSpec.parse(a, p, tree, host.view);
+    var spec = AgentRenderSpec.parse(a, p, tree, host.view);
+    String? shortened;
+    final defaultSpan = a['start'] == null && a['end'] == null && a['length_beats'] == null && a['length_seconds'] == null;
+    if (!keep && defaultSpan && spec.seconds > AgentRenderLimits.analyseDefaultSeconds) {
+      final end = p.stepAtSeconds(p.secondsAtStep(spec.startStep) + AgentRenderLimits.analyseDefaultSeconds);
+      shortened = 'The default span (${spec.seconds.toStringAsFixed(1)} s) was cut to its first '
+          '${AgentRenderLimits.analyseDefaultSeconds.round()} s so the answer arrives in time: pass start and end to '
+          'analyse the rest in pieces';
+      spec = AgentRenderSpec(startStep: spec.startStep, endStep: end,
+          seconds: AgentRenderLimits.analyseDefaultSeconds, layer: spec.layer, tailSeconds: spec.tailSeconds);
+    }
     final destination = keep ? (a['destination'] ?? 'project') : 'none';
     if (keep && (destination is! String || !const {'project', 'library'}.contains(destination))) {
       throw ArgumentError('destination must be "project" or "library"');
@@ -227,7 +242,14 @@ class AppAgentRenderer implements AgentRenderer {
         await f.delete();
         return const RenderOutcome.unavailable('The render is over the size cap');
       }
-      final measured = await Isolate.run(() => analyseWavFile(path, full: !keep));
+      // Each beat's start, in seconds into the file, for the chromagram.
+      final beatSteps = [for (var s = spec.startStep; s < spec.endStep - 1e-9; s += 4) s];
+      final t0 = p.secondsAtStep(spec.startStep);
+      final beatSeconds = [for (final s in beatSteps) p.secondsAtStep(s) - t0];
+      final measured = await Isolate.run(() => analyseWavFile(path, full: !keep, beats: beatSeconds));
+      final chroma = measured.remove('chromaByBeat') as List<List<double>>?;
+      final bassChroma = measured.remove('bassChroma') as List<double>?;
+      final totalChroma = measured.remove('chroma') as List<double>?;
       final lufs = file?['lufs'];
       final data = <String, Object?>{
         if (keep) 'path': path,
@@ -238,6 +260,8 @@ class AppAgentRenderer implements AgentRenderer {
         ...measured,
         'integratedLufs': lufs is num && lufs > -200 ? _r(lufs.toDouble()) : null,
         'loudnessBy': 'the engine (ITU-R BS.1770-5, as the Export sheet measures)',
+        'span_note': ?shortened,
+        if (chroma != null && totalChroma != null) 'pitch': audioPitch(p, beatSteps, chroma, totalChroma, bassChroma!),
       };
       if (keep && destination == 'project') {
         final asset = AudioAssetDoc(id: newId('a'), path: path, name: name, seconds: seconds, channels: 2, sourceRate: rate);
@@ -271,7 +295,11 @@ const List<double> octaveBands = [31.5, 63, 125, 250, 500, 1000, 2000, 4000, 800
 /// sample peak and RMS (dBFS, all channels), and with [full] also octave-band levels (dB, a band-pass per band on the
 /// mono mix) and onset times (a 10 ms energy envelope rising 9 dB over the last 50 ms and above -50 dBFS, 50 ms
 /// apart, at most 500). Throws [FormatException] for a file it can't read.
-Map<String, Object?> analyseWavFile(String path, {bool full = true}) {
+///
+/// With [full] and [beats] (each beat's start in seconds into the file), also a chromagram: the energy of each pitch
+/// class (a 4096-point FFT per block, 55 Hz to 5 kHz, equal temperament at A4 = 440 Hz) per beat (`chromaByBeat`),
+/// over the whole file (`chroma`) and below 260 Hz (`bassChroma`), as raw lists for [audioPitch].
+Map<String, Object?> analyseWavFile(String path, {bool full = true, List<double> beats = const []}) {
   final f = File(path).openSync();
   try {
     final head = f.readSync(12);
@@ -306,7 +334,7 @@ Map<String, Object?> analyseWavFile(String path, {bool full = true}) {
     final float = format == 3 && bits == 32;
     if (!float && !(format == 1 && (bits == 16 || bits == 24 || bits == 32))) throw FormatException('unsupported WAV format $format/$bits');
     final width = bits ~/ 8, frameBytes = width * channels;
-    final m = _Meter(rate, full);
+    final m = _Meter(rate, full, full ? beats : const []);
     var left = dataLength! - dataLength % frameBytes;
     const blockFrames = 8192;
     while (left > 0) {
@@ -339,7 +367,7 @@ Map<String, Object?> analyseWavFile(String path, {bool full = true}) {
 }
 
 class _Meter {
-  _Meter(this.rate, this.full) {
+  _Meter(this.rate, this.full, this.beats) {
     for (final fc in octaveBands) {
       if (fc >= rate / 2.2) continue;
       // A constant-skirt band-pass (RBJ cookbook) one octave wide around fc.
@@ -355,7 +383,9 @@ class _Meter {
 
   final int rate;
   final bool full;
+  final List<double> beats;
   final _bands = <_Band>[];
+  late final _chroma = _Chroma(rate, beats);
   double _peak = 0, _sum = 0;
   int _samples = 0, _frames = 0;
   late final int _hop;
@@ -375,6 +405,7 @@ class _Meter {
   void frame(double mono) {
     _frames++;
     if (!full) return;
+    if (beats.isNotEmpty) _chroma.add(mono);
     for (final b in _bands) {
       b.run(mono);
     }
@@ -403,7 +434,131 @@ class _Meter {
         'rmsDb': _r(_db(_samples == 0 ? 0 : math.sqrt(_sum / _samples))),
         if (full) 'octaveBandsDb': {for (final b in _bands) '${b.fc}': _r(_db(b.frames == 0 ? 0 : math.sqrt(b.sum / b.frames)))},
         if (full) 'onsetsSeconds': onsets,
+        if (full && beats.isNotEmpty) ..._chroma.result(),
       };
+}
+
+/// A chromagram: blocks of [size] mono samples, Hann-windowed, through an FFT; each bin from 55 Hz to 5 kHz adds its
+/// power to its pitch class (the nearest equal-tempered note, A4 = 440 Hz), per beat by the block's middle.
+class _Chroma {
+  _Chroma(this.rate, this.beats) {
+    for (var k = 1; k < size ~/ 2; k++) {
+      final f = k * rate / size;
+      if (f < 55 || f > 5000) {
+        _pc[k] = -1;
+        continue;
+      }
+      _pc[k] = ((12 * math.log(f / 440) / math.ln2).round() + 69) % 12;
+      _bass[k] = f < 260;
+    }
+    for (var i = 0; i < size; i++) {
+      _window[i] = 0.5 - 0.5 * math.cos(2 * math.pi * i / (size - 1));
+    }
+  }
+
+  static const size = 4096;
+  final int rate;
+  final List<double> beats;
+  final _pc = Int8List(size ~/ 2);
+  final _bass = List<bool>.filled(size ~/ 2, false);
+  final _window = Float64List(size);
+  final _re = Float64List(size), _im = Float64List(size);
+  final _buf = Float64List(size);
+  int _n = 0, _blocks = 0;
+  late final byBeat = [for (final _ in beats) List<double>.filled(12, 0)];
+  final total = List<double>.filled(12, 0), bass = List<double>.filled(12, 0);
+
+  void add(double x) {
+    _buf[_n++] = x;
+    if (_n < size) return;
+    _n = 0;
+    final mid = (_blocks++ * size + size / 2) / rate;
+    var beat = 0;
+    while (beat + 1 < beats.length && beats[beat + 1] <= mid) {
+      beat++;
+    }
+    for (var i = 0; i < size; i++) {
+      _re[i] = _buf[i] * _window[i];
+      _im[i] = 0;
+    }
+    fft(_re, _im);
+    final into = byBeat.isEmpty ? null : byBeat[beat];
+    for (var k = 1; k < size ~/ 2; k++) {
+      final pc = _pc[k];
+      if (pc < 0) continue;
+      final power = _re[k] * _re[k] + _im[k] * _im[k];
+      into?[pc] += power;
+      total[pc] += power;
+      if (_bass[k]) bass[pc] += power;
+    }
+  }
+
+  Map<String, Object?> result() => {'chromaByBeat': byBeat, 'chroma': total, 'bassChroma': bass};
+}
+
+/// An in-place radix-2 FFT of [re] and [im] (their length a power of two).
+void fft(Float64List re, Float64List im) {
+  final n = re.length;
+  for (var i = 1, j = 0; i < n; i++) {
+    var bit = n >> 1;
+    for (; j & bit != 0; bit >>= 1) {
+      j ^= bit;
+    }
+    j ^= bit;
+    if (i < j) {
+      final tr = re[i], ti = im[i];
+      re[i] = re[j];
+      im[i] = im[j];
+      re[j] = tr;
+      im[j] = ti;
+    }
+  }
+  for (var len = 2; len <= n; len <<= 1) {
+    final ang = -2 * math.pi / len;
+    final wr = math.cos(ang), wi = math.sin(ang);
+    for (var i = 0; i < n; i += len) {
+      var cr = 1.0, ci = 0.0;
+      for (var k = 0; k < len ~/ 2; k++) {
+        final a = i + k, b = a + len ~/ 2;
+        final xr = re[b] * cr - im[b] * ci, xi = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - xr;
+        im[b] = im[a] - xi;
+        re[a] += xr;
+        im[a] += xi;
+        final nr = cr * wr - ci * wi;
+        ci = cr * wi + ci * wr;
+        cr = nr;
+      }
+    }
+  }
+}
+
+/// What caw_analyse says about pitch: per beat (bar and beat from [p]) the strongest pitch classes, the root the bass
+/// holds most, and the key estimate of the whole chromagram.
+Map<String, Object?> audioPitch(ProjectDoc p, List<double> beatSteps, List<List<double>> byBeat, List<double> total,
+    List<double> bass) {
+  final key = estimateKey(total);
+  var root = 0;
+  for (var i = 1; i < 12; i++) {
+    if (bass[i] > bass[root]) root = i;
+  }
+  return {
+    'per_beat': [
+      for (var i = 0; i < byBeat.length && i < beatSteps.length; i++)
+        {
+          ...() {
+            final at = agentPosition(p, beatSteps[i]);
+            return {'bar': at['bar'], 'beat': at['beat']};
+          }(),
+          'strongest': [for (final pc in strongPitchClasses(byBeat[i], floor: 0.35).take(4)) pitchClassNames[pc]],
+        },
+    ],
+    'root': bass.any((x) => x > 0) ? pitchClassNames[root] : null,
+    'key': key?.toJson(),
+    'method': 'a chromagram of the rendered audio (FFT, 55 Hz-5 kHz, A4 = 440 Hz): strongest pitch classes per beat; '
+        'the root is the strongest pitch class below 260 Hz; the key correlates the whole chromagram with the '
+        'Krumhansl-Kessler profiles. Overtones and drums blur it: caw_harmony reads the notes exactly.',
+  };
 }
 
 class _Band {

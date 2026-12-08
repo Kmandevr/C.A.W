@@ -123,6 +123,31 @@ void main() {
       expect(onsets[1] as double, closeTo(1.0, 0.011));
     });
 
+    test('the chromagram: an A minor chord over an A bass reads A C E per beat, root A, and a key around A minor',
+        () {
+      final path = '${dir.path}/chord.wav';
+      // Two beats of A2 (110 Hz) under A3 C4 E4, then two of F2 under F3 A3 C4 (equal temperament).
+      double hz(int midi) => 440 * math.pow(2, (midi - 69) / 12).toDouble();
+      List<double> chord(List<int> notes) {
+        final parts = [for (final n in notes) sine(hz(n), 0.15, 24000)];
+        return [for (var i = 0; i < 24000; i++) parts.fold(0.0, (s, p) => s + p[i])];
+      }
+      final am = chord([45, 57, 60, 64]), f = chord([41, 53, 57, 60]);
+      writeFloatWav(path, [...am, ...am, ...f, ...f]);
+      final m = analyseWavFile(path, beats: const [0, 0.5, 1, 1.5]);
+      final byBeat = m['chromaByBeat'] as List<List<double>>;
+      expect(byBeat, hasLength(4));
+      final p = ProjectDoc(id: 's', name: 's', bpm: 120);
+      final pitch = audioPitch(p, const [0, 4, 8, 12], byBeat, m['chroma'] as List<double>, m['bassChroma'] as List<double>);
+      final beats = (pitch['per_beat'] as List).cast<Map>();
+      expect(beats.first['strongest'], containsAll(['A', 'C', 'E']));
+      expect(beats.last['strongest'], containsAll(['F', 'A', 'C']));
+      expect(beats.first['bar'], 1);
+      expect(beats.last['beat'], 4.0);
+      expect(pitch['root'], anyOf('A', 'F'));
+      expect(((pitch['key'] as Map)['key'] as String), anyOf('A minor', 'C major', 'F major', 'D minor'));
+    });
+
     test('a file that is not a WAV is refused', () {
       File('${dir.path}/x.wav').writeAsStringSync('not audio at all');
       expect(() => analyseWavFile('${dir.path}/x.wav'), throwsFormatException);
@@ -192,6 +217,20 @@ void main() {
       expect(out.data.containsKey('path'), false);
       expect(out.data['octaveBandsDb'], isA<Map>());
       expect(Directory(requests.single['out_dir'] as String).existsSync(), false);
+    });
+
+    test('caw_analyse cuts a long default span to 20 s and says so; an explicit span is kept, with pitch per beat',
+        () async {
+      final r = AppAgentRenderer(host, starter: fake);
+      host.project.loopRange = false;
+      host.project.loopBars = 64;  // 64 bars at 120 BPM: 128 s
+      final cut = await r.analyse(const {});
+      expect(cut.available, true, reason: cut.reason);
+      expect(cut.data['span_note'], contains('20 s'));
+      expect(requests.last['end_steps'] - requests.last['start_steps'], 160);  // 20 s at 120 BPM is 40 beats
+      final kept = await r.analyse({'start': {'bar': 1}, 'length_beats': 4});
+      expect(kept.data.containsKey('span_note'), false);
+      expect(((kept.data['pitch'] as Map)['per_beat'] as List), hasLength(4));
     });
 
     test('limits: ten minutes, one render at a time, and a session-only copy is never rendered', () async {

@@ -45,9 +45,10 @@ Facts:
   caw_context say which.
 - Ask the user first: plain edits land at the default level; new tracks, deletes, renders and native code wait for
   the user's answer in C.A.W (the call says "pending"). Reads and caw_analyse never ask.
-- Rendering costs time: caw_analyse renders up to 20 s by default and says when it shortened the span. Through the
-  public link a reply must come within about 100 s (Cloudflare's limit), so analyse short spans. The app must stay
-  open: if the user closes it, or the phone stops it in the background, calls fail.''';
+- Rendering costs time: caw_analyse renders up to 20 s by default and says when it shortened the span. A render or
+  analysis still running after a minute answers {"status": "rendering", "job": id}: call the same tool with
+  {"job": id} for the result (through the public link a reply must come within about 100 s). The app must stay
+  open: if the user closes it, calls fail.''';
 
 /// One tool's help: when to use it, an example call's arguments (JSON), and pitfalls.
 class ToolHelp {
