@@ -156,6 +156,10 @@ class NetSettings {
   /// The WebSocket path's prefix; a member asks for `<pathPrefix><session id>`, which names its session.
   static const pathPrefix = '/caw/$netProtocolVersion/';
 
+  /// The admin endpoint's WebSocket path (the standalone server's admin protocol). What follows [pathPrefix] holds a
+  /// slash, so it is never a session id.
+  static const adminPath = '${pathPrefix}admin/1';
+
   /// The WebSocket path for [sessionId].
   static String pathFor(String sessionId) => '$pathPrefix$sessionId';
 }
@@ -189,6 +193,9 @@ abstract final class NetRefusal {
 
   /// Another connection from the same device replaced this knock.
   static const replaced = 'replaced';
+
+  /// The server's admin removed this member from the session for a while.
+  static const kicked = 'kicked';
 }
 
 /// What the device signs: the session, the host certificate it pinned and the host's fresh nonce, so a join can't

@@ -49,6 +49,15 @@ typedef PasswordCheck = Future<bool> Function(PasswordHash hash, String password
 
 Future<bool> isolatePasswordCheck(PasswordHash hash, String password) => Isolate.run(() => hash.verify(password));
 
+/// [PasswordHash.create] on another isolate, under this isolate's [PasswordHash.floor] (which tests lower).
+Future<PasswordHash> isolatePasswordCreate(String password, int iterations) {
+  final floor = PasswordHash.floor;
+  return Isolate.run(() {
+    PasswordHash.floor = floor;
+    return PasswordHash.create(password, iterations: iterations);
+  });
+}
+
 /// The host's lifecycle.
 enum HostState {
   running,
@@ -1287,6 +1296,22 @@ class HostCore {
       outbox.close(id, Refused.sessionEnded);
     }
     _conns.clear();
+  }
+
+  /// Disconnects every connection of [member] (the server's admin removing it for a while) with [Refused.kicked].
+  /// Its access is unchanged: whether it may come back is the transport's call. Returns how many connections closed.
+  int disconnectMember(String member, {String message = 'The host removed you from the session for a while.'}) {
+    final ids = [for (final e in _conns.entries) if (e.value.member == member) e.key];
+    for (final id in ids) {
+      outbox.send(id, Refused(epoch: _epoch, reason: Refused.kicked, message: message));
+      outbox.close(id, Refused.kicked);
+      _conns.remove(id);
+    }
+    if (ids.isNotEmpty && _state == HostState.running) {
+      _left(member);
+      _sendSessionUpdates();
+    }
+    return ids.length;
   }
 
   /// Opens an ended session again within its resume window.

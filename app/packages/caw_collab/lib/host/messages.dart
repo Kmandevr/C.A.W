@@ -328,6 +328,9 @@ final class Refused extends HostMessage {
   static const busy = 'busy';
   static const locked = 'locked';
 
+  /// The host's operator disconnected the member for a while (the server's admin protocol).
+  static const kicked = 'kicked';
+
   @override
   String get type => 'refused';
   @override

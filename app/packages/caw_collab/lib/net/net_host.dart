@@ -100,7 +100,31 @@ class NetRateLimit {
   }
 }
 
-enum _Stage { opening, knocking, admitted }
+enum _Stage { opening, knocking, admitted, admin }
+
+/// A connection to the host's admin endpoint ([NetSettings.adminPath]), handed to [NetHost.onAdmin] once TLS and the
+/// WebSocket upgrade are done. Until [authenticated] it is held to [NetSettings.handshakeTimeout] and counts as an
+/// unjoined connection; after, it stays while it pings within [NetSettings.idleTimeout].
+abstract interface class NetAdminLink {
+  /// The peer's address.
+  String get address;
+
+  /// Whether it came from off the host's network.
+  bool get offNetwork;
+
+  /// The certificate fingerprint the host presented (what the peer pinned).
+  String get fingerprint;
+
+  void send(String text);
+  void close([String reason = '']);
+  set onMessage(void Function(String text)? f);
+
+  /// Called once when the connection ends, whichever side ended it.
+  set onClose(void Function()? f);
+
+  /// The peer proved it is an admin (or just paired): lift the handshake deadline and the unjoined limits.
+  void authenticated();
+}
 
 class _Peer {
   _Peer(this.id, this.address, this.group, {required this.offNetwork});
@@ -134,6 +158,9 @@ class _Peer {
 
   /// Its first hello reached the host core.
   bool helloSeen = false;
+
+  /// An admin connection's end, for its handler.
+  void Function()? adminClosed;
 }
 
 /// The network listener for one or more sessions' hosts. As a [HostTransport]: give each session's [HostCore]
@@ -227,6 +254,20 @@ class NetHost implements HostTransport {
   /// Called when a knock ends without an answer (the device left, or it timed out).
   void Function(Knock knock)? onKnockGone;
 
+  /// Takes connections to [NetSettings.adminPath] (the standalone server's admin protocol); with none set they are
+  /// refused.
+  void Function(NetAdminLink link)? onAdmin;
+
+  /// The most admin connections at once.
+  int maxAdminConnections = 4;
+
+  /// The largest message an admin connection may send.
+  int maxAdminMessageBytes = 64 * 1024;
+
+  /// Whether [member] may not join [sessionId] now (the server's admin removed it for a while); checked after the
+  /// join's signature, before anything else.
+  bool Function(String sessionId, String member)? refuseMember;
+
   /// The port it listens on, once started.
   int get port => _server?.port ?? requestedPort;
 
@@ -308,7 +349,8 @@ class NetHost implements HostTransport {
   // Opening
 
   /// Not yet a welcomed member nor a knock: still opening, or let in by the transport and waiting for the host core.
-  static bool _unjoined(_Peer p) => p.stage == _Stage.opening || (p.stage == _Stage.admitted && !p.welcomed);
+  static bool _unjoined(_Peer p) =>
+      p.stage == _Stage.opening || ((p.stage == _Stage.admitted || p.stage == _Stage.admin) && !p.welcomed);
 
   void _accept(RawSocket socket) {
     final address = netAddressText(_addressOf(socket));
@@ -356,6 +398,7 @@ class NetHost implements HostTransport {
       if (p.gone) return ws.destroy('dropped');
       p.ws = ws;
       ws.onClose = (code, reason) => _gone(p);
+      if (ws.requestPath == NetSettings.adminPath) return _openAdmin(p, ws);
       final session = ws.requestPath.substring(NetSettings.pathPrefix.length);
       final host = _hosts[session];
       if (host == null || host.state != HostState.running) {
@@ -369,6 +412,21 @@ class NetHost implements HostTransport {
     } catch (_) {
       _drop(p, 'the handshake failed');
     }
+  }
+
+  void _openAdmin(_Peer p, WsConnection ws) {
+    final handler = onAdmin;
+    if (handler == null || _peers.values.where((o) => o.stage == _Stage.admin).length >= maxAdminConnections) {
+      ws.send(jsonEncode(refusedMessage(handler == null ? NetRefusal.noSession : NetRefusal.busy,
+          handler == null ? 'This host takes no admin connections.' : 'Too many admin connections: try again shortly.')));
+      ws.close(WsClose.policy, 'admin');
+      return _gone(p, answered: true);
+    }
+    p.stage = _Stage.admin;
+    ws.maxMessageBytes = maxAdminMessageBytes;
+    // Answers (a log page, the session list) are larger than a join; the client reads them at once.
+    p.channel?.maxQueued = 4 * 1024 * 1024;
+    handler(_AdminLink(this, p));
   }
 
   /// The TLS handshake, started once the peer's first bytes (its ClientHello) arrive; an off-network peer that
@@ -414,6 +472,9 @@ class NetHost implements HostTransport {
     if (!identical(_hosts[p.session], host)) return _refuseJoin(p, NetRefusal.noSession, 'The session\'s host restarted: join again.');
     final member = join.member;
     p.member = member;
+    if (refuseMember?.call(p.session!, member) ?? false) {
+      return _refuseJoin(p, NetRefusal.kicked, 'The server\'s admin removed you from this session for a while.');
+    }
     final known = member == host.config.owner || host.knownMembers.contains(member);
     if (!netAdmitsJoin(admission,
         offNetwork: p.offNetwork, known: known, invite: join.invite != null,
@@ -584,7 +645,7 @@ class NetHost implements HostTransport {
       final ws = p.ws;
       if (ws == null || p.stage == _Stage.opening) continue;
       // Before the welcome only whole messages count: pings alone don't hold a slot ([NetSettings.idleTimeout]).
-      final heard = p.stage == _Stage.admitted && !p.welcomed ? ws.lastData : ws.lastHeard;
+      final heard = (p.stage == _Stage.admitted || p.stage == _Stage.admin) && !p.welcomed ? ws.lastData : ws.lastHeard;
       if (now - heard > settings.idleTimeout.inMilliseconds) _drop(p, 'idle');
     }
   }
@@ -607,6 +668,9 @@ class NetHost implements HostTransport {
     _peers.remove(p.id);
     final k = _knocks.remove(p.id);
     if (k != null && !answered) onKnockGone?.call(k);
+    final adminClosed = p.adminClosed;
+    p.adminClosed = null;
+    adminClosed?.call();
     final host = p.host;
     if (p.stage == _Stage.admitted && host != null && identical(_hosts[p.session], host)) {
       if (_sending == 0) {
@@ -635,6 +699,53 @@ class NetHost implements HostTransport {
         _drop(p, 'closing');
       }
     }
+  }
+}
+
+class _AdminLink implements NetAdminLink {
+  _AdminLink(this._net, this._p);
+  final NetHost _net;
+  final _Peer _p;
+
+  @override
+  String get address => _p.address;
+
+  @override
+  bool get offNetwork => _p.offNetwork;
+
+  @override
+  String get fingerprint => _net.certificate.fingerprint;
+
+  @override
+  void send(String text) {
+    if (!_p.gone) _p.ws?.send(text);
+  }
+
+  @override
+  void close([String reason = '']) {
+    if (_p.gone) return;
+    _p.ws?.close(WsClose.normal, reason);
+    _net._gone(_p);
+  }
+
+  @override
+  set onMessage(void Function(String text)? f) => _p.ws?.onMessage = f;
+
+  @override
+  set onClose(void Function()? f) {
+    if (_p.gone) {
+      f?.call();
+    } else {
+      _p.adminClosed = f;
+    }
+  }
+
+  @override
+  void authenticated() {
+    if (_p.gone || _p.welcomed) return;
+    _p.welcomed = true;
+    _p.deadline?.cancel();
+    _p.deadline = null;
   }
 }
 
