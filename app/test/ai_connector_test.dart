@@ -7,7 +7,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:caw/engine/component_info.dart';
 import 'package:caw/engine/engine.dart' show NativeComponentTrust;
 import 'package:caw/model/ai/ai_connector.dart';
 import 'package:caw/model/ai/ai_history_store.dart';
@@ -20,47 +19,8 @@ import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_collab/mcp.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'ai_fake_host.dart';
 import 'mcp_fake_workspace.dart';
-
-class _Host implements AgentProjectHost {
-  _Host(this.project);
-
-  @override
-  ProjectDoc project;
-
-  @override
-  String? editBlocked;
-
-  @override
-  bool liveSession = false;
-
-  List<ProjectOp> touched = [];
-  AgentIdentity? agent;
-  NativeComponentTrust? trust;
-
-  @override
-  void applyAgentProject(ProjectDoc next, Iterable<ProjectOp> touched, AgentIdentity agent) {
-    project = next;
-    this.touched = touched.toList();
-    this.agent = agent;
-  }
-
-  @override
-  NativeComponentTrust? trustFor(String componentId, String fingerprint) => trust;
-
-  @override
-  Map<String, Object?> status() => {'project': project.name};
-
-  @override
-  List<TemplateDoc> trackTemplates = [];
-
-  @override
-  List<NativeComponentInfo> components = const [
-    NativeComponentInfo(id: 'caw.gain', name: 'Gain', role: 'effect', parameters: [
-      ComponentParameterInfo(id: 'gain', name: 'Gain', defaultValue: 1, min: 0, max: 2),
-    ]),
-  ];
-}
 
 ProjectDoc _project() => ProjectDoc(id: 'song', name: 'Song', bpm: 120, modules: [
       ModuleDoc(id: 'pat', name: 'Beat', source: '---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n'),
@@ -226,7 +186,7 @@ void main() {
 
   group('workspace', () {
     test('reads the open project as the tree and commits an edit under the agent\'s identity', () {
-      final host = _Host(_project());
+      final host = FakeAgentHost(_project());
       final ws = AppAgentWorkspace(host);
       expect(ws.projectId, 'song');
       final t = ws.readTree()!;
@@ -243,7 +203,7 @@ void main() {
     });
 
     test('a tree the project reader refuses is reported, not committed', () {
-      final host = _Host(_project());
+      final host = FakeAgentHost(_project());
       final ws = AppAgentWorkspace(host);
       final t = ws.readTree()!;
       final track = t.children(rootId, 'tracks').single;
@@ -254,7 +214,7 @@ void main() {
     });
 
     test('C++ source changes are native and trusted only by the user\'s choice', () {
-      final host = _Host(_project());
+      final host = FakeAgentHost(_project());
       final ws = AppAgentWorkspace(host);
       final t = ws.readTree()!;
       final op = SetOp(node: rootId, field: 'cpp_components', value: [_cpp('cpp-1', 'user.fuzz', 'int x;')],
@@ -271,7 +231,7 @@ void main() {
     });
 
     test('a repeated or empty C++ component id is refused and never trusted', () {
-      final host = _Host(_project())..trust = NativeComponentTrust.trusted;
+      final host = FakeAgentHost(_project())..trust = NativeComponentTrust.trusted;
       final ws = AppAgentWorkspace(host);
       for (final value in [
         [_cpp('cpp-1', 'user.fuzz', 'int x;'), _cpp('cpp-2', 'user.fuzz', 'evil();')],
@@ -286,7 +246,7 @@ void main() {
     });
 
     test('higher-level actions become ops through the project model', () {
-      final host = _Host(_project());
+      final host = FakeAgentHost(_project());
       final ws = AppAgentWorkspace(host);
       final book = AgentEditBook(workspace: ws, settings: () => ConnectorSettings(autoAllow: AutoAllow.edits));
       AgentRequest run(AgentAction a) =>
@@ -343,7 +303,7 @@ void main() {
     });
 
     test('rendering is unavailable', () async {
-      final r = await AppAgentWorkspace(_Host(_project())).renderer.render(const {});
+      final r = await AppAgentWorkspace(FakeAgentHost(_project())).renderer.render(const {});
       expect(r.available, false);
     });
   });

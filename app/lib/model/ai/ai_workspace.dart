@@ -18,6 +18,7 @@ import '../collab/tree_diff.dart';
 import '../cpp_component.dart';
 import '../files_catalog.dart';
 import '../native_trust.dart';
+import 'ai_actions.dart';
 import '../project.dart';
 import '../templates.dart';
 
@@ -47,6 +48,9 @@ abstract interface class AgentProjectHost {
 
   /// The engine's built-in and loaded components.
   List<NativeComponentInfo> get components;
+
+  /// The playhead and what the user has selected ([AgentWorkspace.context], and "playhead" positions).
+  AgentView get view;
 }
 
 /// The workspace over an [AgentProjectHost].
@@ -77,6 +81,12 @@ class AppAgentWorkspace implements AgentWorkspace {
 
   @override
   bool get liveSession => host.liveSession;
+
+  @override
+  Map<String, Object?>? context() {
+    final t = readTree();
+    return t == null ? null : agentContext(host.project, t, host.view);
+  }
 
   @override
   String? check(CollabTree next) {
@@ -286,6 +296,8 @@ class AppAgentWorkspace implements AgentWorkspace {
             l.components.add(ComponentUseDoc(component));
           }
         }
+      case PlaceAction():
+        applyPlace(copy, current, action, host.view);
     }
     final next = ProjectTree.toTree(copy, author: AgentIdentity.local.id);
     return treeDiff(current, next, author: AgentIdentity.local.id);
@@ -356,4 +368,16 @@ class AppStateAgentHost implements AgentProjectHost {
 
   @override
   List<NativeComponentInfo> get components => state.nativeCatalog;
+
+  @override
+  AgentView get view => AgentView(
+        playheadStep: state.playheadStep,
+        playing: state.meters.playing,
+        selectedTrack: state.selectedLayerId,
+        selectedClips: {...state.selectedClipIds, ?state.selectedClipId},
+        timeSelection: switch ((state.timeSelectionStart, state.timeSelectionEnd)) {
+          (final int a, final int b) => (a, b),
+          _ => null,
+        },
+      );
 }

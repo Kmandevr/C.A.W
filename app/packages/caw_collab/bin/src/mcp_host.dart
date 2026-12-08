@@ -72,6 +72,18 @@ class ServerWorkspace implements AgentWorkspace {
   @override
   List<Map<String, Object?>> components() => const [];
 
+  /// The server has no playhead or selection: only the session's tempo and meter.
+  @override
+  Map<String, Object?>? context() {
+    final root = readTree()?.node(rootId);
+    if (root == null) return null;
+    return {
+      'tempo': {'bpm': root.fields['bpm']},
+      if (root.fields['beats_per_bar'] != null) 'beatsPerBar': root.fields['beats_per_bar'],
+      'note': 'caw-server has no playhead or selection: ask the user where they mean',
+    };
+  }
+
   @override
   AgentRenderer get renderer => const UnavailableRenderer('The server has no renderer yet: render in your own tools, or '
       'ask a person in the session to play it');

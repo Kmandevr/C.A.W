@@ -7,6 +7,7 @@ import 'dart:convert';
 import '../ids.dart' show rootId;
 import '../tree.dart';
 import 'edits.dart';
+import 'more_tools.dart';
 import 'permissions.dart';
 import 'settings.dart';
 import 'tools.dart';
@@ -135,6 +136,7 @@ class CawAgentTools implements McpToolHost {
       (const McpTool(name: 'caw_analyse', title: 'Analyse audio', description: 'Measures part of the project (loudness, '
           'spectrum). Not available in this version: the result says so.', inputSchema: _span, readOnly: true),
           AgentCategory.render),
+      ...moreToolDefs,
     ])
       d.$1.name: d,
   };
@@ -285,7 +287,12 @@ class CawAgentTools implements McpToolHost {
         return _render(await workspace.renderer.render(a));
       case 'caw_analyse':
         return _render(await workspace.renderer.analyse(a));
+      case 'caw_context':
+        final c = workspace.context();
+        return c == null ? ToolResult.error('No project is open in C.A.W') : _data(c);
     }
+    final more = moreAction(name, a);
+    if (more != null) return _action(more.$1, more.$2, name, caller);
     throw ArgumentError('unknown tool $name');
   }
 
