@@ -1,5 +1,6 @@
 // The connector's Streamable HTTP listener: POST /mcp only, answered with application/json (never SSE, no GET stream),
-// after the Host and Origin checks, the bearer token, rate and size limits. Binds 127.0.0.1 over plain HTTP unless the
+// after the Host and Origin checks, the bearer token (or, opted into, the secret link /mcp/<link secret>), rate and
+// size limits. Binds 127.0.0.1 over plain HTTP unless the
 // user opts into the local network, which is served over TLS with the connector's own certificate.
 import 'dart:async';
 import 'dart:convert';
@@ -15,13 +16,17 @@ import 'token.dart';
 /// The path of the MCP endpoint.
 const String mcpPath = '/mcp';
 
+/// The path of the secret link: [mcpPath], a slash and the link secret ([ConnectorSettings.linkAccess]).
+String mcpLinkPath(String linkSecret) => '$mcpPath/$linkSecret';
+
 /// Requests over these come back with 503 or 429. In-flight is far under the cap of 200 of the Cloudflare Quick Tunnel
 /// the app can put in front ([Fact] coordinator's check, 2026-12-08). Through it every request arrives from loopback
 /// with Host 127.0.0.1 (cloudflared's --http-host-header), so the Host check below holds and the token is the gate.
 abstract final class HttpLimits {
   static const maxInFlight = 8;
 
-  /// Failed token checks per minute before every unauthenticated request is answered 429 for the rest of it.
+  /// Failed token checks and wrong paths per minute before every unauthenticated request is answered 429 for the
+  /// rest of it.
   static const failedAuthPerMinute = 30;
 
   /// How long a request body may take to arrive.
@@ -56,12 +61,36 @@ class _Window {
 /// Serves an [McpServer] over HTTP. [settings] is read per request (token, limits, origins), so a change, a new
 /// token included, applies to the next request; a change of port or bind needs [stop] and [start].
 class McpHttpServer {
-  McpHttpServer({required this.core, required this.settings, DateTime Function()? clock})
-      : _clock = clock ?? DateTime.now;
+  McpHttpServer({required this.core, required this.settings, bool Function()? linkReachable, DateTime Function()? clock})
+      : _linkReachable = linkReachable ?? _never,
+        _clock = clock ?? DateTime.now;
 
   final McpServer core;
   final ConnectorSettings Function() settings;
   final DateTime Function() _clock;
+
+  /// Whether the host puts this listener on the internet: in the app, while its public tunnel is ready; on a server
+  /// with a stable address, always. Gates the secret link and a cloud AI's foreign Origin. Read per request.
+  final bool Function() _linkReachable;
+  static bool _never() => false;
+
+  /// Compared against when the secret link is off, so a wrong path takes the same time either way.
+  final String _decoy = mcpLinkPath(newLinkSecret());
+
+  /// Whether the secret link answers now: [ConnectorSettings.linkAccess] is on, the listener is bound to this device
+  /// (never the local network) and [linkReachable] says it is reachable.
+  bool get linkActive => _linkActive(settings());
+
+  bool _linkActive(ConnectorSettings s) => s.linkAccess && s.bind == ConnectorBind.localhost && _linkReachable();
+
+  /// Whether a cloud AI can be reaching this listener now: bound to this device and reachable from the internet, with
+  /// the secret link or the public tunnel on. Only then can a foreign Origin be let through (with valid credentials).
+  bool _cloudReachable(ConnectorSettings s) =>
+      s.bind == ConnectorBind.localhost && _linkReachable() && (s.linkAccess || s.publicTunnel);
+
+  /// The app's public tunnel is on and up (never on a server, which ignores the setting): a bearer request may then
+  /// come from a cloud AI.
+  bool _tunnelUp(ConnectorSettings s) => s.publicTunnel && s.bind == ConnectorBind.localhost && _linkReachable();
 
   HttpServer? _server;
   int _inFlight = 0;
@@ -126,14 +155,36 @@ class McpHttpServer {
       if (!_hostAllowed(req, s)) return await _send(res, 403, _noIdError('Forbidden host'));
       final origin = req.headers.value('origin');
       final originOk = origin == null || s.allowedOrigins.contains(origin);
-      if (!originOk) return await _send(res, 403, _noIdError('Forbidden origin'));
-      if (origin != null) {
+      // A cloud AI (ChatGPT, claude.ai) may send an Origin no one listed. Such a request is let through only when it
+      // came the cloud's way and proves it below: the secret link, or the bearer token while the public tunnel is up.
+      // Everything else with a foreign Origin is refused here, as before, and gets no CORS headers either way.
+      if (!originOk && !_cloudReachable(s)) return await _send(res, 403, _noIdError('Forbidden origin'));
+      if (origin != null && originOk) {
         res.headers
           ..set('Access-Control-Allow-Origin', origin)
           ..set('Vary', 'Origin');
       }
-      if (req.uri.path != mcpPath) return await _send(res, 404, null);
-      if (req.method == 'OPTIONS' && origin != null) {
+      // The path: /mcp (bearer token), the secret link (no header), or nothing. A wrong path counts as a failed
+      // attempt; it is compared in constant time against the link, or a decoy of its length while the link is off.
+      final path = req.uri.path;
+      var viaLink = false;
+      if (path != mcpPath) {
+        final active = _linkActive(s);
+        viaLink = tokensEqual(path, active ? mcpLinkPath(s.linkSecret) : _decoy) && active;
+        if (!viaLink) {
+          if (_failedAuth.over(HttpLimits.failedAuthPerMinute)) {
+            res.headers.set('Retry-After', '60');
+            return await _send(res, 429, _noIdError('Too many failed attempts'));
+          }
+          _failedAuth.hit(HttpLimits.failedAuthPerMinute);
+          if (!originOk) return await _send(res, 403, _noIdError('Forbidden origin'));
+          return await _send(res, 404, null);
+        }
+      }
+      if (!originOk && !viaLink && !(_tunnelUp(s) && _authorized(req, s))) {
+        return await _send(res, 403, _noIdError('Forbidden origin'));
+      }
+      if (req.method == 'OPTIONS' && origin != null && originOk) {
         res.headers
           ..set('Access-Control-Allow-Methods', 'POST')
           ..set('Access-Control-Allow-Headers',
@@ -146,11 +197,12 @@ class McpHttpServer {
         res.headers.set('Allow', 'POST');
         return await _send(res, 405, null);
       }
-      if (_failedAuth.over(HttpLimits.failedAuthPerMinute) && !_authorized(req, s)) {
+      final authorized = viaLink || _authorized(req, s);
+      if (_failedAuth.over(HttpLimits.failedAuthPerMinute) && !authorized) {
         res.headers.set('Retry-After', '60');
         return await _send(res, 429, _noIdError('Too many failed attempts'));
       }
-      if (!_authorized(req, s)) {
+      if (!authorized) {
         _failedAuth.hit(HttpLimits.failedAuthPerMinute);
         res.headers.set('WWW-Authenticate', 'Bearer realm="C.A.W", error="invalid_token"');
         return await _send(res, 401, _noIdError('Missing or wrong token'));

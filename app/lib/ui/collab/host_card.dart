@@ -1,13 +1,20 @@
-// The session sheet's Host card: the session's name, lobby and password, contribution rights and LAN listing, with
-// the invite and member defaults under Advanced, and the button that starts hosting.
+// The session sheet's Host card: the session's name, who can join (this network only, or across networks with an
+// invite or a password, which also hosts on mobile data), the lobby and password, contribution rights and LAN
+// listing, with the invite and member defaults under Advanced, and the button that starts hosting. On a phone
+// without Wi-Fi it explains how to host instead of failing.
+import 'dart:async';
+
 import 'package:caw_collab/caw_collab.dart';
 import 'package:flutter/material.dart';
 
 import '../../model/collab/link.dart';
+import '../../model/collab/network_settings.dart' show CrossNetworkSettings;
 import '../../model/collab/rights.dart';
 import '../../model/collab/session.dart';
 import '../../platform/nsd.dart' show NsdLimits, defaultSessionName;
 import '../haptics.dart';
+import '../kit/controls.dart';
+import '../motion.dart';
 import '../theme.dart';
 import 'role_text.dart';
 import 'session_card.dart';
@@ -25,7 +32,37 @@ class _HostCardState extends State<HostCard> {
   late final _password = TextEditingController(text: widget.session.draft.password);
   String? _error;
 
+  /// Whether this device can host for its own network (Wi-Fi or Ethernet); null until known or without a network
+  /// link.
+  bool? _here;
+
   HostDraft get d => widget.session.draft;
+  NetworkLink? get _net => switch (widget.session.link) { final NetworkLink n => n, _ => null };
+  WhoCanJoin get _who => d.who ?? WhoCanJoin.thisNetwork;
+
+  @override
+  void initState() {
+    super.initState();
+    final n = _net;
+    if (n != null) unawaited(_look(n, seed: true));
+  }
+
+  /// Reads the remembered choice (once, when none is made yet) and whether this network can be hosted on.
+  Future<void> _look(NetworkLink n, {bool seed = false}) async {
+    NetAdmission? saved;
+    bool? here;
+    try {
+      if (seed) saved = (await n.networkSettings()).admission;
+      here = await n.canHostThisNetwork();
+    } on Object {
+      // Unknown: hosting says what went wrong if it does.
+    }
+    if (!mounted) return;
+    setState(() {
+      if (saved != null) d.who ??= WhoCanJoin.of(saved);
+      _here = here;
+    });
+  }
 
   @override
   void dispose() {
@@ -40,7 +77,16 @@ class _HostCardState extends State<HostCard> {
     Haptics.tap();
     d.name = _name.text;
     d.password = _password.text;
-    setState(() => _error = null);
+    d.who = _who;
+    final problem = d.problem();
+    setState(() => _error = problem);
+    if (problem != null) return;
+    final n = _net;
+    if (_who == WhoCanJoin.thisNetwork && n != null) {
+      // Not on Wi-Fi now: the card explains how to host on mobile data instead of a failed start.
+      await _look(n);
+      if (_here == false) return;
+    }
     try {
       await widget.session.host();
     } on CollabLinkError catch (e) {
@@ -71,32 +117,49 @@ class _HostCardState extends State<HostCard> {
             onChanged: (v) => d.name = v,
           ),
         ),
-        sessionChoice<Lobby>('lobby', 'Who may join', null, d.lobby,
-            const [(Lobby.private, 'Invited only'), (Lobby.public, 'Anyone nearby')], (v) => _set(() => d.lobby = v),
-            defaultLabel: 'invited only'),
-        if (d.lobby == Lobby.private)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-            child: TextField(
-              key: const ValueKey('host-password'),
-              controller: _password,
-              obscureText: true,
-              decoration: const InputDecoration(
-                  labelText: 'Password (optional)',
-                  helperMaxLines: 2,
-                  helperText: 'Lets people join without an invite. Default: none (invites only).'),
-              onChanged: (v) => d.password = v,
-            ),
-          ),
+        sessionChoice<WhoCanJoin>('who', 'Who can join', null, _who, const [
+          (WhoCanJoin.thisNetwork, 'This network only'),
+          (WhoCanJoin.invite, 'People with an invite'),
+          (WhoCanJoin.password, 'With a password'),
+        ], (v) => _set(() {
+          d.who = v;
+          _error = null;
+        }), defaultLabel: 'this network only', wrap: true),
+        AnimatedSize(
+          duration: Motion.move(Motion.panel, Motion.of(context)),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: Column(key: ValueKey('who-${_who.name}'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            ...switch (_who) {
+              WhoCanJoin.thisNetwork => [
+                  if (_here == false) _mobileData() else
+                    const CardNote('Devices on the same Wi-Fi or Ethernet. Hosting needs Wi-Fi or Ethernet.',
+                        key: ValueKey('who-note'), icon: Icons.wifi),
+                  sessionChoice<Lobby>('lobby', 'On this network', null, d.lobby,
+                      const [(Lobby.private, 'Invited only'), (Lobby.public, 'Anyone nearby')], (v) => _set(() => d.lobby = v),
+                      defaultLabel: 'invited only'),
+                  if (d.lobby == Lobby.private) _passwordField(required: false),
+                ],
+              WhoCanJoin.invite => [
+                  const CardNote('Works on mobile data: people join over the internet with your invite. '
+                      'You let each one in, and the sheet shows whether others can reach you once you host.',
+                      key: ValueKey('who-note'), icon: Icons.public, color: Neon.green),
+                ],
+              WhoCanJoin.password => [
+                  const CardNote('Works on mobile data: people join over the internet with your invite or the password. '
+                      'The sheet shows whether others can reach you once you host.',
+                      key: ValueKey('who-note'), icon: Icons.public, color: Neon.green),
+                  _passwordField(required: true),
+                ],
+            },
+          ]),
+        ),
         sessionChoice<ContributionRights>('rights', 'Contribution rights', d.rights.notice, d.rights,
             [for (final r in ContributionRights.values) (r, r.label)], (v) => _set(() => d.rights = v),
             defaultLabel: ContributionRights.ownerReserved.label.toLowerCase(), wrap: true),
         sessionSwitch('advertise', 'List it nearby', 'Devices on this Wi-Fi see its name; joining still needs an invite.',
             d.advertise, (v) => _set(() => d.advertise = v), defaultOn: defaults.advertise),
-        const CardNote(
-            'Local network only: hosting needs Wi-Fi or Ethernet, and only devices on the same network can join. '
-            'Only the host and people they give a copy to keep the song.',
-            icon: Icons.wifi),
+        const CardNote('Only the host and people they give a copy to keep the song.', icon: Icons.gavel),
       ],
       advanced: [
         sessionChoice<Role>('invite-role', 'New invites give', roleSummary(d.inviteRole), d.inviteRole, roleChoices,
@@ -111,7 +174,7 @@ class _HostCardState extends State<HostCard> {
     ), Padding(
       padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (_error != null) CardNote(_error!, color: Neon.pink, icon: Icons.error_outline),
+        if (_error != null) CardNote(_error!, key: const ValueKey('host-error'), color: Neon.pink, icon: Icons.error_outline),
         FilledButton.icon(
           key: const ValueKey('host-start'),
           onPressed: busy ? null : _start,
@@ -123,4 +186,47 @@ class _HostCardState extends State<HostCard> {
       ]),
     )]);
   }
+
+  Widget _passwordField({required bool required}) => Padding(
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+        child: TextField(
+          key: const ValueKey('host-password'),
+          controller: _password,
+          obscureText: true,
+          decoration: InputDecoration(
+              labelText: required ? 'Password' : 'Password (optional)',
+              helperMaxLines: 2,
+              helperText: required
+                  ? 'At least ${CrossNetworkSettings.minPasswordChars} characters, or ${CrossNetworkSettings.minPassphraseWords} words.'
+                  : 'Lets people join without an invite. Default: none (invites only).'),
+          onChanged: (v) => _set(() {
+            d.password = v;
+            _error = null;
+          }),
+        ),
+      );
+
+  /// This network only, on a device without Wi-Fi or Ethernet: why it can't host so, and the way that works.
+  Widget _mobileData() => Padding(
+        key: const ValueKey('host-mobile-data'),
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const KitNote('You\'re not on Wi-Fi, so this phone can\'t host for this network only. To host on mobile data, '
+              'let people join with an invite: they join over the internet.', color: Neon.yellow),
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: KitButton(
+              key: const ValueKey('host-use-invites'),
+              label: 'Host with an invite',
+              icon: Icons.public,
+              tone: KitTone.primary,
+              onPressed: () => _set(() {
+                d.who = WhoCanJoin.invite;
+                _error = null;
+              }),
+            ),
+          ),
+        ]),
+      );
 }

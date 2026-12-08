@@ -6,7 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:caw_collab/caw_collab.dart';
-import 'package:caw_collab/mcp.dart' show mcpPath;
+import 'package:caw_collab/mcp.dart' show mcpLinkPath, mcpPath;
 import 'package:caw_collab/net/portmap/portmap.dart';
 import 'package:caw_collab/server.dart';
 
@@ -350,7 +350,13 @@ class CawServer implements ServerControl {
         'note': 'Addresses and the mapping say where devices may reach the server; nothing here has tested a join '
             'from another network.',
       },
-      'mcp': {'enabled': _settings.mcpEnabled, 'running': mcp.http.running, 'port': mcp.http.port, 'bind': _settings.mcpBind},
+      'mcp': {
+        'enabled': _settings.mcpEnabled,
+        'running': mcp.http.running,
+        'port': mcp.http.port,
+        'bind': _settings.mcpBind,
+        'linkAccess': _settings.mcpLinkAccess,
+      },
       'storage': {'maxDataBytes': _settings.maxDataBytes},
     };
   }
@@ -503,10 +509,14 @@ class CawServer implements ServerControl {
   LiveProjects get projects => const NoLiveProjects();
 
   @override
-  Map<String, Object?> mcpInfo({bool regenerateToken = false}) {
+  Map<String, Object?> mcpInfo({bool regenerateToken = false, bool regenerateLink = false}) {
     if (regenerateToken) {
       mcp.regenerateToken();
       log.event('mcp_token_regenerated', const {});
+    }
+    if (regenerateLink) {
+      mcp.regenerateLinkSecret();
+      log.event('mcp_link_regenerated', const {});
     }
     final lan = _settings.mcpBind == 'lan';
     final hostName = lan ? (_candidates.where((c) => c.kind == InviteCandidateKind.lan).firstOrNull?.host ?? '127.0.0.1') : '127.0.0.1';
@@ -517,6 +527,11 @@ class CawServer implements ServerControl {
       'url': '${lan ? 'https' : 'http'}://$h:${mcp.http.port ?? _settings.mcpPort}$mcpPath',
       'token': mcp.connector.token,
       if (mcp.http.certificateFingerprint != null) 'fingerprint': mcp.http.certificateFingerprint,
+      'linkAccess': _settings.mcpLinkAccess,
+      // The path only: the server doesn't know the public HTTPS address its admin puts in front of it.
+      if (mcp.http.linkActive) 'linkPath': mcpLinkPath(mcp.connector.linkSecret),
+      if (_settings.mcpLinkAccess && !mcp.http.linkActive)
+        'linkProblem': 'The secret link works only with mcp.bind localhost, behind your own HTTPS proxy or tunnel.',
     };
   }
 

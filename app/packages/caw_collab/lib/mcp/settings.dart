@@ -1,4 +1,4 @@
-// The AI connector's settings: on or off, where it listens, the token, what AI clients may do without asking (an
+// The AI connector's settings: on or off, where it listens, the token and the opt-in secret link, what AI clients may do without asking (an
 // auto-allow level and "Allow always" rules), and the limits on what they may send. Pure data with a checked JSON
 // form; the app keeps it in its own file.
 import 'dart:math';
@@ -38,7 +38,7 @@ class ConnectorSettings {
     this.enabled = false,
     this.port = ConnectorLimits.defaultPort,
     this.bind = ConnectorBind.localhost,
-    this.autoAllow = AutoAllow.reads,
+    this.autoAllow = AutoAllow.edits,
     List<AllowRule> rules = const [],
     String? token,
     this.requestsPerMinute = 120,
@@ -49,9 +49,12 @@ class ConnectorSettings {
     this.activityLog = true,
     this.legacyClients = true,
     this.publicTunnel = false,
+    this._linkAccess = false,
+    String? linkSecret,
     this.tlsIdentity,
     List<String> allowedOrigins = const [],
   })  : token = token ?? newAgentToken(),
+        linkSecret = linkSecret ?? newLinkSecret(),
         rules = List.of(rules),
         allowedOrigins = List.unmodifiable(allowedOrigins);
 
@@ -63,7 +66,8 @@ class ConnectorSettings {
 
   ConnectorBind bind;
 
-  /// What runs without asking (owner's default, 2026-12-08: reads; everything else asks).
+  /// What runs without asking (owner's default, 2026-12-08: edits; new tracks, deletes, renders and native code
+  /// ask). Only the default changed from reads: a saved file keeps the level it names.
   AutoAllow autoAllow;
 
   /// The user's "Allow always" rules, oldest first; the settings screen lists and revokes them.
@@ -99,6 +103,22 @@ class ConnectorSettings {
   /// and bound to this device). The dedicated server ignores it.
   bool publicTunnel;
 
+  /// Whether the connector also answers at its secret link, `/mcp/<linkSecret>`, with no Authorization header (off by
+  /// default): for an AI client that can't send a header, such as a ChatGPT custom MCP server, which allows only OAuth
+  /// or no authentication ([Fact] OpenAI's docs, checked 2026-12-08). The listener serves it only while bound to this
+  /// device and reachable from the internet the way the host says (the app's tunnel is ready; a server's own setting),
+  /// never on the local network. Turning it off makes a new link secret, so an old link stays dead.
+  bool get linkAccess => _linkAccess;
+  set linkAccess(bool on) {
+    if (_linkAccess && !on) regenerateLinkSecret();
+    _linkAccess = on;
+  }
+
+  bool _linkAccess;
+
+  /// The secret path segment of the link ([linkAccess]). Secret like [token], and never the token.
+  String linkSecret;
+
   /// The LAN listener's key and certificate (`HostCertificate.toJson`), made when LAN is first used. Secret.
   Map<String, Object?>? tlsIdentity;
 
@@ -107,6 +127,9 @@ class ConnectorSettings {
 
   /// Replaces the token with a new one: every client using the old one is refused from then on.
   void regenerateToken() => token = newAgentToken();
+
+  /// Replaces the link secret: the old link answers 404 from then on.
+  void regenerateLinkSecret() => linkSecret = newLinkSecret();
 
   /// Whether [category] through [tool] runs for [agent] without asking: the level, or a rule.
   bool allows(AgentCategory category, String tool, AgentIdentity agent) =>
@@ -146,6 +169,8 @@ class ConnectorSettings {
         'activityLog': activityLog,
         'legacyClients': legacyClients,
         'publicTunnel': publicTunnel,
+        'linkAccess': linkAccess,
+        'linkSecret': linkSecret,
         if (tlsIdentity != null) 'tls': tlsIdentity,
         'allowedOrigins': allowedOrigins,
       };
@@ -164,6 +189,8 @@ class ConnectorSettings {
     bool flag(Object? v, bool fallback) => v is bool ? v : fallback;
     final rawToken = m['token'];
     final tokenOk = rawToken is String && isAgentToken(rawToken);
+    final rawLink = m['linkSecret'];
+    final linkOk = rawLink is String && isLinkSecret(rawLink);
     final origins = <String>[];
     final rawOrigins = m['allowedOrigins'];
     if (rawOrigins is List) {
@@ -197,14 +224,16 @@ class ConnectorSettings {
       activityLog: flag(m['activityLog'], d.activityLog),
       legacyClients: flag(m['legacyClients'], d.legacyClients),
       publicTunnel: flag(m['publicTunnel'], d.publicTunnel),
+      linkAccess: flag(m['linkAccess'], d.linkAccess),
+      linkSecret: linkOk ? rawLink : null,
       tlsIdentity: tls is Map ? Map<String, Object?>.from(tls) : null,
       allowedOrigins: origins,
-    ).._tokenReplaced = !tokenOk;
+    ).._tokenReplaced = !tokenOk || !linkOk;
   }
 
   bool _tokenReplaced = false;
 
-  /// Whether [fromJson] made a new token because the stored one was missing or malformed.
+  /// Whether [fromJson] made a new token or link secret because the stored one was missing or malformed.
   bool get tokenReplaced => _tokenReplaced;
 }
 

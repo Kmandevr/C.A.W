@@ -1,7 +1,7 @@
 // Runs the update check after the app has opened and asks about an update found: a small prompt with Update, Not
-// now and Don't ask again, never over the startup screen, never while another startup prompt (the first-run page,
-// the keep-telemetry question) is open, and never while playing, recording or rendering. Also
-// takes automatic update steps when the app is idle or goes to the background.
+// now and Don't ask again (Update shows the download's progress card in place), never over the startup screen,
+// never while another startup prompt (the first-run page, the keep-telemetry question) is open, and never while
+// playing, recording or rendering. Also takes automatic update steps when the app is idle or goes to the background.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -13,6 +13,7 @@ import '../app_prompts.dart';
 import '../motion.dart';
 import '../theme.dart';
 import 'update_flow.dart';
+import 'update_progress.dart';
 
 class UpdatePromptHost extends StatefulWidget {
   const UpdatePromptHost({
@@ -113,58 +114,76 @@ class _UpdatePromptHostState extends State<UpdatePromptHost> with WidgetsBinding
     widget.service.prompted();
     unawaited(AppPrompts.run(() => showDialogOrSheet<String>(
       context: context,
-      builder: (c) => AlertDialog(
-        key: const ValueKey('update-prompt'),
-        title: Text('Update available: ${offer.label}'),
-        content: ListenableBuilder(
-          listenable: widget.service,
-          builder: (c, _) {
-            final size = widget.service.sizeLine(offer);
-            return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('You have v${widget.service.current}. Updating is up to you; nothing changes until you choose '
-                  'Update.', style: const TextStyle(color: Neon.dim)),
-              // The download size, smaller once a small update is known to fit ("Update 4.7 MB instead of 54.5 MB").
-              AnimatedSize(
-                duration: Motion.move(Motion.standard, Motion.of(c)),
-                alignment: Alignment.topLeft,
-                child: AnimatedSwitcher(
-                  duration: Motion.fade(Motion.standard, Motion.of(c)),
-                  child: size == null
-                      ? const SizedBox(key: ValueKey('update-size-none'), width: double.infinity)
-                      : Padding(
-                          key: ValueKey('update-size:$size'),
-                          padding: const EdgeInsets.only(top: 8),
-                          child: Text(size, style: const TextStyle(color: Neon.dim, fontSize: 12)),
-                        ),
+      builder: (c) => ListenableBuilder(
+        listenable: Listenable.merge([widget.service, widget.service.progress]),
+        builder: (c, _) {
+          final service = widget.service;
+          final task = service.task;
+          // This offer's update running here: the prompt shows its progress; any other update running elsewhere
+          // (Settings, an automatic one) disables Update and says what runs.
+          final ours = task.release?.tag == offer.tag && task.phase != UpdatePhase.idle;
+          final size = service.sizeLine(offer);
+          return AlertDialog(
+            key: const ValueKey('update-prompt'),
+            // Scrolls rather than overflowing while the progress card grows or shrinks on a small phone.
+            scrollable: true,
+            title: Text('Update available: ${offer.label}'),
+            content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text('You have v${service.current}. Updating is up to you; nothing changes until you choose '
+                    'Update.', style: const TextStyle(color: Neon.dim)),
+                // The download size, smaller once a small update is known to fit ("Update 4.7 MB instead of 54.5 MB").
+                AnimatedSize(
+                  duration: Motion.move(Motion.standard, Motion.of(c)),
+                  alignment: Alignment.topLeft,
+                  child: AnimatedSwitcher(
+                    duration: Motion.fade(Motion.standard, Motion.of(c)),
+                    child: size == null
+                        ? const SizedBox(key: ValueKey('update-size-none'), width: double.infinity)
+                        : Padding(
+                            key: ValueKey('update-size:$size'),
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Text(size, style: const TextStyle(color: Neon.dim, fontSize: 12)),
+                          ),
+                  ),
                 ),
-              ),
-            ]);
-          },
-        ),
-        // One Wrap, not three actions: a dialog's button bar measures its height as if the buttons fit in one row (a
-        // button's narrowest is its longest word), so on a narrow phone or with large text the sheet came out too
-        // short and squeezed the text away. A Wrap measures the rows it really makes.
-        actions: [
-          Wrap(alignment: WrapAlignment.end, spacing: 8, runSpacing: 4, children: [
-            TextButton(key: const ValueKey('update-never'), onPressed: () => Navigator.pop(c, 'never'),
-                child: const Text('Don\'t ask again')),
-            TextButton(key: const ValueKey('update-later'), onPressed: () => Navigator.pop(c, 'later'),
-                child: const Text('Not now')),
-            FilledButton(key: const ValueKey('update-now'), onPressed: () => Navigator.pop(c, 'update'),
-                child: const Text('Update')),
-          ]),
-        ],
+                const SizedBox(height: 8),
+                UpdateProgressCard(service: service, state: widget.state),
+              ]),
+            // One Wrap, not three actions: a dialog's button bar measures its height as if the buttons fit in one row
+            // (a button's narrowest is its longest word), so on a narrow phone or with large text the sheet came out
+            // too short and squeezed the text away. A Wrap measures the rows it really makes.
+            actions: [
+              Wrap(alignment: WrapAlignment.end, spacing: 8, runSpacing: 4, children: [
+                if (ours)
+                  // The download goes on behind it; the top bar's chip shows it.
+                  TextButton(key: const ValueKey('update-prompt-hide'), onPressed: () => Navigator.pop(c, 'hide'),
+                      child: const Text('Hide'))
+                else ...[
+                  TextButton(key: const ValueKey('update-never'), onPressed: () => Navigator.pop(c, 'never'),
+                      child: const Text('Don\'t ask again')),
+                  TextButton(key: const ValueKey('update-later'), onPressed: () => Navigator.pop(c, 'later'),
+                      child: const Text('Not now')),
+                  FilledButton(
+                      key: const ValueKey('update-now'),
+                      onPressed: task.canStart ? () => startUpdate(c, service, offer, state: widget.state) : null,
+                      child: Text(task.canStart ? 'Update' : task.shortLabel)),
+                ],
+              ]),
+            ],
+          );
+        },
       ),
     )).then((choice) {
       _showing = false;
       if (!mounted) return;
       switch (choice) {
-        case 'update':
-          unawaited(startUpdate(context, widget.service, offer, state: widget.state));
+        case 'hide':
+          break;
         case 'never':
           widget.service.dontAskAgain();
         default:
-          widget.service.notNow();
+          // Not now, or closed: unless this offer's update ran from the prompt, asked again later.
+          if (widget.service.task.release?.tag != offer.tag) widget.service.notNow();
       }
     }));
   }

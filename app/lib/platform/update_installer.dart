@@ -1,6 +1,7 @@
 // Installing a downloaded update, one implementation per platform: Android hands the APK to the system installer
 // (caw/updates, UpdateInstaller.kt), Windows swaps in staged files at the start or shows the downloaded zip, others
-// offer the link.
+// offer the link. Android also reports what its installer did with the package (installStatus).
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -12,8 +13,12 @@ import 'package:caw_services/updates/windows_stage.dart';
 
 /// What a finished download led to, said in one line.
 class UpdateOutcome {
-  const UpdateOutcome(this.message, {this.started = false, this.needsPermission = false, this.file});
+  const UpdateOutcome(this.message,
+      {this.started = false, this.needsPermission = false, this.file, this.refused = false});
   final String message;
+
+  /// Nothing was started because another update is already running ([UpdateService.start]).
+  final bool refused;
 
   /// The system installer (or the Windows installer) opened.
   final bool started;
@@ -23,8 +28,39 @@ class UpdateOutcome {
   final File? file;
 }
 
+/// What Android's package installer did with a session C.A.W committed (PackageInstaller.STATUS_*, Android
+/// Developers, PackageInstaller constants, read 2026-12-08): 0 success, -1 waiting for the user, 1 failure,
+/// 2 blocked, 3 aborted (the user declined, or the session was abandoned), 4 invalid, 5 conflict (another signing
+/// key, or an older version), 6 storage, 7 incompatible, 8 timeout.
+class InstallStatus {
+  const InstallStatus(this.code, [this.message = '']);
+  final int code;
+  final String message;
+
+  static const success = 0, pendingUser = -1, aborted = 3;
+
+  bool get ok => code == success;
+  bool get pending => code == pendingUser;
+
+  /// The failure said in one line (null for success and pending).
+  String? get reason => switch (code) {
+        success || pendingUser => null,
+        aborted => 'The install was cancelled in Android\'s installer.',
+        2 => 'Android blocked the install.',
+        4 => 'Android found the package invalid.',
+        5 => 'Android refused it: it is signed with another key or is older than this version.',
+        6 => 'Not enough free storage to install it.',
+        7 => 'This device cannot install that build.',
+        8 => 'The install timed out.',
+        _ => 'Android did not install the update${message.isEmpty ? '' : ' ($message)'}.',
+      };
+}
+
 abstract class UpdateInstaller implements InstalledBuild {
   UpdatePlatform get platform;
+
+  /// What the platform's installer reports after [install] (Android only; never on other platforms).
+  Stream<InstallStatus> get installStatus => const Stream.empty();
 
   /// Whether this platform's installer refuses an older version over a newer one (Android's versionCode check).
   bool get refusesDowngrade => false;
@@ -82,9 +118,14 @@ class AndroidUpdateInstaller extends UpdateInstaller {
       final status = m['status'];
       lastStatus = status is int ? status : null;
       lastStatusMessage = m['message'] is String ? m['message'] as String : '';
+      if (status is int) _status.add(InstallStatus(status, lastStatusMessage));
     });
   }
   final MethodChannel _channel;
+  final _status = StreamController<InstallStatus>.broadcast();
+
+  @override
+  Stream<InstallStatus> get installStatus => _status.stream;
 
   /// The last session result Android reported (PackageInstaller.STATUS_*: 0 success, -1 waiting for the user).
   int? lastStatus;

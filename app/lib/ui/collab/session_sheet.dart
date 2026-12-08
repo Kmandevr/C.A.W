@@ -7,13 +7,14 @@ import 'package:flutter/material.dart';
 import '../../model/collab/link.dart';
 import '../../model/collab/rights.dart';
 import '../../model/collab/session.dart';
-import '../../platform/nsd.dart' show defaultSessionName;
 import '../glass.dart';
 import '../haptics.dart';
 import '../motion.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'address_join.dart';
 import 'host_card.dart';
+import 'hosting_status.dart';
 import 'invites_card.dart';
 import 'join_card.dart';
 import 'members_card.dart';
@@ -56,9 +57,11 @@ class SessionSheet extends StatelessWidget {
                 child: Center(child: CircularProgressIndicator()),
               ),
             _ => Column(key: const ValueKey('session-start'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                const CardNote('Make music with people on the same Wi-Fi: host this song, or join someone\'s with their invite.'),
+                const CardNote('Make music with people: host this song, or join someone\'s with their invite. '
+                    'On mobile data too, with an invite.'),
                 HostCard(session: session),
                 JoinCard(session: session),
+                if (session.link is NetworkLink) AddressJoinSections(session: session),
               ]),
           };
           return ListView(
@@ -74,28 +77,8 @@ class SessionSheet extends StatelessWidget {
       );
 
   Widget _hosting(BuildContext context) {
-    final l = session.link;
-    final d = session.draft;
     return Column(key: const ValueKey('session-hosting'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      SessionCard(
-        key: const ValueKey('hosting-status'),
-        title: 'Hosting',
-        icon: Icons.cell_tower,
-        color: Neon.green,
-        rows: [
-          ListTile(
-            dense: true,
-            title: Text(d.name.trim().isEmpty ? defaultSessionName : d.name.trim()),
-            subtitle: Text(
-                [
-                  if (l.address != null) l.address!,
-                  l.advertised ? 'listed nearby' : 'not listed nearby',
-                  if (l.rights != null) l.rights!.label,
-                ].join(' · '),
-                style: const TextStyle(fontSize: 12, color: Neon.dim)),
-          ),
-        ],
-      ),
+      HostingStatusCard(session: session),
       KnocksCard(session: session),
       InvitesCard(session: session),
       MembersCard(session: session, tracks: tracks),

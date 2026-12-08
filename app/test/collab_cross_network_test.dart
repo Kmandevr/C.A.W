@@ -14,6 +14,7 @@ import 'package:caw/model/collab/network_settings.dart';
 import 'package:caw/model/collab/reachability.dart';
 import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_collab/net/portmap/portmap.dart';
+import 'package:caw_collab/server.dart' show AdminError, AdminErrors, PairLink;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'collab_hosting_test.dart' show FakeDiscovery, FakeService;
@@ -436,6 +437,138 @@ void main() {
       await store.saveServers(k);
       expect((await NetworkSettingsStore(dir).loadServers()).all.single.name, 'Jam');
       expect(File('${dir.path}/${NetworkSettingsStore.serversFile}').existsSync(), isTrue);
+    });
+  });
+
+  group('the session sheet\'s glue', () {
+    test('who can join decides the policy, the lobby and the password; a password choice needs a strong one', () {
+      expect(WhoCanJoin.thisNetwork.admission, NetAdmission.lan);
+      expect(WhoCanJoin.invite.admission, NetAdmission.internetInvited);
+      expect(WhoCanJoin.password.admission, NetAdmission.internetInvited);
+      expect(WhoCanJoin.of(NetAdmission.lan), WhoCanJoin.thisNetwork);
+      expect(WhoCanJoin.of(NetAdmission.internetInvited), WhoCanJoin.invite);
+      expect(WhoCanJoin.of(NetAdmission.internetOpen), WhoCanJoin.invite, reason: 'the sheet never opens a session to anyone');
+
+      final saved = HostDraft(lobby: Lobby.public, password: 'pw');
+      expect(saved.admissionWith(NetAdmission.internetInvited), NetAdmission.internetInvited, reason: 'no choice: the saved policy');
+      expect(saved.hostLobby, Lobby.public);
+      expect(saved.hostPassword, '', reason: 'a public lobby carries no password');
+
+      final invite = HostDraft(who: WhoCanJoin.invite, lobby: Lobby.public, password: 'left over');
+      expect(invite.admissionWith(NetAdmission.lan), NetAdmission.internetInvited);
+      expect(invite.hostLobby, Lobby.private);
+      expect(invite.hostPassword, '');
+      expect(invite.problem(), isNull);
+
+      final pw = HostDraft(who: WhoCanJoin.password);
+      expect(pw.problem(), contains('Choose a password'));
+      pw.password = 'short';
+      expect(pw.problem(), contains('at least 10'));
+      pw.password = 'red fox big sky';
+      expect(pw.problem(), isNull);
+      expect(pw.hostPassword, 'red fox big sky');
+      expect(HostDraft(who: WhoCanJoin.thisNetwork, password: 'a').problem(), isNull, reason: 'LAN only: any password');
+    });
+
+    test('the reach sums up as internet, untested, checking, this network or not reachable with its reasons', () {
+      ReachabilityReport r(List<ReachCheck> c) => ReachabilityReport(c);
+      const lan = ReachCheck(ReachPath.lan, ReachOutcome.untested, ReachReason.listening);
+      expect(HostReach.of(NetAdmission.lan, null).state, ReachState.thisNetwork);
+      expect(HostReach.of(null, null).state, ReachState.thisNetwork);
+      expect(HostReach.of(NetAdmission.internetInvited, null).state, ReachState.checking);
+      final worked = HostReach.of(NetAdmission.internetInvited,
+          r([lan, const ReachCheck(ReachPath.routerMapping, ReachOutcome.worked, ReachReason.selfTestPassed)]));
+      expect(worked.state, ReachState.internet);
+      expect(worked.why, [ReachReason.selfTestPassed.text]);
+      final v6 = HostReach.of(NetAdmission.internetInvited, r([
+        lan,
+        const ReachCheck(ReachPath.ipv6, ReachOutcome.untested, ReachReason.ipv6Firewall),
+        const ReachCheck(ReachPath.routerMapping, ReachOutcome.failed, ReachReason.mobileData),
+      ]));
+      expect(v6.state, ReachState.internetUntested);
+      expect(v6.why, [ReachReason.ipv6Firewall.text]);
+      expect(
+          HostReach.of(NetAdmission.internetInvited,
+                  r([lan, const ReachCheck(ReachPath.routerMapping, ReachOutcome.untested, ReachReason.mappingPending)]))
+              .state,
+          ReachState.checking);
+      final none = HostReach.of(NetAdmission.internetInvited, r([
+        lan,
+        const ReachCheck(ReachPath.ipv6, ReachOutcome.failed, ReachReason.noGlobalIpv6),
+        const ReachCheck(ReachPath.routerMapping, ReachOutcome.failed, ReachReason.mobileData),
+        const ReachCheck(ReachPath.stunAddress, ReachOutcome.untested, ReachReason.stunNotAllowed),
+        const ReachCheck(ReachPath.relay, ReachOutcome.untested, ReachReason.noRelay),
+      ]));
+      expect(none.state, ReachState.notReachable);
+      expect(none.why, [ReachReason.noGlobalIpv6.text, ReachReason.mobileData.text, ReachReason.stunNotAllowed.text]);
+    });
+
+    LiveCollabLink phone(String name, FakeDiscovery discovery, {NetworkSettingsStore? store,
+        Future<String> Function(PairLink, DeviceKey, String)? pairer}) {
+      final base = Directory('${dir.path}/$name')..createSync();
+      final hosting = SessionHosting(
+          service: FakeService(),
+          discovery: discovery,
+          dataDir: Directory('${base.path}/hosted'),
+          allowAnyInterface: false,
+          crossEnv: CrossNetworkEnv(
+              interfaces: () async => [InternetAddress.loopbackIPv4, _v6],
+              gateways: loopbackGateway,
+              mapperSettings: _fast(pmp),
+              reachFingerprint: (_) async => null));
+      final link = LiveCollabLink(
+          hosting: hosting,
+          discovery: discovery,
+          identity: () => CollabIdentity.open(base: base),
+          cacheRoot: Directory('${base.path}/cache'),
+          appVersion: '1.1.4-test',
+          networkStore: store ?? NetworkSettingsStore(base),
+          pairer: pairer ?? (_, _, _) async => 'x');
+      addTearDown(link.dispose);
+      return link;
+    }
+
+    test('a phone on mobile data: this network only is refused, an invite hosts, and the choice is remembered', () async {
+      final discovery = FakeDiscovery(); // no Wi-Fi address
+      final store = NetworkSettingsStore(dir);
+      final link = phone('data', discovery, store: store);
+      expect(await link.canHostThisNetwork(), isFalse);
+      await expectLater(link.host(HostDraft(who: WhoCanJoin.thisNetwork)),
+          throwsA(isA<CollabLinkError>().having((e) => e.message, 'message', contains('Wi-Fi'))));
+      expect(link.phase, SessionPhase.idle);
+
+      await link.host(HostDraft(who: WhoCanJoin.invite));
+      expect(link.phase, SessionPhase.hosting);
+      expect(link.hostedAdmission, NetAdmission.internetInvited);
+      expect(link.hostFingerprint, isNotNull);
+      expect((await store.load()).admission, NetAdmission.internetInvited, reason: 'remembered for the next session');
+      await link.leave();
+      expect(link.hostedAdmission, isNull);
+
+      discovery.wifi = '192.168.1.20';
+      expect(await link.canHostThisNetwork(), isTrue);
+    });
+
+    test('pairing a server saves it as trusted at its first address; a wrong code says so', () async {
+      final store = NetworkSettingsStore(dir);
+      PairLink? asked;
+      var fail = false;
+      final link = phone('pair', FakeDiscovery(), store: store, pairer: (l, key, name) async {
+        asked = l;
+        if (fail) throw const AdminError(AdminErrors.badCode, 'bad code');
+        return key.memberId;
+      });
+      final pl = PairLink(candidates: [InviteCandidate.inferred('203.0.113.9', 7420)], fingerprint: _fp, code: 'ABCDE-FGHJK');
+      expect(await link.pairServer(pl), isNotEmpty);
+      expect(asked!.code, 'ABCDE-FGHJK');
+      final saved = (await store.loadServers())[HostAddress('203.0.113.9', 7420)]!;
+      expect(saved.fingerprint, _fp);
+      expect(saved.name, 'caw-server');
+      expect((await link.savedHosts()).single.address.host, '203.0.113.9');
+      fail = true;
+      await expectLater(link.pairServer(pl), throwsA(isA<CollabLinkError>().having((e) => e.message, 'message', contains('wrong'))));
+      await link.forgetHost(HostAddress('203.0.113.9', 7420));
+      expect(await link.savedHosts(), isEmpty);
     });
   });
 }

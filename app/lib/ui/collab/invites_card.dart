@@ -1,10 +1,11 @@
-// The hosted session's Invites card: make an invite link for a role, show and copy it, and revoke it; under it the
+// The hosted session's Invite links card: make an invite link for a role, show, copy and share it, and revoke it; under it the
 // door, where devices that knocked with an invite wait to be let in or turned away.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../model/collab/link.dart';
 import '../../model/collab/session.dart';
+import '../../platform/save_copy.dart' show shareText;
 import '../haptics.dart';
 import '../theme.dart';
 import 'role_text.dart';
@@ -45,11 +46,12 @@ class _InvitesCardState extends State<InvitesCard> {
     final invites = s.link.invites;
     return SessionCard(
       key: const ValueKey('invites-card'),
-      title: 'Invites',
+      title: 'Invite links',
       icon: Icons.link,
       color: Neon.yellow,
       rows: [
-        const CardNote('An invite lets one person knock: share it only with them. It names this device\'s address and key.',
+        const CardNote('An invite link lets one person knock, from this network or another: share it only with them. '
+            'It names this device\'s addresses and key.',
             icon: Icons.key),
         for (final i in invites) _InviteRow(invite: i, onRevoke: () => s.link.revokeInvite(i)),
         if (_error != null) CardNote(_error!, color: Neon.pink, icon: Icons.error_outline),
@@ -101,6 +103,19 @@ class _InviteRow extends StatelessWidget {
                 Haptics.tap();
                 Clipboard.setData(ClipboardData(text: invite.text));
                 ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Invite copied: send it only to the person invited.')));
+              },
+            ),
+            IconButton(
+              key: const ValueKey('invite-share'),
+              tooltip: 'Share',
+              icon: const Icon(Icons.share, size: 18),
+              onPressed: () async {
+                Haptics.tap();
+                final shared = await shareText(invite.text, subject: 'Join my C.A.W session');
+                if (!shared && context.mounted) {
+                  ScaffoldMessenger.maybeOf(context)
+                      ?.showSnackBar(const SnackBar(content: Text('No share sheet here: the invite was copied instead.')));
+                }
               },
             ),
             IconButton(

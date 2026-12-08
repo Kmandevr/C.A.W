@@ -15,9 +15,15 @@ std::atomic<uint64_t> PlayAhead::loopsForTest{0};
 
 namespace {
 thread_local int tProducer = 0;  // PlayAhead::run's id on a producer thread
+thread_local tuning::Napper* tNapper = nullptr;  // PlayAhead::run's napper on a producer thread
 }
 
 int PlayAhead::currentProducer() noexcept { return tProducer; }
+
+void PlayAhead::nap(int64_t ns) noexcept {
+    if (tNapper) tuning::nap(tNapper, ns);
+    else std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+}
 
 PlayAhead::PlayAhead(int64_t depth, int64_t lead, bool thread, RenderFn render, void* ctx, int64_t history, int producers)
     : depth_(std::max<int64_t>(depth, 4 * AheadTrack::kBlock)), lead_(std::max<int64_t>(lead, 2 * AheadTrack::kBlock)),
@@ -215,6 +221,7 @@ void PlayAhead::run(int id) noexcept {
     auto windowStart = steady_clock::now();
     uint64_t windowNs = workNs.load(std::memory_order_relaxed);
     tProducer = id;
+    tNapper = napper;
     tuning::AheadReport& mine = id == 0 ? report : extraReports_[static_cast<size_t>(id - 1)];
     // Before any track goes ahead (ready), off the control thread and the callback: the first producer writes the
     // rings' first pages; the others wait for it.
@@ -231,7 +238,7 @@ void PlayAhead::run(int id) noexcept {
             }
         }
         if (stuckForTest.load(std::memory_order_relaxed)) {
-            std::this_thread::sleep_for(milliseconds(1));
+            tuning::nap(napper, 1000000LL);
             continue;
         }
         // Tuned against the callback's scheduling: time-sharing by default (tuning::AheadMode), never above it.
@@ -311,6 +318,7 @@ void PlayAhead::run(int id) noexcept {
         // (tuning::nap: on time on Windows too, where a 1 ms sleep_for lasts the system timer's ~15.6 ms.)
         if (!did) tuning::nap(napper, (active > 0 || hot.load(std::memory_order_relaxed) ? 1 : 5) * 1000000LL);
     }
+    tNapper = nullptr;
     tuning::napClose(napper);
     tuning::untuneWorker(tuning);
 }

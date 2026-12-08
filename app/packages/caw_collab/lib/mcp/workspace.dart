@@ -51,7 +51,12 @@ abstract interface class AgentWorkspace {
   /// Components a device can be: each `{id, name, role, parameters: [{id, name, min, max, default}]}`.
   List<Map<String, Object?>> components();
 
-  /// Rendering and analysis; [UnavailableRenderer] until the headless engine path exists.
+  /// Where the user is, for plain requests ("put a kick here"): the playhead (bar, beat, seconds), the selected
+  /// tracks, clips and notes (node ids), the loop range and time selection, the tempo and the time signature. Null
+  /// when no project is open.
+  Map<String, Object?>? context();
+
+  /// Rendering and analysis ([UnavailableRenderer] where there is no engine).
   AgentRenderer get renderer;
 }
 
@@ -67,6 +72,10 @@ class NativeChange {
 /// A higher-level change an AI asks for; the app turns it into tree ops ([AgentWorkspace.opsFor]).
 sealed class AgentAction {
   const AgentAction();
+
+  /// The least category the edit is checked as, whatever its ops are: removing notes only rewrites a pattern's
+  /// source, yet it deletes.
+  AgentCategory get atLeast => AgentCategory.edit;
 }
 
 /// A new track: from track template [templateId], or empty, named [name].
@@ -89,13 +98,45 @@ class SetParameterAction extends AgentAction {
   final double value;
 }
 
-/// Changes a track's mix and name: only the fields given.
+/// Changes a track's mix, name, colour and routing: only the fields given. [output] is a bus folder's track node id,
+/// `master` or `default` (its folder's bus, else the master); [sends] add, change or remove its sends.
 class SetTrackAction extends AgentAction {
-  const SetTrackAction({required this.track, this.name, this.volume, this.pan, this.mute, this.solo});
+  const SetTrackAction({required this.track, this.name, this.volume, this.pan, this.mute, this.solo, this.color,
+      this.output, this.sends = const []});
   final String track;
-  final String? name;
+  final String? name, output;
   final double? volume, pan;
   final bool? mute, solo;
+  final int? color;
+  final List<AgentSend> sends;
+}
+
+/// A send an AI adds, changes ([level], [pre], [mute]) or [remove]s: the track's send to track [to].
+class AgentSend {
+  const AgentSend({required this.to, this.level, this.pre, this.mute, this.remove = false});
+  final String to;
+  final double? level;
+  final bool? pre, mute;
+  final bool remove;
+
+  /// The loudest a send is: +12 dB, as the mixer's.
+  static const maxLevel = 3.9810717055349722;
+
+  static AgentSend parse(Object? v) {
+    if (v is! Map) throw ArgumentError('each send is an object {to, level?, pre?, mute?, remove?}');
+    final to = v['to'], level = v['level'];
+    if (to is! String || to.isEmpty || to.length > 256) throw ArgumentError('each send needs to (a track node id)');
+    if (level != null && (level is! num || !level.isFinite || level < 0 || level > maxLevel)) {
+      throw ArgumentError('a send\'s level must be from 0 to $maxLevel (1 is 0 dB)');
+    }
+    bool? flag(String k) {
+      final x = v[k];
+      if (x != null && x is! bool) throw ArgumentError('a send\'s $k must be true or false');
+      return x as bool?;
+    }
+    return AgentSend(to: to, level: (level as num?)?.toDouble(), pre: flag('pre'), mute: flag('mute'),
+        remove: flag('remove') ?? false);
+  }
 }
 
 /// Adds a device of component [component] to [track] (or the master when null), as its instrument or an effect.
@@ -104,6 +145,190 @@ class AddDeviceAction extends AgentAction {
   final String? track;
   final String component;
   final bool instrument;
+}
+
+/// A place in the song an AI names: the playhead, a bar and beat (both from 1; the beat in the bar's own signature
+/// units, fractions allowed), or sixteenth steps from the start.
+class AgentPosition {
+  const AgentPosition.playhead()
+      : bar = null,
+        beat = null,
+        steps = null;
+  const AgentPosition.barBeat(int this.bar, [double this.beat = 1]) : steps = null;
+  const AgentPosition.steps(double this.steps)
+      : bar = null,
+        beat = null;
+
+  final int? bar;
+  final double? beat, steps;
+  bool get isPlayhead => bar == null && steps == null;
+
+  /// Reads `"playhead"`, `{"bar", "beat"?}` or `{"steps"}`; throws [ArgumentError] for anything else.
+  static AgentPosition parse(Object? v) {
+    if (v == null || v == 'playhead') return const AgentPosition.playhead();
+    if (v is Map) {
+      final bar = v['bar'], beat = v['beat'], steps = v['steps'];
+      if (steps is num && steps.isFinite && steps >= 0 && bar == null) return AgentPosition.steps(steps.toDouble());
+      if (bar is int && bar >= 1 && (beat == null || (beat is num && beat.isFinite && beat >= 1))) {
+        return AgentPosition.barBeat(bar, (beat as num?)?.toDouble() ?? 1);
+      }
+    }
+    throw ArgumentError('a position is "playhead", {"bar": 1.., "beat": 1..} or {"steps": 0..}');
+  }
+}
+
+/// A note an AI places: [pitch] as a MIDI note number (60 is middle C), [startBeats] after the position and
+/// [lengthBeats] long (quarter notes), [velocity] 0-1.
+class AgentNote {
+  const AgentNote({required this.pitch, this.startBeats = 0, this.lengthBeats = 1, this.velocity = 0.8});
+  final double pitch, startBeats, lengthBeats, velocity;
+
+  /// The most notes one call places.
+  static const maxPerCall = 1000;
+
+  /// Reads one note's JSON; throws [ArgumentError] with what is wrong.
+  static AgentNote parse(Object? v) {
+    if (v is! Map) throw ArgumentError('each note is an object {pitch, start_beats?, length_beats?, velocity?}');
+    double number(String k, double fallback, double lo, double hi, {bool open = false}) {
+      final x = v[k];
+      if (x == null) return fallback;
+      if (x is! num || !x.isFinite || x < lo || x > hi || (open && x <= lo)) {
+        throw ArgumentError('$k must be a number from $lo to $hi');
+      }
+      return x.toDouble();
+    }
+    if (v['pitch'] == null) throw ArgumentError('each note needs a pitch (a MIDI note number, 60 is middle C)');
+    return AgentNote(
+      pitch: number('pitch', 60, 0, 127),
+      startBeats: number('start_beats', 0, 0, 1048576),
+      lengthBeats: number('length_beats', 1, 0, 1048576, open: true),
+      velocity: number('velocity', 0.8, 0, 1),
+    );
+  }
+}
+
+/// Places [notes] (or a clip of pattern [pattern]) on [track] at [at]: into the pattern of the clip that plays
+/// there, or a new pattern clip when none does. [lengthBeats] is a new clip's length (default: whole bars).
+class PlaceAction extends AgentAction {
+  const PlaceAction({required this.track, this.at = const AgentPosition.playhead(), this.notes = const [], this.pattern,
+      this.lengthBeats});
+  final String track;
+  final AgentPosition at;
+  final List<AgentNote> notes;
+  final String? pattern;
+  final double? lengthBeats;
+}
+
+/// What `caw_edit_notes` does to the notes it picks.
+enum NoteEditKind {
+  add, move, resize, delete, velocity, quantize, legato, reverse, invertUp('invert_up'), invertDown('invert_down'),
+  humanize;
+
+  const NoteEditKind([this._wire]);
+  final String? _wire;
+  String get wire => _wire ?? name;
+
+  static NoteEditKind? byWire(Object? v) => values.where((k) => k.wire == v).firstOrNull;
+}
+
+/// A note an AI picks: the one starting [startBeats] after the position (or the pattern's start) on [pitch], or every
+/// note starting there when [pitch] is null.
+class NotePick {
+  const NotePick({this.pitch, this.startBeats = 0});
+  final double? pitch;
+  final double startBeats;
+
+  /// Reads `{pitch?, start_beats?}`; throws [ArgumentError] with what is wrong.
+  static NotePick parse(Object? v) {
+    if (v is! Map) throw ArgumentError('each note is an object {pitch?, start_beats}');
+    final p = v['pitch'], s = v['start_beats'] ?? 0;
+    if (p != null && (p is! num || !p.isFinite || p < 0 || p > 127)) throw ArgumentError('pitch must be a number from 0 to 127');
+    if (s is! num || !s.isFinite || s < 0) throw ArgumentError('start_beats must be a number from 0');
+    return NotePick(pitch: (p as num?)?.toDouble(), startBeats: s.toDouble());
+  }
+}
+
+/// Edits notes of a pattern: the one played by the clip on [track] at [at] (song time), or [pattern] itself (times
+/// from its start). [add] places [notes]; the others change the notes [picks] name, or every note starting within
+/// [spanBeats] after the position.
+class EditNotesAction extends AgentAction {
+  const EditNotesAction({required this.kind, this.track, this.pattern, this.at = const AgentPosition.playhead(),
+      this.notes = const [], this.picks = const [], this.spanBeats, this.byBeats = 0, this.bySemitones = 0,
+      this.lengthBeats, this.byLengthBeats, this.velocity, this.gridBeats, this.amount});
+  final NoteEditKind kind;
+  final String? track, pattern;
+  final AgentPosition at;
+  final List<AgentNote> notes;
+  final List<NotePick> picks;
+  final double? spanBeats, lengthBeats, byLengthBeats, velocity, gridBeats, amount;
+  final double byBeats, bySemitones;
+
+  @override
+  AgentCategory get atLeast => kind == NoteEditKind.delete ? AgentCategory.destructive : AgentCategory.edit;
+}
+
+/// Changes a clip (a pattern clip or an audio clip, by node id): only the fields given. [start] moves it in time and
+/// [track] to another track; [lengthBeats] trims its end; [loop], [loopBeats] (a pattern clip's own loop length, 0
+/// for its pattern's) and [offsetBeats] (where in its pattern it starts) set how it repeats; fades (seconds, with
+/// their curves) and [gainDb] are an audio clip's.
+class SetClipAction extends AgentAction {
+  const SetClipAction({required this.clip, this.start, this.track, this.lengthBeats, this.loop, this.loopBeats,
+      this.offsetBeats, this.fadeIn, this.fadeOut, this.fadeInCurve, this.fadeOutCurve, this.gainDb, this.mute, this.lock,
+      this.name});
+  final String clip;
+  final AgentPosition? start;
+  final String? track, fadeInCurve, fadeOutCurve, name;
+  final double? lengthBeats, loopBeats, offsetBeats, fadeIn, fadeOut, gainDb;
+  final bool? loop, mute, lock;
+}
+
+/// Changes the tempo and time signature: [bpm] at [at] (the song's start when null: the project's tempo; elsewhere a
+/// tempo change, [ramp] gliding to it from the one before), [removeTempoAt] removes the change there; [signature]
+/// (numerator, denominator) from bar [bar] (from 1), [removeSignatureBar] removes the change at that bar.
+class SetTempoAction extends AgentAction {
+  const SetTempoAction({this.bpm, this.at, this.ramp, this.removeTempoAt, this.signature, this.bar = 1,
+      this.removeSignatureBar});
+  final double? bpm;
+  final AgentPosition? at, removeTempoAt;
+  final bool? ramp;
+  final (int, int)? signature;
+  final int bar;
+  final int? removeSignatureBar;
+}
+
+/// A point an AI puts in an automation lane: [value] at [at], with the [curve] from it to the next.
+class AgentAutomationPoint {
+  const AgentAutomationPoint({required this.at, required this.value, this.curve});
+  final AgentPosition at;
+  final double value;
+  final String? curve;
+
+  /// The curves a segment takes (the project file's names).
+  static const curves = ['linear', 'slow', 'fast', 's', 'step'];
+
+  /// The most points one call sets.
+  static const maxPerCall = 1000;
+
+  static AgentAutomationPoint parse(Object? v) {
+    if (v is! Map) throw ArgumentError('each point is an object {at, value, curve?}');
+    final value = v['value'], curve = v['curve'];
+    if (value is! num || !value.isFinite) throw ArgumentError('each point needs a value (a number)');
+    if (curve != null && !curves.contains(curve)) throw ArgumentError('curve must be one of ${curves.join(', ')}');
+    if (v['at'] == null) throw ArgumentError('each point needs at (a position)');
+    return AgentAutomationPoint(at: AgentPosition.parse(v['at']), value: value.toDouble(), curve: curve as String?);
+  }
+}
+
+/// Sets ([clear] false) or clears points of an automation lane: track [track]'s `volume` or `pan` ([target]), or
+/// parameter [param] of device [device]. Setting makes the lane when there is none (flat at the value the control
+/// holds); clearing removes the points from [from] to [to], or the whole lane when neither is given.
+class SetAutomationAction extends AgentAction {
+  const SetAutomationAction({this.track, this.target, this.device, this.param, this.clear = false, this.points = const [],
+      this.from, this.to});
+  final String? track, target, device, param;
+  final bool clear;
+  final List<AgentAutomationPoint> points;
+  final AgentPosition? from, to;
 }
 
 /// What a render or an analysis gives back.

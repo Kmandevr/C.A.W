@@ -289,6 +289,7 @@ class PlaybackChannel(private val activity: Activity, private val channel: Metho
     }
 
     companion object {
-        private const val PERMISSION_REQUEST = 4721
+        // Not MicPermission's 4721: MainActivity asks it first, and it swallowed this answer (the request never returned).
+        private const val PERMISSION_REQUEST = 4722
     }
 }

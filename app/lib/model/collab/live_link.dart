@@ -17,6 +17,7 @@ import 'dart:math';
 
 import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_collab/net/path_switch.dart' as caw_net show localNetworks;
+import 'package:caw_collab/server.dart' show AdminClient, AdminError, AdminErrors, PairLink;
 import 'package:caw_services/sha256.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
@@ -39,32 +40,6 @@ class _Target {
 
   /// The ports the invite or the typed address named: announced candidates may use only these.
   final Set<int> ports;
-}
-
-/// What joining by address found before joining: the host's status, and whether its key is trusted.
-class AddressCheck {
-  const AddressCheck(
-      {required this.address, required this.status, required this.trust, this.savedName, this.versionProblem, this.conflicts = const []});
-  final HostAddress address;
-  final HostStatus status;
-
-  /// [HostTrust.firstUse]: show [fingerprint] and ask; [HostTrust.changed]: the key is not the one trusted before,
-  /// and a join is refused until the user trusts the new one ([LiveCollabLink.trustHost]).
-  final HostTrust trust;
-  final String? savedName;
-
-  /// Why this app can't join the host's sessions (versions), or null.
-  final VersionRefusal? versionProblem;
-
-  String get fingerprint => status.fingerprint;
-
-  /// [fingerprint] in groups of four: on first use, compare it with what the host's own screen shows
-  /// ([LiveCollabLink.hostFingerprint]) over a channel you trust before trusting it.
-  String get fingerprintText => status.fingerprintText;
-
-  /// Other saved servers that last led to the same IP address and port with another key: someone else may be
-  /// answering there. Shown as a warning with the first-use question.
-  final List<KnownHost> conflicts;
 }
 
 /// The waits between tries to reach the host again after a dropped connection; null once they are used up.
@@ -97,7 +72,7 @@ class ReconnectBackoff {
       reason == Refused.wrongPassword ? 'The password is wrong.' : 'The session ended, or the host removed you.';
 }
 
-class LiveCollabLink implements CollabLink, SongLink, AgentLink {
+class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink {
   LiveCollabLink({
     required this.hosting,
     required this.discovery,
@@ -113,6 +88,7 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink {
     this.pathProber = const TcpPathProber(),
     this.pathPolicy = const PathSwitchPolicy(),
     Future<List<NetPrefix>> Function()? localNetworks,
+    this.pairer = pairWithServer,
   })  : localNetworks = localNetworks ?? caw_net.localNetworks,
         networkStore = networkStore ?? NetworkSettingsStore(null),
         keptRoot = keptRoot ?? Directory('${cacheRoot.parent.path}${Platform.pathSeparator}kept') {
@@ -155,7 +131,11 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink {
   /// This device's own networks, which an announced `lan` candidate must be in ([filterAnnouncedCandidates]).
   final Future<List<NetPrefix>> Function() localNetworks;
 
+  /// Claims a caw-server with a pairing link's code as [key] ([pairWithServer]; tests pass a fake).
+  final Future<String> Function(PairLink link, DeviceKey key, String name) pairer;
+
   CrossNetworkSettings? _network;
+  NetAdmission? _hostedAdmission;
   KnownHosts? _known;
   _Target? _target;
   PathMonitor? _paths;
@@ -307,14 +287,20 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink {
     _changed();
     try {
       final id = _id ??= await identity();
-      final network = await networkSettings();
-      final weak = draft.lobby == Lobby.private ? network.passwordProblem(draft.password) : null;
-      if (weak != null) throw CollabLinkError(weak);
+      var network = await networkSettings();
+      final problem = draft.problem(network.admission);
+      if (problem != null) throw CollabLinkError(problem);
+      // The sheet's choice of who can join is the policy, and is remembered for the next session.
+      final admission = draft.admissionWith(network.admission);
+      if (network.admission != admission) {
+        network = network.copyWith(admission: admission);
+        await setNetworkSettings(network);
+      }
       final cert = _cert = await id.hostCertificate(scope: network.newKeyPerNetwork ? await _keyScope(network.admission) : null);
       hosting.crossNetwork = network;
       final sessionId = _randomSessionId();
       final ownerToken = randomSecret();
-      final pw = draft.lobby == Lobby.private && draft.password.isNotEmpty ? draft.password : null;
+      final pw = draft.hostPassword.isEmpty ? null : draft.hostPassword;
       final iterations = passwordIterations;
       final hash = pw == null ? null : await Isolate.run(() => PasswordHash.create(pw, iterations: iterations));
       final seed = inviteSecretHash(randomSecret());
@@ -326,7 +312,7 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink {
             hostApp: appVersion,
             fileVersion: ProjectDoc.fileVersion,
             displayName: cleanSessionName(draft.name),
-            lobby: draft.lobby,
+            lobby: draft.hostLobby,
             password: hash,
             // A private session needs a password or an invite to start; invites are made once it runs (they name its
             // port), so it starts with one whose secret no one ever had, revoked as soon as it runs.
@@ -353,6 +339,7 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink {
           addresses: [bound == InternetAddress.anyIPv4.address ? InternetAddress.loopbackIPv4.address : bound],
           port: hosting.port!, sessionId: sessionId, fingerprint: cert.fingerprint, key: id.deviceKey, client: client,
           settings: net);
+      _hostedAdmission = network.admission;
       _phase = SessionPhase.hosting;
       _changed();
     } on Object catch (e) {
@@ -373,6 +360,7 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink {
 
   /// The host certificate's fingerprint in groups of four while hosting, to read out to someone joining by address
   /// (`AddressCheck.fingerprintText`).
+  @override
   String? get hostFingerprint => _phase == SessionPhase.hosting && _cert != null ? formatFingerprint(_cert!.fingerprint) : null;
 
   static String _randomSessionId() {
@@ -406,12 +394,21 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink {
   }
 
   /// How the hosted session can be reached from other networks, while hosting.
+  @override
   ReachabilityReport? get reachability => _phase == SessionPhase.hosting ? hosting.reachability : null;
 
+  @override
+  NetAdmission? get hostedAdmission => _phase == SessionPhase.hosting ? _hostedAdmission : null;
+
+  @override
+  Future<bool> canHostThisNetwork() async => hosting.allowAnyInterface || await hosting.discovery.lanAddress() != null;
+
   /// Whether a screen should ask about STUN now ([answerStun]).
+  @override
   bool get needsStunConsent => _phase == SessionPhase.hosting && hosting.needsStunConsent;
 
   /// The user's answer to STUN's first-use question: kept in the settings and applied to the running session.
+  @override
   Future<void> answerStun(bool allow) async {
     final s = (await networkSettings()).copyWith(stun: allow ? StunMode.on : StunMode.off);
     await setNetworkSettings(s);
@@ -419,9 +416,11 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink {
   }
 
   /// The settings for sessions across networks (read from [networkStore] once).
+  @override
   Future<CrossNetworkSettings> networkSettings() async => _network ??= await networkStore.load();
 
   /// Saves [s]; it applies from the next session hosted or joined (seamless switching from now on).
+  @override
   Future<void> setNetworkSettings(CrossNetworkSettings s) async {
     _network = s;
     hosting.crossNetwork = s;
@@ -696,10 +695,12 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink {
   Future<KnownHosts> _knownHosts() async => _known ??= await networkStore.loadServers();
 
   /// The servers joined by address before, newest first.
+  @override
   Future<List<KnownHost>> savedHosts() async => (await _knownHosts()).all;
 
   /// Reads [text] as an address and asks the host there for its status (nothing secret is sent). Throws
   /// [CollabLinkError] with a line for the sheet.
+  @override
   Future<AddressCheck> checkAddress(String text) async {
     final HostAddress address;
     final HostStatus status;
@@ -723,22 +724,27 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink {
   }
 
   /// Trusts the key [check] saw for its address (the first time, or the user accepting a changed key) and saves it.
+  @override
   Future<void> trustHost(AddressCheck check) async {
     final known = await _knownHosts();
     final named = check.status.sessions.where((s) => s.name != null).firstOrNull?.name;
     known.trust(check.address, check.fingerprint, name: named ?? check.savedName, ip: check.status.remoteAddress);
     await networkStore.saveServers(known);
+    _changed();
   }
 
   /// Forgets a saved server.
+  @override
   Future<void> forgetHost(HostAddress address) async {
     final known = await _knownHosts();
     if (known.forget(address)) await networkStore.saveServers(known);
+    _changed();
   }
 
   /// Joins session [session] of the host [check] found, pinned to the key trusted for its address: refused while
   /// that key is untrusted or changed, when the session needs an invite (join with the invite instead) and when the
   /// versions don't fit.
+  @override
   Future<void> joinAddress(AddressCheck check, {required String name, String? password, int session = 0}) async {
     final known = await _knownHosts();
     switch (known.check(check.address, check.fingerprint)) {
@@ -759,6 +765,27 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink {
     await _joinTo(_Target([check.address.candidate], id, check.fingerprint), name: name, password: password);
     known.seen(check.address, name: s.name, ip: check.status.remoteAddress);
     await networkStore.saveServers(known);
+  }
+
+  /// Claims the caw-server [link] names with its pairing code and saves it as a trusted server at its first
+  /// address, so joining it by address needs no key check later.
+  @override
+  Future<String> pairServer(PairLink link, {String name = 'C.A.W device'}) async {
+    final id = _id ??= await identity();
+    final String admin;
+    try {
+      admin = await pairer(link, id.deviceKey, name);
+    } on AdminError catch (e) {
+      throw CollabLinkError(e.code == AdminErrors.badCode ? 'That pairing code is wrong or used up: ask the server for a new one.' : e.message);
+    } on NetJoinError catch (e) {
+      throw CollabLinkError(e.message);
+    }
+    final c = link.candidates.first;
+    final known = await _knownHosts();
+    known.trust(HostAddress(c.host, c.port), link.fingerprint, name: known[HostAddress(c.host, c.port)]?.name ?? 'caw-server');
+    await networkStore.saveServers(known);
+    _changed();
+    return admin;
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -902,5 +929,15 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink {
     await _nearbySub.cancel();
     await _changes.close();
     await _song.close();
+  }
+}
+
+/// Claims the caw-server [link] names: a pinned admin connection, the pairing code, then closed.
+Future<String> pairWithServer(PairLink link, DeviceKey key, String name) async {
+  final c = await AdminClient.connectLink(link, key);
+  try {
+    return await c.pairWithCode(link.code, name: name);
+  } finally {
+    await c.close();
   }
 }

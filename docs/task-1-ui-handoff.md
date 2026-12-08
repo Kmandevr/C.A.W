@@ -1,7 +1,7 @@
 ---
 title: Task 1 UI implementation handoff
 summary: Current UI implementation pointer and verified outstanding workflow gaps; no stale branch or CI snapshot.
-updated: 2026-12-04
+updated: 2026-12-08
 covers: [app/lib/ui/, app/lib/model/cpp_component.dart, app/lib/model/project.dart, app/test/project_test.dart]
 ---
 
@@ -24,6 +24,7 @@ Implemented UI/workflow foundations include:
 - Mixer controls for tracks and master output; engine diagnostics (in the Play build there is no Updates card, and the privacy, feedback and My data pages reach the relay through the companion link when one is present, [companion protocol](companion-protocol.md); with copyable Display modes and Audio clock blocks: [app](app.md), Frame rate), What's new (the bundled changelog, also shown once after an update), Privacy (telemetry, My data) and Send feedback in Settings › About and beta, whose version row carries the startup screen's open-alpha line.
 - Track/folder volume-pan automation.
 - The live session UI (session sheet, consent, presence marks), hidden behind the collaboration flag until switch-on ([app](app.md), "The live session UI").
+- The AI connector's screens (2026-12-08): Settings › AI, the project menu's AI helper… sheet and the permission bottom sheet over any screen, on the first control kit pieces (`lib/ui/kit/`; [AI connector](ai-connector.md#screens), [UI design](ui.md#control-kit)).
 - Freeze, Unfreeze and Bounce to audio from the track and clip hold menus (1.0.5, [app](app.md)).
 - Export of WAV loop/free-length/one-shot/wavetable outputs and MIDI patterns, with profiles, history and an in-memory queue; saving copies the finished file to the picked place in chunks. The Music video sheet (Export page and project menu) renders the arrangement as an MP4, cut by an auto director or edited as shots on a lane with layouts, looks, effects, transitions, camera moves, text and images, in Shots, Look, Text & media and Export tabs with a pinned export bar ([app](app.md)).
 - Timber's page (1.1.2, 2026-11-20): each model but the piano shows its new Sim choice and Noises knob in its existing rows on the approved page; no new layout ([app](app.md), Timber).
@@ -67,4 +68,4 @@ Do not infer current CI status from old commit hashes or historical handoff note
 
 ## Next steps
 
-Follow the private plans and [Engine implementation status](engine-build-status.md). Don't introduce AI product integration without explicit owner authorization.
+Follow the private plans and [Engine implementation status](engine-build-status.md). AI integration is the owner-authorized AI connector (2026-12-08): an MCP server for the user's own AI client, no AI of C.A.W's own; add nothing beyond it without explicit owner authorization.

@@ -5,6 +5,7 @@
 // Higher-level actions are made with the app's own model on a copy of the project and turned into tree ops. In a
 // live session the edit goes to the session as the AI's own member's ops (collab/agent_sink.dart).
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_collab/mcp.dart';
@@ -18,6 +19,13 @@ import '../collab/tree_diff.dart';
 import '../cpp_component.dart';
 import '../files_catalog.dart';
 import '../native_trust.dart';
+import '../audio_clips.dart' show AudioAssetDoc;
+import '../audio_edit.dart';
+import '../sample_packs.dart';
+import '../collab/rights.dart' show sessionOnlyReason;
+import 'ai_actions.dart';
+import 'ai_edits.dart';
+import 'ai_render.dart';
 import '../project.dart';
 import '../templates.dart';
 
@@ -47,6 +55,9 @@ abstract interface class AgentProjectHost {
 
   /// The engine's built-in and loaded components.
   List<NativeComponentInfo> get components;
+
+  /// The playhead and what the user has selected ([AgentWorkspace.context], and "playhead" positions).
+  AgentView get view;
 }
 
 /// The workspace over an [AgentProjectHost].
@@ -77,6 +88,12 @@ class AppAgentWorkspace implements AgentWorkspace {
 
   @override
   bool get liveSession => host.liveSession;
+
+  @override
+  Map<String, Object?>? context() {
+    final t = readTree();
+    return t == null ? null : agentContext(host.project, t, host.view);
+  }
 
   @override
   String? check(CollabTree next) {
@@ -261,7 +278,7 @@ class AppAgentWorkspace implements AgentWorkspace {
           if (value < p.min || value > p.max) throw ArgumentError('$param must be from ${p.min} to ${p.max}');
         }
         use.params[param] = value;
-      case SetTrackAction(:final track, :final name, :final volume, :final pan, :final mute, :final solo):
+      case SetTrackAction(:final track, :final name, :final volume, :final pan, :final mute, :final solo, :final color):
         final l = copy.layers.where((l) => l.id == _projectIdOf(current, track, 'track')).firstOrNull;
         if (l == null) throw ArgumentError('No track $track');
         if (name != null) l.name = name;
@@ -269,6 +286,12 @@ class AppAgentWorkspace implements AgentWorkspace {
         if (pan != null) l.pan = pan;
         if (mute != null) l.mute = mute;
         if (solo != null) l.solo = solo;
+        if (color != null) {
+          l
+            ..color = color
+            ..ownColor = true;
+        }
+        applyRouting(copy, current, l, action);
       case AddDeviceAction(:final track, :final component, :final instrument):
         final known = host.components.any((c) => c.id == component) ||
             copy.cppComponents.any((c) => c.componentId == component);
@@ -286,6 +309,20 @@ class AppAgentWorkspace implements AgentWorkspace {
             l.components.add(ComponentUseDoc(component));
           }
         }
+      case PlaceAction():
+        applyPlace(copy, current, action, host.view);
+      case EditNotesAction():
+        applyEditNotes(copy, current, action, host.view);
+      case SetClipAction():
+        applySetClip(copy, current, action, host.view);
+      case SetTempoAction():
+        applySetTempo(copy, action, host.view);
+      case SetAutomationAction():
+        applySetAutomation(copy, current, action, host.view, (component, param) {
+          final p = host.components.where((c) => c.id == component).firstOrNull?.parameters
+              .where((p) => p.id == param).firstOrNull;
+          return p == null ? null : (min: p.min, max: p.max, defaultValue: p.defaultValue);
+        });
     }
     final next = ProjectTree.toTree(copy, author: AgentIdentity.local.id);
     return treeDiff(current, next, author: AgentIdentity.local.id);
@@ -310,7 +347,7 @@ class AppAgentWorkspace implements AgentWorkspace {
 }
 
 /// [AgentProjectHost] over the running app.
-class AppStateAgentHost implements AgentProjectHost {
+class AppStateAgentHost implements AgentProjectHost, AgentRenderHost {
   AppStateAgentHost(this.state);
   final AppState state;
 
@@ -356,4 +393,34 @@ class AppStateAgentHost implements AgentProjectHost {
 
   @override
   List<NativeComponentInfo> get components => state.nativeCatalog;
+
+  @override
+  String engineJson(ProjectDoc p) => state.engineJsonOf(p);
+
+  @override
+  int get sampleRate => state.settings.sampleRate;
+
+  @override
+  Directory get audioDirectory => state.audioDirectory;
+
+  @override
+  Directory? get libraryRoot => state.samplePacksRoot;
+
+  @override
+  String? get renderBlocked => state.mayKeepProject ? null : sessionOnlyReason;
+
+  @override
+  void assetAdded(AudioAssetDoc asset) => state.hashAsset(asset).ignore();
+
+  @override
+  AgentView get view => AgentView(
+        playheadStep: state.playheadStep,
+        playing: state.meters.playing,
+        selectedTrack: state.selectedLayerId,
+        selectedClips: {...state.selectedClipIds, ?state.selectedClipId},
+        timeSelection: switch ((state.timeSelectionStart, state.timeSelectionEnd)) {
+          (final int a, final int b) => (a, b),
+          _ => null,
+        },
+      );
 }

@@ -54,6 +54,9 @@ class CompanionUpdateInstaller implements UpdateInstaller {
   bool get refusesDowngrade => fallback.refusesDowngrade;
 
   @override
+  Stream<InstallStatus> get installStatus => fallback.installStatus;
+
+  @override
   Future<Directory> downloadDir() => fallback.downloadDir();
 
   @override

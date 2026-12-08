@@ -10,11 +10,87 @@ import 'package:flutter/foundation.dart';
 import '../../platform/tunnel_binary.dart';
 
 /// What the screen that turns the tunnel on shows once, before the first start.
-const String tunnelWarning = 'The public tunnel puts the AI connector on the internet through Cloudflare. Anyone '
-    'with its address and the token can use the connector as the AI would. Cloudflare carries the traffic and can '
-    'see it. The tunnel is meant for testing: it has no uptime promise, and its address changes every time it '
-    'starts, so the AI client has to be given the new address (in claude.ai, remove the connector and add it again). '
-    'Each start and stop makes a new token.';
+const String tunnelWarning = 'Letting an AI in puts the AI connector on the internet through Cloudflare, at a '
+    'secret link. Anyone with the link can ask to edit your song, so share it with no one but your AI app; every '
+    'request still goes through your permission prompts. Cloudflare carries the traffic and can see it. It is meant '
+    'for testing, with no uptime promise. The link changes every time it restarts: paste the new one into your AI '
+    'app (remove the old connector and add it again).';
+
+/// What the screen shows once before the secret link (for ChatGPT) is turned on.
+const String linkAccessWarning = 'The secret link is for AI clients that can\'t send a token, such as ChatGPT. The '
+    'secret is part of the address itself: anyone who has the whole address can use the connector as the AI would, '
+    'with no other check, and an address is easier to leak than a token (a screenshot, browser history, a log on the '
+    'way). It works only through the public tunnel, never on the local network, and changes at every start and stop.';
+
+/// The AI clients the connector's setup text is written for.
+enum AiClientKind {
+  /// A claude.ai custom connector: the endpoint and an `Authorization: Bearer` token.
+  claude,
+
+  /// A ChatGPT custom MCP server (chatgpt.com, Plugins): the secret link and "No authentication", since ChatGPT sends
+  /// no static header ([Fact] OpenAI's "Add custom MCP server" guide, checked 2026-12-08).
+  chatgpt,
+}
+
+/// What the user enters in an AI client to add the connector, as separate fields for a screen and as one [text] to
+/// copy. Holds secrets unless made with `withSecrets: false`.
+@immutable
+class ConnectorSetup {
+  const ConnectorSetup._(this.kind, this.serverUrl, this.authentication, this.authorizationHeader, this.steps);
+
+  /// claude.ai: [endpoint] and the bearer [token].
+  factory ConnectorSetup.claude({required String endpoint, required String token}) => ConnectorSetup._(
+        AiClientKind.claude,
+        endpoint,
+        'Authorization: Bearer (API key)',
+        'Bearer $token',
+        const [
+          'In claude.ai, open Settings › Connectors › Add custom connector.',
+          'Paste the server URL.',
+          'Put the token under the API key / "Authorization: Bearer" option.',
+        ],
+      );
+
+  /// ChatGPT: the secret link [linkUrl] (the endpoint with the link secret in its path) and no authentication.
+  factory ConnectorSetup.chatgpt({required String linkUrl}) => ConnectorSetup._(
+        AiClientKind.chatgpt,
+        linkUrl,
+        'No authentication',
+        null,
+        const [
+          'On chatgpt.com in a browser (adding a server is web-only), open Plugins.',
+          'Choose + › Add custom MCP server.',
+          'Paste the server URL and choose "No authentication".',
+          'ChatGPT asks before each change to your project; reading runs without asking.',
+        ],
+      );
+
+  final AiClientKind kind;
+
+  /// The server URL to paste. For ChatGPT it carries the link secret.
+  final String serverUrl;
+
+  /// The authentication option to choose in the client.
+  final String authentication;
+
+  /// The `Authorization` header's value (claude.ai), or null when the client sends none (ChatGPT).
+  final String? authorizationHeader;
+
+  /// The steps in the client, in order.
+  final List<String> steps;
+
+  /// Everything as one block to copy.
+  String get text {
+    final b = StringBuffer()
+      ..writeln('Server URL: $serverUrl')
+      ..writeln('Authentication: $authentication');
+    if (authorizationHeader != null) b.writeln('Header: Authorization: $authorizationHeader');
+    for (var i = 0; i < steps.length; i++) {
+      b.writeln('${i + 1}. ${steps[i]}');
+    }
+    return b.toString().trimRight();
+  }
+}
 
 enum TunnelPhase { stopped, starting, ready, failed }
 
@@ -71,6 +147,10 @@ class CloudflaredLog {
   static final _registered = RegExp(r'\bRegistered tunnel connection\b');
   static final _error = RegExp(r'^\S+ (?:ERR|FTL) (.+)$');
 
+  /// A request path after /mcp/ (the secret link). [Assumption] cloudflared may quote a failed request's URL in an
+  /// error line; whatever it quotes, the secret never reaches the screen.
+  static final _linkPath = RegExp(r'/mcp/[^\s"\x27?#&]+');
+
   int _linesAfterCreated = -1;
 
   /// The tunnel's address, once read.
@@ -98,8 +178,9 @@ class CloudflaredLog {
     }
   }
 
+  /// One line for the screen, with any secret link path blanked.
   static String _oneLine(String s) {
-    final t = s.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final t = s.replaceAll(_linkPath, '/mcp/…').replaceAll(RegExp(r'\s+'), ' ').trim();
     return t.length > 200 ? '${t.substring(0, 200)}…' : t;
   }
 }
@@ -222,10 +303,13 @@ class AiTunnel {
 
   /// cloudflared's command line (flags checked against the pinned release's source): a Quick Tunnel to the
   /// connector, the Host header rewritten to 127.0.0.1 so the connector's DNS-rebinding check passes, no
-  /// self-update, metrics on loopback only, and a short drain on stop.
+  /// self-update, metrics on loopback only, and a short drain on stop. `--protocol http2` keeps the edge connection on
+  /// TCP 443: mobile networks often block or throttle QUIC's UDP 7844, which leaves a link that answers Cloudflare
+  /// error 1033 (owner's S22+ on mobile data, 2026-12-08).
   static List<String> cloudflaredArguments(int port) => [
         'tunnel',
         '--no-autoupdate',
+        '--protocol', 'http2',
         '--metrics', '127.0.0.1:0',
         '--grace-period', '2s',
         '--loglevel', 'info',
@@ -255,8 +339,8 @@ class AiTunnel {
 
   static String _describe(Object e) => e is ProcessException ? e.message : e.toString().split('\n').first;
 
-  /// The text the user pastes into the AI client (claude.ai: Settings › Connectors › Add custom connector): the
-  /// endpoint, and the header the connector wants. The token goes only in the header, never in the address.
+  /// The text the user pastes into claude.ai (Settings › Connectors › Add custom connector): the endpoint, and the
+  /// header the connector wants. The token goes only in the header, never in the address.
   static String connectorText({required String endpoint, required String token}) => 'Remote MCP server URL: $endpoint\n'
       'Header: Authorization: Bearer $token\n'
       '(In claude.ai, put the token under the API key / "Authorization: Bearer" option.)';

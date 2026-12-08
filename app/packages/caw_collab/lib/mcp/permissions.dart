@@ -1,5 +1,6 @@
 // What an AI may do without asking (owner, 2026-12-08): each request has a category, the user's auto-allow level lets
-// every category up to it through, and "Allow always" rules let one category (or one tool of it) through for one AI.
+// every category up to it through (the default, "edits", lets plain edits land at once and asks for new tracks,
+// deletes, renders and native code), and "Allow always" rules let one category (or one tool of it) through for one AI.
 // Anything else waits for the user's Allow once, Allow always or Deny. Also who an AI is: the identity its edits carry.
 import 'dart:math';
 
@@ -10,8 +11,11 @@ enum AgentCategory {
   /// Reads the project.
   read('read'),
 
-  /// Adds or changes things.
+  /// Adds or changes things inside what is there: notes, clips, patterns, devices, parameters, a track's mix.
   edit('edit'),
+
+  /// Changes the project's structure: a new track (owner, 2026-12-08: new tracks wait for the user like deletes).
+  structure('structure'),
 
   /// Deletes something (a delete op, or an undo that removes what the AI added).
   destructive('destructive'),
@@ -37,8 +41,11 @@ enum AgentCategory {
 enum AutoAllow {
   nothing('nothing', 'Nothing: ask for everything'),
   reads('reads', 'Reads only'),
-  edits('edits', 'Reads and edits'),
-  editsAndDeletes('edits_deletes', 'Reads, edits and deletes'),
+  /// Plain edits land at once; new tracks and deletes ask (the default, owner 2026-12-08).
+  edits('edits', 'Reads and edits; new tracks and deletes ask'),
+
+  /// New tracks and deletes too. The wire name predates [AgentCategory.structure] and stays, so saved files read.
+  editsAndDeletes('edits_deletes', 'Reads, edits, new tracks and deletes'),
   allButNative('all_but_native', 'Everything except native code'),
   everything('everything', 'Everything, native code included');
 

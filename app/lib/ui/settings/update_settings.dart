@@ -1,5 +1,6 @@
-// Settings › App › Updates (#244), a card: this version and the last check, Check now, Update now with the release notes, the
-// channel, automatic checks, prompts and automatic updates, and Install another version (older ones too).
+// Settings › App › Updates (#244), a card: this version and the last check, Check now, the running update's progress
+// card, Update now with the release notes, the channel, automatic checks, prompts and automatic updates, and Install
+// another version (older ones too).
 import 'package:flutter/material.dart';
 
 import '../../model/app_state.dart';
@@ -8,6 +9,7 @@ import '../../model/updates/update_service.dart';
 import '../motion.dart';
 import '../theme.dart';
 import '../updates/update_flow.dart';
+import '../updates/update_progress.dart';
 import 'settings_registry.dart';
 import 'settings_widgets.dart';
 
@@ -27,10 +29,11 @@ class UpdateSettings extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: service,
+        listenable: Listenable.merge([service, service.progress]),
         builder: (context, _) {
           final s = service;
           final offer = s.offer;
+          final task = s.task;
           final level = Motion.of(context);
           final status = s.checking
               ? 'Checking…'
@@ -59,12 +62,14 @@ class UpdateSettings extends StatelessWidget {
                     ),
                     TextButton(
                       key: const ValueKey('update-check-now'),
-                      onPressed: s.checking ? null : s.check,
+                      onPressed: s.checking || task.busy ? null : s.check,
                       child: const Text('Check now'),
                     ),
                   ]),
                   const SizedBox(height: 4),
                   const Text(updatePrivacyNote, style: dim),
+                  // The running update (the same card as the prompt's and the top bar's chip's).
+                  UpdateProgressCard(service: s, state: state, margin: const EdgeInsets.only(top: 8)),
                   AnimatedSize(
                     duration: Motion.move(Motion.standard, level),
                     alignment: Alignment.topCenter,
@@ -93,10 +98,11 @@ class UpdateSettings extends StatelessWidget {
                                 ),
                               const SizedBox(height: 6),
                               Wrap(spacing: 8, runSpacing: 4, children: [
+                                // While an update runs, disabled and saying what runs ("Downloading 24%").
                                 FilledButton(
                                   key: const ValueKey('update-now-settings'),
-                                  onPressed: () => startUpdate(context, s, offer, state: state),
-                                  child: const Text('Update now'),
+                                  onPressed: task.canStart ? () => startUpdate(context, s, offer, state: state) : null,
+                                  child: Text(task.canStart ? 'Update now' : task.shortLabel),
                                 ),
                                 TextButton(
                                   key: const ValueKey('update-copy-link'),
@@ -214,11 +220,15 @@ class _InstallAnotherVersionPageState extends State<InstallAnotherVersionPage> {
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('Install another version')),
         body: SafeArea(top: false, child: ListenableBuilder(
-          listenable: widget.service,
+          listenable: Listenable.merge([widget.service, widget.service.progress]),
           builder: (context, _) {
             final s = widget.service;
             final list = _list;
             return ListView(padding: const EdgeInsets.symmetric(vertical: 8), children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: UpdateProgressCard(service: s, state: widget.state),
+              ),
               if (s.channel == UpdateChannel.stable)
                 SwitchListTile(
                   key: const ValueKey('versions-prerelease'),
@@ -277,7 +287,7 @@ class _ReleaseTile extends StatelessWidget {
           if (!installed)
             FilledButton(
               key: ValueKey('install-${r.tag}'),
-              onPressed: () => startUpdate(context, service, r, state: state),
+              onPressed: service.task.canStart ? () => startUpdate(context, service, r, state: state) : null,
               child: Text(older ? 'Install this older version' : 'Install'),
             ),
           TextButton(onPressed: () => copyDownloadLink(context, r), child: const Text('Copy download link')),

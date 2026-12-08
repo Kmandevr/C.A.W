@@ -470,6 +470,9 @@ class Settings extends ChangeNotifier {
   /// The music video editor has shown its photosensitivity warning (the first time Strobe is added).
   bool strobeWarned = false;
 
+  /// Settings › AI has shown the public tunnel's warning and the user confirmed it (the first time it is turned on).
+  bool tunnelWarned = false;
+
   /// Record has shown its tip on the arm button once ("Record just works", owner 2026-11-17).
   bool recordTipShown = false;
 
@@ -758,6 +761,7 @@ class Settings extends ChangeNotifier {
         'vim_keys': vimKeys,
         if (keyHints != null) 'key_hints': keyHints,
         if (strobeWarned) 'strobe_warned': true,
+        if (tunnelWarned) 'tunnel_warned': true,
         if (recordTipShown) 'record_tip_shown': true,
         if (lastSeenVersion.isNotEmpty) 'last_seen_version': lastSeenVersion,
         'motion': motion.name,
@@ -908,6 +912,7 @@ class Settings extends ChangeNotifier {
     vimKeys = (j['vim_keys'] as bool?) ?? vimKeys;
     if (j['key_hints'] is bool) keyHints = j['key_hints'] as bool;
     strobeWarned = j['strobe_warned'] == true;
+    tunnelWarned = j['tunnel_warned'] == true;
     recordTipShown = j['record_tip_shown'] == true;
     final seen = j['last_seen_version'];
     if (seen is String && seen.length <= 64) lastSeenVersion = seen.trim();

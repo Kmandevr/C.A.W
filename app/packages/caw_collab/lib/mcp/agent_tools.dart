@@ -7,22 +7,33 @@ import 'dart:convert';
 import '../ids.dart' show rootId;
 import '../tree.dart';
 import 'edits.dart';
+import 'more_tools.dart';
 import 'permissions.dart';
 import 'settings.dart';
 import 'tools.dart';
 import 'workspace.dart';
 
-/// The guide every client gets (`instructions` in `server/discover` and `initialize`): how the tools fit together.
+/// The guide every client gets (`instructions` in `server/discover` and `initialize`): how the tools fit together. Its
+/// first paragraph stands on its own within 512 characters, the part ChatGPT is advised to rely on ([Fact] OpenAI's
+/// "Add custom MCP server" guide, checked 2026-12-08); the rest is detail.
 const String cawAgentInstructions = '''
-C.A.W is a code-driven music workspace; this connector reads and edits the project open in the user's C.A.W app.
-Start with caw_status and caw_project_summary. The user decides what runs without asking: anything else waits for
-their answer in C.A.W, and the result then says "pending" with a request id; call the same tool again later
-(or caw_edit_status for an edit). You cannot answer requests yourself.
+C.A.W is a code-driven music workspace; these tools read and edit the music project open in the user's C.A.W app.
+Start with caw_status and caw_project_summary, and read before you change. An edit the user has not allowed in advance
+waits for their answer in C.A.W: the result says "pending" with a request id; check it later with caw_edit_status.
+You cannot answer requests yourself. Your edits can be undone with caw_undo_edit.
+
 Prefer the higher-level tools: caw_add_track (from caw_list_templates), caw_write_pattern, caw_set_parameter (devices'
 parameters from caw_list_components), caw_set_track and caw_add_device. For anything else, send tree ops to
 caw_propose_edit to see the diff, then to caw_apply_edit; caw_schema explains the tree. Undo your own edits with
-caw_undo_edit. Rendering and analysis are not available in this version: build and render in your own tools where you
-can, and tell the user when something needs their ears.''';
+caw_undo_edit. For plain requests ("put a kick here") read caw_context first and place with caw_place. Change
+what is there with caw_edit_notes (move, resize, delete, velocity, quantize), caw_set_clip (move, trim, loop, fades,
+gain, mute), caw_set_tempo (tempo, tempo changes, time signature), caw_set_automation (lanes) and caw_set_track (mix,
+output, sends). Listen with
+caw_analyse (levels, loudness, spectrum, onsets) and save audio with caw_render; renders may ask the user first, and
+when something needs their ears, say so.''';
+
+/// The first paragraph of caw-server's guide, put before [cawAgentInstructions].
+const String cawServerInstructionsLead = 'On caw-server these tools read one live session and cannot change it yet.';
 
 /// The connector's tool host, for one AI identity.
 class CawAgentTools implements McpToolHost {
@@ -56,12 +67,27 @@ class CawAgentTools implements McpToolHost {
     },
   };
 
-  static const _span = {
+  static const _spanProps = {
+    'start': positionSchema,
+    'end': positionSchema,
+    'length_beats': {'type': 'number', 'exclusiveMinimum': 0},
+    'length_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 600},
+    'track': {'type': 'string', 'description': 'a track node id: that track alone; left out, the mix'},
+    'tail_seconds': {'type': 'number', 'minimum': 0, 'maximum': 10},
+  };
+
+  static const _analyseSchema = {'type': 'object', 'properties': _spanProps, 'additionalProperties': false};
+
+  static const _renderSchema = {
     'type': 'object',
     'properties': {
-      'start_beats': {'type': 'number'},
-      'length_beats': {'type': 'number'},
-      'track': {'type': 'string'},
+      ..._spanProps,
+      'destination': {'type': 'string', 'enum': ['project', 'library'], 'description': 'project: the project\'s audio '
+          'files (default); library: a folder of the file library (sample packs)'},
+      'folder': {'type': 'string', 'description': 'the library folder (a sample pack) to save into'},
+      'name': {'type': 'string', 'maxLength': 64},
+      'place_track': {'type': 'string', 'description': 'put the file on this track as an audio clip'},
+      'place_at': positionSchema,
     },
     'additionalProperties': false,
   };
@@ -109,16 +135,23 @@ class CawAgentTools implements McpToolHost {
       (McpTool(name: 'caw_add_track', title: 'Add a track', description: 'Adds a track, empty or from a track template '
           '(caw_list_templates), at the end.', inputSchema: _obj({'name': _str, 'template': _str})), null),
       (McpTool(name: 'caw_write_pattern', title: 'Write a pattern', description: 'Replaces a pattern\'s source (what '
-          'plays too), or adds a pattern when no id is given.', inputSchema: _obj({'id': _str, 'name': _str, 'source': _str}, ['source'])),
-          null),
+          'plays too), or adds a pattern when no id is given.', inputSchema: _obj({'id': _str, 'name': _str, 'source': _str}, ['source']),
+          destructive: true), null),
       (McpTool(name: 'caw_set_parameter', title: 'Set a parameter', description: 'Sets one parameter of a device '
           '(its node id) to a value in the parameter\'s range.',
           inputSchema: _obj({'device': _str, 'param': _str, 'value': {'type': 'number'}}, ['device', 'param', 'value']),
           idempotent: true), null),
       (McpTool(name: 'caw_set_track', title: 'Set a track', description: 'Changes a track\'s name, volume (0-1), pan '
-          '(-1 to 1), mute or solo: only what is given.',
+          '(-1 to 1), mute, solo, colour (0-7) and routing: only what is given. output sends its sound to a bus '
+          'folder (its track node id), "master", or "default" (its folder\'s bus, else the master); sends adds or '
+          'changes its send to a track (level 0-3.98, 1 is 0 dB; pre fader; mute) or removes it (remove: true, a '
+          'delete that asks the user). Routing that would loop is refused.',
           inputSchema: _obj({'track': _str, 'name': _str, 'volume': {'type': 'number'}, 'pan': {'type': 'number'},
-            'mute': {'type': 'boolean'}, 'solo': {'type': 'boolean'}}, ['track']), idempotent: true), null),
+            'mute': {'type': 'boolean'}, 'solo': {'type': 'boolean'}, 'color': {'type': 'integer', 'minimum': 0, 'maximum': 7},
+            'output': _str,
+            'sends': {'type': 'array', 'maxItems': 8, 'items': _obj({'to': _str, 'level': {'type': 'number'},
+              'pre': {'type': 'boolean'}, 'mute': {'type': 'boolean'}, 'remove': {'type': 'boolean'}}, ['to'])}},
+            ['track']), idempotent: true, destructive: true), null),
       (McpTool(name: 'caw_add_device', title: 'Add a device', description: 'Adds a device of a component '
           '(caw_list_components) to a track as its instrument or an effect, or to the master without a track.',
           inputSchema: _obj({'track': _str, 'component': _str, 'instrument': {'type': 'boolean'}}, ['component'])), null),
@@ -130,11 +163,15 @@ class CawAgentTools implements McpToolHost {
       (McpTool(name: 'caw_undo_edit', title: 'Undo an edit', description: 'Undoes one of your applied edits, unless '
           'something changed it or was put inside what it added since. Checked like any edit.',
           inputSchema: _obj({'id': _str}, ['id']), destructive: true), null),
-      (const McpTool(name: 'caw_render', title: 'Render audio', description: 'Renders part of the project to audio. Not '
-          'available in this version: the result says so.', inputSchema: _span, readOnly: true), AgentCategory.render),
-      (const McpTool(name: 'caw_analyse', title: 'Analyse audio', description: 'Measures part of the project (loudness, '
-          'spectrum). Not available in this version: the result says so.', inputSchema: _span, readOnly: true),
-          AgentCategory.render),
+      (const McpTool(name: 'caw_render', title: 'Render audio', description: 'Renders a span (start and end, or a length '
+          'in beats or seconds; default the loop range, else the song; at most 10 minutes) of the mix or one track to a '
+          'WAV, into the project\'s audio files (optionally onto a track as an audio clip) or a folder of the file '
+          'library. Returns the path, duration, peak, RMS and integrated loudness. One render at a time.',
+          inputSchema: _renderSchema), AgentCategory.render),
+      (const McpTool(name: 'caw_analyse', title: 'Analyse audio', description: 'Renders a span of the mix or one track '
+          'without keeping it and measures it: peak, RMS, integrated loudness (LUFS), octave-band levels and onset '
+          'times.', inputSchema: _analyseSchema, readOnly: true, idempotent: true), AgentCategory.render),
+      ...moreToolDefs,
     ])
       d.$1.name: d,
   };
@@ -262,9 +299,15 @@ class CawAgentTools implements McpToolHost {
           return v as bool?;
         }
         final track = _text(a, 'track')!;
+        final color = a['color'];
+        if (color != null && (color is! int || color < 0 || color > 7)) throw ArgumentError('color must be 0 to 7');
+        final sends = a['sends'];
+        if (sends != null && (sends is! List || sends.length > 8)) throw ArgumentError('sends must be an array of at most 8');
         return _action(
             SetTrackAction(track: track, name: _text(a, 'name', required: false), volume: num01('volume', 0, 1),
-                pan: num01('pan', -1, 1), mute: flag('mute'), solo: flag('solo')),
+                pan: num01('pan', -1, 1), mute: flag('mute'), solo: flag('solo'), color: color as int?,
+                output: _text(a, 'output', required: false),
+                sends: [for (final s in (sends as List?) ?? const []) AgentSend.parse(s)]),
             'Change track $track', name, caller);
       case 'caw_add_device':
         final inst = a['instrument'];
@@ -285,7 +328,12 @@ class CawAgentTools implements McpToolHost {
         return _render(await workspace.renderer.render(a));
       case 'caw_analyse':
         return _render(await workspace.renderer.analyse(a));
+      case 'caw_context':
+        final c = workspace.context();
+        return c == null ? ToolResult.error('No project is open in C.A.W') : _data(c);
     }
+    final more = moreAction(name, a);
+    if (more != null) return _action(more.$1, more.$2, name, caller);
     throw ArgumentError('unknown tool $name');
   }
 

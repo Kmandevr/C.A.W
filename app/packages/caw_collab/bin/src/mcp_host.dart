@@ -1,6 +1,7 @@
 // caw-server's AI connector: the MCP core (package:caw_collab/mcp.dart) served from the server, reading one of its
 // sessions through a read-only workspace. Edits, rendering and building wait for projects stored on the server; the
-// token and the LAN listener's certificate are kept in <data>/mcp.json, readable by the server's user only.
+// token, the secret link's secret and the LAN listener's certificate are kept in <data>/mcp.json, readable by the
+// server's user only.
 import 'dart:convert';
 import 'dart:io';
 
@@ -72,6 +73,18 @@ class ServerWorkspace implements AgentWorkspace {
   @override
   List<Map<String, Object?>> components() => const [];
 
+  /// The server has no playhead or selection: only the session's tempo and meter.
+  @override
+  Map<String, Object?>? context() {
+    final root = readTree()?.node(rootId);
+    if (root == null) return null;
+    return {
+      'tempo': {'bpm': root.fields['bpm']},
+      if (root.fields['beats_per_bar'] != null) 'beatsPerBar': root.fields['beats_per_bar'],
+      'note': 'caw-server has no playhead or selection: ask the user where they mean',
+    };
+  }
+
   @override
   AgentRenderer get renderer => const UnavailableRenderer('The server has no renderer yet: render in your own tools, or '
       'ask a person in the session to play it');
@@ -88,10 +101,12 @@ class ServerMcp {
       tools: CawAgentTools(workspace: workspace, book: book, settings: () => connector),
       serverName: 'caw-server',
       serverVersion: version,
-      instructions: '$cawAgentInstructions\nOn caw-server the connector reads one session and cannot change it yet.',
+      instructions: '$cawServerInstructionsLead $cawAgentInstructions',
       allowLegacy: () => connector.legacyClients,
     );
-    http = McpHttpServer(core: core, settings: () => connector);
+    // A server has a stable address of its own, so the secret link (mcp.linkAccess) needs no tunnel to be reachable;
+    // the listener still serves it only while bound to 127.0.0.1, behind the admin's HTTPS proxy or tunnel.
+    http = McpHttpServer(core: core, settings: () => connector, linkReachable: () => true);
     _sync();
   }
 
@@ -115,18 +130,21 @@ class ServerMcp {
     return c;
   }
 
-  /// Copies the server's settings into the connector's (port, bind, limits, log); makes the LAN certificate the
-  /// first time it is needed.
+  /// Copies the server's settings into the connector's (port, bind, limits, log, secret link); makes the LAN
+  /// certificate the first time it is needed. Turning the secret link off makes a new link secret.
   void _sync() {
     final s = settings();
+    final link = connector.linkSecret;
     final c = connector
       ..enabled = s.mcpEnabled
       ..port = s.mcpPort
       ..bind = ConnectorBind.byWire(s.mcpBind, ConnectorBind.localhost)
       ..requestsPerMinute = s.mcpRequestsPerMinute
       ..legacyClients = s.mcpLegacyClients
-      ..activityLog = s.mcpActivityLog;
+      ..activityLog = s.mcpActivityLog
+      ..linkAccess = s.mcpLinkAccess;
     http.core.log.enabled = s.mcpActivityLog;
+    if (c.linkSecret != link) _save(c);
     if (c.bind == ConnectorBind.lan && c.tlsIdentity == null) {
       c.tlsIdentity = HostCertificate.generate().toJson();
       _save(c);
@@ -134,7 +152,8 @@ class ServerMcp {
   }
 
   void _save(ConnectorSettings c) {
-    writePrivateFile(file, jsonEncode({'token': c.token, if (c.tlsIdentity != null) 'tls': c.tlsIdentity}));
+    writePrivateFile(
+        file, jsonEncode({'token': c.token, 'linkSecret': c.linkSecret, if (c.tlsIdentity != null) 'tls': c.tlsIdentity}));
   }
 
   /// Starts the listener when the settings have it on; returns its port, or null when off.
@@ -155,6 +174,12 @@ class ServerMcp {
   /// A new token; clients with the old one are refused from the next request.
   void regenerateToken() {
     connector.regenerateToken();
+    _save(connector);
+  }
+
+  /// A new link secret; the old secret link answers 404 from the next request.
+  void regenerateLinkSecret() {
+    connector.regenerateLinkSecret();
     _save(connector);
   }
 }

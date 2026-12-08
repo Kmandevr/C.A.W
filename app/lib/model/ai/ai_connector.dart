@@ -1,6 +1,7 @@
 // The AI connector in the app: its settings (saved), the MCP server on this device while it is on, the opt-in public
 // tunnel in front of it, the AI's requests waiting for the user or settled, the allow rules, the activity log and
-// history (kept across restarts while the log setting is on) and the prompt to copy. No widgets: the screens come later.
+// history (kept across restarts while the log setting is on) and the prompt to copy. The app makes one at start
+// (ai_app.dart); the screens are in lib/ui/ai/.
 import 'dart:async';
 import 'dart:io';
 
@@ -10,15 +11,17 @@ import 'package:flutter/foundation.dart';
 
 import '../app_state.dart';
 import 'ai_history_store.dart';
+import 'ai_render.dart';
 import 'ai_settings_store.dart';
 import 'ai_tunnel.dart';
 import 'ai_workspace.dart';
 
 class AiConnector extends ChangeNotifier {
-  AiConnector._(this.store, this.history, this._settings, this.workspace, this.tunnel, {required String appVersion}) {
+  AiConnector._(this.store, this.history, this._settings, this.workspace, this.tunnel,
+      {required String appVersion, DateTime Function()? clock}) {
     tunnel.status.addListener(notifyListeners);
     log.enabled = _settings.activityLog;
-    book = AgentEditBook(workspace: workspace, settings: () => _settings);
+    book = AgentEditBook(workspace: workspace, settings: () => _settings, clock: clock);
     tools = CawAgentTools(workspace: workspace, book: book, settings: () => _settings, agent: agent);
     core = McpServer(
       tools: tools,
@@ -28,7 +31,9 @@ class AiConnector extends ChangeNotifier {
       allowLegacy: () => _settings.legacyClients,
       log: log,
     );
-    http = McpHttpServer(core: core, settings: () => _settings);
+    // The secret link answers only while the tunnel is up: it is for cloud AIs, never the local network.
+    http = McpHttpServer(
+        core: core, settings: () => _settings, linkReachable: () => tunnel.status.value.phase == TunnelPhase.ready);
     _bookChanges = book.changes.listen((_) {
       _saveHistorySoon();
       notifyListeners();
@@ -44,9 +49,10 @@ class AiConnector extends ChangeNotifier {
     AiHistoryStore? history,
     AiTunnel? tunnel,
     Duration historyDelay = const Duration(seconds: 2),
+    DateTime Function()? clock,
   }) async {
     final c = AiConnector._(store, history ?? AiHistoryStore(null), await store.load(), workspace,
-        tunnel ?? AiTunnel(home: null), appVersion: appVersion)
+        tunnel ?? AiTunnel(home: null), appVersion: appVersion, clock: clock)
       .._historyDelay = historyDelay;
     if (c._settings.activityLog) {
       final kept = await c.history.load();
@@ -60,13 +66,16 @@ class AiConnector extends ChangeNotifier {
   }
 
   /// The connector for the running app: settings and history next to settings.json, the open project as its workspace.
-  static Future<AiConnector> forApp(AppState state, {required String appVersion}) => open(
+  static Future<AiConnector> forApp(AppState state, {required String appVersion}) {
+    final host = AppStateAgentHost(state);
+    return open(
         store: AiSettingsStore.inDirectory(state.settings.dir),
         history: AiHistoryStore.inDirectory(state.settings.dir),
-        workspace: AppAgentWorkspace(AppStateAgentHost(state)),
+        workspace: AppAgentWorkspace(host, renderer: AppAgentRenderer(host)),
         tunnel: AiTunnel(home: state.settings.dir == null ? null : Directory('${state.settings.dir!.path}${Platform.pathSeparator}ai-tunnel')),
         appVersion: appVersion,
       );
+  }
 
   final AiSettingsStore store;
   final AiHistoryStore history;
@@ -109,7 +118,9 @@ class AiConnector extends ChangeNotifier {
   String? get certificatePem => http.certificatePem;
 
   /// Changes the settings, saves them, and restarts the server (and the tunnel) when what it binds changed. Leaving the
-  /// local network makes a new token, so one that crossed it stops working; so does each start and stop of the tunnel.
+  /// local network makes a new token, so one that crossed it stops working; so does each start and stop of the tunnel,
+  /// which also makes a new link secret (as does turning the secret link off). The secret link
+  /// ([ConnectorSettings.linkAccess]) applies from the next request, with no restart.
   Future<void> update(void Function(ConnectorSettings s) change) async {
     final before = (_settings.enabled, _settings.port, _settings.bind, _settings.publicTunnel);
     final logBefore = _settings.activityLog;
@@ -177,23 +188,39 @@ class AiConnector extends ChangeNotifier {
     if (_settings.publicTunnel) await _startTunnel();
   }
 
-  /// A new token for every tunnel: the one the AI is given has never been anywhere else, and (with [_stopTunnel])
-  /// one that crossed Cloudflare stops working when the tunnel does, even if the app was killed while it ran.
+  /// A new token and link secret for every tunnel: the ones the AI is given have never been anywhere else, and (with
+  /// [_stopTunnel]) ones that crossed Cloudflare stop working when the tunnel does, even if the app was killed while
+  /// it ran. The secret link is on whenever the tunnel is (owner, 2026-12-08: one link for every AI), so it is
+  /// turned on here; it still answers only while the tunnel is ready.
   Future<void> _startTunnel() async {
     if (_settings.bind != ConnectorBind.localhost) {
       await tunnel.refuse('The public tunnel works only while the connector is on this device, not the local network');
       return;
     }
-    _settings.regenerateToken();
+    _settings
+      ..linkAccess = true
+      ..regenerateToken()
+      ..regenerateLinkSecret();
     await store.save(_settings);
     await tunnel.start(http.port ?? _settings.port);
+  }
+
+  /// Starts the public tunnel again after it failed (the AI helper's Retry), with a new token as every start has.
+  /// Does nothing unless the connector is on and listening with the public-tunnel setting on.
+  Future<void> retryTunnel() async {
+    if (!_settings.enabled || !_settings.publicTunnel || !http.running) return;
+    await _stopTunnel();
+    await _startTunnel();
+    notifyListeners();
   }
 
   Future<void> _stopTunnel() async {
     final was = tunnel.status.value.phase;
     await tunnel.stop();
     if (was == TunnelPhase.starting || was == TunnelPhase.ready || was == TunnelPhase.failed) {
-      _settings.regenerateToken();
+      _settings
+        ..regenerateToken()
+        ..regenerateLinkSecret();
       await store.save(_settings);
     }
   }
@@ -254,13 +281,47 @@ class AiConnector extends ChangeNotifier {
     return out;
   }
 
-  /// While the tunnel is ready: what the user pastes into claude.ai's custom connector (the endpoint and the
-  /// `Authorization: Bearer` header; [withToken] false leaves the token out, for a shared screen). Null otherwise.
-  String? tunnelText({bool withToken = true}) {
-    final endpoint = tunnel.status.value.endpoint;
-    if (endpoint == null) return null;
-    return AiTunnel.connectorText(endpoint: endpoint, token: withToken ? _settings.token : '<the token from C.A.W>');
+  /// While the tunnel is ready: what the user pastes into [kind]'s custom connector, as one block
+  /// ([ConnectorSetup.text]; [withToken] false leaves the token or link secret out, for a shared screen). Null when
+  /// [connectorSetup] is.
+  String? tunnelText({AiClientKind kind = AiClientKind.claude, bool withToken = true}) =>
+      connectorSetup(kind: kind, withSecrets: withToken)?.text;
+
+  /// What the user enters in [kind] to add the connector through the public tunnel: for claude.ai the endpoint and
+  /// the bearer token, for ChatGPT the secret link with "No authentication". [withSecrets] false puts placeholders
+  /// in place of the token and the link secret. Null while [setupProblem] says why not.
+  ConnectorSetup? connectorSetup({required AiClientKind kind, bool withSecrets = true}) {
+    if (setupProblem(kind) != null) return null;
+    final endpoint = tunnel.status.value.endpoint!;
+    return switch (kind) {
+      AiClientKind.claude =>
+        ConnectorSetup.claude(endpoint: endpoint, token: withSecrets ? _settings.token : '<the token from C.A.W>'),
+      AiClientKind.chatgpt => ConnectorSetup.chatgpt(
+          linkUrl: '${tunnel.status.value.url}${mcpLinkPath(withSecrets ? _settings.linkSecret : '<the secret link from C.A.W>')}'),
+    };
   }
+
+  /// One line for the screen on why [connectorSetup] has nothing for [kind] yet, or null when it is ready.
+  String? setupProblem(AiClientKind kind) {
+    if (!_settings.enabled) return 'Turn the AI connector on.';
+    if (_settings.bind != ConnectorBind.localhost) {
+      return 'Cloud AIs reach the connector only through the public tunnel, which needs it on this device, not the '
+          'local network.';
+    }
+    if (!_settings.publicTunnel) return 'Turn the public tunnel on.';
+    if (tunnel.status.value.endpoint == null) return 'Wait for the public tunnel to be ready.';
+    if (kind == AiClientKind.chatgpt) {
+      if (!_settings.linkAccess) return 'Turn the secret link on: ChatGPT can\'t send a token.';
+      if (!_settings.legacyClients) return 'Turn earlier MCP clients on: ChatGPT opens with initialize.';
+    }
+    return null;
+  }
+
+  /// The one link the user pastes into any AI client's connectors with no authentication (owner, 2026-12-08): the
+  /// tunnel's address with the secret path `/mcp/caw_link_…`. Null until the tunnel is ready. [withSecret] false puts
+  /// a placeholder in place of the secret.
+  String? publicLink({bool withSecret = true}) =>
+      connectorSetup(kind: AiClientKind.chatgpt, withSecrets: withSecret)?.serverUrl;
 
   /// The text the user copies into an AI client ([withToken] false: the token is left out, for a shared screen).
   Future<String> prompt({bool withToken = true}) async => connectionPrompt(
@@ -272,8 +333,21 @@ class AiConnector extends ChangeNotifier {
         withToken: withToken,
       );
 
+  /// Stops cleanly (the app is closing): stops the server (waiting requests are denied), writes the kept history and
+  /// disposes this connector.
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    await _stop();
+    await saveHistory();
+    dispose();
+  }
+
+  bool _closed = false;
+
   @override
   void dispose() {
+    _closed = true;
     unawaited(_bookChanges.cancel());
     unawaited(_logAdded.cancel());
     if (_historyTimer?.isActive ?? false) unawaited(saveHistory());

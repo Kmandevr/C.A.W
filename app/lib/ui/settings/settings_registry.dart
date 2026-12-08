@@ -3,10 +3,13 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../../model/ai/ai_app.dart';
+import '../../model/collab/collab_flag.dart';
 import '../../model/settings.dart';
 import '../../model/templates.dart' show templateLabel;
 import '../../platform/distribution.dart';
 import '../../version.dart';
+import '../ai/ai_words.dart' show levelShort;
 import '../theme.dart';
 
 /// The Settings sections, in the category list's order: by how often they are used (owner, 2026-11-18, #244).
@@ -15,14 +18,22 @@ enum SettingsSection {
   editing('Editing', Icons.edit_note),
   appearance('Appearance and feel', Icons.palette_outlined),
   projects('Projects and export', Icons.folder_outlined),
+  ai('AI', Icons.smart_toy_outlined),
+  collab('Collaboration', Icons.groups_outlined),
   app('App', Icons.tune);
 
   const SettingsSection(this.title, this.icon);
   final String title;
   final IconData icon;
 
-  /// The section's accent, cycling through the theme's neon colours.
-  Color get color => [Neon.green, Neon.blue, Neon.pink, Neon.yellow, Neon.violet][index % 5];
+  /// Whether the section is in this build: Collaboration only behind the collaboration flag.
+  bool get available => this != collab || CollabFlag.enabled;
+
+  /// The section's accent, cycling through the theme's neon colours; Collaboration, added later, takes violet and
+  /// leaves the others theirs.
+  Color get color => this == collab
+      ? Neon.violet
+      : [Neon.green, Neon.blue, Neon.pink, Neon.yellow, Neon.violet][(index > collab.index ? index - 1 : index) % 5];
 
   /// The section's cards, in page order.
   List<SettingsCard> get cards => [for (final c in SettingsCard.values) if (c.section == this) c];
@@ -57,6 +68,16 @@ enum SettingsSection {
           'new: ${templateLabel(s.newProjectTemplate)}',
           'export ${exportKindLabel(s.exportKind).toLowerCase()}',
         ].join(' · '),
+      ai => switch (AiApp.current.value?.settings) {
+          null => 'AI connector off',
+          final a => [
+              a.enabled ? 'AI connector on' : 'AI connector off',
+              a.bind.wire == 'lan' ? 'local network' : 'this device only',
+              if (a.publicTunnel) 'public link',
+              'without asking: ${levelShort(a.autoAllow).toLowerCase()}',
+            ].join(' · '),
+        },
+      collab => 'Hosting across networks · STUN · path switching',
       app => [s.performanceMode.label, 'v$appVersion'].join(' · '),
     };
   }
@@ -82,6 +103,9 @@ enum SettingsCard {
   newProjects(SettingsSection.projects, 'New projects', Icons.add_box_outlined),
   export(SettingsSection.projects, 'Export', Icons.ios_share),
   storage(SettingsSection.projects, 'Storage', Icons.storage),
+  aiConnector(SettingsSection.ai, 'AI connector', Icons.smart_toy_outlined),
+  aiAccess(SettingsSection.ai, 'Access', Icons.key_outlined),
+  collabNetwork(SettingsSection.collab, 'Across networks', Icons.public),
   performance(SettingsSection.app, 'Performance', Icons.speed),
   code(SettingsSection.app, 'Code editor', Icons.code),
   keys(SettingsSection.app, 'Keys and shortcuts', Icons.keyboard_alt_outlined),
@@ -332,6 +356,41 @@ const List<SettingEntry> settingEntries = [
       ['name', 'file', 'naming', 'date']),
   _E('projects.storage', _C.storage, 'Storage used', 'What projects, restore points, themes and caches take', ['space', 'disk', 'size']),
   _E('projects.clearCaches', _C.storage, 'Clear caches', 'Deletes temporary renders waiting to be saved', ['cache', 'space', 'temp']),
+  _E('ai.enabled', _C.aiConnector, 'AI connector', 'Lets an AI client you already use read and edit the open song',
+      ['ai', 'mcp', 'claude', 'assistant', 'agent', 'connector', 'llm']),
+  _E('ai.listen', _C.aiConnector, 'Where it listens', 'This device only, or the local network over TLS',
+      ['ai', 'lan', 'network', 'wifi', 'localhost', 'tls']),
+  _E('ai.tunnel', _C.aiConnector, 'Let an AI in',
+      'One secret link, through Cloudflare, that any AI app can use to reach this song, also on mobile data',
+      ['ai', 'let in', 'chatgpt', 'tunnel', 'cloudflare', 'public', 'claude.ai', 'cloud', 'internet', 'mobile data', 'link']),
+  _E('ai.autoAllow', _C.aiConnector, 'Runs without asking', 'What an AI may do before C.A.W asks you',
+      ['ai', 'permission', 'allow', 'ask', 'level']),
+  _E('ai.rules', _C.aiAccess, 'Always allowed', 'What you allowed always, with revoke', ['ai', 'rule', 'revoke', 'permission']),
+  _E('ai.token', _C.aiAccess, 'Token', 'Make a new token; clients using the old one are refused', ['ai', 'token', 'key', 'secret']),
+  _E('ai.log', _C.aiAccess, 'Activity log', 'Keeps which client did what and the AI\'s edits', ['ai', 'history', 'log']),
+  _E('collab.portOpening', _C.collabNetwork, 'Open a port on the router',
+      'When you host for people on other networks, C.A.W asks the router to let them in (UPnP, NAT-PMP, PCP)',
+      ['upnp', 'nat', 'port', 'router', 'forwarding', 'internet', 'hosting', 'mobile data']),
+  _E('collab.stun', _C.collabNetwork, 'Find my internet address (STUN)',
+      'Ask a public STUN server which address your connection comes from: ask first, on or off',
+      ['stun', 'public address', 'ip', 'nat', 'cloudflare', 'consent']),
+  _E('collab.autoSwitch', _C.collabNetwork, 'Switch to a better connection by itself',
+      'In a session, move to a clearly faster path to the host without a gap',
+      ['path', 'switch', 'roaming', 'wifi', 'mobile data', 'seamless']),
+  _E.more('collab.fixedPort', _C.collabNetwork, 'Fixed port', 'Host on one port (7420) instead of any free one: for a manual router rule',
+      ['port', '7420', 'router', 'forwarding']),
+  _E.more('collab.listed', _C.collabNetwork, 'Show the session to people who ask',
+      'Off: someone who asks your address from outside learns nothing of the session', ['listed', 'unlisted', 'name', 'privacy']),
+  _E.more('collab.kinds', _C.collabNetwork, 'Addresses in invites', 'Which kinds of address invites carry',
+      ['invite', 'ipv6', 'lan', 'relay', 'address', 'candidates']),
+  _E.more('collab.selfTest', _C.collabNetwork, 'Test the router port', 'Try the outside address from this device once the port is open',
+      ['test', 'reachability', 'hairpin']),
+  _E.more('collab.keyPerNetwork', _C.collabNetwork, 'A new host key per network',
+      'Harder to recognise this device across networks; people trust a new key each time', ['key', 'fingerprint', 'privacy', 'certificate']),
+  _E.more('collab.relays', _C.collabNetwork, 'Relays', 'Forwarders you run that pass connections through to this device',
+      ['relay', 'forwarder', 'proxy', 'vps', 'server']),
+  _E.more('collab.limits', _C.collabNetwork, 'Connection limits', 'How many connections at once, from outside and per address',
+      ['limits', 'connections', 'flood', 'rate']),
   _E('performance.profile', _C.performance, 'Performance profile', 'Full Experience, Balanced, Lightweight or Minimal',
       ['battery', 'speed', 'light mode', 'voices']),
   _E('performance.frameRate', _C.performance, 'Frame rate',
@@ -409,6 +468,7 @@ const androidOnlySettings = {'audio.background', 'audio.bufferTuning', 'audio.si
 
 /// Whether [e]'s row is on its page on this platform and build (the Play build has no Updates rows).
 bool settingAvailable(SettingEntry e) =>
+    e.section.available &&
     (!androidOnlySettings.contains(e.id) || Platform.isAndroid) && (selfUpdates || !e.id.startsWith('about.updates'));
 
 /// The entries matching [query], grouped by section in page order.

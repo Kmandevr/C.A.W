@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../actions/actions.dart';
+import '../model/ai/ai_app.dart';
 import '../model/app_close.dart';
 import '../model/cpp_workbench.dart';
 import '../model/automation_writer.dart';
@@ -22,6 +23,7 @@ import '../model/audio_edit.dart' show audioExtensions;
 import '../platform/desktop_window.dart';
 import '../platform/system_bars.dart';
 import 'audio_file_actions.dart' show AudioSource, importAudioSources;
+import 'ai/ai_helper_sheet.dart';
 import 'arranger_screen.dart';
 import 'audio_record_ui.dart';
 import 'background_playback_ui.dart';
@@ -63,6 +65,7 @@ import 'music_video/video_setup_sheet.dart';
 import 'privacy/feedback_sheet.dart';
 import 'startup_screen.dart';
 import 'music_video/video_render_chip.dart';
+import 'updates/update_progress.dart';
 import 'egg_layer.dart' show TempoLeet;
 
 /// The panel each view shortcut shows, by the index KeyRouter's `onView` passes.
@@ -233,6 +236,7 @@ class _ShellState extends State<Shell> {
       },
       onResume: () => s.lifecycle(foreground: true),
       onExitRequested: () async {
+        await AiApp.close();
         await _dock.flush();
         await s.saveCppWorkbenches();
         await s.flush();
@@ -548,6 +552,7 @@ class _ShellState extends State<Shell> {
                   inset: lefty ? EdgeInsets.only(left: pad.left, bottom: pad.bottom)
                       : EdgeInsets.only(right: pad.right, bottom: pad.bottom),
                   extras: [
+                    UpdateChip(state: s),
                     _BpmButton(state: s),
                     const SizedBox(width: 8),
                     _CpuReadout(state: s),
@@ -619,6 +624,7 @@ class _StatusRow extends StatelessWidget {
           ),
         ),
         SessionStatusStrip(state: state),
+        UpdateChip(state: state), // a running update, away from its card
         _BpmButton(state: state),
         const SizedBox(width: 8),
         _CpuReadout(state: state),
@@ -730,6 +736,7 @@ class _TransportBar extends StatelessWidget {
         Widget name(Widget c) =>
             narrow ? ConstrainedBox(constraints: const BoxConstraints(maxWidth: 120), child: c) : Expanded(child: c);
         final tail = <Widget>[
+          UpdateChip(state: state),
           Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
             _BpmButton(state: state),
             // The position and CPU change about 30 times a second while playing: a live island (widgets.dart).
@@ -1047,6 +1054,19 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
                 if (outer.mounted) openSessionSheet(outer, s);
               },
             ),
+          // The AI connector's sheet, beside Live session (owner, 2026-12-08).
+          ListTile(
+            key: const ValueKey('project-ai'),
+            enabled: AiApp.current.value != null,
+            leading: const Icon(Icons.smart_toy_outlined, color: Neon.blue),
+            title: const Text('AI helper…'),
+            subtitle: Text(aiHelperSummary(AiApp.current.value), style: const TextStyle(color: Neon.dim)),
+            onTap: () {
+              Navigator.pop(context);
+              final ai = AiApp.current.value;
+              if (outer.mounted && ai != null) showAiHelperSheet(outer, ai, settings: s.settings);
+            },
+          ),
           if (!keep)
             const ListTile(
               key: ValueKey('project-session-only'),
@@ -1107,7 +1127,7 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
               nav.pop();
               await nav.push(panelRoute<void>(nav.context, (_) => GlassPage(child: SettingsPage(settings: s.settings, state: s,
                   engineProfile: s.hardwareProfile, executionPlan: s.auditionPlan,
-                  onEditKeys: keys == null ? null : (c) => keys.showKeyBindings(c)))));
+                  onEditKeys: keys == null ? null : (c) => keys.showKeyBindings(c), collab: collab))));
               s.settings.commitLook();
             },
           ),

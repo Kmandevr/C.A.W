@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'engine/component_bench.dart';
+import 'model/ai/ai_app.dart';
 import 'model/app_state.dart';
 import 'model/audio_record.dart';
 import 'model/busy_work.dart';
@@ -32,6 +33,7 @@ import 'platform/display_rate.dart';
 import 'platform/haptics_device.dart';
 import 'platform/mic_permission.dart';
 import 'platform/update_installer.dart';
+import 'platform/update_notification.dart';
 import 'platform/app_close.dart';
 import 'platform/media_controls.dart';
 import 'platform/notification_silence.dart';
@@ -42,12 +44,14 @@ import 'ui/frame_rate.dart';
 import 'ui/glass.dart';
 import 'ui/haptics.dart';
 import 'ui/keyboard/keyboard_layer.dart';
+import 'ui/ai/ai_prompt_host.dart';
 import 'ui/back_dispatcher.dart';
 import 'ui/page_closer.dart';
 import 'ui/shell.dart';
 import 'ui/startup_screen.dart';
 import 'ui/theme.dart';
 import 'ui/updates/update_prompt.dart';
+import 'version.dart';
 import 'ui/egg_layer.dart';
 
 Future<void> main(List<String> args) async {
@@ -117,6 +121,7 @@ Future<void> main(List<String> args) async {
       source: CompanionUpdateSource(companion, GitHubReleasesSource(fetcher)),
       fetcher: fetcher,
       installer: updateInstaller,
+      notifier: platformUpdateNotifier(),
       store: settings.dir == null ? null : File('${settings.dir!.path}${Platform.pathSeparator}updates.json'),
     );
     await updates.load();
@@ -138,6 +143,10 @@ Future<void> main(List<String> args) async {
   NotificationSilencer.current = NotificationSilencer(state, platformNotificationSilence());
   // Swiping C.A.W away from Recents (Android) closes it after a last save (app_close.dart).
   listenForAppClose(() => AppClose.run(state));
+  // The AI connector (docs/ai-connector.md): made once, listening only while the user has it on; closing the app
+  // stops it and writes its history.
+  unawaited(AiApp.start(state, appVersion: appVersion));
+  AppClose.savers.add(AiApp.close);
 
   runApp(CawApp(state: state));
   state.init();
@@ -235,7 +244,10 @@ class _CawAppState extends State<CawApp> with WidgetsBindingObserver {
     // The startup screen stays in front until the project is open, then fades away over the shell.
     home: StartupGate(
         state: state,
-        child: _withUpdates(
-            Shell(key: ValueKey((state.settings.lookRevision, Glass.active, Glass.blurChosen)), state: state))),
+        // The AI's permission prompt rises over whatever is in front (ui/ai/ai_prompt_host.dart).
+        child: AiPromptHost(
+            connector: AiApp.current,
+            child: _withUpdates(
+                Shell(key: ValueKey((state.settings.lookRevision, Glass.active, Glass.blurChosen)), state: state)))),
   );
 }

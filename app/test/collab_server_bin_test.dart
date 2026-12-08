@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:caw_collab/caw_collab.dart';
+import 'package:caw_collab/mcp.dart' show linkSecretPrefix;
 import 'package:caw_collab/server.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -179,6 +180,49 @@ void main() {
     final answer = jsonDecode(out.toString().trim()) as Map;
     expect(answer['id'], 1);
     expect(((answer['result'] as Map)['tools'] as List), isNotEmpty, reason: '$answer');
+
+    // The secret link for ChatGPT: off by default, on through the settings (bound to 127.0.0.1), refused on the LAN.
+    expect(mcp['linkAccess'], isFalse);
+    expect(mcp.containsKey('linkPath'), isFalse);
+    await admin.request(AdminOps.settingsSet, {'patch': {'mcp': {'linkAccess': true}}});
+    var info = await admin.request(AdminOps.mcpInfo);
+    final linkPath = info['linkPath'] as String;
+    expect(linkPath, startsWith('/mcp/$linkSecretPrefix'));
+    expect(linkPath.contains(info['token'] as String), isFalse);
+    Future<int> viaLink(String path) async {
+      final client = HttpClient();
+      try {
+        final req = await client.post('127.0.0.1', mcpPort, path);
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18'}}));
+        final res = await req.close();
+        await res.drain<void>();
+        return res.statusCode;
+      } finally {
+        client.close(force: true);
+      }
+    }
+
+    expect(await viaLink(linkPath), 200, reason: 'no Authorization header');
+    expect(jsonDecode(File('${dir.path}/data/mcp.json').readAsStringSync())['linkSecret'], linkPath.substring(5));
+    info = await admin.request(AdminOps.mcpInfo, {'regenerateLink': true});
+    expect(info['linkPath'], isNot(linkPath));
+    expect(info['token'], mcp['token'], reason: 'a new link leaves the token alone');
+    expect(await viaLink(linkPath), 404);
+    expect(await viaLink(info['linkPath'] as String), 200);
+    final secrets = [linkPath.substring(5), (info['linkPath'] as String).substring(5)];
+    await admin.request(AdminOps.settingsSet, {'patch': {'mcp': {'bind': 'lan'}}});
+    info = await admin.request(AdminOps.mcpInfo);
+    expect(info.containsKey('linkPath'), isFalse);
+    expect(info['linkProblem'], contains('localhost'));
+    await admin.request(AdminOps.settingsSet, {'patch': {'mcp': {'bind': 'localhost', 'linkAccess': false}}});
+    final logged = '${logFile.readAsStringSync()}${run.out}${run.err}'
+        '${jsonEncode((await admin.request(AdminOps.logsRead, {'limit': 200}))['lines'])}'
+        '${jsonEncode(await admin.request(AdminOps.status))}';
+    for (final s in secrets) {
+      expect(logged.contains(s), isFalse, reason: 'the link secret is never logged');
+    }
+    expect(logged, contains('mcp_link_regenerated'));
 
     // A restart keeps the admins and the settings.
     final restarted = run.next;

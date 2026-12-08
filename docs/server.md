@@ -1,6 +1,6 @@
 ---
 title: Dedicated server
-summary: caw-server, the optional dedicated server for live sessions: download, run, pair the app, its settings, the admin protocol, the AI connector on it and the caw-mcp bridge (built; the app's manager screens are not).
+summary: caw-server, the optional dedicated server for live sessions: download, run, pair the app, its settings, the admin protocol, the AI connector on it and the caw-mcp bridge (built, pairing from the app too; the app's manager screens are not).
 covers: [app/packages/caw_collab/bin/, app/packages/caw_collab/lib/server/, app/packages/caw_collab/lib/server.dart, app/packages/caw_collab/Dockerfile, app/packages/caw_collab/Dockerfile.release, app/test/collab_server_admin_test.dart, app/test/collab_server_bin_test.dart, app/test/collab_mcp_bridge_test.dart, app/test/collab_host_bin_test.dart]
 updated: 2026-12-08
 ---
@@ -10,8 +10,9 @@ updated: 2026-12-08
 `caw-server` is an optional program that hosts C.A.W's live sessions on a machine that stays on (a home server, a
 Raspberry Pi, a VPS), so nobody's phone has to. It speaks the same session protocol as the app's own host
 ([app](app.md), caw_collab "Transport and identity"). It is managed from the C.A.W app. **[Fact]** The server and
-its admin protocol are built and tested (`app/test/collab_server_*_test.dart`); the app's screens for managing a
-server are not built yet. Until they are, the admin protocol is reachable through `AdminClient` in
+its admin protocol are built and tested (`app/test/collab_server_*_test.dart`). The app pairs with a server from
+the Live session sheet's **Saved servers** ([app](app.md), "Join by address and saved servers"); its screens for
+managing a paired server are not built yet. Until they are, the admin protocol is reachable through `AdminClient` in
 `package:caw_collab/server.dart`.
 
 It was called `caw_host` before 2026-12-08. `bin/caw_host.dart` is still there as an alias, and the
@@ -122,7 +123,7 @@ connector and the advertised addresses change at once. The answer lists the rest
 | `limits` | `maxSessions` (16), `maxConnections` (64), `maxConnectionsPerAddress` (4), `newConnectionsPerSecond` (10), `newConnectionBurst` (32), `maxAdminConnections` (4), `adminRequestsPerMinute` (120) |
 | `session` | `maxMembers` (16), `maxKnownMembers` (256), op and message rates and bursts, `inviteTtlMinutes`, `maxInviteUses`, `maxInvites`, `resumeWindowHours`, `defaultRole`, `whoMayHost`, `migration`, `passwordTriesPerMinute` (the session host's own defaults) |
 | `storage` | `maxTreeBytes`, `maxBlobBytes`, `blobQuotaBytes` (per session), `maxDataBytes` (0: no cap on the data folder) |
-| `mcp` | `enabled` (false), `port` (47615), `bind` (`localhost` or `lan`), `session`, `requestsPerMinute`, `legacyClients`, `activityLog` |
+| `mcp` | `enabled` (false), `port` (47615), `bind` (`localhost` or `lan`), `session`, `requestsPerMinute`, `legacyClients`, `activityLog`, `linkAccess` (false) |
 | `logs` | `stdout` (true), `file` (true), `fileMaxBytes` (4 MiB), `keep` (1000 lines for the admin's view) |
 | `pairing` | `codeMinutes` (15), `attempts` (5 wrong codes an hour per address), `passwordTriesPerMinute` (5 per address) |
 
@@ -167,6 +168,19 @@ in `mcp.session`. It listens on 127.0.0.1, or on the local network with TLS and 
 that the server can't make them yet, and nothing renders. `mcp.info` gives an admin the address, the token
 (`regenerateToken` replaces it) and the fingerprint.
 
+**Secret link for ChatGPT** (`mcp.linkAccess`, off by default; [AI connector](ai-connector.md#chatgpt-secret-link)):
+ChatGPT's custom MCP servers send no bearer header, so with it on the connector also answers `POST /mcp/<link secret>`
+with no header. A server has a stable address, so ChatGPT's server entry keeps working across restarts. It is served
+only with `mcp.bind: localhost`: put your own HTTPS reverse proxy or named tunnel with a public certificate in front of
+127.0.0.1:`mcp.port`, and have it send `Host: 127.0.0.1` (the connector's DNS-rebinding check; for example Caddy's
+`header_up Host 127.0.0.1`, or cloudflared's `httpHostHeader`). With `lan` it is refused, and `mcp.info` says so in
+`linkProblem`. Then `mcp.info` gives `linkPath` (`/mcp/caw_link_…`, without a host: the server doesn't know the
+public address in front of it); in ChatGPT the server URL is `https://<your host>` plus that path, with "No
+authentication". `regenerateLink` makes a new secret (the old link answers 404), and so does turning `linkAccess`
+off. The secret is kept in `mcp.json` with the token, and never logged: the server's log says only
+`mcp_link_regenerated`. **[Assumption]** your proxy's own access log may record the path: turn it off for that route
+or keep the log private.
+
 `caw-mcp` is for AI apps that only launch MCP servers as programs. It reads one JSON-RPC message per line on
 stdin, POSTs each to a connector (the app's or the server's) with the bearer token and MCP's headers, and writes
 each answer as one line. Options: `--url`, `--token-file`, `--fingerprint`, or the environment variables
@@ -182,6 +196,7 @@ private files, and the admin service over a fake link (code pairing from the ser
 password pairing with per-address limits and backoff, unsigned, forged and replayed requests, rate limits).
 `collab_net_transport_test.dart` checks the admin endpoint's slots over real TLS.
 `collab_server_bin_test.dart` starts the real server in a temp folder on loopback and drives it with
-`AdminClient`, through to `caw-mcp`. `collab_mcp_bridge_test.dart` runs the bridge against a fake endpoint.
+`AdminClient`, through to `caw-mcp` and the secret link (on through the settings, answering with no header, a new
+secret through `mcp.info`, refused on `lan`, never in the logs or status). `collab_mcp_bridge_test.dart` runs the bridge against a fake endpoint.
 **[Fact]** The container images, the arm64 and Windows binaries, and the release and GHCR jobs run only in CI. Port
 mapping against a real router and joins from another network have not been tested.

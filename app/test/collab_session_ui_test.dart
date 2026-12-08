@@ -225,7 +225,7 @@ Future<void> settle() async {
 List<Grant> grantsOf(Role r, {bool copy = false, List<String> assigned = const []}) =>
     CollabSession.grantsFor(r, copy: copy, assigned: assigned);
 
-Future<void> pumpSheet(WidgetTester tester, CollabSession s, {List<({String id, String name})> tracks = const [], Size size = const Size(390, 1400)}) async {
+Future<void> pumpSheet(WidgetTester tester, CollabSession s, {List<({String id, String name})> tracks = const [], Size size = const Size(390, 1700)}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -433,6 +433,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('session-switch-advertise')));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.byKey(const ValueKey('host-start')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('host-start')));
       await tester.pumpAndSettle();
       final d = link.hosted!;

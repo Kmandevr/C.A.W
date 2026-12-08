@@ -58,6 +58,38 @@ const Set<String> _idFieldKinds = {'track', 'clip', 'audio_clip', 'pattern'};
 /// would not be narrower.
 const Set<String> generalTools = {'caw_apply_edit', 'caw_undo_edit'};
 
+/// One short line saying what [changes] (an edit's change entries, [EditPreview.changes]) do: the change itself when
+/// there is one, else counts by what was done to which kind ("added 1 track; changed 3 values on 2 clips").
+String summarizeChanges(List<Map<String, Object?>> changes) {
+  if (changes.isEmpty) return 'no changes';
+  if (changes.length == 1) return plainAiText(changes.single['line'] as String? ?? '', 160);
+  String plural(String kind, int n) {
+    final k = kind.replaceAll('_', ' ');
+    return n == 1 ? k : (k.endsWith('s') ? k : '${k}s');
+  }
+  final verbs = {'insert': 'added', 'delete': 'deleted', 'revive': 'brought back', 'move': 'moved'};
+  final counts = <String, Map<String, int>>{};
+  final valueNodes = <String, Set<String>>{};
+  var values = 0;
+  for (final c in changes) {
+    final op = c['op'], kind = c['kind'] is String ? c['kind'] as String : 'node';
+    if (op == 'set' || op == 'text') {
+      values++;
+      (valueNodes[kind] ??= {}).add('${c['node']}');
+      continue;
+    }
+    final verb = verbs[op] ?? '$op';
+    (counts[verb] ??= {})[kind] = (counts[verb]![kind] ?? 0) + 1;
+  }
+  final parts = [
+    for (final v in counts.entries) '${v.key} ${[for (final k in v.value.entries) '${k.value} ${plural(k.key, k.value)}'].join(', ')}',
+    if (values > 0)
+      'changed $values value${values == 1 ? '' : 's'} on '
+          '${[for (final k in valueNodes.entries) '${k.value.length} ${plural(k.key, k.value.length)}'].join(', ')}',
+  ];
+  return parts.join('; ');
+}
+
 /// Why an edit was refused before anything changed; the tool sends [message] back to the AI.
 class EditRefused implements Exception {
   const EditRefused(this.message);
@@ -70,7 +102,12 @@ class EditRefused implements Exception {
 /// ([AgentRequest] does): the edited tree and each change's before and after values.
 class EditPreview {
   EditPreview(this.ops, this.inverses, this.next, this.touched, this.after, this.hidden, this.changes, this.category,
-      this.created, this.native);
+      this.created, this.native, {String? summary})
+      : summary = summary ?? summarizeChanges(changes);
+
+  /// The note of what changed, one short line for the app to show beside the edit (owner, 2026-12-08: "a note of
+  /// what changed"); names in it are text from the project or the AI.
+  final String summary;
 
   List<Op> ops;
 
@@ -173,8 +210,9 @@ class AgentRequest {
         'status': status.wire,
         if (undoOf != null) 'undoOf': undoOf,
         if (reason != null) 'reason': reason,
+        if (isEdit) 'summary': preview!.summary,
         if (isEdit) 'changes': lines,
-        'aiText': ['label', if (isEdit) 'changes'],
+        'aiText': ['label', if (isEdit) ...['summary', 'changes']],
       };
 
   /// What is kept across restarts: for an applied edit also what its undo needs.
@@ -281,7 +319,8 @@ class AgentEditBook {
     }
     if (ops.isEmpty) throw const EditRefused('That changes nothing');
     if (ops.length > settings().maxOpsPerEdit) throw EditRefused('${ops.length} ops is over the limit of ${settings().maxOpsPerEdit} per edit');
-    return _check(tree, [for (final op in ops) (_) => op.withHeader(author: agent.id, clientSeq: 0, baseSeq: 0)]);
+    return _check(tree, [for (final op in ops) (_) => op.withHeader(author: agent.id, clientSeq: 0, baseSeq: 0)],
+        atLeast: action.atLeast);
   }
 
   CollabTree _openTree(int count) {
@@ -324,6 +363,7 @@ class AgentEditBook {
       touched.add(_nodeOf(op));
       changes.add(change);
       if (op is DeleteOp) category = most(category, AgentCategory.destructive);
+      if (_addsTrack(op, tree)) category = most(category, AgentCategory.structure);
     }
     final problem = workspace.check(tree);
     if (problem != null) throw EditRefused('The result is not a valid project: $problem');
@@ -386,6 +426,10 @@ class AgentEditBook {
     };
   }
 
+  /// Whether [op] (already applied to [after]) adds a track: an insert of one, or bringing one back.
+  static bool _addsTrack(Op op, CollabTree after) =>
+      (op is InsertOp && op.kind == 'track') || (op is ReviveOp && after.node(op.node)?.kind == 'track');
+
   static String _nodeOf(Op op) => switch (op) {
         SetOp(:final node) || TextOp(:final node) || InsertOp(:final node) || MoveOp(:final node) => node,
         DeleteOp(:final node) || ReviveOp(:final node) => node,
@@ -428,25 +472,25 @@ class AgentEditBook {
     switch (op) {
       case SetOp(:final node, :final field, :final value):
         final old = t.node(node)?.fields[field];
-        return {'op': 'set', 'node': node, 'field': field, 'from': old, 'to': value,
+        return {'op': 'set', 'node': node, 'kind': t.node(node)?.kind, 'field': field, 'from': old, 'to': value,
           'line': 'set ${_name(t, node)} .${plainAiText(field, 64)}: ${_value(old)} -> ${_value(value)}'};
       case TextOp(:final node, :final field, :final value):
         final old = t.node(node)?.fields[field];
-        return {'op': 'text', 'node': node, 'field': field,
+        return {'op': 'text', 'node': node, 'kind': t.node(node)?.kind, 'field': field,
           'line': 'rewrite ${_name(t, node)} .${plainAiText(field, 64)} (${old is String ? old.length : 0} -> ${value.length} characters)'};
       case InsertOp(:final node, :final kind, :final parent, :final list, :final fields):
         final name = fields['name'];
         return {'op': 'insert', 'node': node, 'kind': kind, 'parent': parent, 'list': list,
           'line': 'add $kind $node${name is String ? ' "${plainAiText(name, 40)}"' : ''} to ${_name(t, parent)} .$list'};
       case MoveOp(:final node, :final parent, :final list):
-        return {'op': 'move', 'node': node, 'parent': parent, 'list': list,
+        return {'op': 'move', 'node': node, 'kind': t.node(node)?.kind, 'parent': parent, 'list': list,
           'line': 'move ${_name(t, node)} to ${_name(t, parent)} .$list'};
       case DeleteOp(:final node):
         final under = t.node(node) == null ? 0 : _visibleUnder(t, node).length;
-        return {'op': 'delete', 'node': node,
+        return {'op': 'delete', 'node': node, 'kind': t.node(node)?.kind,
           'line': 'delete ${_name(t, node)}${under > 0 ? ' and $under node${under == 1 ? '' : 's'} under it' : ''}'};
       case ReviveOp(:final node):
-        return {'op': 'revive', 'node': node, 'line': 'bring back ${_name(t, node)}'};
+        return {'op': 'revive', 'node': node, 'kind': t.node(node)?.kind, 'line': 'bring back ${_name(t, node)}'};
       default:
         return {'op': op.type.wire, 'line': op.type.wire};
     }
@@ -552,7 +596,7 @@ class AgentEditBook {
           return;
         }
         p = EditPreview(again.ops, again.inverses, again.next, again.touched, again.after, again.hidden, p.changes,
-            p.category, p.created, const []);
+            p.category, p.created, const [], summary: p.summary);
       }
       workspace.commit(p.next!, p.touched, r.label, r.agent);
       // An approval re-ran the ops: what was applied replaces what was checked (on the direct path p is the
@@ -717,7 +761,9 @@ class AgentEditBook {
           applied = false;  // what its undo needs is damaged: it is history only
         }
       }
-      p = EditPreview(const [], applied ? ops : const [], null, touched, after, hidden, lines, category, const [], const []);
+      final summary = j['summary'];
+      p = EditPreview(const [], applied ? ops : const [], null, touched, after, hidden, lines, category, const [], const [],
+          summary: summary is String ? plainAiText(summary, 200) : null);
     }
     final projectId = j['projectId'];
     final r = AgentRequest._(id, plainAiText(label), plainAiText(tool, 64), category, AgentIdentity.fromJson(j['agent']),

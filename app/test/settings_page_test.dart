@@ -1,4 +1,4 @@
-// Tests the Settings screen: the five sections and every page opening, every setting from before the rework (#244)
+// Tests the Settings screen: the six sections and every page opening, every setting from before the rework (#244)
 // in exactly one card, every searchable setting's row in its card (its More fold opened), search by keyword jumping to
 // a setting (its fold opened, scrolled to and flashing), the desktop's two panes, and a row's control changing it.
 import 'package:caw/model/settings.dart';
@@ -110,7 +110,11 @@ void main() {
     // The merged ids were duplicates: their one place stays.
     expect(mergedSettings.keys.where(ids.contains), isEmpty);
     expect(SettingsSection.values.map((s) => s.title),
-        ['Sound', 'Editing', 'Appearance and feel', 'Projects and export', 'App']);
+        ['Sound', 'Editing', 'Appearance and feel', 'Projects and export', 'AI', 'Collaboration', 'App']);
+    // Collaboration is behind the collaboration flag (off in tests): its section and settings are out of this build.
+    expect(SettingsSection.collab.available, isFalse);
+    expect(settingEntries.where((e) => e.section == SettingsSection.collab && settingAvailable(e)), isEmpty);
+    expect(searchSettings('stun'), isEmpty);
     expect(SettingsSection.sound.cards.map((c) => c.title), [
       'Audio devices', 'Quality and buffer', 'Latency and Bluetooth', 'Recording and metronome', 'MIDI and controllers',
     ]);
@@ -129,10 +133,11 @@ void main() {
     expect(settingEntry('about.diagnostics')!.card, SettingsCard.about);
   });
 
-  testWidgets('the list shows the five sections with a summary; each page has every row in its card', (tester) async {
+  testWidgets('the list shows the six sections with a summary; each page has every row in its card', (tester) async {
     final s = Settings();
     await _pump(tester, s);
-    for (final section in SettingsSection.values) {
+    expect(find.byKey(const ValueKey('section-collab'), skipOffstage: false), findsNothing, reason: 'behind the flag');
+    for (final section in SettingsSection.values.where((s) => s.available)) {
       final tile = find.byKey(ValueKey('section-${section.name}'));
       await tester.scrollUntilVisible(tile, 100, scrollable: find.byType(Scrollable).first);
       expect(find.descendant(of: tile, matching: find.text(section.title)), findsOneWidget);

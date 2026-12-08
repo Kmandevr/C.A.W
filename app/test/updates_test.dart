@@ -15,6 +15,7 @@ import 'package:caw_services/updates/releases.dart';
 import 'package:caw_services/updates/update_fetch.dart';
 import 'package:caw/model/updates/update_service.dart';
 import 'package:caw/platform/update_installer.dart';
+import 'package:caw/platform/update_notification.dart';
 import 'package:caw/ui/settings/update_settings.dart';
 import 'package:caw/ui/startup_screen.dart';
 import 'package:caw/model/startup_progress.dart';
@@ -80,6 +81,11 @@ class FakeInstaller extends UpdateInstaller {
   final List<(File, AssetKind, bool)> installs = [];
   int permissionOpened = 0;
 
+  /// What Android's installer reports, sent by the test.
+  final status = StreamController<InstallStatus>.broadcast();
+  @override
+  Stream<InstallStatus> get installStatus => status.stream;
+
   @override
   bool get refusesDowngrade => downgrades;
   @override
@@ -95,6 +101,23 @@ class FakeInstaller extends UpdateInstaller {
     installs.add((file, kind, silent));
     return UpdateOutcome('installing', started: true, file: file);
   }
+}
+
+/// Records what the notification was asked to show.
+class FakeNotifier implements UpdateNotifier {
+  final List<String> shown = [];
+  int asked = 0, hidden = 0;
+  @override
+  Future<bool> requestPermission() async {
+    asked++;
+    return true;
+  }
+
+  @override
+  Future<void> show({required String title, required String text, int? got, int? total, bool ongoing = false}) async =>
+      shown.add('$title|$text|$ongoing');
+  @override
+  Future<void> hide() async => hidden++;
 }
 
 class ListSource implements UpdateSource {
@@ -133,12 +156,14 @@ void main() {
           UpdateSource? source,
           FakeTransport? transport,
           FakeInstaller? installer,
+          FakeNotifier? notifier,
           File? store,
           DateTime Function()? clock}) =>
       UpdateService(
         source: source ?? ListSource(parseGitHubReleases(sample)),
         fetcher: UpdateFetcher(transport: transport ?? FakeTransport()),
         installer: installer ?? FakeInstaller(tmp),
+        notifier: notifier ?? const NoUpdateNotifier(),
         store: store,
         clock: clock,
         version: version,
@@ -573,6 +598,256 @@ void main() {
       await next.load();
       expect(next.takeDownloadedNote(), contains('unzip'));
       expect(next.takeDownloadedNote(), isNull, reason: 'said once');
+    });
+  });
+
+  group('the update task', () {
+    final bytes = [1, 2, 3, 4, 5, 6, 7, 8];
+    final digest = sha256Hex(bytes);
+    // One release with a published checksum, its APK and zip.
+    List<ReleaseInfo> one() => parseGitHubReleases([
+          {
+            'tag_name': 'v1.0.0-alpha.2',
+            'prerelease': true,
+            'assets': [
+              for (final n in ['caw-1.0.0-alpha.2-android.apk', 'caw-1.0.0-alpha.2-windows.zip'])
+                {
+                  'name': n,
+                  'size': bytes.length,
+                  'browser_download_url': 'https://github.com/Kmandevr/C.A.W/releases/download/v1.0.0-alpha.2/$n',
+                  'digest': 'sha256:$digest',
+                },
+            ],
+          },
+        ]);
+    int downloads(FakeTransport t) => t.requests.where((r) => r.$1.host == 'github.com').length;
+
+    test('idle, checking, downloading with its bytes, verifying, installing; a second start is refused', () async {
+      final t = FakeTransport();
+      final inst = FakeInstaller(tmp);
+      final s = service(source: ListSource(one()), transport: t, installer: inst);
+      final phases = <UpdatePhase>[];
+      s.progress.addListener(() {
+        if (phases.isEmpty || phases.last != s.task.phase) phases.add(s.task.phase);
+      });
+      expect(s.task.phase, UpdatePhase.idle);
+      await s.check();
+      expect(phases, [UpdatePhase.checking, UpdatePhase.idle]);
+      final r = s.offer!;
+      final body = StreamController<List<int>>();
+      t.answers[assetFor(r, UpdatePlatform.android)!.$1.url.toString()] =
+          () => UpdateResponse(status: 200, length: bytes.length, body: body.stream);
+      final first = s.start(r);
+      for (var i = 0; i < 50 && s.task.got == 0; i++) {
+        if (i == 5) body.add(bytes.sublist(0, 4));
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(s.task.phase, UpdatePhase.downloading);
+      expect((s.task.got, s.task.total, s.task.percent), (4, 8, 50));
+      expect(s.task.bytesLine, '0.0 of 0.0 MB');
+      // Refused while busy: from the prompt and from Settings at once, and a check too.
+      expect(await s.start(r), isNull);
+      expect((await s.downloadAndInstall(r)).refused, isTrue);
+      expect(await s.check(), isFalse);
+      expect(s.task.phase, UpdatePhase.downloading, reason: 'the refused starts left the running task alone');
+      body.add(bytes.sublist(4));
+      await body.close();
+      final o = await first;
+      expect(o?.started, isTrue);
+      expect(inst.installs, hasLength(1), reason: 'one download, one install');
+      expect(downloads(t), 1);
+      expect(phases, [
+        UpdatePhase.checking,
+        UpdatePhase.idle,
+        UpdatePhase.downloading,
+        UpdatePhase.verifying,
+        UpdatePhase.installing,
+      ]);
+      expect(s.task.busy, isTrue, reason: 'Android has it until it reports back');
+      expect(await s.start(r), isNull);
+    });
+
+    test('a failed download says why, and Retry runs it again', () async {
+      final t = FakeTransport();
+      final inst = FakeInstaller(tmp);
+      final s = service(source: ListSource(one()), transport: t, installer: inst);
+      await s.check();
+      final r = s.offer!;
+      final url = assetFor(r, UpdatePlatform.android)!.$1.url.toString();
+      t.answers[url] = () => UpdateResponse(status: 500, body: const Stream.empty());
+      expect(await s.start(r), isNull);
+      expect(s.task.phase, UpdatePhase.failed);
+      expect(s.task.message, contains('500'));
+      expect(s.task.canStart, isTrue);
+      t.answers[url] = () => UpdateResponse(status: 200, length: bytes.length, body: Stream.value(bytes));
+      expect((await s.retry())?.started, isTrue);
+      expect(s.task.phase, UpdatePhase.installing);
+      expect(inst.installs, hasLength(1));
+    });
+
+    test('cancel goes back to idle and leaves no partial file', () async {
+      final t = FakeTransport();
+      final s = service(source: ListSource(one()), transport: t, installer: FakeInstaller(tmp));
+      await s.check();
+      final r = s.offer!;
+      final body = StreamController<List<int>>();
+      t.answers[assetFor(r, UpdatePlatform.android)!.$1.url.toString()] =
+          () => UpdateResponse(status: 200, length: bytes.length, body: body.stream);
+      final run = s.start(r);
+      body.add([1]);
+      for (var i = 0; i < 50 && s.task.got == 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      s.cancel();
+      expect(await run, isNull);
+      expect(s.task.phase, UpdatePhase.idle);
+      expect(tmp.listSync().where((f) => f.path.endsWith('.part') || f.path.endsWith('.apk')), isEmpty);
+      await body.close();
+    });
+
+    test('Android\'s answer: cancelled or refused says why; Retry installs the same download again', () async {
+      final t = FakeTransport();
+      final inst = FakeInstaller(tmp);
+      final s = service(source: ListSource(one()), transport: t, installer: inst);
+      await s.check();
+      final r = s.offer!;
+      t.answers[assetFor(r, UpdatePlatform.android)!.$1.url.toString()] =
+          () => UpdateResponse(status: 200, length: bytes.length, body: Stream.value(bytes));
+      await s.start(r);
+      expect(s.task.phase, UpdatePhase.installing);
+      inst.status.add(const InstallStatus(InstallStatus.pendingUser));
+      await Future<void>.delayed(Duration.zero);
+      expect(s.task.phase, UpdatePhase.installing, reason: 'waiting for the user');
+      inst.status.add(const InstallStatus(InstallStatus.aborted));
+      await Future<void>.delayed(Duration.zero);
+      expect(s.task.phase, UpdatePhase.failed);
+      expect(s.task.message, contains('cancelled'));
+      await s.retry();
+      expect(inst.installs, hasLength(2));
+      expect(downloads(t), 1, reason: 'the verified download is used again, not fetched twice');
+      inst.status.add(const InstallStatus(5, 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'));
+      await Future<void>.delayed(Duration.zero);
+      expect(s.task.message, contains('another key'));
+      await s.retry();
+      inst.status.add(const InstallStatus(InstallStatus.success));
+      await Future<void>.delayed(Duration.zero);
+      expect(s.task.phase, UpdatePhase.ready);
+    });
+
+    test('install not allowed fails with the permission path; Retry after allowing goes on', () async {
+      final t = FakeTransport();
+      final inst = FakeInstaller(tmp, allowed: false);
+      final s = service(source: ListSource(one()), transport: t, installer: inst);
+      await s.check();
+      final r = s.offer!;
+      t.answers[assetFor(r, UpdatePlatform.android)!.$1.url.toString()] =
+          () => UpdateResponse(status: 200, length: bytes.length, body: Stream.value(bytes));
+      await s.start(r);
+      expect((s.task.phase, s.task.needsPermission), (UpdatePhase.failed, true));
+      expect(downloads(t), 0);
+      inst.allowed = true;
+      await s.retry();
+      expect(s.task.phase, UpdatePhase.installing);
+    });
+
+    test('Windows: a full download ends ready (unzip it) and can be dismissed', () async {
+      final t = FakeTransport();
+      final inst = FakeInstaller(tmp, platform: UpdatePlatform.windows);
+      final s = service(source: ListSource(one()), transport: t, installer: inst);
+      await s.check();
+      final r = s.offer!;
+      t.answers[assetFor(r, UpdatePlatform.windows)!.$1.url.toString()] =
+          () => UpdateResponse(status: 200, length: bytes.length, body: Stream.value(bytes));
+      await s.start(r);
+      expect(s.task.phase, UpdatePhase.ready);
+      expect(s.task.canStart, isTrue);
+      s.dismiss();
+      expect(s.task.phase, UpdatePhase.idle);
+    });
+
+    test('automatic updates wait while the user\'s update runs, and Android downloads nothing it cannot install',
+        () async {
+      final t = FakeTransport();
+      final inst = FakeInstaller(tmp, allowed: false, silent: true);
+      final s = service(source: ListSource(one()), transport: t, installer: inst)..setAutoLevel(AutoUpdateLevel.all);
+      await s.check();
+      expect(await s.autoStep(busy: false, background: true), isNull);
+      expect(downloads(t), 0, reason: 'install unknown apps is off: no download at every launch');
+      inst.allowed = true;
+      final r = s.offer!;
+      final body = StreamController<List<int>>();
+      t.answers[assetFor(r, UpdatePlatform.android)!.$1.url.toString()] =
+          () => UpdateResponse(status: 200, length: bytes.length, body: body.stream);
+      final user = s.start(r);
+      body.add(bytes.sublist(0, 2));
+      for (var i = 0; i < 50 && s.task.got == 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(await s.autoStep(busy: false, background: true), isNull);
+      expect(downloads(t), 1, reason: 'not a second download into the same file');
+      body.add(bytes.sublist(2));
+      await body.close();
+      await user;
+      expect(inst.installs.single.$3, isFalse, reason: 'the user\'s install, not a silent one');
+    });
+
+    test('an automatic download shows its progress, then waits for the background with Install now', () async {
+      final t = FakeTransport();
+      final inst = FakeInstaller(tmp, silent: true);
+      final n = FakeNotifier();
+      final s = service(source: ListSource(one()), transport: t, installer: inst, notifier: n)
+        ..setAutoLevel(AutoUpdateLevel.all);
+      await s.check();
+      t.answers[assetFor(s.offer!, UpdatePlatform.android)!.$1.url.toString()] =
+          () => UpdateResponse(status: 200, length: bytes.length, body: Stream.value(bytes));
+      expect(await s.autoStep(busy: false), isNull);
+      expect((s.task.phase, s.task.canInstall, s.task.auto), (UpdatePhase.ready, true, true));
+      expect(n.asked, 0, reason: 'the permission is asked only when the user starts an update');
+      expect(n.shown.first, startsWith('Downloading C.A.W v1.0.0-alpha.2|'));
+      expect(n.shown.last, contains('Install now'));
+      await s.installNow();
+      expect(inst.installs.single.$3, isFalse, reason: 'Install now shows Android\'s prompt');
+      expect(s.task.phase, UpdatePhase.installing);
+      inst.status.add(const InstallStatus(InstallStatus.aborted));
+      await Future<void>.delayed(Duration.zero);
+      expect(s.task.phase, UpdatePhase.failed, reason: 'the user\'s Install now, cancelled');
+    });
+
+    test('the notification: asked for once, when the user starts; progress, then hidden for Android\'s installer',
+        () async {
+      final t = FakeTransport();
+      final n = FakeNotifier();
+      final s = service(source: ListSource(one()), transport: t, installer: FakeInstaller(tmp), notifier: n);
+      await s.check();
+      final r = s.offer!;
+      final url = assetFor(r, UpdatePlatform.android)!.$1.url.toString();
+      t.answers[url] = () => UpdateResponse(status: 500, body: const Stream.empty());
+      await s.start(r);
+      expect(n.shown.last, startsWith('C.A.W update failed|'));
+      t.answers[url] = () => UpdateResponse(status: 200, length: bytes.length, body: Stream.value(bytes));
+      await s.retry();
+      expect(n.asked, 1);
+      expect(n.shown.where((e) => e.startsWith('Downloading') && e.endsWith('|true')), isNotEmpty);
+      expect(n.shown.where((e) => e.startsWith('Checking')), isNotEmpty);
+      expect(n.hidden, greaterThan(0), reason: 'Android\'s installer shows itself');
+    });
+
+    test('the first start of another version clears the download that updated it', () async {
+      final store = File('${tmp.path}/settings/updates.json');
+      final dl = Directory('${tmp.path}/dl')..createSync();
+      final before = service(store: store, installer: FakeInstaller(dl));
+      await before.check();
+      for (var i = 0; i < 100 && !(store.existsSync() && store.readAsStringSync().contains('"ran"')); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      File('${dl.path}/caw-1.0.0-alpha.2-android.apk').writeAsStringSync('apk');
+      await service(store: store, installer: FakeInstaller(dl)).load();
+      expect(dl.listSync(), isNotEmpty, reason: 'the same version: a download may still be waiting');
+      await service(version: '1.0.0-alpha.2', store: store, installer: FakeInstaller(dl)).load();
+      for (var i = 0; i < 100 && dl.listSync().isNotEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(dl.listSync(), isEmpty);
     });
   });
 
