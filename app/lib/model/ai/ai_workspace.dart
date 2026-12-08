@@ -19,6 +19,7 @@ import '../collab/tree_diff.dart';
 import '../cpp_component.dart';
 import '../files_catalog.dart';
 import '../native_trust.dart';
+import '../pattern_doc.dart' show PatternDoc;
 import '../audio_clips.dart' show AudioAssetDoc;
 import '../audio_edit.dart';
 import '../sample_packs.dart';
@@ -342,15 +343,22 @@ class AppAgentWorkspace implements AgentWorkspace {
           throw ArgumentError('source must be pattern code, starting with its header (---, kind: pattern, length, '
               '---): keep the header the pattern has now (caw_read_code)');
         }
+        // The name argument wins, then the header's name: line; the header is rewritten to match.
+        final parsed = PatternDoc.parse(source).doc;
+        final header = parsed?.name.trim() ?? '';
+        final wanted = name ?? (header.isEmpty ? null : header);
         if (id == null) {
-          copy.modules.add(ModuleDoc(id: newId('m'), name: name ?? 'Pattern ${copy.modules.length + 1}', source: source));
+          final given = wanted == null ? numberedPatternName(copy, '') : uniquePatternName(copy, wanted);
+          final text = parsed == null || given == header ? source : parsed.setName(given).serialize();
+          copy.modules.add(ModuleDoc(id: newId('m'), name: given, source: text));
         } else {
           final m = copy.modules.where((m) => m.id == _projectIdOf(current, id, 'pattern')).firstOrNull;
           if (m == null) throw ArgumentError('No pattern $id');
+          final text = parsed != null && wanted != null && wanted != header ? parsed.setName(wanted).serialize() : source;
           m
-            ..source = source
-            ..runSource = source;
-          if (name != null) m.name = name;
+            ..source = text
+            ..runSource = text;
+          if (wanted != null) m.name = wanted;
         }
       case SetParameterAction(:final device, :final param, :final value):
         final use = _devices(copy).where((d) => d.uid == device).firstOrNull;

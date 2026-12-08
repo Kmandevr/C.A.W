@@ -133,6 +133,25 @@ void main() {
     expect((await tools.call('caw_read_notes', {'id': 'nope'}, caller)).isError, true);
   });
 
+  group('caw_write_pattern names', () {
+    const text = '---\ncaw: 1\nkind: pattern\nname: Keys\nlength: 16\n---\n0 C4,E4,G4 4 0.8\n';
+    test('a new pattern takes the header\'s name, kept unique; the name argument wins', () async {
+      settings.autoAllow = AutoAllow.editsAndDeletes;
+      await ok('caw_write_pattern', {'source': text});
+      await ok('caw_write_pattern', {'source': text});
+      await ok('caw_write_pattern', {'source': text, 'name': 'Chords'});
+      final names = host.project.modules.map((m) => m.name).toList();
+      expect(names, containsAll(['Keys', 'Keys 2', 'Chords']));
+      final second = host.project.modules.firstWhere((m) => m.name == 'Keys 2');
+      expect(PatternDoc.parse(second.source).doc!.name, 'Keys 2', reason: 'the header follows the name');
+    });
+
+    test('a rewrite with a new header name renames the pattern', () async {
+      await ok('caw_write_pattern', {'id': node('pattern', 'mbass'), 'source': _bass.replaceFirst('name: Bass', 'name: Sub')});
+      expect(host.project.module('mbass')!.name, 'Sub');
+    });
+  });
+
   group('caw_harmony', () {
     test('over the loop range: bends and transpose applied, drums left out, chords per beat and bar', () async {
       final h = await ok('caw_harmony', const {});
@@ -253,6 +272,8 @@ void main() {
       expect(clip.lengthSteps, 128);
       final m = host.project.module(clip.patternId)!;
       expect(PatternDoc.parse(m.source).doc!.lengthSteps(4), 64);
+      expect(m.name, 'Keys 1', reason: 'named after its track');
+      expect(PatternDoc.parse(m.source).doc!.name, 'Keys 1');
     });
 
     test('a pattern clip takes the neighbours\' loop length; a track with a clip there is refused', () async {

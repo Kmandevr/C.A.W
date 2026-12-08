@@ -176,14 +176,32 @@ void _placeOverLoop(ProjectDoc copy, CollabTree current, LayerDoc l, PlaceAction
     throw ArgumentError('The notes run past the loop length the clips over the loop use (${loop / 4} beats): keep '
         'start_beats plus length_beats within it; the clip repeats it over $range');
   }
-  var n = 1;
-  while (copy.modules.any((m) => m.name == 'Pattern $n')) {
-    n++;
-  }
-  final text = PatternDoc.blank(name: 'Pattern $n', steps: loop).paste(PatternClip(notes, span), Steps.zero).doc.serialize();
-  final module = ModuleDoc(id: newId('m'), name: 'Pattern $n', source: text);
+  final name = numberedPatternName(copy, l.name);
+  final text = PatternDoc.blank(name: name, steps: loop).paste(PatternClip(notes, span), Steps.zero).doc.serialize();
+  final module = ModuleDoc(id: newId('m'), name: name, source: text);
   copy.modules.add(module);
   l.clips.add(ClipDoc(id: newId('c'), patternId: module.id, startSteps: start, lengthSteps: length));
+}
+
+/// A new pattern's name after its track, numbered past the patterns already named so ("Piano 1", "Piano 2"), as the
+/// piano roll names a track's patterns. A track with no name gives "Pattern N".
+String numberedPatternName(ProjectDoc p, String track) {
+  final base = track.trim().isEmpty ? 'Pattern' : track.trim();
+  var n = 1;
+  while (p.modules.any((m) => m.name == '$base $n')) {
+    n++;
+  }
+  return '$base $n';
+}
+
+/// [name] itself when no pattern has it, else it with the first free number after it ("Bass 2").
+String uniquePatternName(ProjectDoc p, String name) {
+  if (!p.modules.any((m) => m.name == name)) return name;
+  var n = 2;
+  while (p.modules.any((m) => m.name == '$name $n')) {
+    n++;
+  }
+  return '$name $n';
 }
 
 /// The unmuted clips on sounding tracks that play somewhere in [from]..[to], with their bar ranges.
@@ -287,11 +305,7 @@ void applyPlace(ProjectDoc copy, CollabTree current, PlaceAction a, AgentView vi
     throw ArgumentError('The notes run into the next clip on the track: place them in it, or fewer');
   }
   length = length.clamp(1, copy.maxArrangementSteps - start).toInt();
-  var n = 1;
-  while (copy.modules.any((m) => m.name == 'Pattern $n')) {
-    n++;
-  }
-  final name = 'Pattern $n';
+  final name = numberedPatternName(copy, l.name);
   final offset = Steps.fromDouble(at - start);
   final text = PatternDoc.blank(name: name, steps: length).paste(PatternClip(notes, span), offset).doc.serialize();
   final module = ModuleDoc(id: newId('m'), name: name, source: text);

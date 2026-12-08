@@ -171,9 +171,9 @@ class CawAgentTools implements McpToolHost {
           'at the default level.', inputSchema: _obj({'name': _str, 'template': {..._str, 'description': 'a template id '
           'from caw_list_templates'}, 'preset': {..._str, 'description': 'an instrument template\'s preset name'}})), null),
       (McpTool(name: 'caw_write_pattern', title: 'Write a pattern', description: 'Replaces a pattern\'s notes with '
-          'pattern text (what caw_read_code and caw_read_notes give: a header between --- lines with name and length, '
-          'then "at note(s) len vel extras" lines, at and len in sixteenth steps), or adds a pattern when no id is given '
-          '(it plays once a clip uses it: caw_place with pattern).',
+          'pattern text, or adds a pattern when no id is given (it plays once caw_place puts a clip of it). The text '
+          'starts with its header, e.g. "---\\ncaw: 1\\nkind: pattern\\nname: Keys\\nlength: 16\\n---\\n0 C4,E4,G4 4 0.8"; '
+          'the name argument, else the header\'s name, names it.',
           inputSchema: _obj({'id': {..._str, 'description': 'a pattern node id; left out: a new pattern'}, 'name': _str,
             'source': {..._str, 'description': 'the whole pattern text, header included'}}, ['source']),
           destructive: true), null),
@@ -364,7 +364,8 @@ class CawAgentTools implements McpToolHost {
         if (source is! String) throw ArgumentError('source must be a string');
         final id = _text(a, 'id', required: false), pname = _text(a, 'name', required: false);
         return _action(WritePatternAction(id: id, name: pname, source: source),
-            id == null ? 'New pattern ${pname ?? ''}'.trim() : 'Rewrite pattern ${pname ?? id}', name, caller);
+            id == null ? 'New pattern ${pname ?? _headerName(source) ?? ''}'.trim()
+                : 'Rewrite pattern ${pname ?? _headerName(source) ?? id}', name, caller);
       case 'caw_set_parameter':
         final value = a['value'];
         if (value is! num || !value.isFinite) throw ArgumentError('value must be a finite number');
@@ -526,6 +527,13 @@ class CawAgentTools implements McpToolHost {
   static int _len(Object? v) => v is String ? v.length : 0;
 
   /// The field names each kind's visible nodes hold in [t], with one node id per kind.
+  /// The `name:` line of pattern text's header, if it has one.
+  static String? _headerName(String source) {
+    final m = RegExp(r'^---\s*\n(?:[^\n]*\n)*?name:[ \t]*([^\n#]{1,64})', multiLine: false).firstMatch(source);
+    final v = m?.group(1)?.trim();
+    return v == null || v.isEmpty ? null : plainAiText(v, 64);
+  }
+
   static Map<String, ({Set<String> fields, String? example})> _fieldsByKind(CollabTree t) {
     final out = <String, ({Set<String> fields, String? example})>{};
     void walk(String id, int depth) {
