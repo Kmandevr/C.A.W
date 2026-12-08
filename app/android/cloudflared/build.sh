@@ -46,6 +46,16 @@ mkdir -p "$out/jniLibs/arm64-v8a"
   go build -mod=readonly -trimpath -buildmode=pie \
     -ldflags="-s -w -X main.Version=${CLOUDFLARED_VERSION} -X 'main.BuildTime=${build_time}'" \
     -o "$out/jniLibs/arm64-v8a/libcloudflared.so" ./cmd/cloudflared)
-cp "$src/LICENSE" "$out/LICENSE.cloudflared"
+
+# Its licences: notices.sh fails on a module with a GNU licence or none, and every module in this binary must be in the
+# notices the app ships (app/assets/legal/CLOUDFLARED-THIRD-PARTY.txt; regenerate it with notices.sh when this fails).
+here=$(cd "$(dirname "$0")" && pwd)
+"$here/notices.sh" "$work/go" "$out/jniLibs/arm64-v8a/libcloudflared.so" > "$work/notices.txt"
+headers() { grep '^Module: ' "$1" | LC_ALL=C sort -u; }
+missing=$(LC_ALL=C comm -23 <(headers "$work/notices.txt") <(headers "$here/../../assets/legal/CLOUDFLARED-THIRD-PARTY.txt"))
+if [[ -n "$missing" ]]; then
+  echo "::error::cloudflared links modules the app's notices don't list: $(echo "$missing" | tr '\n' ';')" >&2
+  exit 1
+fi
 file "$out/jniLibs/arm64-v8a/libcloudflared.so" 2>/dev/null || true
 ls -l "$out/jniLibs/arm64-v8a"

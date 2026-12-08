@@ -349,7 +349,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/tunnel-package
-          key: cloudflared-${{ env.CLOUDFLARED_VERSION }}-android-arm64-go${{ env.GO_VERSION }}-${{ hashFiles('app/android/cloudflared/build.sh') }}
+          key: cloudflared-${{ env.CLOUDFLARED_VERSION }}-android-arm64-go${{ env.GO_VERSION }}-${{ hashFiles('app/android/cloudflared/*.sh', 'app/assets/legal/CLOUDFLARED-THIRD-PARTY.txt') }}
       - name: Build cloudflared for Android
         id: tunnel-build
         if: steps.tunnel-cache.outputs.cache-hit != 'true'

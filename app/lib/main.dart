@@ -78,6 +78,7 @@ Future<void> main(List<String> args) async {
     yield LicenseEntryWithLineBreaks(['Salamander Grand Piano (Starling)', 'Karoryfer drums (Rook)'], await rootBundle.loadString('assets/legal/SOUNDS.txt'));
     // cloudflared, bundled for the AI connector's public tunnel (lib/model/ai/ai_tunnel.dart).
     yield LicenseEntryWithLineBreaks(['cloudflared'], await rootBundle.loadString('assets/legal/CLOUDFLARED.txt'));
+    yield LicenseEntryWithLineBreaks(['cloudflared (Go modules)'], await rootBundle.loadString('assets/legal/CLOUDFLARED-THIRD-PARTY.txt'));
   });
   Haptics.device = platformHapticsDevice(); // the vibrator's fine primitives on Android
   ComponentBenchBackend.current = const EngineComponentBench(); // the plug-in benchmark (engine API 30)

@@ -83,6 +83,8 @@ flutter:
     - assets/legal/SOUNDS.txt
     # cloudflared's licence (Apache-2.0): the APK and the Windows app bundle it for the AI connector's tunnel.
     - assets/legal/CLOUDFLARED.txt
+    # The licences of the Go modules linked into cloudflared (app/android/cloudflared/notices.sh writes it).
+    - assets/legal/CLOUDFLARED-THIRD-PARTY.txt
     # The repository's CHANGELOG.md, copied (a test keeps them equal): Settings' What's new and the sheet after an update.
     - assets/CHANGELOG.md
 
