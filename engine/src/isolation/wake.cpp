@@ -34,6 +34,19 @@ void Waiter::wait(uint32_t token, uint32_t timeoutUs) noexcept {
         control_->consumerWaiting.store(0, std::memory_order_relaxed);
         return;
     }
+    if (backoffMaxUs_) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!idle_) {
+            idle_ = true;
+            idleSince_ = now;
+        } else if (now - idleSince_ >= std::chrono::microseconds(backoffAfterUs_)) {
+            if (blockWaiting(control_)) return;
+            backoffUs_ = backoffUs_ ? backoffUs_ * 2 : (sleepUs_ ? sleepUs_ : 50);
+            if (backoffUs_ > backoffMaxUs_) backoffUs_ = backoffMaxUs_;
+            std::this_thread::sleep_for(std::chrono::microseconds(backoffUs_ < timeoutUs ? backoffUs_ : timeoutUs));
+            return;
+        }
+    }
     for (uint32_t i = 0; i < spins_; ++i) {
         if (blockWaiting(control_)) return;
         std::this_thread::yield();

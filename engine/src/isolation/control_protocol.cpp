@@ -139,6 +139,20 @@ std::string ControlReader::str(std::size_t maxBytes) {
     return s;
 }
 
+std::string safeReplyText(const std::string& text, std::size_t maxBytes) {
+    std::string out;
+    out.reserve(text.size() < maxBytes ? text.size() : maxBytes);
+    for (char c : text)
+        if (c != '\0') out.push_back(c);
+    if (out.size() > maxBytes) {
+        std::size_t cut = maxBytes;
+        // Back off continuation bytes (10xxxxxx), so the cut falls before a character's lead byte.
+        while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xc0u) == 0x80u) --cut;
+        out.resize(cut);
+    }
+    return out;
+}
+
 std::vector<unsigned char> encodeFrame(ControlType type, uint32_t requestId, const ControlWriter& payload) {
     if (!payload.ok()) return {};
     ControlHeader h;

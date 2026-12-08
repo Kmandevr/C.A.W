@@ -27,7 +27,7 @@ enum class ControlType : uint16_t {
     Prepare = 3,    // engine: f64 sample rate, u32 max frames, u32 channels; the host's audio loop starts
     Release = 4,    // engine: (nothing); the audio loop stops and the component is deactivated
     Shutdown = 5,   // engine: (nothing); the host replies and exits
-    TestFault = 6,  // engine: u32 kind (ControlFault); honoured only by a host started with --allow-test-faults
+    TestFault = 6,  // engine: u32 kind (ControlFault), u32 argument; only a host started with --allow-test-faults
     Reply = 100,    // host: u32 status (ControlStatus), u64 value, string text
 };
 
@@ -43,7 +43,10 @@ enum class ControlStatus : uint32_t {
 enum class ControlFault : uint32_t {
     Crash = 1,  // the host's audio thread ends the process abnormally at its next block
     Hang = 2,   // the host's audio thread stops beating and never returns
+    Pause = 3,  // the host's audio thread stops beating for the argument's milliseconds (at most 10,000), then goes on
 };
+inline constexpr uint32_t kMaxTestPauseMs = 10000;
+inline constexpr std::size_t kMaxReplyText = 1024;  // bytes of a Reply's text
 
 struct ControlHeader {
     uint32_t magic = kControlMagic;
@@ -94,6 +97,9 @@ private:
     std::size_t pos_ = 0;
     bool ok_ = true;
 };
+
+// A Reply's text made safe to send: NUL bytes removed, cut to at most `maxBytes` at a UTF-8 character boundary.
+std::string safeReplyText(const std::string& text, std::size_t maxBytes = kMaxReplyText);
 
 // One whole frame (header + payload) as bytes, for a channel to write; empty when the payload is over the limit.
 std::vector<unsigned char> encodeFrame(ControlType type, uint32_t requestId, const ControlWriter& payload);

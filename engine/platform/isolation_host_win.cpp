@@ -9,6 +9,7 @@
 #endif
 #include <windows.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <string>
@@ -118,17 +119,19 @@ ControlChannel ControlChannel::adopt(NativeHandle in, NativeHandle out) noexcept
     return c;
 }
 
-ControlChannel::Io ControlChannel::readExact(void* data, std::size_t n, int timeoutMs) noexcept {
+ControlChannel::Io ControlChannel::readExact(void* data, std::size_t n, int timeoutMs,
+                                             const std::atomic<bool>* cancel) noexcept {
     auto* p = static_cast<unsigned char*>(data);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs < 0 ? 0 : timeoutMs);
     while (n > 0) {
-        if (timeoutMs >= 0) {
+        if (cancel && cancel->load(std::memory_order_acquire)) return Io::Cancelled;
+        if (timeoutMs >= 0 || cancel) {
             // Anonymous pipes have no timed read: wait for bytes with PeekNamedPipe first.
             DWORD avail = 0;
             if (!PeekNamedPipe(static_cast<HANDLE>(in_), nullptr, 0, nullptr, &avail, nullptr))
                 return GetLastError() == ERROR_BROKEN_PIPE ? Io::Closed : Io::Error;
             if (avail == 0) {
-                if (std::chrono::steady_clock::now() >= deadline) return Io::Timeout;
+                if (timeoutMs >= 0 && std::chrono::steady_clock::now() >= deadline) return Io::Timeout;
                 Sleep(1);
                 continue;
             }
@@ -170,35 +173,57 @@ HostProcess::~HostProcess() {
     if (job_) CloseHandle(static_cast<HANDLE>(job_));  // kills anything left in the job
 }
 
-std::string HostProcess::childHandleText(std::size_t, NativeHandle handle) { return handleToText(handle); }
-
 bool HostProcess::start(const std::string& path, const std::vector<std::string>& args,
-                        const std::vector<NativeHandle>& handles, std::string* error) {
+                        const std::vector<HostHandle>& handles, std::string* error) {
     if (started_) {
         if (error) *error = "host already started";
         return false;
+    }
+    // Inheritable duplicates for this call only, closed below: the originals are never inheritable, so no other
+    // CreateProcess in this process (with or without a handle list) can pick them up.
+    std::vector<HANDLE> list;
+    auto closeList = [&list] {
+        for (HANDLE h : list) CloseHandle(h);
+        list.clear();
+    };
+    for (const HostHandle& h : handles) {
+        HANDLE dup = nullptr;
+        const bool section = h.kind == HostHandle::Kind::Section;
+        if (!h.handle || !DuplicateHandle(GetCurrentProcess(), static_cast<HANDLE>(h.handle), GetCurrentProcess(),
+                                          &dup, section ? (FILE_MAP_READ | FILE_MAP_WRITE) : 0, TRUE,
+                                          section ? 0 : DUPLICATE_SAME_ACCESS)) {
+            const bool r = fail(error, "DuplicateHandle failed");
+            closeList();
+            return r;
+        }
+        list.push_back(dup);
     }
     const std::wstring app = wide(path);
     std::wstring cmd;
     appendQuoted(cmd, app);
     for (const std::string& a : args) {
+        std::string w = a;
+        for (std::size_t i = 0; i < list.size(); ++i)
+            if (a == handleArg(i)) w = handleToText(list[i]);
         cmd += L' ';
-        appendQuoted(cmd, wide(a));
+        appendQuoted(cmd, wide(w));
     }
 
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
-    if (!job) return fail(error, "CreateJobObject failed");
+    if (!job) {
+        const bool r = fail(error, "CreateJobObject failed");
+        closeList();
+        return r;
+    }
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
         const bool r = fail(error, "SetInformationJobObject failed");
         CloseHandle(job);
+        closeList();
         return r;
     }
 
-    std::vector<HANDLE> list;
-    for (NativeHandle h : handles)
-        if (h) list.push_back(static_cast<HANDLE>(h));
     SIZE_T attrBytes = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &attrBytes);
     std::vector<unsigned char> attrStore(attrBytes);
@@ -206,6 +231,7 @@ bool HostProcess::start(const std::string& path, const std::vector<std::string>&
     if (!InitializeProcThreadAttributeList(attrs, 1, 0, &attrBytes)) {
         const bool r = fail(error, "InitializeProcThreadAttributeList failed");
         CloseHandle(job);
+        closeList();
         return r;
     }
     if (!list.empty() && !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list.data(),
@@ -213,10 +239,9 @@ bool HostProcess::start(const std::string& path, const std::vector<std::string>&
         const bool r = fail(error, "UpdateProcThreadAttribute failed");
         DeleteProcThreadAttributeList(attrs);
         CloseHandle(job);
+        closeList();
         return r;
     }
-    // A listed handle must be inheritable; only the listed ones reach the host, and only for this call.
-    for (HANDLE h : list) SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof si;
     si.lpAttributeList = attrs;
@@ -227,8 +252,8 @@ bool HostProcess::start(const std::string& path, const std::vector<std::string>&
                                    EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr,
                                    nullptr, &si.StartupInfo, &pi);
     const DWORD createError = GetLastError();
-    for (HANDLE h : list) SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
     DeleteProcThreadAttributeList(attrs);
+    closeList();  // the host has its own copies now
     if (!ok) {
         SetLastError(createError);
         const bool r = fail(error, "CreateProcess failed");
@@ -290,6 +315,8 @@ bool processAlive(int64_t pid) noexcept {
 void prepareHostProcess() noexcept {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 }
+
+void forceFdListCloseForTest(bool) noexcept {}
 
 void crashForTest() noexcept {
     TerminateProcess(GetCurrentProcess(), 3);

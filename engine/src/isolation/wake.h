@@ -2,6 +2,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <string>
 
@@ -90,6 +91,17 @@ public:
         spins_ = spins;
         sleepUs_ = sleepUs;
     }
+    // Poll mode's idle backoff, off unless set: once no block has come for `afterUs`, each wait sleeps twice as long
+    // as the one before (from the polling sleep), up to `maxSleepUs`, with no spinning; blockArrived() starts over.
+    // It saves an idle host's CPU at the cost of up to `maxSleepUs` of extra latency on the first block after a lull.
+    void setIdleBackoff(uint32_t afterUs, uint32_t maxSleepUs) noexcept {
+        backoffAfterUs_ = afterUs;
+        backoffMaxUs_ = maxSleepUs;
+    }
+    void blockArrived() noexcept {
+        idle_ = false;
+        backoffUs_ = 0;
+    }
     uint32_t prepare() const noexcept { return control_->wakeWord.load(std::memory_order_acquire); }
     // Returns when a block may be ready (or at the timeout in Signal mode, after one poll sleep in Poll mode).
     void wait(uint32_t token, uint32_t timeoutUs) noexcept;
@@ -100,6 +112,11 @@ private:
     WakeMode mode_ = WakeMode::Poll;
     uint32_t spins_ = 64;
     uint32_t sleepUs_ = 100;
+    uint32_t backoffAfterUs_ = 0;
+    uint32_t backoffMaxUs_ = 0;  // 0: no backoff
+    uint32_t backoffUs_ = 0;     // the last backoff sleep, 0 before the first
+    bool idle_ = false;
+    std::chrono::steady_clock::time_point idleSince_{};
 };
 
 }  // namespace caw::isolation

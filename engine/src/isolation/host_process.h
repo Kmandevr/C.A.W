@@ -1,6 +1,7 @@
 // Starting and watching the isolated plug-in host process, and the control channel between it and the engine.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -18,7 +19,8 @@ namespace caw::isolation {
 // to: close-on-exec, or not inheritable outside the host's handle list.
 class ControlChannel {
 public:
-    enum class Io : uint8_t { Ok, Timeout, Closed, Error };
+    enum class Io : uint8_t { Ok, Timeout, Closed, Error, Cancelled };
+    static constexpr int kCancelSliceMs = 10;  // how often a read waiting with a cancel flag looks at it
 
     ControlChannel() noexcept = default;
     ~ControlChannel();
@@ -35,25 +37,39 @@ public:
     static void closeHandle(NativeHandle h) noexcept;
 
     bool valid() const noexcept;
-    // Reads exactly `n` bytes; `timeoutMs` < 0 waits for ever. Closed: the other end is gone.
-    Io readExact(void* data, std::size_t n, int timeoutMs) noexcept;
+    // Reads exactly `n` bytes; `timeoutMs` < 0 waits for ever. Closed: the other end is gone. With `cancel`, the wait
+    // looks at it every kCancelSliceMs and gives up (Cancelled) once it is set; the channel is then out of step.
+    Io readExact(void* data, std::size_t n, int timeoutMs, const std::atomic<bool>* cancel = nullptr) noexcept;
     Io writeAll(const void* data, std::size_t n) noexcept;
     void reset() noexcept;
 
     // A whole frame: the header checked (decodeHeader), the payload read into `payload`.
-    Io readFrame(ControlHeader* header, std::vector<unsigned char>* payload, int timeoutMs, std::string* error);
+    Io readFrame(ControlHeader* header, std::vector<unsigned char>* payload, int timeoutMs, std::string* error,
+                 const std::atomic<bool>* cancel = nullptr);
 
 private:
     NativeHandle in_ = invalidHandle();
     NativeHandle out_ = invalidHandle();
 };
 
-// The host process, seen from the engine. POSIX: fork + exec; in the child the handles are moved to descriptors 3, 4,
-// ... in order, every other descriptor above 2 is closed, and on Linux and Android PR_SET_PDEATHSIG (SIGKILL) ties
-// it to the thread that started it (so start it from a thread that lives as long as the host should). Windows:
-// CreateProcess with exactly these handles inherited (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), no console window, started
-// suspended and put in its own Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE before it runs, so it dies when
-// this process does (the job's only handle is this object's).
+// A handle given to the host, and how.
+struct HostHandle {
+    enum class Kind : uint8_t { Plain, Section };  // Section: Windows passes it with map read and write rights only
+    NativeHandle handle = invalidHandle();
+    Kind kind = Kind::Plain;
+};
+
+// The host process, seen from the engine. POSIX: fork + exec. Every signal is blocked in this thread across fork; in
+// the child the handlers are reset to the default and the mask restored just before exec. The child moves the handles
+// to descriptors 3, 4, ... in order and closes every other descriptor above 2 (close_range; where that fails, each
+// one listed in /proc/self/fd, read with getdents64 from a directory opened before fork; without /proc, every number
+// up to the descriptor limit), all with async-signal-safe calls only. On Linux and Android PR_SET_PDEATHSIG (SIGKILL)
+// ties it to the thread that started it (so start it from a thread that lives as long as the host should), and the
+// parent holds a pidfd (pidfd_open) to signal and watch it, falling back to the process id where the kernel has none.
+// Windows: CreateProcess with exactly these handles inherited (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), each an
+// inheritable duplicate made for the call and closed after it (the originals are never inheritable), no console
+// window, started suspended and put in its own Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE before it runs, so
+// it dies when this process does (the job's only handle is this object's).
 class HostProcess {
 public:
     HostProcess() noexcept = default;
@@ -61,10 +77,11 @@ public:
     HostProcess(const HostProcess&) = delete;
     HostProcess& operator=(const HostProcess&) = delete;
 
-    // How handle i of `handles` reads on the host's command line (POSIX: 3 + i; Windows: its value).
-    static std::string childHandleText(std::size_t index, NativeHandle handle);
+    // An argument that start() replaces with how handle `index` reads in the host (POSIX: 3 + index; Windows: the
+    // inheritable duplicate's value).
+    static std::string handleArg(std::size_t index);
 
-    bool start(const std::string& path, const std::vector<std::string>& args, const std::vector<NativeHandle>& handles,
+    bool start(const std::string& path, const std::vector<std::string>& args, const std::vector<HostHandle>& handles,
                std::string* error);
     // Whether it still runs (reaps it, without waiting, when it has exited).
     bool running() noexcept;
@@ -83,8 +100,13 @@ private:
 #if defined(_WIN32)
     void* process_ = nullptr;
     void* job_ = nullptr;
+#else
+    int pidfd_ = -1;  // Linux and Android, when the kernel has pidfd_open
 #endif
 };
+
+// Tests: the POSIX child closes descriptors from its /proc/self/fd listing as if close_range had failed.
+void forceFdListCloseForTest(bool on) noexcept;
 
 int64_t currentProcessId() noexcept;
 // Whether a process with this id is running (a zombie counts as gone). For tests and diagnostics.

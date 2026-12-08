@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -13,6 +15,12 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr auto kTick = std::chrono::milliseconds(5);  // how often the supervisor looks at the host
 constexpr uint32_t kMaxBackoffMs = 5000;
+// A tick this much later than kTick means the supervisor was not running (a frozen or suspended process).
+constexpr auto kFrozenGap = std::chrono::milliseconds(100);
+// Ticks in a row past the heartbeat timeout before a host counts as hung.
+constexpr uint32_t kStaleTicks = 3;
+// What the shutdown request and the wait for the host's exit may take each, before the host is killed.
+constexpr uint32_t kShutdownWaitMs = 50;
 
 bool fail(std::string* error, std::string text) {
     if (error) *error = std::move(text);
@@ -39,6 +47,7 @@ bool IsolatedProcessor::start(const IsolatedConfig& config, std::string* error) 
     if (!region_.valid()) return fail(error, "isolated: " + why);
     RegionView view;
     if (!formatRegion(region_.data(), region_.size(), params, &view, &why)) return fail(error, "isolated: " + why);
+    std::memcpy(&savedHeader_, region_.data(), sizeof savedHeader_);
     wake_ = WakeEvent::create(&why);
     if (!audio_.init(region_.data(), region_.size(), config_.latencyFrames, &wake_, &why))
         return fail(error, "isolated: " + why);
@@ -49,6 +58,7 @@ bool IsolatedProcessor::start(const IsolatedConfig& config, std::string* error) 
         status_.state = HostState::Starting;
     }
     setState(HostState::Starting);
+    cancel_.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(wakeMutex_);
         stopping_ = false;
@@ -68,6 +78,7 @@ bool IsolatedProcessor::start(const IsolatedConfig& config, std::string* error) 
 
 void IsolatedProcessor::stop() {
     if (!supervisor_.joinable()) return;
+    cancel_.store(true, std::memory_order_release);  // cuts a control request short
     {
         std::lock_guard<std::mutex> lock(wakeMutex_);
         stopping_ = true;
@@ -83,101 +94,146 @@ IsolatedStatus IsolatedProcessor::status() const {
     return s;
 }
 
-bool IsolatedProcessor::request(ControlType type, const ControlWriter& payload, uint64_t* value, std::string* error) {
+bool IsolatedProcessor::request(ControlType type, const ControlWriter& payload, uint64_t* value, std::string* error,
+                                uint32_t timeoutMs, bool cancellable) {
+    if (cancellable && cancel_.load(std::memory_order_acquire)) return fail(error, "isolated: stopped");
     const uint32_t id = nextRequest_++;
     const auto frame = encodeFrame(type, id, payload);
     if (frame.empty()) return fail(error, "control: request over the limit");
-    if (channel_.writeAll(frame.data(), frame.size()) != ControlChannel::Io::Ok)
+    if (channel_.writeAll(frame.data(), frame.size()) != ControlChannel::Io::Ok) {
+        channelBroken_ = true;
         return fail(error, "control: the host's channel is closed");
+    }
     ControlHeader h;
     std::vector<unsigned char> body;
     std::string why;
-    const auto io = channel_.readFrame(&h, &body, static_cast<int>(config_.controlTimeoutMs), &why);
+    const auto io = channel_.readFrame(&h, &body, static_cast<int>(timeoutMs), &why, cancellable ? &cancel_ : nullptr);
+    if (io != ControlChannel::Io::Ok) channelBroken_ = true;  // a reply may still come: the channel is out of step
+    if (io == ControlChannel::Io::Cancelled) return fail(error, "isolated: stopped");
     if (io == ControlChannel::Io::Timeout) return fail(error, "control: no reply in time");
     if (io != ControlChannel::Io::Ok) return fail(error, why.empty() ? "control: the host's channel closed" : why);
-    if (h.version != kControlVersion || h.type != static_cast<uint16_t>(ControlType::Reply) || h.requestId != id)
+    if (h.version != kControlVersion || h.type != static_cast<uint16_t>(ControlType::Reply) || h.requestId != id) {
+        channelBroken_ = true;
         return fail(error, "control: an unexpected reply");
+    }
     ControlReader r(body.data(), body.size());
     const auto status = static_cast<ControlStatus>(r.u32());
     const uint64_t v = r.u64();
-    const std::string text = r.str(1024);
-    if (!r.done()) return fail(error, "control: a malformed reply");
-    if (status != ControlStatus::Ok)
-        return fail(error, "control: refused (" + std::to_string(static_cast<uint32_t>(status)) + ")" +
-                               (text.empty() ? "" : ": " + text));
+    const std::string text = r.str(kMaxReplyText);
+    if (!r.done()) {
+        channelBroken_ = true;
+        return fail(error, "control: a malformed reply");
+    }
+    if (status != ControlStatus::Ok) {
+        const char* name = "refused";
+        switch (status) {
+        case ControlStatus::BadMessage: name = "bad message"; break;
+        case ControlStatus::WrongState: name = "wrong state"; break;
+        case ControlStatus::LoadFailed: name = "load failed"; break;
+        case ControlStatus::PrepareFailed: name = "prepare failed"; break;
+        case ControlStatus::Unsupported: name = "unsupported"; break;
+        default: break;
+        }
+        return fail(error, std::string("control: ") + name + (text.empty() ? "" : ": " + text));
+    }
     if (value) *value = v;
     return true;
 }
 
-bool IsolatedProcessor::launch(std::string* error) {
+bool IsolatedProcessor::launch(bool restart, std::string* error) {
     channel_.reset();
+    channelBroken_ = false;
     host_ = std::make_unique<HostProcess>();
     NativeHandle childIn = invalidHandle(), childOut = invalidHandle();
     if (!ControlChannel::createPair(&channel_, &childIn, &childOut, error)) return false;
-    std::vector<NativeHandle> handles{region_.handle(), childIn};
-    if (childOut != childIn) handles.push_back(childOut);
+    std::vector<HostHandle> handles{{region_.handle(), HostHandle::Kind::Section}, {childIn, HostHandle::Kind::Plain}};
+    if (childOut != childIn) handles.push_back({childOut, HostHandle::Kind::Plain});
     const bool passWake = wake_.valid() && wake_.handle() != invalidHandle();
-    if (passWake) handles.push_back(wake_.handle());
-    std::vector<std::string> args{"--region", HostProcess::childHandleText(0, handles[0]), "--control-in",
-                                  HostProcess::childHandleText(1, handles[1]), "--control-out",
-                                  HostProcess::childHandleText(childOut != childIn ? 2 : 1, childOut)};
+    if (passWake) handles.push_back({wake_.handle(), HostHandle::Kind::Plain});
+    std::vector<std::string> args{"--region", HostProcess::handleArg(0), "--control-in", HostProcess::handleArg(1),
+                                  "--control-out", HostProcess::handleArg(childOut != childIn ? 2 : 1)};
     if (passWake) {
         args.push_back("--wake");
-        args.push_back(HostProcess::childHandleText(handles.size() - 1, handles.back()));
+        args.push_back(HostProcess::handleArg(handles.size() - 1));
     }
-    if (config_.allowTestFaults) args.push_back("--allow-test-faults");
+    if (config_.allowTestFaults) {
+        args.push_back("--allow-test-faults");
+        if (!config_.testHostMode.empty() && (restart || !config_.testHostModeOnRestart)) {
+            args.push_back("--test-mode");
+            args.push_back(config_.testHostMode);
+        }
+    }
     std::string why;
     const bool started = host_->start(config_.hostPath, args, handles, &why);
     ControlChannel::closeHandle(childIn);
     if (childOut != childIn) ControlChannel::closeHandle(childOut);
     if (!started) return fail(error, "isolated: " + why);
 
+    // Each request can be cut short by stop(); Load (which opens, scans and initialises the library) has its own,
+    // longer timeout.
     ControlWriter hello;
     hello.u16(kControlVersion);
     uint64_t pid = 0;
-    if (!request(ControlType::Hello, hello, &pid, error)) return false;
+    if (!request(ControlType::Hello, hello, &pid, error, config_.controlTimeoutMs, true)) return false;
     ControlWriter load;
     load.str(config_.libraryPath, kMaxControlPath);
     load.str(config_.componentId, kMaxControlId);
-    if (!request(ControlType::Load, load, nullptr, error)) return false;
+    if (!request(ControlType::Load, load, nullptr, error, config_.loadTimeoutMs, true)) return false;
     ControlWriter prepare;
     prepare.f64(config_.sampleRate);
     prepare.u32(config_.maxFrames);
     prepare.u32(config_.channels);
-    if (!request(ControlType::Prepare, prepare, nullptr, error)) return false;
+    if (!request(ControlType::Prepare, prepare, nullptr, error, config_.controlTimeoutMs, true)) return false;
     std::lock_guard<std::mutex> lock(statusMutex_);
     status_.hostPid = host_->pid();
     return true;
 }
 
-void IsolatedProcessor::crashed(const std::string& why) {
+void IsolatedProcessor::killHost() {
     if (host_) {
         host_->kill();
         host_->wait(-1);
     }
     channel_.reset();
+}
+
+void IsolatedProcessor::crashed(const std::string& why) {
+    killHost();
     std::lock_guard<std::mutex> lock(statusMutex_);
     ++status_.crashes;
+    ++status_.totalCrashes;
     status_.lastError = why;
     status_.hostPid = 0;
     setState(status_.crashes >= config_.maxCrashes ? HostState::Failed : HostState::Restarting);
 }
 
+void IsolatedProcessor::failed(const std::string& why) {
+    killHost();
+    std::lock_guard<std::mutex> lock(statusMutex_);
+    status_.lastError = why;
+    status_.hostPid = 0;
+    setState(HostState::Failed);
+}
+
 void IsolatedProcessor::shutdownHost() {
     std::lock_guard<std::mutex> lock(controlMutex_);
-    if (host_ && host_->running() && channel_.valid()) {
-        const uint32_t saved = config_.controlTimeoutMs;
-        config_.controlTimeoutMs = std::min<uint32_t>(saved, 1000);
+    // A host that answers shuts down by itself within a short wait; one whose channel is out of step (a request cut
+    // short) or that does not answer is killed.
+    if (host_ && host_->running() && channel_.valid() && !channelBroken_) {
         std::string ignored;
-        request(ControlType::Shutdown, ControlWriter{}, nullptr, &ignored);
-        config_.controlTimeoutMs = saved;
-        if (!host_->wait(1000)) host_->kill();
+        request(ControlType::Shutdown, ControlWriter{}, nullptr, &ignored, kShutdownWaitMs, false);
+        if (!host_->wait(static_cast<int>(kShutdownWaitMs))) host_->kill();
     }
-    if (host_) host_->wait(-1);
+    killHost();
     host_.reset();
-    channel_.reset();
     std::lock_guard<std::mutex> statusLock(statusMutex_);
     status_.hostPid = 0;
+}
+
+bool IsolatedProcessor::headerIntact(std::string* why) const {
+    if (std::memcmp(region_.data(), &savedHeader_, sizeof savedHeader_) == 0) return true;
+    if (why) *why = "the shared region's header changed: not starting another host on it";
+    return false;
 }
 
 void IsolatedProcessor::supervise() {
@@ -185,11 +241,8 @@ void IsolatedProcessor::supervise() {
     bool ok;
     {
         std::lock_guard<std::mutex> lock(controlMutex_);
-        ok = launch(&error);
-        if (!ok && host_) {
-            host_->kill();
-            host_->wait(-1);
-        }
+        ok = launch(false, &error);
+        if (!ok) killHost();
     }
     {
         std::lock_guard<std::mutex> lock(statusMutex_);
@@ -206,6 +259,9 @@ void IsolatedProcessor::supervise() {
 
     uint64_t lastBeat = audio_.hostHeartbeat();
     Clock::time_point lastBeatAt = Clock::now();
+    Clock::time_point prevTick = lastBeatAt;
+    Clock::time_point decayFrom = lastBeatAt;  // a crash is forgiven after crashDecayMs with none
+    uint32_t staleTicks = 0;
     Clock::time_point restartAt{};
     // restartBackoffMs after the first crash, doubling with each one after it, at most kMaxBackoffMs.
     auto backoffFromNow = [this] {
@@ -223,34 +279,56 @@ void IsolatedProcessor::supervise() {
             std::unique_lock<std::mutex> lock(wakeMutex_);
             if (wakeCv_.wait_for(lock, kTick, [this] { return stopping_; })) break;
         }
+        if (const uint32_t ms = stallForTest_.exchange(0)) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        const auto now = Clock::now();
+        // A tick far later than asked: this process (or the machine) was frozen, so the host's heartbeat could not be
+        // watched meanwhile. Its timeout starts again from here instead of counting the freeze against it.
+        const bool resumed = now - prevTick > kFrozenGap;
+        prevTick = now;
         const HostState s = state();
         if (s == HostState::Running) {
             std::lock_guard<std::mutex> lock(controlMutex_);
             if (!host_ || !host_->running()) {
                 crashed("the host exited (" + std::to_string(host_ ? host_->exitCode() : -1) + ")");
+                decayFrom = now;
             } else {
                 const uint64_t beat = audio_.hostHeartbeat();
-                const auto now = Clock::now();
-                if (beat != lastBeat) {
+                if (beat != lastBeat || resumed) {
                     lastBeat = beat;
                     lastBeatAt = now;
-                } else if (now - lastBeatAt > std::chrono::milliseconds(config_.heartbeatTimeoutMs)) {
+                    staleTicks = 0;
+                } else if (now - lastBeatAt > std::chrono::milliseconds(config_.heartbeatTimeoutMs) &&
+                           ++staleTicks >= kStaleTicks) {
                     crashed("the host's heartbeat stopped");
+                    decayFrom = now;
                 }
             }
-            if (state() == HostState::Restarting) restartAt = backoffFromNow();
+            if (state() == HostState::Restarting) {
+                restartAt = backoffFromNow();
+            } else if (now - decayFrom >= std::chrono::milliseconds(config_.crashDecayMs)) {
+                decayFrom = now;
+                std::lock_guard<std::mutex> statusLock(statusMutex_);
+                if (status_.crashes) --status_.crashes;
+            }
         } else if (s == HostState::Restarting && Clock::now() >= restartAt) {
             std::lock_guard<std::mutex> lock(controlMutex_);
-            if (launch(&error)) {
+            std::string why;
+            if (!headerIntact(&why)) {
+                failed(why);  // a host rewrote what this side formatted: never trust the region to another
+            } else if (launch(true, &error)) {
                 {
                     std::lock_guard<std::mutex> statusLock(statusMutex_);
                     ++status_.restarts;
                 }
                 lastBeat = audio_.hostHeartbeat();
-                lastBeatAt = Clock::now();
+                lastBeatAt = prevTick = Clock::now();
+                staleTicks = 0;
                 setState(HostState::Running);
+            } else if (cancel_.load(std::memory_order_acquire)) {
+                killHost();  // stopped mid-launch: not a crash
             } else {
                 crashed("restart failed: " + error);
+                decayFrom = Clock::now();
                 if (state() == HostState::Restarting) restartAt = backoffFromNow();
             }
         }
@@ -259,12 +337,13 @@ void IsolatedProcessor::supervise() {
     if (state() != HostState::Failed) setState(HostState::Stopped);
 }
 
-bool IsolatedProcessor::sendTestFault(ControlFault kind, std::string* error) {
+bool IsolatedProcessor::sendTestFault(ControlFault kind, uint32_t arg, std::string* error) {
     std::lock_guard<std::mutex> lock(controlMutex_);
     if (state() != HostState::Running || !channel_.valid()) return fail(error, "isolated: no running host");
     ControlWriter w;
     w.u32(static_cast<uint32_t>(kind));
-    return request(ControlType::TestFault, w, nullptr, error);
+    w.u32(arg);
+    return request(ControlType::TestFault, w, nullptr, error, config_.controlTimeoutMs, true);
 }
 
 }  // namespace caw::isolation

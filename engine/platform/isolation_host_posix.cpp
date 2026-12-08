@@ -1,7 +1,9 @@
 // The isolated plug-in host's process and control channel on Linux, Android and other POSIX systems.
 #include "isolation/host_process.h"
 
+#include <atomic>
 #include <cerrno>
+#include <cstddef>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -12,6 +14,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -111,23 +114,30 @@ ControlChannel ControlChannel::adopt(NativeHandle in, NativeHandle out) noexcept
     return c;
 }
 
-ControlChannel::Io ControlChannel::readExact(void* data, std::size_t n, int timeoutMs) noexcept {
+ControlChannel::Io ControlChannel::readExact(void* data, std::size_t n, int timeoutMs,
+                                             const std::atomic<bool>* cancel) noexcept {
     auto* p = static_cast<unsigned char*>(data);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs < 0 ? 0 : timeoutMs);
     while (n > 0) {
+        if (cancel && cancel->load(std::memory_order_acquire)) return Io::Cancelled;
         int wait = -1;
         if (timeoutMs >= 0) {
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
                 deadline - std::chrono::steady_clock::now()).count();
             wait = left > 0 ? static_cast<int>(left) : 0;
         }
+        const bool sliced = cancel && (wait < 0 || wait > kCancelSliceMs);
+        if (sliced) wait = kCancelSliceMs;
         pollfd pfd{in_, POLLIN, 0};
         const int r = ::poll(&pfd, 1, wait);
         if (r < 0) {
             if (errno == EINTR) continue;
             return Io::Error;
         }
-        if (r == 0) return Io::Timeout;
+        if (r == 0) {
+            if (sliced) continue;  // a slice, not the deadline
+            return Io::Timeout;
+        }
         const ssize_t got = ::recv(in_, p, n, 0);
         if (got == 0) return Io::Closed;
         if (got < 0) {
@@ -156,48 +166,138 @@ ControlChannel::Io ControlChannel::writeAll(const void* data, std::size_t n) noe
 
 // --- HostProcess ---
 
+namespace {
+
+std::atomic<bool> gForceFdList{false};
+
+#if defined(__linux__) || defined(__ANDROID__)
+// pidfd system calls (Linux 5.3 and 5.1), spelled out for C libraries whose headers predate them.
+#if defined(SYS_pidfd_open)
+constexpr long kPidfdOpen = SYS_pidfd_open;
+#else
+constexpr long kPidfdOpen = 434;
+#endif
+#if defined(SYS_pidfd_send_signal)
+constexpr long kPidfdSendSignal = SYS_pidfd_send_signal;
+#else
+constexpr long kPidfdSendSignal = 424;
+#endif
+#if defined(SYS_close_range)
+constexpr long kCloseRange = SYS_close_range;
+#else
+constexpr long kCloseRange = 436;
+#endif
+
+// One getdents64 record (linux_dirent64), read field by field from the buffer.
+struct Dirent64Head {
+    uint64_t ino;
+    int64_t off;
+    unsigned short reclen;
+    unsigned char type;
+};
+
+// In the child: closes every descriptor at or above `from` that /proc/self/fd lists, except `dirFd`, then `dirFd`.
+// Async-signal-safe: a buffer on the stack, raw system calls, no allocation.
+bool closeListed(int dirFd, int from) {
+    if (dirFd < 0) return false;
+    alignas(8) char buf[4096];
+    for (;;) {
+        const long n = ::syscall(SYS_getdents64, dirFd, buf, sizeof buf);
+        if (n < 0) return false;
+        if (n == 0) break;
+        for (long pos = 0; pos < n;) {
+            Dirent64Head head;
+            std::memcpy(&head, buf + pos, sizeof head);
+            const char* name = buf + pos + offsetof(Dirent64Head, type) + 1;
+            int fd = 0;
+            bool number = *name != '\0';
+            for (const char* c = name; *c; ++c) {
+                if (*c < '0' || *c > '9') {
+                    number = false;
+                    break;
+                }
+                fd = fd * 10 + (*c - '0');
+            }
+            if (number && fd >= from && fd != dirFd) ::close(fd);
+            if (head.reclen == 0) return false;
+            pos += head.reclen;
+        }
+    }
+    ::close(dirFd);
+    return true;
+}
+#endif
+
+}  // namespace
+
+void forceFdListCloseForTest(bool on) noexcept { gForceFdList.store(on, std::memory_order_relaxed); }
+
 HostProcess::~HostProcess() {
     if (started_ && !reaped_) {
         kill();
         wait(-1);
     }
+    if (pidfd_ >= 0) ::close(pidfd_);
 }
 
-std::string HostProcess::childHandleText(std::size_t index, NativeHandle) { return std::to_string(3 + index); }
-
 bool HostProcess::start(const std::string& path, const std::vector<std::string>& args,
-                        const std::vector<NativeHandle>& handles, std::string* error) {
+                        const std::vector<HostHandle>& handles, std::string* error) {
     if (started_) return fail(error, "host already started", 0);
     // Everything the child needs is prepared before fork: after it, the child calls only async-signal-safe functions.
     std::vector<std::string> words{path};
-    words.insert(words.end(), args.begin(), args.end());
+    for (const std::string& a : args) {
+        std::string w = a;
+        for (std::size_t i = 0; i < handles.size(); ++i)
+            if (a == handleArg(i)) w = std::to_string(3 + i);
+        words.push_back(std::move(w));
+    }
     std::vector<char*> argv;
     for (std::string& w : words) argv.push_back(w.data());
     argv.push_back(nullptr);
     const int count = static_cast<int>(handles.size());
+    std::vector<int> source(handles.size());
+    for (int i = 0; i < count; ++i) source[i] = handles[i].handle;
     const int firstFree = 3 + count;
     std::vector<int> moved(handles.size(), -1);
     rlimit lim{};
     int maxFd = 65536;
     if (::getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur != RLIM_INFINITY && lim.rlim_cur < 1048576)
         maxFd = static_cast<int>(lim.rlim_cur);
+    const bool forceList = gForceFdList.load(std::memory_order_relaxed);
+    int dirFd = -1;
+#if defined(__linux__) || defined(__ANDROID__)
+    dirFd = ::open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+#endif
     const pid_t parent = ::getpid();
-    sigset_t none;
-    sigemptyset(&none);
+    sigset_t all, old;
+    sigfillset(&all);
+    // No handler of this process may run in the child between fork and exec: every signal blocked across fork.
+    ::pthread_sigmask(SIG_SETMASK, &all, &old);
 
     const pid_t pid = ::fork();
-    if (pid < 0) return fail(error, "fork failed", errno);
     if (pid == 0) {
-        // Each handle first above the target range (so no dup2 below overwrites one not yet moved), then into place.
+        for (int sig = 1; sig < NSIG; ++sig) {
+            struct sigaction dfl;
+            std::memset(&dfl, 0, sizeof dfl);
+            dfl.sa_handler = SIG_DFL;
+            ::sigaction(sig, &dfl, nullptr);  // fails harmlessly for SIGKILL, SIGSTOP and reserved signals
+        }
+        // Each handle (and the listing's directory) first above the target range, so no dup2 below overwrites one
+        // not yet moved; then each into place.
+        if (dirFd >= 0 && dirFd < firstFree) dirFd = ::fcntl(dirFd, F_DUPFD_CLOEXEC, firstFree);
         for (int i = 0; i < count; ++i) {
-            moved[i] = ::fcntl(handles[i], F_DUPFD, firstFree);
+            moved[i] = ::fcntl(source[i], F_DUPFD, firstFree);
             if (moved[i] < 0) ::_exit(126);
         }
         for (int i = 0; i < count; ++i)
             if (::dup2(moved[i], 3 + i) < 0) ::_exit(126);  // dup2 clears close-on-exec on the new descriptor
         bool closed = false;
-#if defined(SYS_close_range)
-        closed = ::syscall(SYS_close_range, static_cast<unsigned>(firstFree), ~0u, 0u) == 0;
+#if defined(__linux__) || defined(__ANDROID__)
+        if (!forceList) closed = ::syscall(kCloseRange, static_cast<unsigned>(firstFree), ~0u, 0u) == 0;
+        if (!closed) closed = closeListed(dirFd, firstFree);
+#else
+        (void)forceList;
+        (void)dirFd;
 #endif
         if (!closed)
             for (int fd = firstFree; fd < maxFd; ++fd) ::close(fd);
@@ -207,19 +307,34 @@ bool HostProcess::start(const std::string& path, const std::vector<std::string>&
 #else
         (void)parent;
 #endif
-        ::sigprocmask(SIG_SETMASK, &none, nullptr);
-        ::execv(path.c_str(), argv.data());
+        ::sigprocmask(SIG_SETMASK, &old, nullptr);
+        ::execv(argv[0], argv.data());
         ::_exit(127);
     }
+    const int forkError = errno;
+    ::pthread_sigmask(SIG_SETMASK, &old, nullptr);
+    if (dirFd >= 0) ::close(dirFd);
+    if (pid < 0) return fail(error, "fork failed", forkError);
     pid_ = pid;
     started_ = true;
     reaped_ = false;
     exitCode_ = -1;
+#if defined(__linux__) || defined(__ANDROID__)
+    // Ours until reaped, so the id cannot be reused before this; the pidfd keeps naming this process after that too.
+    pidfd_ = static_cast<int>(::syscall(kPidfdOpen, pid, 0));
+    if (pidfd_ >= 0) ::fcntl(pidfd_, F_SETFD, FD_CLOEXEC);
+#endif
     return true;
 }
 
 bool HostProcess::running() noexcept {
     if (!started_ || reaped_) return false;
+#if defined(__linux__) || defined(__ANDROID__)
+    if (pidfd_ >= 0) {
+        pollfd pfd{pidfd_, POLLIN, 0};
+        if (::poll(&pfd, 1, 0) == 0) return true;  // readable once the process has exited
+    }
+#endif
     int status = 0;
     const pid_t r = ::waitpid(static_cast<pid_t>(pid_), &status, WNOHANG);
     if (r == static_cast<pid_t>(pid_)) {
@@ -235,7 +350,11 @@ bool HostProcess::running() noexcept {
 }
 
 void HostProcess::kill() noexcept {
-    if (started_ && !reaped_) ::kill(static_cast<pid_t>(pid_), SIGKILL);
+    if (!started_ || reaped_) return;
+#if defined(__linux__) || defined(__ANDROID__)
+    if (pidfd_ >= 0 && ::syscall(kPidfdSendSignal, pidfd_, SIGKILL, nullptr, 0u) == 0) return;
+#endif
+    ::kill(static_cast<pid_t>(pid_), SIGKILL);
 }
 
 bool HostProcess::wait(int timeoutMs) noexcept {
