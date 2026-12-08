@@ -535,6 +535,10 @@ class UpdateService extends ChangeNotifier {
     }
   }
 
+  /// Puts the task in a given state (widget tests and goldens of the progress card).
+  @visibleForTesting
+  set debugTask(UpdateTask t) => _set(t);
+
   /// Sets the task and mirrors it in the notification.
   void _set(UpdateTask t) {
     if (t == _task.value) return;

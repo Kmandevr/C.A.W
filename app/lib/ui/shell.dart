@@ -65,6 +65,7 @@ import 'music_video/video_setup_sheet.dart';
 import 'privacy/feedback_sheet.dart';
 import 'startup_screen.dart';
 import 'music_video/video_render_chip.dart';
+import 'updates/update_progress.dart';
 import 'egg_layer.dart' show TempoLeet;
 
 /// The panel each view shortcut shows, by the index KeyRouter's `onView` passes.
@@ -551,6 +552,7 @@ class _ShellState extends State<Shell> {
                   inset: lefty ? EdgeInsets.only(left: pad.left, bottom: pad.bottom)
                       : EdgeInsets.only(right: pad.right, bottom: pad.bottom),
                   extras: [
+                    UpdateChip(state: s),
                     _BpmButton(state: s),
                     const SizedBox(width: 8),
                     _CpuReadout(state: s),
@@ -622,6 +624,7 @@ class _StatusRow extends StatelessWidget {
           ),
         ),
         SessionStatusStrip(state: state),
+        UpdateChip(state: state), // a running update, away from its card
         _BpmButton(state: state),
         const SizedBox(width: 8),
         _CpuReadout(state: state),
@@ -733,6 +736,7 @@ class _TransportBar extends StatelessWidget {
         Widget name(Widget c) =>
             narrow ? ConstrainedBox(constraints: const BoxConstraints(maxWidth: 120), child: c) : Expanded(child: c);
         final tail = <Widget>[
+          UpdateChip(state: state),
           Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
             _BpmButton(state: state),
             // The position and CPU change about 30 times a second while playing: a live island (widgets.dart).
