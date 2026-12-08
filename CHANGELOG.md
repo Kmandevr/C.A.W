@@ -3,6 +3,50 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.4-alpha.5 (2026-12-08)
+
+### New
+- **ChatGPT can use the AI connector (groundwork):** with the public tunnel on, a secret link lets ChatGPT add C.A.W as a custom MCP server with "No authentication", since ChatGPT can't send a token.
+  - Off unless turned on; never on the local network; each tunnel start and stop makes a new link. `caw-server` offers the same link behind your own HTTPS address.
+  - Tools that only read are marked as such, so ChatGPT asks only before changes. In the app it is the one link **Let an AI in** gives every AI (see the AI helper).
+- **AI connector, edits a user makes:** an AI working through the connector can now change what is already in the song, each change one undoable step.
+  - Notes: move, lengthen, delete, velocity, quantize, legato, reverse, invert and humanize, in the clip at a bar or in a pattern.
+  - Clips: move, trim, loop, fades, gain, mute and lock.
+  - The tempo, tempo changes and time signatures; automation lanes; a track's colour, output and sends.
+  - Deleting notes, an automation lane or a send still asks you first.
+- **AI connector, groundwork for the AI helper:** an AI working through the connector can now act on plain requests and listen.
+  - Small edits land at once as one undoable step with a note of what changed; new tracks, deletes and renders still ask you first.
+  - It knows where the playhead is and what you selected, so "put a kick here" lands there.
+  - It can render part of the song to a WAV into the project, onto a track or into a sample folder, and measure its levels, loudness, spectrum and hits.
+- **AI helper:** let an AI app you already use (Claude, for example) read and edit your song, from the project menu's **AI helper…**.
+  - Once it's in, your AI app can see the song and build in it. C.A.W has no AI of its own and sends nothing anywhere.
+  - Before an AI changes something you haven't allowed, a sheet asks you, over whatever you're doing, with the music still playing: **Deny**, **Allow once** or **Always allow** that kind of change.
+  - Each of the AI's edits can be undone on its own from the AI helper, apart from your own undo.
+  - **Settings › AI** sets what runs without asking, lists what you always allowed (revoke any), makes a new token and turns the activity log on or off. It listens on this device only unless you choose your local network.
+  - **One link for every AI:** turn on **Let an AI in**, wait for the link, copy it and paste it into your AI app's connectors (Claude, ChatGPT or any MCP app) with no authentication. It works on mobile data too, through Cloudflare. Anyone with the link can ask to edit, so keep it to yourself; every request still asks you first, and the link changes each time it restarts.
+- **Public tunnel for the AI connector (groundwork):** the Android and Windows apps now carry cloudflared, so the AI connector can be reached by a cloud AI such as a claude.ai custom connector through a Cloudflare Quick Tunnel.
+  - Off unless turned on; each start gets a new address and a new token. The screen to turn it on comes later.
+- **Dedicated server (optional):** `caw-server` hosts live sessions on a machine that stays on, for Linux (x64, Arm64), Windows or Docker (`ghcr.io/kmandevr/caw-server`).
+  - Start it with one command; it prints a pairing code and QR code that claim it for your device.
+  - Every setting (port, who may connect, limits, port opening, logs, storage, the AI connector) is in one settings file and can be changed by its admins.
+  - `caw-mcp` connects AI apps that launch MCP servers as programs to C.A.W's AI connector.
+  - The app's screens for managing a server come later.
+- **Live sessions across networks:** host from mobile data and join people on other networks, from **Live session…**.
+  - Choose who can join: this network only, people with an invite, or with a password. Anything beyond this network works on mobile data, and the sheet says so.
+  - Without Wi-Fi, the sheet explains how to host instead of failing.
+  - While hosting, the sheet shows whether people can reach you over the internet, only on this network, or not, and why.
+  - Share an invite link, join a host by its address, keep saved servers and pair your own caw-server with its QR link or code.
+  - New **Settings › Collaboration**: router port opening, STUN (asked first), switching to a better connection, and more under Advanced.
+- **Live sessions:** make music together on the same song over your local network, from the project menu's **Live session…**.
+  - Host a session or join one from an invite; the host lets each person in, sets their role and chooses the contribution rights.
+  - Everyone sees who is there, what each person has selected and which tracks are locked; sounds arrive as they are needed.
+  - Only the host, and the people the host gives a copy to, keep the song afterwards.
+### Changed
+- **Updates show their progress everywhere:** one card in Settings, Install another version and the update prompt shows the download with MB and percent, then Installing…, then Restart to finish or the error with Retry.
+  - A chip in the top bar keeps showing it on the other screens, and Android shows it in a notification.
+  - Only one update runs at a time: the other Update buttons wait and say what is running.
+  - Fixed: a cancelled or refused Android install now says why; Retry reuses the finished download; an automatic update no longer downloads while C.A.W may not install apps; the downloaded update is cleared after it installs.
+
 ## 1.1.4-alpha.4 (2026-12-08)
 
 Live sessions on your local network, switched on.
