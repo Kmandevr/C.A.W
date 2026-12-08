@@ -34,7 +34,6 @@ const Map<String, Object?> _noteSchema = {
     'length_beats': {'type': 'number', 'exclusiveMinimum': 0},
     'velocity': {'type': 'number', 'minimum': 0, 'maximum': 1},
   },
-  'required': ['pitch'],
   'additionalProperties': false,
 };
 
@@ -55,6 +54,27 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
         'pattern': {..._str, 'description': 'a pattern node id: place a clip of it instead of notes'},
         'length_beats': {..._num, 'description': 'a new clip\'s length (default: whole bars around the notes)'},
       }, ['track'])), null),
+  (McpTool(name: 'caw_edit_notes', title: 'Edit notes', description: 'Edits the notes of the pattern a clip plays on '
+      'a track at a position (song time), or of a pattern by node id (times from its start). action: add (notes, as '
+      'caw_place), or move, resize, delete, velocity, quantize, legato, reverse, invert_up, invert_down or humanize the '
+      'notes picked by pitch and start_beats in "notes", or every note starting within span_beats after the position. '
+      'Every clip of that pattern hears it. One undoable edit; delete asks the user like any delete.',
+      inputSchema: _obj({
+        'action': {'type': 'string', 'enum': [for (final k in NoteEditKind.values) k.wire]},
+        'track': _str,
+        'pattern': {..._str, 'description': 'a pattern node id instead of track and at'},
+        'at': positionSchema,
+        'notes': {'type': 'array', 'items': _noteSchema, 'maxItems': AgentNote.maxPerCall, 'description': 'add: the '
+            'notes; otherwise the notes to change, each by pitch (left out: any) and start_beats after the position'},
+        'span_beats': {..._num, 'description': 'instead of notes: every note starting this many beats from the position'},
+        'by_beats': {..._num, 'description': 'move: later (negative: earlier) by quarter notes'},
+        'by_semitones': {..._num, 'description': 'move: up (negative: down)'},
+        'length_beats': {..._num, 'description': 'resize: the new length'},
+        'by_length_beats': {..._num, 'description': 'resize: longer (negative: shorter) by'},
+        'velocity': {..._num, 'description': 'velocity: the new velocity, 0-1'},
+        'grid_beats': {..._num, 'description': 'quantize: the grid (default 0.25, sixteenths)'},
+        'amount': {..._num, 'description': 'humanize: how much, 0-1 (default 0.1)'},
+      }, ['action']), destructive: true), null),
 ];
 
 /// The action and label of [name]'s call with arguments [a] when it is one of this file's edit tools, else null.
@@ -74,14 +94,80 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
       if (length != null && (length is! num || !length.isFinite || length <= 0)) {
         throw ArgumentError('length_beats must be a number above 0');
       }
-      final where = at.isPlayhead ? 'at the playhead' : at.bar != null ? 'at bar ${at.bar} beat ${_n(at.beat!)}' : 'at step ${_n(at.steps!)}';
+      final where = _where(at);
       return (
         PlaceAction(track: track, at: at, notes: notes, pattern: pattern, lengthBeats: (length as num?)?.toDouble()),
         pattern != null ? 'Place pattern $pattern $where' : 'Place ${notes.length} note${notes.length == 1 ? '' : 's'} $where',
       );
+    case 'caw_edit_notes':
+      return _editNotes(a);
   }
   return null;
 }
+
+(AgentAction, String) _editNotes(Map<String, Object?> a) {
+  final kind = NoteEditKind.byWire(a['action']);
+  if (kind == null) throw ArgumentError('action must be one of ${NoteEditKind.values.map((k) => k.wire).join(', ')}');
+  final track = _text(a, 'track', required: false), pattern = _text(a, 'pattern', required: false);
+  if ((track == null) == (pattern == null)) throw ArgumentError('give a track (with at) or a pattern, not both');
+  if (pattern != null && a['at'] != null) throw ArgumentError('with a pattern, start_beats count from its start: leave at out');
+  final at = AgentPosition.parse(a['at']);
+  final raw = a['notes'];
+  if (raw != null && raw is! List) throw ArgumentError('notes must be an array');
+  final list = (raw as List?) ?? const [];
+  if (list.length > AgentNote.maxPerCall) throw ArgumentError('at most ${AgentNote.maxPerCall} notes a call');
+  double? number(String k, {double lo = -1048576, double hi = 1048576, bool positive = false}) {
+    final v = a[k];
+    if (v == null) return null;
+    if (v is! num || !v.isFinite || v < lo || v > hi || (positive && v <= 0)) {
+      throw ArgumentError('$k must be a number ${positive ? 'above 0' : 'from $lo'} to $hi');
+    }
+    return v.toDouble();
+  }
+  final span = number('span_beats', lo: 0, positive: true);
+  final add = kind == NoteEditKind.add;
+  if (add && list.isEmpty) throw ArgumentError('add needs notes');
+  if (!add && list.isEmpty == (span == null)) throw ArgumentError('pick the notes with notes or span_beats, not both or neither');
+  final action = EditNotesAction(
+    kind: kind,
+    track: track,
+    pattern: pattern,
+    at: at,
+    notes: add ? [for (final n in list) AgentNote.parse(n)] : const [],
+    picks: add ? const [] : [for (final n in list) NotePick.parse(n)],
+    spanBeats: span,
+    byBeats: number('by_beats') ?? 0,
+    bySemitones: number('by_semitones', lo: -127, hi: 127) ?? 0,
+    lengthBeats: number('length_beats', lo: 0, positive: true),
+    byLengthBeats: number('by_length_beats'),
+    velocity: number('velocity', lo: 0, hi: 1),
+    gridBeats: number('grid_beats', lo: 0, hi: 64, positive: true),
+    amount: number('amount', lo: 0, hi: 1),
+  );
+  switch (kind) {
+    case NoteEditKind.move when action.byBeats == 0 && action.bySemitones == 0:
+      throw ArgumentError('move needs by_beats or by_semitones');
+    case NoteEditKind.resize when (action.lengthBeats == null) == (action.byLengthBeats == null):
+      throw ArgumentError('resize needs length_beats or by_length_beats');
+    case NoteEditKind.velocity when action.velocity == null:
+      throw ArgumentError('velocity needs velocity (0-1)');
+    default:
+  }
+  final count = list.length;
+  final what = list.isEmpty ? 'notes' : '$count note${count == 1 ? '' : 's'}';
+  final where = pattern != null ? 'in pattern $pattern' : 'on track $track ${_where(at)}';
+  final verb = switch (kind) {
+    NoteEditKind.add => 'Add',
+    NoteEditKind.invertUp => 'Invert up',
+    NoteEditKind.invertDown => 'Invert down',
+    NoteEditKind.velocity => 'Set the velocity of',
+    _ => '${kind.wire[0].toUpperCase()}${kind.wire.substring(1)}',
+  };
+  return (action, '$verb $what $where');
+}
+
+String _where(AgentPosition at) =>
+    at.isPlayhead ? 'at the playhead' : at.bar != null ? 'at bar ${at.bar} beat ${_n(at.beat!)}' : 'at step ${_n(at.steps!)}';
 
 String _n(double v) => v == v.roundToDouble() ? '${v.round()}' : '$v';
 

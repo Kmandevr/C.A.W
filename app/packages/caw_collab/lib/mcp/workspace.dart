@@ -72,6 +72,10 @@ class NativeChange {
 /// A higher-level change an AI asks for; the app turns it into tree ops ([AgentWorkspace.opsFor]).
 sealed class AgentAction {
   const AgentAction();
+
+  /// The least category the edit is checked as, whatever its ops are: removing notes only rewrites a pattern's
+  /// source, yet it deletes.
+  AgentCategory get atLeast => AgentCategory.edit;
 }
 
 /// A new track: from track template [templateId], or empty, named [name].
@@ -181,6 +185,54 @@ class PlaceAction extends AgentAction {
   final List<AgentNote> notes;
   final String? pattern;
   final double? lengthBeats;
+}
+
+/// What `caw_edit_notes` does to the notes it picks.
+enum NoteEditKind {
+  add, move, resize, delete, velocity, quantize, legato, reverse, invertUp('invert_up'), invertDown('invert_down'),
+  humanize;
+
+  const NoteEditKind([this._wire]);
+  final String? _wire;
+  String get wire => _wire ?? name;
+
+  static NoteEditKind? byWire(Object? v) => values.where((k) => k.wire == v).firstOrNull;
+}
+
+/// A note an AI picks: the one starting [startBeats] after the position (or the pattern's start) on [pitch], or every
+/// note starting there when [pitch] is null.
+class NotePick {
+  const NotePick({this.pitch, this.startBeats = 0});
+  final double? pitch;
+  final double startBeats;
+
+  /// Reads `{pitch?, start_beats?}`; throws [ArgumentError] with what is wrong.
+  static NotePick parse(Object? v) {
+    if (v is! Map) throw ArgumentError('each note is an object {pitch?, start_beats}');
+    final p = v['pitch'], s = v['start_beats'] ?? 0;
+    if (p != null && (p is! num || !p.isFinite || p < 0 || p > 127)) throw ArgumentError('pitch must be a number from 0 to 127');
+    if (s is! num || !s.isFinite || s < 0) throw ArgumentError('start_beats must be a number from 0');
+    return NotePick(pitch: (p as num?)?.toDouble(), startBeats: s.toDouble());
+  }
+}
+
+/// Edits notes of a pattern: the one played by the clip on [track] at [at] (song time), or [pattern] itself (times
+/// from its start). [add] places [notes]; the others change the notes [picks] name, or every note starting within
+/// [spanBeats] after the position.
+class EditNotesAction extends AgentAction {
+  const EditNotesAction({required this.kind, this.track, this.pattern, this.at = const AgentPosition.playhead(),
+      this.notes = const [], this.picks = const [], this.spanBeats, this.byBeats = 0, this.bySemitones = 0,
+      this.lengthBeats, this.byLengthBeats, this.velocity, this.gridBeats, this.amount});
+  final NoteEditKind kind;
+  final String? track, pattern;
+  final AgentPosition at;
+  final List<AgentNote> notes;
+  final List<NotePick> picks;
+  final double? spanBeats, lengthBeats, byLengthBeats, velocity, gridBeats, amount;
+  final double byBeats, bySemitones;
+
+  @override
+  AgentCategory get atLeast => kind == NoteEditKind.delete ? AgentCategory.destructive : AgentCategory.edit;
 }
 
 /// What a render or an analysis gives back.

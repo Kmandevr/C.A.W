@@ -24,6 +24,7 @@ import '../audio_edit.dart';
 import '../sample_packs.dart';
 import '../collab/rights.dart' show sessionOnlyReason;
 import 'ai_actions.dart';
+import 'ai_edits.dart';
 import 'ai_render.dart';
 import '../project.dart';
 import '../templates.dart';
@@ -304,6 +305,8 @@ class AppAgentWorkspace implements AgentWorkspace {
         }
       case PlaceAction():
         applyPlace(copy, current, action, host.view);
+      case EditNotesAction():
+        applyEditNotes(copy, current, action, host.view);
     }
     final next = ProjectTree.toTree(copy, author: AgentIdentity.local.id);
     return treeDiff(current, next, author: AgentIdentity.local.id);

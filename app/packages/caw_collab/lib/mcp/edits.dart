@@ -319,7 +319,8 @@ class AgentEditBook {
     }
     if (ops.isEmpty) throw const EditRefused('That changes nothing');
     if (ops.length > settings().maxOpsPerEdit) throw EditRefused('${ops.length} ops is over the limit of ${settings().maxOpsPerEdit} per edit');
-    return _check(tree, [for (final op in ops) (_) => op.withHeader(author: agent.id, clientSeq: 0, baseSeq: 0)]);
+    return _check(tree, [for (final op in ops) (_) => op.withHeader(author: agent.id, clientSeq: 0, baseSeq: 0)],
+        atLeast: action.atLeast);
   }
 
   CollabTree _openTree(int count) {
