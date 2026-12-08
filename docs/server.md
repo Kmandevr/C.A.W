@@ -1,6 +1,6 @@
 ---
 title: Dedicated server
-summary: caw-server, the optional dedicated server for live sessions: download, run, pair the app, its settings, the admin protocol, the AI connector on it and the caw-mcp bridge (built; the app's manager screens are not).
+summary: caw-server, the optional dedicated server for live sessions: download, run, pair the app, its settings, the admin protocol, the AI connector on it and the caw-mcp bridge (built, pairing from the app too; the app's manager screens are not).
 covers: [app/packages/caw_collab/bin/, app/packages/caw_collab/lib/server/, app/packages/caw_collab/lib/server.dart, app/packages/caw_collab/Dockerfile, app/packages/caw_collab/Dockerfile.release, app/test/collab_server_admin_test.dart, app/test/collab_server_bin_test.dart, app/test/collab_mcp_bridge_test.dart, app/test/collab_host_bin_test.dart]
 updated: 2026-12-08
 ---
@@ -10,8 +10,9 @@ updated: 2026-12-08
 `caw-server` is an optional program that hosts C.A.W's live sessions on a machine that stays on (a home server, a
 Raspberry Pi, a VPS), so nobody's phone has to. It speaks the same session protocol as the app's own host
 ([app](app.md), caw_collab "Transport and identity"). It is managed from the C.A.W app. **[Fact]** The server and
-its admin protocol are built and tested (`app/test/collab_server_*_test.dart`); the app's screens for managing a
-server are not built yet. Until they are, the admin protocol is reachable through `AdminClient` in
+its admin protocol are built and tested (`app/test/collab_server_*_test.dart`). The app pairs with a server from
+the Live session sheet's **Saved servers** ([app](app.md), "Join by address and saved servers"); its screens for
+managing a paired server are not built yet. Until they are, the admin protocol is reachable through `AdminClient` in
 `package:caw_collab/server.dart`.
 
 It was called `caw_host` before 2026-12-08. `bin/caw_host.dart` is still there as an alias, and the
