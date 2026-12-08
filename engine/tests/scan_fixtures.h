@@ -38,6 +38,7 @@ struct ElfSpec {
     std::vector<std::string> exports{"caw_get_component_v3"};
     Bytes code = Bytes(64, 0x90);
     bool writableCode = false;
+    uint32_t stackFlags = 0;  // with a value, a PT_GNU_STACK program header with these flags (PF_X 1, W 2, R 4)
     bool sectionHeaders = true;
     std::vector<std::pair<std::string, Bytes>> extraSections;  // named allocated data sections
     uint64_t initArrayBytes = 16;
@@ -102,7 +103,7 @@ inline Bytes buildElf(const ElfSpec& s, ElfLayout* layout = nullptr) {
             putSleb(packed, int64_t((uint64_t(countedSymbols + i) << 32) | 1));
         }
     }
-    const size_t phoff = 64, phnum = 3;
+    const size_t phoff = 64, phnum = s.stackFlags ? 4 : 3;
     const size_t dynstrOff = align(phoff + phnum * 56, 8);
     const size_t dynsymOff = align(dynstrOff + dynstr.size(), 8);
     const size_t symCount = symbols.size() + 1;
@@ -149,6 +150,7 @@ inline Bytes buildElf(const ElfSpec& s, ElfLayout* layout = nullptr) {
     ph(0, 1, 4, 0, codeOff);
     ph(1, 1, 5 | (s.writableCode ? 2 : 0), codeOff, s.code.size());
     ph(2, 2, 6, dynOff, dynCount * 16);
+    if (s.stackFlags) ph(3, 0x6474e551, s.stackFlags, 0, 0);  // PT_GNU_STACK
     putBytes(b, dynstrOff, dynstr.data(), dynstr.size());
     for (size_t i = 0; i < symbols.size(); ++i) {
         const size_t p = dynsymOff + (i + 1) * 24;

@@ -325,8 +325,13 @@ TEST(scan_c_api_returns_the_trust_sheets_json) {
         }
     }
     CHECK(sawConnect);
+    // As a CLAP plug-in its findings warn, on the platform it was built for (an x86-64 ELF); elsewhere it is
+    // blocked as built for another platform.
     char* plugin = caw_engine_scan_component(nullptr, path.c_str(), nullptr, CAW_SCAN_PLUGIN);
-    CHECK(plugin && std::string(plugin).find(R"("verdict":"warning")") != std::string::npos);
+    const caw::scan::Platform here = caw::scan::runningPlatform();
+    const bool native = here.format == caw::scan::Format::Elf64 && here.arch == "x86_64";
+    CHECK(plugin && std::string(plugin).find(native ? R"("verdict":"warning")" : R"("verdict":"blocked")") !=
+                        std::string::npos);
     caw_free(plugin);
     char* grace = caw_engine_scan_component(nullptr, path.c_str(), nullptr, CAW_LOAD_LEGACY_GRACE);
     CHECK(grace && std::string(grace).find(R"("grace_applied":true)") != std::string::npos);

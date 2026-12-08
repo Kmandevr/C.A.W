@@ -337,7 +337,8 @@ TEST(scan_pe_imports_ordinals_tls_and_writable_code) {
     CHECK(tls && tls->severity == Severity::Notice);
     CHECK(find(r, Capability::Packed, FindingKind::Section, "writable and executable: .text"));
     CHECK(componentVerdict(r) == Verdict::Blocked);
-    CHECK(pluginVerdict(r) == Verdict::Warning);
+    // Writable and executable code is structurally unsafe: it blocks a third-party plug-in too (1.1.5).
+    CHECK(pluginVerdict(r) == Verdict::Blocked);
     // A plain one is clean.
     PeSpec plain;
     plain.imports = {{"KERNEL32.dll", {"GetCurrentThreadId", "IsDebuggerPresent", "QueryPerformanceCounter"}},
@@ -354,7 +355,7 @@ TEST(scan_unknown_formats_and_32_bit_files_are_unsupported) {
         CHECK(r.format == Format::Unknown);
         CHECK(hasKind(r, FindingKind::Unsupported));
         CHECK(componentVerdict(r) == Verdict::Blocked);
-        CHECK(pluginVerdict(r) == Verdict::Warning);
+        CHECK(pluginVerdict(r) == Verdict::Blocked);  // a plug-in in a format the scan can't read blocks (1.1.5)
     }
     Bytes elf32 = buildElf({});
     elf32[4] = 1;

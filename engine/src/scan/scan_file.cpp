@@ -189,6 +189,7 @@ std::string scanJson(const FileScan& scan, const Decision& decision, const Polic
     std::string j = "{\"ok\":true,\"sha256\":" + q(scan.sha256) + ",\"size\":" + std::to_string(scan.size) +
                     ",\"format\":" + q(format) + ",\"arch\":" + q(r.arch) +
                     ",\"host\":" + q(input.host == Host::Component ? "component" : "plugin") +
+                    ",\"kind\":" + q(kindId(input.kind)) +
                     ",\"verdict\":" + q(verdictId(decision.verdict)) + ",\"reason\":" + q(decision.reason) +
                     ",\"grace_applied\":" + b(decision.graceApplied) + ",\"cached\":" + b(scan.cached) +
                     ",\"manifest_checked\":" + b(scan.manifestChecked) + ",\"declarations\":" + q(state) +
@@ -212,7 +213,7 @@ std::string scanJson(const FileScan& scan, const Decision& decision, const Polic
          ",\"component_entry\":" + b(r.componentEntry) + "},\"findings\":[";
     for (size_t i = 0; i < decision.findings.size(); ++i) {
         const Weighed& w = decision.findings[i];
-        j += std::string(i ? "," : "") + "{\"capability\":" + q(capabilityId(w.finding.capability)) +
+        j += std::string(i ? "," : "") + "{\"id\":" + q(w.id) + (w.file.empty() ? std::string() : ",\"file\":" + q(w.file)) + ",\"capability\":" + q(capabilityId(w.finding.capability)) +
              ",\"title\":" + q(capabilityTitle(w.finding.capability)) + ",\"kind\":" + q(findingKindId(w.finding.kind)) +
              ",\"evidence\":" + q(w.finding.evidence) +
              ",\"strength\":" + q(w.finding.strength == Strength::Certain ? "certain" : "hint") +

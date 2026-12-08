@@ -33,7 +33,10 @@ std::string base64Encode(const uint8_t* data, size_t size);
 // False (out unchanged) for anything but well-formed padded base64.
 bool base64Decode(std::string_view text, std::vector<uint8_t>& out);
 
-// Escapes a string for writing inside JSON quotes.
+// Escapes a string for writing inside JSON quotes. Bytes that are not well-formed UTF-8 become U+FFFD (one per
+// maximal subpart), so the result is valid JSON text whatever the input; well-formed UTF-8 is unchanged.
 std::string jsonEscape(std::string_view s);
+// The length of the well-formed UTF-8 sequence starting at s[i] (1 for ASCII), or 0 when it is not one.
+size_t utf8SequenceLength(std::string_view s, size_t i);
 
 }  // namespace caw

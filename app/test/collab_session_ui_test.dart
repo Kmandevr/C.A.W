@@ -830,14 +830,23 @@ void main() {
       expect(s.sessionCopy, isNull);
     });
 
-    test('the flag is off in this build and no workflow builds with it on', () {
+    test('the flag is off in tests and on only in the Android and Windows release builds', () {
+      // Owner, 2026-12-04: collaboration is switched on in the released apps (app.yml's two release builds).
       CollabFlag.debugOverride = null;
       expect(const bool.fromEnvironment('CAW_COLLAB'), isFalse);
       expect(CollabFlag.enabled, isFalse);
       final workflows = Directory('../.github/workflows');
       expect(workflows.existsSync(), isTrue);
       for (final f in workflows.listSync().whereType<File>()) {
-        expect(f.readAsStringSync(), isNot(contains('CAW_COLLAB')), reason: f.path);
+        final text = f.readAsStringSync();
+        final uses = 'CAW_COLLAB'.allMatches(text).length;
+        final isApp = f.uri.pathSegments.last == 'app.yml';
+        expect(uses, isApp ? 2 : 0, reason: f.path);
+        if (isApp) {
+          for (final m in RegExp(r'CAW_COLLAB=(\w+)').allMatches(text)) {
+            expect(m.group(1), 'true', reason: f.path);
+          }
+        }
       }
     });
   });

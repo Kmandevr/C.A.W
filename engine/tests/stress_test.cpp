@@ -575,6 +575,19 @@ TEST(stress_ramp_projects_grow_with_the_count) {
     CHECK_EQ(flagshipVoices(200).modules.front().source, flagshipVoices(64).modules.front().source);  // capped
 }
 
+// A sanitizer build (address or thread) runs every effect several times slower.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+static constexpr bool kStressSanitized = true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+static constexpr bool kStressSanitized = true;
+#else
+static constexpr bool kStressSanitized = false;
+#endif
+#else
+static constexpr bool kStressSanitized = false;
+#endif
+
 // A real ramp, short steps: it ends at a limit consistent with what it saw, whatever the machine's speed (a
 // sanitizer build holds fewer effects), and its numbers are filled.
 TEST(stress_ramp_runs_on_a_real_engine) {
@@ -582,6 +595,9 @@ TEST(stress_ramp_runs_on_a_real_engine) {
     r.kind = Kind::RampEffects;
     r.seconds = 0.05;
     r.frames = 8192;  // a large budget, so a release build holds the whole ramp
+    // A sanitizer build on a shared CI runner once held not even one effect in 8192 frames at 48 kHz (2026-12-04,
+    // with the shard's other passes beside it): a quarter of the rate gives the same work four times the budget.
+    if (kStressSanitized) r.rate = 12000;
     Progress p;
     LoadHistory h;
     const RunResult o = run(r, p, &h, nullptr);

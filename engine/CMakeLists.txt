@@ -12,7 +12,9 @@ option(CAW_TOOLS "Build the caw CLI and the tests" ON)
 option(CAW_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(CAW_TSAN "Build with ThreadSanitizer (Clang; the mix pool's stress test, engine.yml)" OFF)
 option(CAW_CLAP "Build the CLAP export tests: example plug-ins and a test host (fetches the CLAP headers)" OFF)
+option(CAW_PLUGIN_HOSTING "Build the host-side CLAP adapter (src/hosting/, built, not wired; fetches the CLAP headers) and, with CAW_CLAP, its tests" OFF)
 option(CAW_VST3 "Build the VST3 export tests: example plug-ins and a test host (fetches the VST3 interface headers)" OFF)
+option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host) and its engine side (built, not wired)" OFF)
 get_filename_component(CAW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
 # Public source-level C++ SDK. Internal engine headers stay private to engine targets.
@@ -224,6 +226,16 @@ else()
 endif()
 target_sources(caw_core PRIVATE src/isolation/spsc_ring.cpp src/isolation/wake.cpp src/isolation/block_exchange.cpp
   ${CAW_ISOLATION_PLATFORM})
+# The isolated plug-in host (1.1.5, built, not wired): control messages, the host process and its supervisor.
+if(CAW_ISOLATED_HOST)
+  if(WIN32)
+    set(CAW_ISOLATED_HOST_PLATFORM platform/isolation_host_win.cpp)
+  else()
+    set(CAW_ISOLATED_HOST_PLATFORM platform/isolation_host_posix.cpp)
+  endif()
+  target_sources(caw_core PRIVATE src/isolation/control_protocol.cpp src/isolation/host_process.cpp
+    src/isolation/isolated_processor.cpp ${CAW_ISOLATED_HOST_PLATFORM})
+endif()
 target_sources(caw_core PRIVATE src/note_fx_host.cpp)  # per-note FX (#127): slot racks, the voice-bus host, the manager
 target_sources(caw_core PRIVATE src/patch.cpp src/patch_nodes.cpp)  # the patch model (routing plan step 3; not yet used)
 target_include_directories(caw_core PRIVATE src)
@@ -233,6 +245,12 @@ target_link_libraries(caw_core PUBLIC CAW::SDK Threads::Threads ${CMAKE_DL_LIBS}
 set_target_properties(caw_core PROPERTIES CXX_VISIBILITY_PRESET hidden C_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 # The component testing suite (#163): offline measurements of C++ effects.
 target_sources(caw_core PRIVATE src/analysis.cpp src/component_test.cpp)
+if(CAW_ISOLATED_HOST)
+  add_executable(caw_plugin_host src/isolation/plugin_host_main.cpp src/isolation/plugin_host.cpp)
+  target_include_directories(caw_plugin_host PRIVATE src)
+  target_compile_options(caw_plugin_host PRIVATE ${CAW_FLAGS})
+  target_link_libraries(caw_plugin_host PRIVATE caw_core)
+endif()
 target_sources(caw_core PRIVATE src/component_profile.cpp src/component_bench.cpp)  # the plug-in benchmark (#197)
 target_sources(caw_core PRIVATE src/sample_pack.cpp)  # the sample-pack maker (#164)
 target_sources(caw_core PRIVATE src/midi_fx.cpp src/midi_fx_effects.cpp)  # 1.1.0: MIDI effects before an instrument
@@ -294,7 +312,8 @@ target_sources(caw_core PRIVATE src/builtin_flock.cpp src/builtin_flock_presets.
 target_sources(caw_core PRIVATE src/meters.cpp)  # live loudness, true peak and correlation meters (roadmap 2.6)
 # The pre-load scan (1.0.7): ELF64/PE32+ reader, findings, capability declarations, policy, SHA-256, verdict cache.
 target_sources(caw_core PRIVATE src/scan/analyze.cpp src/scan/parse_elf.cpp src/scan/parse_pe.cpp
-  src/scan/declarations.cpp src/scan/policy.cpp src/scan/sha256.cpp src/scan/scan_file.cpp src/scan/syscall_sites.cpp)
+  src/scan/declarations.cpp src/scan/policy.cpp src/scan/sha256.cpp src/scan/scan_file.cpp src/scan/syscall_sites.cpp
+  src/scan/plugin_scan.cpp)
 # fx-dynamics begin: the Dynamics and Drive effects
 # Audio assets, clips, the sampler and audio input (WP-J); miniaudio's decoders compiled privately (static).
 target_sources(caw_core PRIVATE src/asset_store.cpp src/time_stretch.cpp src/audio_clips.cpp src/audio_input.cpp
@@ -512,9 +531,15 @@ target_include_directories(caw_cli PRIVATE src)
     "CAW_TEST_STARTER_PATH=\"$<TARGET_FILE:caw_test_starter_bass>\""
     "CAW_TEST_DECLARED_PATH=\"$<TARGET_FILE:caw_test_declared>\""
     "CAW_TEST_LIBCAW_PATH=\"$<TARGET_FILE:caw_engine>\"")
-  target_sources(caw_tests PRIVATE tests/scan_test.cpp tests/scan_load_test.cpp tests/scan_bypass_test.cpp tests/scan_syscall_test.cpp)  # the pre-load scan (1.0.7)
+  target_sources(caw_tests PRIVATE tests/scan_test.cpp tests/scan_load_test.cpp tests/scan_bypass_test.cpp tests/scan_syscall_test.cpp
+    tests/scan_plugin_test.cpp)  # the pre-load scan (1.0.7; third-party plug-ins 1.1.5)
   # The isolation ring (1.1.5): two-process tests relaunch caw_tests as its own child (--child, child_process.h).
   target_sources(caw_tests PRIVATE tests/isolation_test.cpp tests/child_process.cpp)
+  if(CAW_ISOLATED_HOST)  # the host process's two-process tests (round trip, crash, hang, give-up, parent death)
+    target_sources(caw_tests PRIVATE tests/isolated_host_test.cpp)
+    target_compile_definitions(caw_tests PRIVATE "CAW_PLUGIN_HOST_PATH=\"$<TARGET_FILE:caw_plugin_host>\"")
+    add_dependencies(caw_tests caw_plugin_host)
+  endif()
   target_link_libraries(caw_tests PRIVATE caw_core)
   # Compile the consumer test with only CAW::SDK's public include path; no engine/src access.
   add_library(caw_sdk_public_compile OBJECT tests/public_cpp_sdk_test.cpp)
@@ -696,6 +721,45 @@ if(CAW_CLAP AND CAW_TOOLS)
   include(cmake/CAWClap.cmake)
   add_subdirectory(plugin/clap)
 endif()
+# CLAP plug-in hosting (docs/engine.md, "CLAP plug-in hosting"; built, not wired): a self-contained library that
+# loads a .clap and runs one instance, with no dependency on caw_core, the registry or the isolation code, so the
+# isolated host process can link it alone. Its tests load the .clap files CAW_CLAP builds.
+if(CAW_PLUGIN_HOSTING)
+  include(cmake/CAWClap.cmake)
+  caw_fetch_clap()
+  add_library(caw_plugin_hosting STATIC src/hosting/clap_plugin.cpp src/hosting/clap_processor.cpp)
+  target_include_directories(caw_plugin_hosting PUBLIC src/hosting)
+  target_link_libraries(caw_plugin_hosting PUBLIC CAW::SDK PRIVATE caw_clap_headers ${CMAKE_DL_LIBS})
+  target_compile_options(caw_plugin_hosting PRIVATE ${CAW_FLAGS})
+  if(CAW_CLAP AND CAW_TOOLS)
+    # A raw CLAP bundle of misbehaving plug-ins (flips flush-to-zero, logs from process, a missing function, no id).
+    add_library(caw_clap_hosting_fixture MODULE tests/clap_hosting_fixture.cpp)
+    target_include_directories(caw_clap_hosting_fixture PRIVATE src/hosting)
+    target_link_libraries(caw_clap_hosting_fixture PRIVATE caw_clap_headers)
+    set_target_properties(caw_clap_hosting_fixture PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME caw-hosting-fixture
+      CXX_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts"
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts")
+    add_executable(caw_clap_hosting_tests tests/test_main.cpp tests/clap_host_test.cpp)
+    # The allocation counter replaces the global allocation functions, which ThreadSanitizer's runtime defines too.
+    if(NOT CAW_TSAN)
+      target_sources(caw_clap_hosting_tests PRIVATE tests/alloc_counter.cpp)
+      target_compile_definitions(caw_clap_hosting_tests PRIVATE CAW_HOSTING_COUNT_ALLOCATIONS=1)
+    endif()
+    target_compile_options(caw_clap_hosting_tests PRIVATE ${CAW_FLAGS})
+    target_include_directories(caw_clap_hosting_tests PRIVATE src tests)
+    target_link_libraries(caw_clap_hosting_tests PRIVATE caw_plugin_hosting caw_core caw_clap_headers)
+    add_dependencies(caw_clap_hosting_tests caw_clap_minimal caw_clap_fixture caw_clap_fixture_component
+      caw_clap_hosting_fixture)
+    target_compile_definitions(caw_clap_hosting_tests PRIVATE
+      "CAW_CLAP_MINIMAL=\"$<TARGET_FILE:caw_clap_minimal>\""
+      "CAW_CLAP_FIXTURE=\"$<TARGET_FILE:caw_clap_fixture>\""
+      "CAW_CLAP_FIXTURE_COMPONENT=\"$<TARGET_FILE:caw_clap_fixture_component>\""
+      "CAW_HOSTING_FIXTURE=\"$<TARGET_FILE:caw_clap_hosting_fixture>\"")
+    add_test(NAME caw_clap_hosting_tests COMMAND caw_clap_hosting_tests)
+  elseif(CAW_TOOLS)
+    message(STATUS "CAW_PLUGIN_HOSTING without CAW_CLAP: the adapter builds, its tests need CAW_CLAP=ON")
+  endif()
+endif()
 # VST3 export (docs/native-module-sdk.md): the same plug-ins as .vst3 bundles, and a host test.
 if(CAW_VST3 AND CAW_TOOLS)
   include(cmake/CAWVst3.cmake)
@@ -705,7 +769,8 @@ endif()
 # The engine's own targets take CAW_FP_FLAGS (in CAW_FLAGS) instead of the SDK's strict floating-point flags: every
 # program that links caw_core, the CLAP and VST3 host tests included (set after their subdirectories define them), so
 # no program mixes strict and fast copies of one inline function. Components and plug-ins stay strict (CAW::SDK).
-foreach(_caw_target caw_core caw_engine caw_cli caw_tests caw_rt_tests caw_bench caw_patch_bench caw_clap_tests caw_vst3_tests)
+foreach(_caw_target caw_core caw_engine caw_cli caw_tests caw_rt_tests caw_bench caw_patch_bench caw_clap_tests caw_vst3_tests caw_plugin_hosting
+    caw_clap_hosting_tests)
   if(TARGET ${_caw_target})
     set_property(TARGET ${_caw_target} PROPERTY CAW_ENGINE_FP_FLAGS ON)
   endif()
