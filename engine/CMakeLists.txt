@@ -12,6 +12,7 @@ option(CAW_TOOLS "Build the caw CLI and the tests" ON)
 option(CAW_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(CAW_TSAN "Build with ThreadSanitizer (Clang; the mix pool's stress test, engine.yml)" OFF)
 option(CAW_CLAP "Build the CLAP export tests: example plug-ins and a test host (fetches the CLAP headers)" OFF)
+option(CAW_PLUGIN_HOSTING "Build the host-side CLAP adapter (src/hosting/, built, not wired; fetches the CLAP headers) and, with CAW_CLAP, its tests" OFF)
 option(CAW_VST3 "Build the VST3 export tests: example plug-ins and a test host (fetches the VST3 interface headers)" OFF)
 get_filename_component(CAW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
@@ -696,6 +697,31 @@ if(CAW_CLAP AND CAW_TOOLS)
   include(cmake/CAWClap.cmake)
   add_subdirectory(plugin/clap)
 endif()
+# CLAP plug-in hosting (docs/engine.md, "CLAP plug-in hosting"; built, not wired): a self-contained library that
+# loads a .clap and runs one instance, with no dependency on caw_core, the registry or the isolation code, so the
+# isolated host process can link it alone. Its tests load the .clap files CAW_CLAP builds.
+if(CAW_PLUGIN_HOSTING)
+  include(cmake/CAWClap.cmake)
+  caw_fetch_clap()
+  add_library(caw_plugin_hosting STATIC src/hosting/clap_plugin.cpp src/hosting/clap_processor.cpp)
+  target_include_directories(caw_plugin_hosting PUBLIC src/hosting)
+  target_link_libraries(caw_plugin_hosting PUBLIC CAW::SDK PRIVATE caw_clap_headers ${CMAKE_DL_LIBS})
+  target_compile_options(caw_plugin_hosting PRIVATE ${CAW_FLAGS})
+  if(CAW_CLAP AND CAW_TOOLS)
+    add_executable(caw_clap_hosting_tests tests/test_main.cpp tests/alloc_counter.cpp tests/clap_host_test.cpp)
+    target_compile_options(caw_clap_hosting_tests PRIVATE ${CAW_FLAGS})
+    target_include_directories(caw_clap_hosting_tests PRIVATE src tests)
+    target_link_libraries(caw_clap_hosting_tests PRIVATE caw_plugin_hosting caw_core caw_clap_headers)
+    add_dependencies(caw_clap_hosting_tests caw_clap_minimal caw_clap_fixture caw_clap_fixture_component)
+    target_compile_definitions(caw_clap_hosting_tests PRIVATE
+      "CAW_CLAP_MINIMAL=\"$<TARGET_FILE:caw_clap_minimal>\""
+      "CAW_CLAP_FIXTURE=\"$<TARGET_FILE:caw_clap_fixture>\""
+      "CAW_CLAP_FIXTURE_COMPONENT=\"$<TARGET_FILE:caw_clap_fixture_component>\"")
+    add_test(NAME caw_clap_hosting_tests COMMAND caw_clap_hosting_tests)
+  elseif(CAW_TOOLS)
+    message(STATUS "CAW_PLUGIN_HOSTING without CAW_CLAP: the adapter builds, its tests need CAW_CLAP=ON")
+  endif()
+endif()
 # VST3 export (docs/native-module-sdk.md): the same plug-ins as .vst3 bundles, and a host test.
 if(CAW_VST3 AND CAW_TOOLS)
   include(cmake/CAWVst3.cmake)
@@ -705,7 +731,8 @@ endif()
 # The engine's own targets take CAW_FP_FLAGS (in CAW_FLAGS) instead of the SDK's strict floating-point flags: every
 # program that links caw_core, the CLAP and VST3 host tests included (set after their subdirectories define them), so
 # no program mixes strict and fast copies of one inline function. Components and plug-ins stay strict (CAW::SDK).
-foreach(_caw_target caw_core caw_engine caw_cli caw_tests caw_rt_tests caw_bench caw_patch_bench caw_clap_tests caw_vst3_tests)
+foreach(_caw_target caw_core caw_engine caw_cli caw_tests caw_rt_tests caw_bench caw_patch_bench caw_clap_tests caw_vst3_tests caw_plugin_hosting
+    caw_clap_hosting_tests)
   if(TARGET ${_caw_target})
     set_property(TARGET ${_caw_target} PROPERTY CAW_ENGINE_FP_FLAGS ON)
   endif()
