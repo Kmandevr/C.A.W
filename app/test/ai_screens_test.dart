@@ -29,8 +29,11 @@ Future<void> _phone(WidgetTester tester) async {
 
 /// [child] under the permission prompt's host, as the app puts it.
 Widget _app(AiConnector c, Widget child) => MaterialApp(
-      home: AiPromptHost(connector: ValueNotifier<AiConnector?>(c), child: Scaffold(body: child)),
-    );
+  home: AiPromptHost(
+    connector: ValueNotifier<AiConnector?>(c),
+    child: Scaffold(body: child),
+  ),
+);
 
 /// Real sockets for the HTTP test (the test binding's own overrides fake every response).
 class _RealHttp extends HttpOverrides {}
@@ -40,8 +43,11 @@ void main() {
     Future<AiConnector> pump(WidgetTester tester, FakeWorkspace ws) async {
       await _phone(tester);
       final c = await openTestConnector(tester, ws);
-      await tester.pumpWidget(MaterialApp(
-          home: SettingsPage(settings: Settings(), initial: SettingsSection.ai, ai: c)));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SettingsPage(settings: Settings(), initial: SettingsSection.ai, ai: c),
+        ),
+      );
       await tester.tap(find.text('AI'));
       await tester.pumpAndSettle();
       return c;
@@ -56,8 +62,11 @@ void main() {
       await tester.tap(find.text('Local network'));
       await tester.pumpAndSettle();
       expect(c.settings.bind, ConnectorBind.lan);
-      await tester.scrollUntilVisible(find.byKey(const ValueKey('ai-log')), 100,
-          scrollable: find.byType(Scrollable).last);
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('ai-log')),
+        100,
+        scrollable: find.byType(Scrollable).last,
+      );
       await tester.tap(find.byKey(const ValueKey('ai-log')));
       await tester.pumpAndSettle();
       expect(c.settings.activityLog, false);
@@ -95,8 +104,11 @@ void main() {
       expect(c.rules, isEmpty);
       expect(find.byKey(const ValueKey('ai-rules-empty')), findsOneWidget);
       final old = c.settings.token;
-      await tester.scrollUntilVisible(find.byKey(const ValueKey('ai-new-token')), 100,
-          scrollable: find.byType(Scrollable).last);
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('ai-new-token')),
+        100,
+        scrollable: find.byType(Scrollable).last,
+      );
       await tester.tap(find.byKey(const ValueKey('ai-new-token')));
       await tester.pumpAndSettle();
       expect(c.settings.token, isNot(old));
@@ -104,7 +116,11 @@ void main() {
 
     testWidgets('without a connector the rows show, and do nothing', (tester) async {
       await _phone(tester);
-      await tester.pumpWidget(MaterialApp(home: SettingsPage(settings: Settings(), initial: SettingsSection.ai)));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SettingsPage(settings: Settings(), initial: SettingsSection.ai),
+        ),
+      );
       await tester.tap(find.text('AI'));
       await tester.pumpAndSettle();
       for (final id in ['ai.enabled', 'ai.listen', 'ai.autoAllow', 'ai.rules', 'ai.token', 'ai.log']) {
@@ -119,31 +135,54 @@ void main() {
       await _phone(tester);
       final ws = FakeWorkspace();
       final c = await openTestConnector(tester, ws);
-      c.log.add(ActivityEntry(at: aiTestNow, client: 'Claude', method: 'tools/call', tool: 'caw_list_tracks', outcome: 'ok'));
+      c.log.add(
+        ActivityEntry(at: aiTestNow, client: 'Claude', method: 'tools/call', tool: 'caw_list_tracks', outcome: 'ok'),
+      );
       await tester.runAsync(() => c.update((s) => s.autoAllow = AutoAllow.edits));
       await aiCall(tester, c, 'caw_apply_edit', {'ops': volumeOps, 'label': 'Quieter drums'});
       await tester.runAsync(() => c.update((s) => s.autoAllow = AutoAllow.reads));
       final waiting = await aiCall(tester, c, 'caw_apply_edit', {'ops': deleteOps, 'label': 'Drop the clip'});
       // The prompt for the waiting request is put off, so the sheet underneath can be checked.
-      await tester.pumpWidget(MaterialApp(home: Scaffold(body: AiHelperSheet(connector: c))));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: AiHelperSheet(connector: c)),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('ai-helper-connect')), findsNothing, reason: 'off: nothing to connect to');
       expect(find.byKey(ValueKey('ai-waiting-$waiting')), findsOneWidget);
       expect(find.text('Claude: delete things'), findsOneWidget);
       expect(find.byKey(const ValueKey('ai-client-Claude')), findsOneWidget);
       expect(find.text('“Quieter drums”'), findsOneWidget);
-      expect(aiHelperSummary(c), 'Off: let an AI client you already use read and edit this song');
+      expect(aiHelperSummary(c), 'Off: let an AI app you already use work on this song');
     });
 
-    testWidgets('while on it gives the address, the token hidden until shown, and the prompt to copy', (tester) async {
+    testWidgets('Advanced gives local clients the address, the token hidden until shown, and the prompt', (
+      tester,
+    ) async {
       await _phone(tester);
       final c = await openTestConnector(tester, FakeWorkspace());
-      await tester.runAsync(() => c.update((s) => s
-        ..port = 0
-        ..enabled = true));
+      await tester.runAsync(
+        () => c.update(
+          (s) => s
+            ..port = 0
+            ..enabled = true,
+        ),
+      );
       expect(c.running, true, reason: c.problem);
-      await tester.pumpWidget(MaterialApp(home: Scaffold(body: AiHelperSheet(connector: c))));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: AiHelperSheet(connector: c)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // The token is for local clients, under the collapsed Advanced (owner, 2026-12-08).
+      expect(find.byKey(const ValueKey('ai-helper-connect')), findsNothing);
+      await tester.ensureVisible(find.byKey(const ValueKey('ai-advanced')));
+      await tester.tap(find.byKey(const ValueKey('ai-advanced')));
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const ValueKey('ai-copy-prompt')));
       await tester.pumpAndSettle();
       expect(find.text('http://127.0.0.1:${c.http.port}/mcp'), findsOneWidget);
       expect(find.text(c.settings.token), findsNothing);
@@ -162,7 +201,11 @@ void main() {
       final a = await aiCall(tester, c, 'caw_set_track', {'track': 'tbass0001', 'name': 'Sub'});
       final b = await aiCall(tester, c, 'caw_apply_edit', {'ops': volumeOps, 'label': 'Quieter drums'});
       expect(ws.tree.node('tbass0001')!.fields['name'], 'Sub');
-      await tester.pumpWidget(MaterialApp(home: Scaffold(body: AiHelperSheet(connector: c))));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: AiHelperSheet(connector: c)),
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(ValueKey('ai-undo-$a')));
       await tester.pumpAndSettle();
@@ -267,48 +310,56 @@ void main() {
     final ws = FakeWorkspace();
     final c = (await tester.runAsync(() async {
       final c = await AiConnector.open(store: AiSettingsStore(null), workspace: ws, appVersion: 'test');
-      await c.update((s) => s
-        ..approvalWaitSeconds = 0
-        ..port = 0
-        ..enabled = true);
+      await c.update(
+        (s) => s
+          ..approvalWaitSeconds = 0
+          ..port = 0
+          ..enabled = true,
+      );
       return c;
     }))!;
     addTearDown(c.dispose);
     expect(c.running, true, reason: c.problem);
     await tester.pumpWidget(_app(c, const Text('Arrange')));
 
-    final reply = (await tester.runAsync(() => HttpOverrides.runWithHttpOverrides(() async {
-      // The test binding answers every HttpClient with 400; this request goes to the real server.
-      final client = HttpClient();
-      try {
-        final req = await client.postUrl(Uri.parse('http://127.0.0.1:${c.http.port}/mcp'));
-        req.headers
-          ..set('Authorization', 'Bearer ${c.settings.token}')
-          ..set('Accept', 'application/json')
-          ..set('MCP-Protocol-Version', '2026-07-28')
-          ..set('Mcp-Method', 'tools/call')
-          ..set('Mcp-Name', 'caw_set_track')
-          ..contentType = ContentType.json;
-        req.add(utf8.encode(jsonEncode({
-          'jsonrpc': '2.0',
-          'id': 1,
-          'method': 'tools/call',
-          'params': {
-            'name': 'caw_set_track',
-            'arguments': {'track': 'tbass0001', 'name': 'Sub'},
-            '_meta': {
-              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-              'io.modelcontextprotocol/clientInfo': {'name': 'Claude', 'version': '1'},
-              'io.modelcontextprotocol/clientCapabilities': <String, Object?>{},
-            },
-          },
-        })));
-        final res = await req.close();
-        return jsonDecode(await utf8.decodeStream(res)) as Map;
-      } finally {
-        client.close(force: true);
-      }
-    }, _RealHttp())))!;
+    final reply = (await tester.runAsync(
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        // The test binding answers every HttpClient with 400; this request goes to the real server.
+        final client = HttpClient();
+        try {
+          final req = await client.postUrl(Uri.parse('http://127.0.0.1:${c.http.port}/mcp'));
+          req.headers
+            ..set('Authorization', 'Bearer ${c.settings.token}')
+            ..set('Accept', 'application/json')
+            ..set('MCP-Protocol-Version', '2026-07-28')
+            ..set('Mcp-Method', 'tools/call')
+            ..set('Mcp-Name', 'caw_set_track')
+            ..contentType = ContentType.json;
+          req.add(
+            utf8.encode(
+              jsonEncode({
+                'jsonrpc': '2.0',
+                'id': 1,
+                'method': 'tools/call',
+                'params': {
+                  'name': 'caw_set_track',
+                  'arguments': {'track': 'tbass0001', 'name': 'Sub'},
+                  '_meta': {
+                    'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                    'io.modelcontextprotocol/clientInfo': {'name': 'Claude', 'version': '1'},
+                    'io.modelcontextprotocol/clientCapabilities': <String, Object?>{},
+                  },
+                },
+              }),
+            ),
+          );
+          final res = await req.close();
+          return jsonDecode(await utf8.decodeStream(res)) as Map;
+        } finally {
+          client.close(force: true);
+        }
+      }, _RealHttp()),
+    ))!;
     final structured = (reply['result'] as Map)['structuredContent'] as Map;
     expect(structured['status'], 'pending');
     await tester.pumpAndSettle();

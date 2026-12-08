@@ -1,8 +1,8 @@
-// The public link on the AI connector's screens, with a fake cloudflared (test/ai_screens_fixture.dart): Settings › AI
-// shows the tunnel warning the first time the switch goes on and only on confirm turns it on, and keeps it off on the
-// local network; the AI helper sheet puts the link first, with a spinner while it starts, the URL, a copy button, the
-// header hidden until shown and the claude.ai steps once ready, and the reason with Retry (a new cloudflared) if it
-// fails.
+// "Let an AI in" on the AI connector's screens, one flow for every AI (owner, 2026-12-08), with a fake cloudflared
+// (test/ai_screens_fixture.dart): Settings › AI shows the warning the first time the switch goes on and only on
+// confirm turns the connector and its public link on, and keeps it off on the local network; the AI helper sheet's
+// own switch does the same, then shows a spinner while the link starts, the one link with Copy, the help line and the
+// warning once ready (no token: that is under Advanced), and the reason with Retry (a new cloudflared) if it fails.
 import 'package:caw/model/ai/ai_connector.dart';
 import 'package:caw/model/ai/ai_tunnel.dart';
 import 'package:caw/model/settings.dart';
@@ -16,10 +16,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'ai_screens_fixture.dart';
 import 'mcp_fake_workspace.dart';
-
-const _steps =
-    'On claude.ai: Settings → Connectors → Add custom connector → paste the URL, then add the header. '
-    'The link changes each time, so re-add it after restarting.';
 
 Future<void> _phone(WidgetTester tester) async {
   tester.view.physicalSize = const Size(390, 844);
@@ -60,6 +56,7 @@ void main() {
     Future<(AiConnector, Settings)> pump(WidgetTester tester) async {
       await _phone(tester);
       final c = await openTestConnector(tester, FakeWorkspace(), tunnel: fakeTunnel([]));
+      await tester.runAsync(() => c.update((s) => s.port = 0));
       final settings = Settings();
       await tester.pumpWidget(
         MaterialApp(
@@ -77,7 +74,7 @@ void main() {
       tester,
     ) async {
       final (c, settings) = await pump(tester);
-      expect(find.text('Public link for cloud AIs (Cloudflare)'), findsOneWidget);
+      expect(find.text('Let an AI in'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('ai-tunnel')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('ai-tunnel-warning')), findsOneWidget);
@@ -93,6 +90,7 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pumpAndSettle();
       expect(c.settings.publicTunnel, true);
+      expect(c.settings.enabled, true, reason: 'one switch: the connector and its link');
       expect(settings.tunnelWarned, true);
 
       // Off and on again: the warning was seen, so it does not show again.
@@ -105,6 +103,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('ai-tunnel-warning')), findsNothing);
       expect(c.settings.publicTunnel, true);
+      await _off(tester, c);
     });
 
     testWidgets('on the local network the switch cannot be turned on', (tester) async {
@@ -127,36 +126,46 @@ void main() {
   });
 
   group('the AI helper sheet\'s public link', () {
-    testWidgets('comes first: a spinner while it starts, then the URL, the header hidden and the steps', (
+    testWidgets('Let an AI in warns, then shows a spinner, then the one link with Copy, the help and the warning', (
       tester,
     ) async {
       await _phone(tester);
       final made = <FakeTunnelProcess>[];
-      final c = await _onWithTunnel(tester, made);
+      final c = await openTestConnector(tester, FakeWorkspace(), tunnel: fakeTunnel(made));
+      await tester.runAsync(() => c.update((s) => s.port = 0));
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(body: AiHelperSheet(connector: c)),
         ),
       );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('ai-helper-tunnel')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('ai-let-in')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('ai-tunnel-confirm')));
       await _settle(tester);
+      expect(c.settings.enabled && c.settings.publicTunnel, true);
+      expect(made, hasLength(1));
       expect(find.byKey(const ValueKey('ai-tunnel-starting')), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
-      final tunnelTop = tester.getTopLeft(find.byKey(const ValueKey('ai-helper-tunnel'))).dy;
-      expect(tunnelTop, lessThan(tester.getTopLeft(find.byKey(const ValueKey('ai-helper-enabled'))).dy));
+      final linkTop = tester.getTopLeft(find.byKey(const ValueKey('ai-helper-tunnel'))).dy;
+      expect(linkTop, lessThan(tester.getTopLeft(find.byKey(const ValueKey('ai-helper-advanced'))).dy));
 
       made.single.ready();
       await _settle(tester);
       await tester.pumpAndSettle();
       expect(c.tunnel.status.value.phase, TunnelPhase.ready);
       expect(find.byKey(const ValueKey('ai-tunnel-ready')), findsOneWidget);
-      expect(find.text('$fakeTunnelUrl/mcp'), findsOneWidget);
-      expect(find.byKey(const ValueKey('ai-tunnel-copy-url')), findsOneWidget);
-      expect(find.text(_steps), findsOneWidget);
-      final header = 'Authorization: Bearer ${c.settings.token}';
-      expect(find.text(header), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('kit-show-Header')));
-      await tester.pumpAndSettle();
-      expect(find.text(header), findsOneWidget);
+      final link = '$fakeTunnelUrl/mcp/${c.settings.linkSecret}';
+      expect(c.settings.linkSecret, startsWith('caw_link_'));
+      expect(find.text(link), findsOneWidget);
+      expect(find.byKey(const ValueKey('ai-copy-link')), findsOneWidget);
+      expect(find.text(aiLinkHelp), findsOneWidget);
+      expect(find.text(aiLinkWarning), findsOneWidget);
+      // One flow: no choosing which AI, and no token or header outside Advanced.
+      expect(find.textContaining('Bearer'), findsNothing);
+      expect(find.textContaining('ChatGPT', findRichText: true), findsNothing);
+      expect(find.byKey(const ValueKey('ai-helper-connect')), findsNothing);
       await _off(tester, c);
     });
 
@@ -184,7 +193,7 @@ void main() {
       made.last.ready();
       await _settle(tester);
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('ai-tunnel-ready')), findsOneWidget);
+      expect(find.text('$fakeTunnelUrl/mcp/${c.settings.linkSecret}'), findsOneWidget);
       await _off(tester, c);
     });
 
