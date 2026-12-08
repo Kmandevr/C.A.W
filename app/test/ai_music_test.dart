@@ -402,6 +402,31 @@ void main() {
       expect(asks['status'], 'pending', reason: '$asks');
     });
 
+    test('request_key answers a repeat with the first result; label is what the user sees', () async {
+      final args = {'track': node('track', 'lbass'), 'volume': 0.5, 'request_key': 'k1', 'label': 'Quieter bass'};
+      final first = await ok('caw_set_track', args);
+      final again = await ok('caw_set_track', args);
+      expect(again['id'], first['id']);
+      final reqs = ((await ok('caw_list_edits', const {}))['requests'] as List).cast<Map>();
+      expect(reqs.where((r) => r['tool'] == 'caw_set_track').length, 1);
+      expect(reqs.last['label'], 'Quieter bass');
+      final other = await ok('caw_set_track', {...args, 'volume': 0.6, 'request_key': 'k2'});
+      expect(other['id'], isNot(first['id']));
+      final listed = (await ok('caw_help', const {}))['guide'] as String;
+      expect(listed, isNotEmpty);
+      final schema = tools.tools.firstWhere((t) => t.name == 'caw_set_track').inputSchema['properties'] as Map;
+      expect(schema.keys, containsAll(['request_key', 'label']));
+    });
+
+    test('a retry of a request still waiting gets the waiting one back', () async {
+      settings.autoAllow = AutoAllow.nothing;
+      final args = {'track': node('track', 'lbass'), 'mute': true};
+      final a = await ok('caw_set_track', args);
+      final b = await ok('caw_set_track', args);
+      expect(a['status'], 'pending');
+      expect(b['id'], a['id']);
+    });
+
     test('labels name tracks and devices, and say which values change', () async {
       final r = await ok('caw_set_track', {'track': node('track', 'lbass'), 'volume': 0.5, 'mute': true});
       final req = (await ok('caw_list_edits', const {}))['requests'] as List;

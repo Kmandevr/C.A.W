@@ -264,7 +264,28 @@ class CawAgentTools implements McpToolHost {
   };
 
   @override
-  List<McpTool> get tools => [for (final d in _defs.values) d.$1];
+  List<McpTool> get tools => _tools;
+
+  /// Every tool as listed: a tool that changes something also takes `request_key` (a repeat with the same key
+  /// answers with the first call's result) and `label` (what the user sees for the edit).
+  static final List<McpTool> _tools = [
+    for (final d in _defs.values)
+      d.$1.readOnly || d.$1.name == 'caw_help' || d.$1.name == 'caw_status' ? d.$1 : _withCallerArgs(d.$1),
+  ];
+
+  static McpTool _withCallerArgs(McpTool t) {
+    final props = Map<String, Object?>.of((t.inputSchema['properties'] as Map?)?.cast<String, Object?>() ?? const {});
+    props['request_key'] = {'type': 'string', 'maxLength': 64, 'description': 'your own id for this call: a repeat '
+        'with the same key (after a lost reply) gives the first result instead of doing it twice'};
+    props.putIfAbsent('label', () => {'type': 'string', 'maxLength': 80, 'description': 'what the user sees for it'});
+    return McpTool(name: t.name, title: t.title, description: t.description,
+        inputSchema: {...t.inputSchema, 'properties': props}, readOnly: t.readOnly, destructive: t.destructive,
+        idempotent: t.idempotent);
+  }
+
+  /// Results by request key (agent, client and key), the latest [_maxKeys].
+  final _keyed = <String, Future<ToolResult>>{};
+  static const _maxKeys = 200;
 
   /// Every tool's name, in the order tools/list gives them.
   static Iterable<String> get toolNames => _defs.keys;
@@ -273,7 +294,34 @@ class CawAgentTools implements McpToolHost {
   static AgentCategory? categoryOf(String tool) => _defs[tool]?.$2;
 
   @override
-  Future<ToolResult> call(String name, Map<String, Object?> a, McpCaller caller) async {
+  Future<ToolResult> call(String name, Map<String, Object?> a, McpCaller caller) {
+    final key = a['request_key'];
+    final label = name == 'caw_apply_edit' ? null : a['label'];
+    if (key != null && (key is! String || key.isEmpty || key.length > 64)) {
+      throw ArgumentError('request_key must be a string of 1-64 characters');
+    }
+    if (label != null && (label is! String || label.length > 80)) throw ArgumentError('label must be a string of up to 80');
+    if (key == null && label == null) return _call(name, a, caller);
+    final rest = Map<String, Object?>.of(a)..remove('request_key');
+    if (name != 'caw_apply_edit') rest.remove('label');
+    Future<ToolResult> run() => runZoned(() => _call(name, rest, caller),
+        zoneValues: {#cawLabel: label == null ? null : plainAiText(label as String, 80)});
+    if (key == null) return run();
+    final id = '${agent.id}\u0000${caller.label}\u0000$name\u0000$key';
+    final earlier = _keyed[id];
+    if (earlier != null) return earlier;
+    final f = run();
+    _keyed[id] = f;
+    if (_keyed.length > _maxKeys) _keyed.remove(_keyed.keys.first);
+    // A call that failed outright (bad arguments) can be sent again with its key.
+    f.catchError((Object _) {
+      _keyed.remove(id);
+      return ToolResult.error('');
+    }).ignore();
+    return f;
+  }
+
+  Future<ToolResult> _call(String name, Map<String, Object?> a, McpCaller caller) async {
     final category = categoryOf(name);
     // Asking for a render's result is no new render: it was allowed when it started.
     final polling = (name == 'caw_render' || name == 'caw_analyse') && a.length == 1 && a['job'] != null;
@@ -495,7 +543,7 @@ class CawAgentTools implements McpToolHost {
   }
 
   Future<ToolResult> _action(AgentAction action, String label, String tool, McpCaller caller) =>
-      _submit(book.previewAction(action, agent), label, tool, caller);
+      _submit(book.previewAction(action, agent), (Zone.current[#cawLabel] as String?) ?? label, tool, caller);
 
   Future<ToolResult> _submit(EditPreview p, String label, String tool, McpCaller caller) async {
     final r = book.submit(p, label: label, tool: tool, agent: agent, client: caller.label);

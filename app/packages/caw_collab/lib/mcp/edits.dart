@@ -502,6 +502,15 @@ class AgentEditBook {
     // In a live session native code always waits for the user: no level, rule or earlier trust lets it through.
     final askNative = p.category == AgentCategory.native && workspace.liveSession;
     final direct = !askNative && (settings().allows(p.category, tool, agent) || _once.remove(_onceKey(p.category, tool, agent)));
+    if (!direct) {
+      // A retry after a lost reply (a 502 through the tunnel) asks again for what is already waiting: the same
+      // client, tool, label and changes get the waiting request back, not a second one. An edit that inserts makes
+      // new ids each time, so it differs: request_key covers those (CawAgentTools).
+      final cleaned = plainAiText(label.trim().isEmpty ? 'AI edit' : label), from = plainAiText(client, 64);
+      final same = pending.where((r) => r.agent == agent && r.client == from && r.tool == tool && r.label == cleaned &&
+          r.projectId == workspace.projectId && r.undoOf == undoOf && _sameLines(r.lines, p.lines)).firstOrNull;
+      if (same != null) return same;
+    }
     if (!direct && pending.length >= maxPending) {
       throw const EditRefused('Too many requests are waiting for the user: wait for answers (caw_edit_status)');
     }
@@ -516,6 +525,14 @@ class AgentEditBook {
       _changes.add(r);
     }
     return r;
+  }
+
+  static bool _sameLines(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   /// Waits up to [wait] for [r] to leave pending.
