@@ -213,6 +213,8 @@ class CawAgentTools implements McpToolHost {
             'pan': {'type': 'number', 'minimum': -1, 'maximum': 1},
             'mute': {'type': 'boolean'}, 'solo': {'type': 'boolean'}, 'color': {'type': 'integer', 'minimum': 0, 'maximum': 7},
             'output': _str,
+            'scale_automation': {'type': 'boolean', 'description': 'the volume is automated: scale the lane\'s points '
+                'by new volume / old instead'},
             'sends': {'type': 'array', 'maxItems': 8, 'items': _obj({'to': _str,
               'level': {'type': 'number', 'minimum': 0, 'maximum': AgentSend.maxLevel, 'description': 'Linear gain as volume.'},
               'pre': {'type': 'boolean', 'description': 'Pre fader.'}, 'mute': {'type': 'boolean'},
@@ -441,7 +443,8 @@ class CawAgentTools implements McpToolHost {
             SetTrackAction(track: track, name: _text(a, 'name', required: false), volume: num01('volume', 0, agentMaxTrackGain),
                 pan: num01('pan', -1, 1), mute: flag('mute'), solo: flag('solo'), color: color as int?,
                 output: _text(a, 'output', required: false),
-                sends: [for (final s in (sends as List?) ?? const []) AgentSend.parse(s)]),
+                sends: [for (final s in (sends as List?) ?? const []) AgentSend.parse(s)],
+                scaleAutomation: _flag(a, 'scale_automation') ?? false),
             'Change ${_nameOf(track)}: ${_trackChanges(a)}', name, caller);
       case 'caw_add_device':
         final inst = _flag(a, 'instrument'), replace = _flag(a, 'replace');

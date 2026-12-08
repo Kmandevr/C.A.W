@@ -32,7 +32,7 @@ Facts:
   fields named *_steps use them.
 - Patterns are stored as MIDI (the project file's base64 "midi"; never decode it) and read and written as pattern
   text: a header between --- lines (name, length), then one line per note: at  note(s)  len  vel  extras, with at and
-  len in sixteenth steps from the pattern's start, note as C4 (MIDI 60) or a number, a chord as E3,G3,B3, vel 0-1. caw_read_code and
+  len in sixteenth steps from the pattern's start, note as C4 (MIDI 60), C#4 or Db4 (flats are read; reads write sharps), or a number, a chord as E3,G3,B3, vel 0-1. caw_read_code and
   caw_read_notes give that text; caw_write_pattern takes it back.
 - MPE: a note's own pitch bend is written as "bend t:semitones" points over the note (t 0-1): "bend 0:0 1:-7" glides
   down seven semitones. caw_read_notes and caw_harmony resolve bends to the pitches that sound.

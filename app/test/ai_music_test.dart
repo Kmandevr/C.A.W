@@ -135,6 +135,16 @@ void main() {
     expect((await tools.call('caw_read_notes', {'id': 'nope'}, caller)).isError, true);
   });
 
+  test('pattern text takes flats; reads give the same notes as sharps', () async {
+    settings.autoAllow = AutoAllow.editsAndDeletes;
+    await ok('caw_write_pattern', {'source': '---\ncaw: 1\nkind: pattern\nname: Flats\nlength: 16\n---\n0 Bb3,Eb4 4 0.8\n4 Db2 4 0.8\n'});
+    final m = host.project.modules.firstWhere((m) => m.name == 'Flats');
+    expect(PatternDoc.parse(m.source).doc!.notes.map((n) => n.pitch), [58, 63, 37]);
+    final notes = await ok('caw_read_notes', {'id': node('pattern', m.id)});
+    expect(notes['text'], contains('A#3,D#4'));
+    expect(notes['text'], contains('C#2'));
+  });
+
   group('caw_write_pattern names', () {
     const text = '---\ncaw: 1\nkind: pattern\nname: Keys\nlength: 16\n---\n0 C4,E4,G4 4 0.8\n';
     test('a new pattern takes the header\'s name, kept unique; the name argument wins', () async {
@@ -518,6 +528,20 @@ void main() {
       final c = await ok('caw_context', {});
       final bass = ((c['tracks'] as List).cast<Map>()).firstWhere((t) => t['name'] == 'Bass');
       expect(bass['volume_db'], closeTo(3.5, 0.05));
+    });
+
+    test('an automated volume is not set silently: it is refused with the way out, or the lane scales', () async {
+      settings.autoAllow = AutoAllow.editsAndDeletes;
+      final bass = host.project.layers.firstWhere((l) => l.id == 'lbass')..volume = 1;
+      bass.automation.add(AutomationLaneDoc(target: 'volume',
+          points: [AutomationPointDoc(step: 0, value: 0.5), AutomationPointDoc(step: 64, value: 1)]));
+      final refused = await tools.call('caw_set_track', {'track': node('track', 'lbass'), 'volume': 0.5}, caller);
+      expect(refused.isError, true);
+      expect(refused.text, contains('scale_automation'));
+      final r = await ok('caw_set_track', {'track': node('track', 'lbass'), 'volume': 0.5, 'scale_automation': true});
+      expect(r['status'], 'applied', reason: '$r');
+      final lane = host.project.layers.firstWhere((l) => l.id == 'lbass').automation.single;
+      expect(lane.points.map((p) => p.value), [0.25, 0.5]);
     });
   });
 }

@@ -673,7 +673,22 @@ class AppAgentWorkspace implements AgentWorkspace {
         final l = copy.layers.where((l) => l.id == _projectIdOf(current, track, 'track')).firstOrNull;
         if (l == null) throw ArgumentError('No track $track');
         if (name != null) l.name = name;
-        if (volume != null) l.volume = volume;
+        if (volume != null) {
+          // A volume lane with points sets the fader as it plays: a plain new volume would change nothing heard.
+          final lane = l.automation.where((x) => x.target == 'volume' && x.points.isNotEmpty).firstOrNull;
+          if (lane != null && !action.scaleAutomation) {
+            throw ArgumentError('${l.name}\'s volume is automated (${lane.points.length} points), so the lane sets it '
+                'and a new volume would change nothing heard: pass scale_automation: true to scale the lane\'s points '
+                'by the same ratio, or change them with caw_set_automation');
+          }
+          if (lane != null) {
+            final ratio = l.volume > 0 ? volume / l.volume : 1.0;
+            for (final pt in lane.points) {
+              pt.value = (pt.value * ratio).clamp(0.0, kMaxMixGain).toDouble();
+            }
+          }
+          l.volume = volume;
+        }
         if (pan != null) l.pan = pan;
         if (mute != null) l.mute = mute;
         if (solo != null) l.solo = solo;

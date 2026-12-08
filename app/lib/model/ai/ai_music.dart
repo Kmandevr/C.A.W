@@ -238,8 +238,8 @@ Map<String, Object?>? clipTimesOfNode(ProjectDoc p, CollabTree t, String node) {
 const patternTextFormat = 'The pattern text, as the piano roll\'s Text view shows it (the project stores each '
     'pattern as MIDI; this is it as text, and caw_write_pattern takes the same text back). A header between --- lines '
     '(name, length: steps or "4 bars"), then one note line each: at  note(s)  len  vel  extras. at and len are '
-    'sixteenth steps from the pattern\'s start (4 a beat, 16 a 4/4 bar; fractions as 1/3), note a name (C4 is MIDI 60, '
-    'sharps as C#4) or a MIDI number, a chord as notes joined by commas (E3,G3,B3), vel 0-1. Extras: prob, ratchet, slide, and MPE expression: bend t:semitones '
+    'sixteenth steps from the pattern\'s start (4 a beat, 16 a 4/4 bar; fractions as 1/3), note a name (C4 is MIDI 60, octaves 0-9; '
+    'sharps as C#4 or flats as Db4, read back as sharps) or a MIDI number (below C0, as a number), a chord as notes joined by commas (E3,G3,B3), vel 0-1. Extras: prob, ratchet, slide, and MPE expression: bend t:semitones '
     'points through the note (t 0-1, e.g. bend 0:0 1:-7 glides down 7 semitones), vib depth rate, press and timbre '
     'curves.';
 
