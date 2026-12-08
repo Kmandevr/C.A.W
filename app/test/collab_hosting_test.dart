@@ -361,6 +361,23 @@ void main() {
     await phone.stop();
   });
 
+  test('the collab isolate\'s host honours the controller\'s new-connection limits', () async {
+    final strict = SessionHosting(
+        service: service, discovery: discovery, dataDir: dir,
+        netSettings: const NetSettings(newLanConnectionBurst: 1, newLanConnectionsPerSecond: 0.001, connectTimeout: Duration(seconds: 7)));
+    addTearDown(strict.stop);
+    discovery.wifi = '127.0.0.1';
+    await strict.start(request(advertise: false), cert);
+    final first = await Socket.connect(InternetAddress.loopbackIPv4, strict.port!);
+    var secondClosed = false;
+    final second = await Socket.connect(InternetAddress.loopbackIPv4, strict.port!);
+    second.listen((_) {}, onDone: () => secondClosed = true, onError: (Object _) => secondClosed = true);
+    await until(() => secondClosed, what: 'the second connection closed past a LAN burst of 1');
+    first.destroy();
+    second.destroy();
+    await strict.stop();
+  });
+
   test('a host that cannot listen starts neither the service nor the advertisement', () async {
     final taken = await ServerSocket.bind(InternetAddress.anyIPv4, 0);
     try {

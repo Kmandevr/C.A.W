@@ -37,6 +37,8 @@ class NetSettings {
     this.maxClientInboundBytes = 64 * 1024 * 1024,
     this.newConnectionsPerSecond = 10,
     this.newConnectionBurst = 32,
+    this.newLanConnectionsPerSecond = 10,
+    this.newLanConnectionBurst = 32,
     this.attemptDelay = const Duration(milliseconds: 250),
     this.connectTimeout = const Duration(seconds: 20),
   });
@@ -102,11 +104,16 @@ class NetSettings {
   /// The largest message a member accepts from the host: a catch-up holds a snapshot.
   final int maxClientInboundBytes;
 
-  /// New connections the host starts a TLS handshake for, from every address together: [newConnectionsPerSecond]
-  /// on average and [newConnectionBurst] at once (a token bucket, `NetRateLimit`), on top of the per-address
-  /// limits; past it a connection is closed before TLS.
+  /// New connections the host starts a TLS handshake for from off its network (public and shared addresses), all
+  /// together: [newConnectionsPerSecond] on average and [newConnectionBurst] at once (a token bucket,
+  /// `NetRateLimit`), on top of the per-address limits; past it a connection is closed before TLS.
   final double newConnectionsPerSecond;
   final int newConnectionBurst;
+
+  /// The same from this device and private networks, in a bucket of their own, so a flood from outside can't
+  /// hold back a LAN join.
+  final double newLanConnectionsPerSecond;
+  final int newLanConnectionBurst;
 
   /// A member trying a host's addresses starts the next one this long after the last (or at once when the last
   /// fails), all racing to the pinned TLS handshake (`NetClientLink.connect`).

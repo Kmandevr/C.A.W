@@ -8,10 +8,14 @@ enum NetAddressClass {
   /// This device: 127/8 and ::1.
   loopback,
 
-  /// A private or link-local network: IPv4 10/8, 172.16/12, 192.168/16 and 169.254/16, shared address space
-  /// 100.64/10 (carrier-grade NAT, and the overlay VPNs that borrow it), IPv6 unique local fc00::/7 and link-local
-  /// fe80::/10.
+  /// A private or link-local network: IPv4 10/8, 172.16/12, 192.168/16 and 169.254/16, IPv6 unique local
+  /// fc00::/7 and link-local fe80::/10.
   private,
+
+  /// Shared address space 100.64/10 (RFC 6598): carrier-grade NAT, and the overlay VPNs that borrow it. A carrier
+  /// hands it to many subscribers, so admission treats it as [public]: a host on such a network would otherwise be
+  /// reachable by the carrier's other customers. (An overlay VPN's peers get in under `NetAdmission.internetInvited`.)
+  shared,
 
   /// Anything else: public addresses, and multicast, broadcast or unspecified ones (which never open a connection).
   public,
@@ -49,28 +53,25 @@ NetAddressClass netAddressClass(InternetAddress a) {
   if (b[0] == 172 && (b[1] & 0xf0) == 16) return NetAddressClass.private;
   if (b[0] == 192 && b[1] == 168) return NetAddressClass.private;
   if (b[0] == 169 && b[1] == 254) return NetAddressClass.private;
-  if (b[0] == 100 && (b[1] & 0xc0) == 64) return NetAddressClass.private; // 100.64/10
+  if (b[0] == 100 && (b[1] & 0xc0) == 64) return NetAddressClass.shared; // 100.64/10
   return NetAddressClass.public;
 }
 
-/// Whether [a] is this device (only with [loopback]) or on a private network ([NetAddressClass.private]).
-///
-/// Shared address space (100.64/10) counts as private since 2026-12-08 (owner): overlay VPNs use it. A carrier
-/// also hands it to many subscribers, so a host on mobile data that admits only [NetAddressClass.private] peers can
-/// still be reached by strangers on the same carrier; its other checks (the signed join, invites, the password)
-/// still apply.
+/// Whether [a] is this device (only with [loopback]) or on a private network ([NetAddressClass.private]); shared
+/// address space ([NetAddressClass.shared]) is not.
 bool isLanAddress(InternetAddress a, {bool loopback = true}) => switch (netAddressClass(a)) {
       NetAddressClass.loopback => loopback,
       NetAddressClass.private => true,
-      NetAddressClass.public => false,
+      NetAddressClass.shared || NetAddressClass.public => false,
     };
 
-/// Whether [a] is in the shared address space 100.64/10 (an IPv4-mapped IPv6 address as its IPv4 address), which
-/// [NetAddressClass.private] includes: carrier-grade NAT and overlay VPNs.
-bool isSharedAddressSpace(InternetAddress a) {
-  final b = a.rawAddress.length == 16 ? _unmapped(a.rawAddress) : a.rawAddress;
-  return b != null && b.length == 4 && b[0] == 100 && (b[1] & 0xc0) == 64;
-}
+/// Whether a peer from an address of class [c] is off the host's network, as admission sees it: public or shared
+/// address space.
+bool isOffNetwork(NetAddressClass c) => c == NetAddressClass.public || c == NetAddressClass.shared;
+
+/// Whether [a] is in the shared address space 100.64/10 (an IPv4-mapped IPv6 address as its IPv4 address):
+/// [NetAddressClass.shared].
+bool isSharedAddressSpace(InternetAddress a) => netAddressClass(a) == NetAddressClass.shared;
 
 /// [address] with an IPv4-mapped IPv6 address (what a dual-stack listener reports for an IPv4 peer) written as
 /// its IPv4 address; anything else unchanged.

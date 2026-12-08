@@ -141,7 +141,8 @@ void main() {
     test('a version 1 string parses, its kinds inferred from the addresses', () {
       final secret = 'A' * 22, f = 'A' * 43;
       final p = InviteLink.parse('caw://join?v=1&s=sess1&a=192.168.1.20,100.64.1.2,2001:db8::1,8.8.8.8&p=47100&k=$secret&f=$f');
-      expect(p.candidates.map((c) => c.kind), [InviteCandidateKind.lan, InviteCandidateKind.lan, InviteCandidateKind.v6, InviteCandidateKind.ext]);
+      expect(p.candidates.map((c) => c.kind), [InviteCandidateKind.lan, InviteCandidateKind.ext, InviteCandidateKind.v6, InviteCandidateKind.ext],
+          reason: 'shared address space is not a local network');
       expect(p.candidates.every((c) => c.port == 47100), isTrue);
       expect(InviteCandidate.inferKind('my-pc.local'), InviteCandidateKind.ext);
       expect(InviteCandidate.inferKind('fd00::1'), InviteCandidateKind.lan);
@@ -348,7 +349,7 @@ void main() {
   group('admission', () {
     test('which addresses may start a handshake, per policy and address class', () {
       for (final c in NetAddressClass.values) {
-        expect(netAdmitsConnection(NetAdmission.lan, c), c != NetAddressClass.public, reason: '$c');
+        expect(netAdmitsConnection(NetAdmission.lan, c), c == NetAddressClass.loopback || c == NetAddressClass.private, reason: '$c');
         expect(netAdmitsConnection(NetAdmission.internetInvited, c), isTrue, reason: '$c');
         expect(netAdmitsConnection(NetAdmission.internetOpen, c), isTrue, reason: '$c');
       }
@@ -356,8 +357,12 @@ void main() {
       expect(cls('127.0.0.1'), NetAddressClass.loopback);
       expect(cls('::1'), NetAddressClass.loopback);
       expect(cls('::ffff:127.0.0.1'), NetAddressClass.loopback);
-      for (final a in ['10.1.2.3', '100.64.0.1', '100.100.100.100', 'fd7a:115c:a1e0::1', 'fe80::1', '::ffff:192.168.0.2']) {
+      for (final a in ['10.1.2.3', 'fd7a:115c:a1e0::1', 'fe80::1', '::ffff:192.168.0.2']) {
         expect(cls(a), NetAddressClass.private, reason: a);
+      }
+      for (final a in ['100.64.0.1', '100.100.100.100', '100.127.255.254', '::ffff:100.64.0.1']) {
+        expect(cls(a), NetAddressClass.shared, reason: a);
+        expect(isLanAddress(InternetAddress(a)), isFalse, reason: '$a: a carrier\'s other customers share it');
       }
       for (final a in ['8.8.8.8', '100.128.0.1', '2001:db8::1', '::ffff:1.1.1.1', '::']) {
         expect(cls(a), NetAddressClass.public, reason: a);
@@ -383,13 +388,24 @@ void main() {
 
     NetAddressClass internet(InternetAddress _) => NetAddressClass.public;
 
-    test('lan: an address from the internet is closed before TLS', () async {
-      final net = await _host(admission: NetAdmission.lan, classify: internet);
+    test('lan: an address from the internet or shared address space is closed before TLS', () async {
+      for (final c in [NetAddressClass.public, NetAddressClass.shared]) {
+        final net = await _host(admission: NetAdmission.lan, classify: (_) => c);
+        final e = await _error(NetClientLink.connect(
+            candidates: [_lan(net.port)], sessionId: 'sess1', fingerprint: cert.fingerprint, key: ownerKey, client: _client(ownerKey),
+            settings: _fast));
+        expect((e as NetJoinError).reason, NetJoinError.unreachable, reason: '$c');
+        expect(net.connectionCount, 0);
+        await net.stop();
+      }
+    });
+
+    test('internetInvited: a stranger from shared address space is off the network too', () async {
+      final net = await _host(admission: NetAdmission.internetInvited, classify: (_) => NetAddressClass.shared);
+      final key = await DeviceKey.generate();
       final e = await _error(NetClientLink.connect(
-          candidates: [_lan(net.port)], sessionId: 'sess1', fingerprint: cert.fingerprint, key: ownerKey, client: _client(ownerKey),
-          settings: _fast));
-      expect((e as NetJoinError).reason, NetJoinError.unreachable);
-      expect(net.connectionCount, 0);
+          candidates: [_lan(net.port)], sessionId: 'sess1', fingerprint: cert.fingerprint, key: key, client: _client(key), settings: _fast));
+      expect((e as NetJoinError).reason, NetRefusal.offNetwork);
       await net.stop();
     });
 
@@ -464,8 +480,44 @@ void main() {
       expect([for (var i = 0; i < 4; i++) r.take()], [true, true, true, false], reason: 'never more than the burst');
     });
 
-    test('past the burst the host closes new connections before TLS, from every address together', () async {
+    test('a flood from off the network uses up only its own bucket: LAN connections still get in', () async {
+      var from = NetAddressClass.public;
       final net = await _host(
+          classify: (_) => from,
+          settings: const NetSettings(
+              handshakeTimeout: Duration(seconds: 3), newConnectionBurst: 2, newConnectionsPerSecond: 0.001,
+              newLanConnectionBurst: 2, newLanConnectionsPerSecond: 0.001, maxUnjoinedPerAddress: 8, maxConnectionsPerAddress: 8));
+      final socks = <Socket>[];
+      final closed = <bool>[];
+      Future<void> open() async {
+        final s = await Socket.connect(InternetAddress.loopbackIPv4, net.port);
+        final n = closed.length;
+        closed.add(false);
+        s.listen((_) {}, onDone: () => closed[n] = true, onError: (Object _) => closed[n] = true);
+        socks.add(s);
+      }
+
+      for (var i = 0; i < 3; i++) {
+        await open();
+      }
+      await until(() => closed[2], what: 'the third from outside closed');
+      from = NetAddressClass.private;
+      await open();
+      await open();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(closed.sublist(3), [false, false], reason: 'the LAN allowance is untouched by the flood');
+      await open();
+      await until(() => closed[5], what: 'past the LAN burst, closed too');
+      expect(net.connectionCount, 4);
+      for (final s in socks) {
+        s.destroy();
+      }
+      await net.stop();
+    });
+
+    test('past the burst the host closes new connections from off the network before TLS, all addresses together', () async {
+      final net = await _host(
+          classify: (_) => NetAddressClass.public,
           settings: const NetSettings(
               handshakeTimeout: Duration(seconds: 3), newConnectionBurst: 2, newConnectionsPerSecond: 0.001, maxUnjoinedPerAddress: 8));
       final socks = <Socket>[];

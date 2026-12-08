@@ -57,7 +57,8 @@ class InviteCandidate {
 
   /// A candidate for [host] whose kind follows from the address itself: a private or loopback IP literal is
   /// [InviteCandidateKind.lan], another IPv6 literal [InviteCandidateKind.v6], anything else
-  /// [InviteCandidateKind.ext]. How a version 1 invite's addresses are read.
+  /// [InviteCandidateKind.ext] (shared address space 100.64/10 included). How a version 1 invite's addresses are
+  /// read.
   factory InviteCandidate.inferred(String host, int port) => InviteCandidate(inferKind(host), host, port);
 
   final InviteCandidateKind kind;
@@ -68,7 +69,8 @@ class InviteCandidate {
   static InviteCandidateKind inferKind(String host) {
     final a = InternetAddress.tryParse(host);
     if (a == null) return InviteCandidateKind.ext;
-    if (netAddressClass(a) != NetAddressClass.public) return InviteCandidateKind.lan;
+    final c = netAddressClass(a);
+    if (c == NetAddressClass.loopback || c == NetAddressClass.private) return InviteCandidateKind.lan;
     return a.type == InternetAddressType.IPv6 ? InviteCandidateKind.v6 : InviteCandidateKind.ext;
   }
 

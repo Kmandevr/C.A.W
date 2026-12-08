@@ -48,10 +48,11 @@ class Knock {
 /// Who the host takes connections from. Every policy still needs the pinned TLS handshake and a signed join;
 /// the policy decides which addresses may start one, and what an off-network device must bring.
 enum NetAdmission {
-  /// Only this device and private networks ([isLanAddress]): any other connection is closed before TLS.
+  /// Only this device and private networks ([isLanAddress]): any other connection, shared address space
+  /// (100.64/10) included, is closed before TLS.
   lan,
 
-  /// Private networks as [lan]; a device from anywhere else gets in only with a live invite (it then knocks), as
+  /// Private networks as [lan]; a device from anywhere else ([isOffNetwork]) gets in only with a live invite (it then knocks), as
   /// a member the session already knows, or into a private session that has a password (which the host core then
   /// asks for). Anything else is refused at the join ([NetRefusal.offNetwork]).
   internetInvited,
@@ -63,10 +64,10 @@ enum NetAdmission {
 
 /// Whether a connection from an address of class [from] may begin its TLS handshake under [policy].
 bool netAdmitsConnection(NetAdmission policy, NetAddressClass from) =>
-    policy != NetAdmission.lan || from != NetAddressClass.public;
+    policy != NetAdmission.lan || !isOffNetwork(from);
 
 /// Whether a join that passed its signature check may go on under [policy]: [offNetwork] when the device's
-/// address is [NetAddressClass.public]; [known] when it is the owner or a member the session admitted before;
+/// address is off the host's network ([isOffNetwork]); [known] when it is the owner or a member the session admitted before;
 /// [invite] when it brought a live invite; [passwordLobby] when the session is private with a password.
 bool netAdmitsJoin(NetAdmission policy,
         {required bool offNetwork, required bool known, required bool invite, required bool passwordLobby}) =>
@@ -106,7 +107,7 @@ class _Peer {
   final String id;
   final String address;
 
-  /// It came from a public address ([NetAddressClass.public]): [NetAdmission.internetInvited] asks more of it.
+  /// It came from off the host's network ([isOffNetwork]): [NetAdmission.internetInvited] asks more of it.
   final bool offNetwork;
 
   /// What the per-address limits count against ([netAddressGroup]).
@@ -170,7 +171,8 @@ class NetHost implements HostTransport {
       Random? random})
       : _classify = classify ?? netAddressClass,
         _random = random ?? Random.secure(),
-        _accepts = NetRateLimit(perSecond: settings.newConnectionsPerSecond, burst: settings.newConnectionBurst);
+        _accepts = NetRateLimit(perSecond: settings.newConnectionsPerSecond, burst: settings.newConnectionBurst),
+        _lanAccepts = NetRateLimit(perSecond: settings.newLanConnectionsPerSecond, burst: settings.newLanConnectionBurst);
 
   final HostCertificate certificate;
   final NetSettings settings;
@@ -185,7 +187,9 @@ class NetHost implements HostTransport {
   final NetAdmission admission;
   final NetAddressClass Function(InternetAddress address) _classify;
   final Random _random;
-  final NetRateLimit _accepts;
+  /// New connections from off the network, and (an allowance of their own, so a flood from outside can't hold
+  /// them back) from this device and private networks.
+  final NetRateLimit _accepts, _lanAccepts;
   RawServerSocket? _server;
   Timer? _sweeper;
   final _hosts = <String, HostCore>{};
@@ -291,11 +295,11 @@ class NetHost implements HostTransport {
         _peers.values.where((p) => p.group == group).length >= settings.maxConnectionsPerAddress ||
         _peers.values.where(_unjoined).length >= settings.maxUnjoined ||
         _peers.values.where((p) => p.group == group && _unjoined(p)).length >= settings.maxUnjoinedPerAddress ||
-        !_accepts.take()) {
+        !(isOffNetwork(cls) ? _accepts : _lanAccepts).take()) {
       socket.close();
       return;
     }
-    final p = _Peer('n${_next++}', address, offNetwork: cls == NetAddressClass.public)..raw = socket;
+    final p = _Peer('n${_next++}', address, offNetwork: isOffNetwork(cls))..raw = socket;
     _peers[p.id] = p;
     p.deadline = Timer(settings.handshakeTimeout, () => _drop(p, 'the join took too long'));
     unawaited(_open(p, socket));

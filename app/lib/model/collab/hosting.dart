@@ -412,6 +412,12 @@ Map<String, Object?> _netSpec(NetSettings s) => {
       'idleMs': s.idleTimeout.inMilliseconds,
       'pingMs': s.pingInterval.inMilliseconds,
       'knockMs': s.knockTimeout.inMilliseconds,
+      'newPerSecond': s.newConnectionsPerSecond,
+      'newBurst': s.newConnectionBurst,
+      'newLanPerSecond': s.newLanConnectionsPerSecond,
+      'newLanBurst': s.newLanConnectionBurst,
+      'attemptMs': s.attemptDelay.inMilliseconds,
+      'connectMs': s.connectTimeout.inMilliseconds,
     };
 
 NetSettings _netFrom(Map spec) => NetSettings(
@@ -419,6 +425,12 @@ NetSettings _netFrom(Map spec) => NetSettings(
       idleTimeout: Duration(milliseconds: spec['idleMs'] as int),
       pingInterval: Duration(milliseconds: spec['pingMs'] as int),
       knockTimeout: Duration(milliseconds: spec['knockMs'] as int),
+      newConnectionsPerSecond: spec['newPerSecond'] as double,
+      newConnectionBurst: spec['newBurst'] as int,
+      newLanConnectionsPerSecond: spec['newLanPerSecond'] as double,
+      newLanConnectionBurst: spec['newLanBurst'] as int,
+      attemptDelay: Duration(milliseconds: spec['attemptMs'] as int),
+      connectTimeout: Duration(milliseconds: spec['connectMs'] as int),
     );
 
 // ---------------------------------------------------------------------------------------------------------------
