@@ -9,6 +9,7 @@ import '../theme.dart';
 String categoryAction(AgentCategory c) => switch (c) {
   AgentCategory.read => 'read the song',
   AgentCategory.edit => 'edit the song',
+  AgentCategory.structure => 'add or bring back tracks',
   AgentCategory.destructive => 'delete things',
   AgentCategory.render => 'render or analyse audio',
   AgentCategory.native => 'run or change code on this device',
@@ -24,6 +25,7 @@ String categoryTitle(AgentCategory c) {
 Color categoryColor(AgentCategory c) => switch (c) {
   AgentCategory.read => Neon.blue,
   AgentCategory.edit => Neon.green,
+  AgentCategory.structure => Neon.green,
   AgentCategory.destructive => Neon.pink,
   AgentCategory.render => Neon.yellow,
   AgentCategory.native => Neon.pink,
@@ -32,6 +34,7 @@ Color categoryColor(AgentCategory c) => switch (c) {
 IconData categoryIcon(AgentCategory c) => switch (c) {
   AgentCategory.read => Icons.visibility_outlined,
   AgentCategory.edit => Icons.edit_outlined,
+  AgentCategory.structure => Icons.playlist_add,
   AgentCategory.destructive => Icons.delete_outline,
   AgentCategory.render => Icons.graphic_eq,
   AgentCategory.native => Icons.memory,
