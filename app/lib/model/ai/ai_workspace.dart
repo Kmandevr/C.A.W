@@ -13,7 +13,7 @@ import 'package:caw_collab/mcp.dart';
 import '../../engine/component_info.dart' show ComponentParameterInfo, NativeComponentInfo;
 import '../../engine/engine.dart' show NativeComponentTrust;
 import '../app_state.dart';
-import '../collab/project_ops.dart' show ProjectDelete, ProjectOp;
+import '../collab/project_ops.dart' show OpList, ProjectDelete, ProjectDocOps, ProjectMove, ProjectOp, kProjectNode;
 import '../collab/project_tree.dart';
 import '../collab/tree_diff.dart';
 import '../cpp_component.dart';
@@ -624,6 +624,8 @@ class AppAgentWorkspace implements AgentWorkspace {
         copy.layers.add(LayerDoc(id: newId('l'), name: name ?? p.name, color: copy.layers.length % LayerDoc.trackColors,
             instrument: p.instrument?.toUse())
           ..components.addAll([for (final e in p.effects) e.toUse()]));
+      case AddTrackAction(:final templateId) when action.folder && templateId != null:
+        throw ArgumentError('folder: true makes an empty folder: leave template out');
       case AddTrackAction(:final preset) when preset != null:
         throw ArgumentError('preset goes with an instrument template (instrument:...)');
       case AddTrackAction(:final templateId, :final name):
@@ -635,8 +637,9 @@ class AppAgentWorkspace implements AgentWorkspace {
           prepared.apply(copy);
           if (name != null) prepared.layers.first.name = name;
         } else {
-          copy.layers.add(LayerDoc(id: newId('l'), name: name ?? 'Track ${copy.layers.length + 1}',
-              color: copy.layers.length % LayerDoc.trackColors));
+          // A folder as Arrange's "Add folder" makes one (AppState.addFolder): a group whose bus mixes its tracks.
+          copy.layers.add(LayerDoc(id: newId('l'), name: name ?? (action.folder ? 'Group' : 'Track ${copy.layers.length + 1}'),
+              color: copy.layers.length % LayerDoc.trackColors, isFolder: action.folder, busEnabled: true));
         }
       case WritePatternAction(:final id, :final name, :final source):
         // The project keeps only modules whose source is pattern code: anything else would delete the pattern.
@@ -699,6 +702,7 @@ class AppAgentWorkspace implements AgentWorkspace {
             ..color = color
             ..ownColor = true;
         }
+        if (action.parent case final parent?) _moveTrack(copy, current, l, parent);
         applyRouting(copy, current, l, action);
       case AddDeviceAction(:final track, :final component, :final instrument, :final replace, :final preset):
         final known = host.components.any((c) => c.id == component) ||
@@ -751,8 +755,49 @@ class AppAgentWorkspace implements AgentWorkspace {
           return p == null ? null : (min: p.min, max: p.max, defaultValue: p.defaultValue);
         });
     }
-    final next = ProjectTree.toTree(copy, author: AgentIdentity.local.id);
+    if (action case AddTrackAction(:final parent?)) {
+      final before = {for (final l in host.project.layers) l.id};
+      for (final l in [for (final l in copy.layers) if (!before.contains(l.id) && l.parentId == null) l]) {
+        _moveTrack(copy, current, l, parent);
+      }
+    }
+        final next = ProjectTree.toTree(copy, author: AgentIdentity.local.id);
     return treeDiff(current, next, author: AgentIdentity.local.id);
+  }
+
+  /// Moves [l] (with what is inside it) into folder track [parent] (node id), at the end of its tracks, or out of
+  /// any folder for "root" (to the end of the song), through the project's own move (ProjectMove: no folder goes
+  /// into itself).
+  void _moveTrack(ProjectDoc copy, CollabTree current, LayerDoc l, String parent) {
+    bool inside(LayerDoc x, String folderId) {
+      var p = x.parentId;
+      for (var d = 0; p != null && d < copy.layers.length; d++) {
+        if (p == folderId) return true;
+        p = copy.layers.where((y) => y.id == p).firstOrNull?.parentId;
+      }
+      return false;
+    }
+    String target = kProjectNode;
+    var at = copy.layers.length;
+    if (parent != 'root') {
+      final id = _projectIdOf(current, parent, 'track');
+      final folder = id == null ? null : copy.layers.where((x) => x.id == id).firstOrNull;
+      if (folder == null || !folder.isFolder) throw ArgumentError('$parent is not a folder track');
+      target = folder.id;
+      at = copy.layers.indexOf(folder) + 1;
+      while (at < copy.layers.length && inside(copy.layers[at], folder.id)) {
+        at++;
+      }
+      // The index counts the tracks left once the moved block is out.
+      final block = [for (final x in copy.layers) if (identical(x, l) || inside(x, l.id)) x];
+      at -= copy.layers.take(at).where(block.contains).length;
+    } else {
+      final block = [for (final x in copy.layers) if (identical(x, l) || inside(x, l.id)) x];
+      at -= block.length;
+    }
+    if (copy.applyOp(ProjectMove(l.id, target, OpList.layers, at)) == null) {
+      throw ArgumentError('${l.name} can\'t go there (a folder can\'t go inside itself)');
+    }
   }
 
   /// Keys effect [use] from [key]'s track (null: no key), as the app's key picker does (RoutingEdit.setComponentKey:

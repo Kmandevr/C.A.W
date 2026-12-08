@@ -120,8 +120,14 @@ sealed class AgentAction {
 
 /// A new track: from track template [templateId] (an instrument template with its [preset]), or empty, named [name].
 class AddTrackAction extends AgentAction {
-  const AddTrackAction({this.templateId, this.name, this.preset});
+  const AddTrackAction({this.templateId, this.name, this.preset, this.folder = false, this.parent});
   final String? templateId, name, preset;
+
+  /// An empty folder track (a group whose bus mixes its tracks) instead of a track.
+  final bool folder;
+
+  /// The folder track (node id) it goes into, at the end of its tracks.
+  final String? parent;
 }
 
 /// Writes pattern [id]'s source (both what the editor shows and what plays), or adds a pattern when [id] is null.
@@ -146,8 +152,11 @@ const double agentMaxTrackGain = 3.9810717055349722;
 /// `master` or `default` (its folder's bus, else the master); [sends] add, change or remove its sends.
 class SetTrackAction extends AgentAction {
   const SetTrackAction({required this.track, this.name, this.volume, this.pan, this.mute, this.solo, this.color,
-      this.output, this.sends = const [], this.scaleAutomation = false});
+      this.output, this.sends = const [], this.scaleAutomation = false, this.parent});
   final String track;
+
+  /// Moves the track (with what is inside it) into folder track [parent] (node id), or out of any folder with "root".
+  final String? parent;
 
   /// When the track's volume is automated, scale the lane's points by the new volume over the old one (else a
   /// volume is refused: the lane would override it).

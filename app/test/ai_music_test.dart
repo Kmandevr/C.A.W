@@ -568,6 +568,31 @@ void main() {
     });
   });
 
+  group('groups', () {
+    test('a folder track, a track made inside it, a track moved in and out; a folder never goes into itself', () async {
+      settings.autoAllow = AutoAllow.editsAndDeletes;
+      settings.addRule(AgentCategory.structure, AgentIdentity.local);
+      final f = await ok('caw_add_track', {'folder': true, 'name': 'Drums bus'});
+      expect(f['status'], 'applied', reason: '$f');
+      final folderNode = ((f['created'] as List).cast<Map>()).firstWhere((c) => c['kind'] == 'track')['id'] as String;
+      final folder = host.project.layers.last;
+      expect((folder.isFolder, folder.busEnabled, folder.name), (true, true, 'Drums bus'));
+      await ok('caw_add_track', {'name': 'Hats', 'parent': folderNode});
+      expect(host.project.layers.last.parentId, folder.id);
+      final moved = await ok('caw_set_track', {'track': node('track', 'ldrums'), 'parent': folderNode});
+      expect(moved['status'], 'applied', reason: '$moved');
+      final ids = host.project.layers.map((l) => l.id).toList();
+      expect(host.project.layers.firstWhere((l) => l.id == 'ldrums').parentId, folder.id);
+      expect(ids.indexOf('ldrums'), greaterThan(ids.indexOf(folder.id)), reason: 'inside: after its folder');
+      await ok('caw_set_track', {'track': node('track', 'ldrums'), 'parent': 'root'});
+      expect(host.project.layers.firstWhere((l) => l.id == 'ldrums').parentId, isNull);
+      final self = await tools.call('caw_set_track', {'track': folderNode, 'parent': folderNode}, caller);
+      expect(self.isError, true);
+      final notFolder = await tools.call('caw_set_track', {'track': node('track', 'lpad'), 'parent': node('track', 'lbass')}, caller);
+      expect(notFolder.isError, true);
+    });
+  });
+
   group('mix ranges', () {
     test('track volume takes the app\'s whole range: up to +12 dB, the same as sends and the faders', () async {
       expect(agentMaxTrackGain, kMaxMixGain);

@@ -106,7 +106,8 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_apply_edit': ToolHelp('Raw tree ops as one undoable edit, when no higher-level tool fits.',
       '{"ops": [{"op": "set", "node": "l0k3x9q2a", "field": "volume", "value": 0.7}], "label": "Quieter bass"}',
       'Ops must keep the tree a valid project; prefer the higher-level tools.'),
-  'caw_add_track': ToolHelp('A new track, empty or from a template (an instrument with a preset).',
+  'caw_add_track': ToolHelp('A new track, empty or from a template (an instrument with a preset), or a folder '
+      '(folder: true: a group whose bus mixes its tracks); parent puts it in a folder.',
       '{"template": "instrument:org.caw.starling:0", "name": "Piano", "preset": "Grand piano"}',
       'A new track asks the user at the default level.'),
   'caw_write_pattern': ToolHelp('Replace a pattern\'s notes with pattern text, or add a pattern (no id).',

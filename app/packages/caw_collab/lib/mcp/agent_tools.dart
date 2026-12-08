@@ -195,7 +195,9 @@ class CawAgentTools implements McpToolHost {
       (McpTool(name: 'caw_add_track', title: 'Add a track', description: 'Adds a track, empty or from a track template '
           '(caw_list_templates; an instrument template takes one of its presets), at the end. A new track asks the user '
           'at the default level.', inputSchema: _obj({'name': _str, 'template': {..._str, 'description': 'a template id '
-          'from caw_list_templates'}, 'preset': {..._str, 'description': 'an instrument template\'s preset name'}})), null),
+          'from caw_list_templates'}, 'preset': {..._str, 'description': 'an instrument template\'s preset name'},
+          'folder': {'type': 'boolean', 'description': 'an empty folder track (a group: its bus mixes its tracks)'},
+          'parent': {..._str, 'description': 'a folder track\'s id to put it in'}})), null),
       (McpTool(name: 'caw_write_pattern', title: 'Write a pattern', description: 'Replaces a pattern\'s notes with '
           'pattern text, or adds a pattern when no id is given (it plays once caw_place puts a clip of it). The text '
           'starts with its header, e.g. "---\\ncaw: 1\\nkind: pattern\\nname: Keys\\nlength: 16\\n---\\n0 C4,E4,G4 4 0.8"; '
@@ -215,6 +217,7 @@ class CawAgentTools implements McpToolHost {
             'pan': {'type': 'number', 'minimum': -1, 'maximum': 1},
             'mute': {'type': 'boolean'}, 'solo': {'type': 'boolean'}, 'color': {'type': 'integer', 'minimum': 0, 'maximum': 7},
             'output': _str,
+            'parent': {..._str, 'description': 'a folder track\'s id to move it into, or "root" to take it out'},
             'scale_automation': {'type': 'boolean', 'description': 'the volume is automated: scale the lane\'s points '
                 'by new volume / old instead'},
             'sends': {'type': 'array', 'maxItems': 8, 'items': _obj({'to': _str,
@@ -465,8 +468,10 @@ class CawAgentTools implements McpToolHost {
         final template = _text(a, 'template', required: false), trackName = _text(a, 'name', required: false);
         final preset = _text(a, 'preset', required: false);
         if (preset != null && template == null) throw ArgumentError('preset goes with an instrument template');
-        return _action(AddTrackAction(templateId: template, name: trackName, preset: preset),
-            'Add track ${trackName ?? template ?? ''}'.trim(), name, caller);
+        return _action(
+            AddTrackAction(templateId: template, name: trackName, preset: preset, folder: _flag(a, 'folder') ?? false,
+                parent: _text(a, 'parent', required: false)),
+            '${_flag(a, 'folder') == true ? 'Add folder' : 'Add track'} ${trackName ?? template ?? ''}'.trim(), name, caller);
       case 'caw_write_pattern':
         final source = a['source'];
         if (source is! String) throw ArgumentError('source must be a string');
@@ -506,7 +511,7 @@ class CawAgentTools implements McpToolHost {
                 pan: num01('pan', -1, 1), mute: flag('mute'), solo: flag('solo'), color: color as int?,
                 output: _text(a, 'output', required: false),
                 sends: [for (final s in (sends as List?) ?? const []) AgentSend.parse(s)],
-                scaleAutomation: _flag(a, 'scale_automation') ?? false),
+                scaleAutomation: _flag(a, 'scale_automation') ?? false, parent: _text(a, 'parent', required: false)),
             'Change ${_nameOf(track)}: ${_trackChanges(a)}', name, caller);
       case 'caw_add_device':
         final inst = _flag(a, 'instrument'), replace = _flag(a, 'replace');
@@ -681,6 +686,7 @@ class CawAgentTools implements McpToolHost {
         if (a['mute'] is bool) 'mute ${a['mute'] == true ? 'on' : 'off'}',
         if (a['solo'] is bool) 'solo ${a['solo'] == true ? 'on' : 'off'}',
         if (a['color'] is int) 'colour ${a['color']}',
+        if (a['parent'] is String) a['parent'] == 'root' ? 'out of its folder' : 'into ${_nameOf(a['parent'] as String)}',
         if (a['output'] is String) 'output ${a['output'] == 'master' || a['output'] == 'default' ? a['output'] : _nameOf(a['output'] as String)}',
         for (final x in (a['sends'] as List?) ?? const [])
           if (x is Map && x['to'] is String)
