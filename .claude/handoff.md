@@ -23,12 +23,11 @@ The main session coordinates only: plan, merge, record decisions, keep this file
 - Away (owner): raise Arm64 cost ceilings only (overshoot + margin, documented); release 1.1.4-alpha.N after each merged batch (collab UI hidden until done); if usage runs low, merge what's built first, then G15, then UI.
 
 ## In flight
-- #343 merged by the owner (2026-12-04) + owner commits switching CAW_COLLAB on in app.yml's release builds; Main then red (flag test, sanitizer stress ramp) and the owner-made v1.1.4-alpha.3 release has no assets (title says 1.1.3-alpha.10).
-- Fix on the branch (4c4c7f4, pushed): flag test checks only the two release builds pass it; stress ramp at 12 kHz under sanitizers; docs; changes/live-collaboration.md. PR creation denied by the classifier: owner opens it. Then merge, version PR 1.1.4-alpha.4 (alpha.3 tag taken), release.
-- B3 (caw_plugin_host + IsolatedProcessor) on local worktree branch b3-host (head b8fbac9): review done, all 9 findings fixed, engine.yml builds CAW_ISOLATED_HOST=ON; 31/31, TSan/ASan 29/29. Merge into the session branch after the fix PR merges (only ccr may be pushed).
+- #343 merged by the owner (2026-12-04), who then switched CAW_COLLAB on in app.yml's release builds; Main went red (flag test, sanitizer stress ramp). The owner's v1.1.4-alpha.3 release has no assets.
+- Session branch (pushed) = Main fix + B3 isolated host + B7 CLAP adapter, each reviewed with all findings fixed; merged Release build 33/33. PR creation denied by the classifier: the owner opens it (body: scratchpad pr344.md). Then merge, version PR 1.1.4-alpha.4 (alpha.3 tag taken), release.
 
 ## Next
-1. 1.1.5 batches (Hub plugin-hosting-plan.md "Build batches"): B3 host exe + IsolatedProcessor next, then B7 CLAP, B9 scan policy; B2 needs the owner's phone. One agent at a time (usage warning).
+1. 1.1.5 batches (Hub plugin-hosting-plan.md "Build batches"): B9 scan policy next, then B4 Isolated loader path, B8 VST3; B2 needs the owner's phone. One agent at a time (usage warning).
 2. Owner questions: AI-prompt interface; peers' device types; removed assets served?; relay deploy (Telemetry #1 merged, not deployed); credit-mode copy after role change; how refused edits / reconnecting should look.
 - Owner action: Play Console connectedDevice declaration; a two-device test of Windows discovery.
 
