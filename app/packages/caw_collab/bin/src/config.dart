@@ -107,6 +107,7 @@ class ServerInvocation {
     this.identityFile,
     this.adminPasswordFile,
     this.pair = false,
+    this.pairFromAnywhere = false,
     this.qr = true,
     this.qrLightOnDark = true,
     this.check = false,
@@ -122,6 +123,9 @@ class ServerInvocation {
 
   /// Print a pairing code even when the server is claimed.
   final bool pair;
+
+  /// Take pairing codes from off the server's network while it is unclaimed ([AdminService.pairFromAnywhere]).
+  final bool pairFromAnywhere;
   final bool qr;
   final bool qrLightOnDark;
   final bool check;
@@ -165,6 +169,9 @@ app with it to manage it. Flags change the saved settings (<data>/settings.json)
   --no-portmap / --portmap   Don't (or do) open the port on the router.
   --admin-password-file <f>  Set the admin password (the backup way to pair) from a file of one line.
   --pair                     Print a new pairing code even when a device has claimed the server.
+  --pair-from-anywhere       While no device has claimed the server, take its pairing code from any network, not
+                             only this machine and its private network (shared 100.64/10 and overlay VPN
+                             addresses count as other networks).
   --no-qr                    Print the pairing link without a QR code.
   --qr-light                 Draw the QR code for dark text on a light background.
   --identity <file>          The server's TLS identity (default <data>/host_identity.json).
@@ -211,9 +218,13 @@ const _flagsWithValue = {
   '--config', '--data-dir', '--port', '--bind', '--identity', '--advertise', '--data', '--admission', '--admin-password-file',
 };
 const _switches = {
-  '--check', '--invite', '--help', '--version', '-h', '--no-portmap', '--portmap', '--pair', '--no-qr', '--qr-light',
+  '--check', '--invite', '--help', '--version', '-h', '--no-portmap', '--portmap', '--pair', '--pair-from-anywhere', '--no-qr',
+  '--qr-light',
 };
-const _serverOnly = {'--data', '--admission', '--admin-password-file', '--no-portmap', '--portmap', '--pair', '--no-qr', '--qr-light'};
+const _serverOnly = {
+  '--data', '--admission', '--admin-password-file', '--no-portmap', '--portmap', '--pair', '--pair-from-anywhere', '--no-qr',
+  '--qr-light',
+};
 
 /// Reads the command line, and the config file it names; throws [ConfigError] on the first problem.
 Invocation parseInvocation(List<String> args) {
@@ -283,6 +294,7 @@ ServerInvocation _serverInvocation(Map<String, String> values, Set<String> switc
     identityFile: values['--identity'],
     adminPasswordFile: values['--admin-password-file'],
     pair: switches.contains('--pair'),
+    pairFromAnywhere: switches.contains('--pair-from-anywhere'),
     qr: !switches.contains('--no-qr'),
     qrLightOnDark: !switches.contains('--qr-light'),
     check: switches.contains('--check'),

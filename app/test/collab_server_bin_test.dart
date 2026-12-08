@@ -80,6 +80,13 @@ void main() {
     for (final f in ['settings.json', 'host_identity.json', 'mcp.json']) {
       expect(File('${dir.path}/data/$f').existsSync(), isTrue, reason: f);
     }
+    if (!Platform.isWindows) {
+      expect(Directory('${dir.path}/data').statSync().mode & 0x1ff, 0x1c0, reason: 'the data folder is owner-only');
+      for (final f in ['host_identity.json', 'mcp.json', 'settings.json']) {
+        expect(File('${dir.path}/data/$f').statSync().mode & 0x1ff, 0x180, reason: '$f is owner-only');
+      }
+    }
+    expect(run.err.toString(), contains('from this machine or its private network only'));
     expect(link.fingerprint, server.net.certificate.fingerprint);
     expect(link.candidates.single.host, '127.0.0.1');
     final logFile = File('${dir.path}/data/logs/caw-server.log');
@@ -209,6 +216,13 @@ void main() {
     final fresh = await run3.link();
     expect(fresh.code, isNot(link.code));
     expect(await run3.stop(), 0);
+
+    // An unclaimed server started with --pair-from-anywhere takes its code from any network, and says nothing else.
+    final anywhere = ServerRun(['--data', '${dir.path}/other', ...args.skip(2), '--pair-from-anywhere']);
+    expect((await anywhere.next).admin.pairFromAnywhere, isTrue);
+    await anywhere.link();
+    expect(anywhere.err.toString(), isNot(contains('private network only')));
+    expect(await anywhere.stop(), 0);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a bad command line or settings file is refused with a clear message', () async {
@@ -219,6 +233,8 @@ void main() {
     }
 
     expect(await refused([...args, '--admission', 'everyone']), contains('--admission'));
+    final short = File('${dir.path}/short-password')..writeAsStringSync('elevenchars\n');
+    expect(await refused([...args, '--admin-password-file', short.path]), contains('must be 12 to 256 characters'));
     expect(await refused(['--data', '${dir.path}/d', '--port', '0']), contains('port'));
     Directory('${dir.path}/bad').createSync();
     File('${dir.path}/bad/settings.json').writeAsStringSync('{"port": 99999}');

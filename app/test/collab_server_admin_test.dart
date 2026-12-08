@@ -1,7 +1,8 @@
 // caw-server's library (package:caw_collab/server.dart) without a network: the settings' bounds and round trip, the
-// pairing codes (one use, tries, expiry), the pairing link, the QR encoder against reference symbols, the admin
-// store, and the admin protocol's server side over a fake link: pairing by code and by password, signed and unsigned
-// requests, replays, other connections' nonces and rate limits.
+// pairing codes (one use, tries per address, expiry), the pairing link, the QR encoder against reference symbols,
+// the admin store and its private files, and the admin protocol's server side over a fake link: pairing by code
+// (from the server's own network while unclaimed) and by password (tries and backoff per address), signed and
+// unsigned requests, replays, other connections' nonces and rate limits.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -15,15 +16,19 @@ import 'package:flutter_test/flutter_test.dart';
 const fp = 'abababababababababababababababababababababababababababababababab';
 
 class FakeLink implements NetAdminLink {
+  FakeLink({this.address = '192.168.1.9', this.offNetwork = false});
   final sent = <Map<String, Object?>>[];
   void Function(String text)? _onMessage;
   void Function()? _onClose;
   bool closed = false, authed = false;
 
+  /// Whether an admin slot is free when it authenticates.
+  bool slotFree = true;
+
   @override
-  String get address => '192.168.1.9';
+  final String address;
   @override
-  bool get offNetwork => false;
+  final bool offNetwork;
   @override
   String get fingerprint => fp;
   @override
@@ -40,7 +45,13 @@ class FakeLink implements NetAdminLink {
   @override
   set onClose(void Function()? f) => _onClose = f;
   @override
-  void authenticated() => authed = true;
+  bool authenticated() {
+    if (!slotFree) {
+      close('busy');
+      return false;
+    }
+    return authed = true;
+  }
 
   String get nonce => sent.first['nonce'] as String;
 
@@ -159,32 +170,46 @@ void main() {
   });
 
   group('pairing codes', () {
-    test('a code works once, ignoring case, dashes and look-alike letters', () {
+    test('a code works once, ignoring case, dashes and look-alike letters, and is dropped when used', () {
       final codes = PairingCodes(random: Random(1));
-      final c = codes.issue(lifetime: const Duration(minutes: 5), attempts: 3);
+      final c = codes.issue(lifetime: const Duration(minutes: 5));
       expect(c.code, matches(RegExp(r'^[0-9A-Z]{5}-[0-9A-Z]{5}$')));
-      expect(codes.check(c.code.toLowerCase().replaceAll('-', ' ').replaceAll('0', 'o').replaceAll('1', 'l')), PairCheck.ok);
-      expect(codes.check(c.code), PairCheck.none, reason: 'used up');
+      expect(codes.check(c.code.toLowerCase().replaceAll('-', ' ').replaceAll('0', 'o').replaceAll('1', 'l'), from: '192.168.1.9', tries: 3),
+          PairCheck.ok);
+      expect(codes.pending, isFalse, reason: 'a used code is gone, so an unclaimed server prints a new one');
+      expect(codes.check(c.code, from: '192.168.1.9', tries: 3), PairCheck.none, reason: 'used up');
     });
 
-    test('wrong tries burn a code, and a burnt code is not replaced until it would have expired', () {
+    test('wrong tries count against the address that made them, not the code or anyone else', () {
       var now = 0;
       final codes = PairingCodes(clock: () => now, random: Random(2));
-      final c = codes.issue(lifetime: const Duration(minutes: 5), attempts: 2);
-      expect(codes.check('AAAAA-AAAAA'), PairCheck.wrong);
-      expect(codes.check('AAAAA-AAAAB'), PairCheck.wrong);
-      expect(codes.check(c.code), PairCheck.none, reason: 'burnt');
-      expect(codes.pending, isTrue);
-      now += const Duration(minutes: 5).inMilliseconds;
-      expect(codes.pending, isFalse);
+      final c = codes.issue(lifetime: const Duration(minutes: 30));
+      for (var i = 0; i < 2; i++) {
+        expect(codes.check('AAAAA-AAAA$i', from: '203.0.113.7', tries: 2), PairCheck.wrong);
+      }
+      expect(codes.check(c.code, from: '203.0.113.7', tries: 2), PairCheck.limited, reason: 'out of tries: not even compared');
+      expect(codes.triesLeft('203.0.113.7', 2), 0);
+      expect(codes.live, hasLength(1), reason: 'the code is not burnt');
+      // An IPv6 address counts by its /64: a fresh address in the same network has no fresh tries.
+      expect(codes.check('AAAAA-AAAAA', from: '2001:db8:1:2::1', tries: 2), PairCheck.wrong);
+      expect(codes.check('AAAAA-AAAAB', from: '2001:db8:1:2::ffff', tries: 2), PairCheck.wrong);
+      expect(codes.check(c.code, from: '2001:db8:1:2:abcd::9', tries: 2), PairCheck.limited);
+      expect(codes.check('AAAAA-AAAAA', from: '::ffff:203.0.113.7', tries: 2), PairCheck.limited, reason: 'a mapped IPv4 address is that address');
+      // The person on the server's network still pairs with the same code.
+      expect(codes.check(c.code, from: '192.168.1.20', tries: 2), PairCheck.ok);
+      // An address's tries come back after the window.
+      codes.issue(lifetime: const Duration(hours: 2));
+      now += const Duration(hours: 1).inMilliseconds;
+      expect(codes.check('AAAAA-AAAAA', from: '203.0.113.7', tries: 2), PairCheck.wrong);
     });
 
     test('an expired code is refused', () {
       var now = 0;
       final codes = PairingCodes(clock: () => now);
-      final c = codes.issue(lifetime: const Duration(minutes: 1), attempts: 5);
+      final c = codes.issue(lifetime: const Duration(minutes: 1));
       now = 60 * 1000;
-      expect(codes.check(c.code), PairCheck.none);
+      expect(codes.check(c.code, from: '192.168.1.9', tries: 5), PairCheck.none);
+      expect(codes.pending, isFalse);
     });
   });
 
@@ -254,6 +279,30 @@ void main() {
       File(path).writeAsStringSync('{"v":1,"admins":[{"key":"short","name":"x","added":1}]}');
       expect(() => AdminStore.load(path), throwsFormatException);
     });
+
+    test('private files are owner-only, replaced atomically and never written through a link', () {
+      final folder = '${dir.path}/data';
+      final path = '$folder/admins.json';
+      writePrivateFile(path, 'one');
+      expect(File(path).readAsStringSync(), 'one');
+      if (!Platform.isWindows) {
+        expect(File(path).statSync().mode & 0x1ff, 0x180, reason: 'mode 600');
+        expect(Directory(folder).statSync().mode & 0x1ff, 0x1c0, reason: 'a folder it makes is 700');
+        Process.runSync('chmod', ['755', folder]);
+        ensurePrivateDir(folder);
+        expect(Directory(folder).statSync().mode & 0x1ff, 0x1c0, reason: 'the data folder is made 700 again');
+        // A link planted at the file's name is replaced, and what it pointed at is left alone.
+        final victim = File('${dir.path}/victim')..writeAsStringSync('keep');
+        File(path).deleteSync();
+        Link(path).createSync(victim.path);
+        writePrivateFile(path, 'two');
+        expect(victim.readAsStringSync(), 'keep');
+        expect(FileSystemEntity.isLinkSync(path), isFalse);
+        expect(File(path).readAsStringSync(), 'two');
+        expect(File(path).statSync().mode & 0x1ff, 0x180);
+      }
+      expect(Directory(folder).listSync().map((e) => e.uri.pathSegments.last), ['admins.json'], reason: 'no temporary file left');
+    });
   });
 
   group('admin service', () {
@@ -263,20 +312,23 @@ void main() {
     late AdminService svc;
     late FakeLink link;
     late DeviceKey phone;
+    var now = 0;
 
     setUp(() async {
+      now = 0;
       store = AdminStore.empty();
-      codes = PairingCodes();
+      codes = PairingCodes(clock: () => now);
       control = FakeControl();
-      svc = AdminService(store: store, codes: codes, control: control, passwordCheck: directCheck, passwordIterations: 1000);
+      svc = AdminService(
+          store: store, codes: codes, control: control, passwordCheck: directCheck, passwordIterations: 1000, clock: () => now);
       link = FakeLink();
       svc.accept(link);
       phone = await DeviceKey.generate();
     });
 
-    FakeLink another() {
-      final l = FakeLink();
-      svc.accept(l);
+    FakeLink another({String address = '192.168.1.9', bool offNetwork = false, AdminService? via}) {
+      final l = FakeLink(address: address, offNetwork: offNetwork);
+      (via ?? svc).accept(l);
       return l;
     }
 
@@ -289,7 +341,7 @@ void main() {
     });
 
     test('a pairing code makes the device an admin; then its signed requests are carried out', () async {
-      final code = codes.issue(lifetime: const Duration(minutes: 5), attempts: 3);
+      final code = codes.issue(lifetime: const Duration(minutes: 5));
       final r = await link.pair(phone, code: code.code);
       expect(r['t'], 'paired');
       expect(r['admin'], phone.memberId);
@@ -321,7 +373,7 @@ void main() {
 
     test('a wrong, used or missing code is refused, and a connection gets three tries', () async {
       expect(((await link.pair(phone, code: 'AAAAA-AAAAA'))['error'] as Map)['code'], AdminErrors.noCode);
-      final code = codes.issue(lifetime: const Duration(minutes: 5), attempts: 10);
+      final code = codes.issue(lifetime: const Duration(minutes: 5));
       expect(((await link.pair(phone, code: 'AAAAA-AAAAA'))['error'] as Map)['code'], AdminErrors.badCode);
       expect(link.closed, isFalse);
       await link.pair(phone, code: 'AAAAA-AAAAB');
@@ -333,8 +385,66 @@ void main() {
       expect(((await l3.pair(await DeviceKey.generate(), code: code.code))['error'] as Map)['code'], AdminErrors.noCode);
     });
 
+    test('wrong codes use up the guessing address\'s tries, never the code for anyone else', () async {
+      control.settings = control.settings.patched({'pairing': {'attempts': 4}});
+      svc = AdminService(
+          store: store, codes: codes, control: control, passwordCheck: directCheck, passwordIterations: 1000,
+          clock: () => now, pairFromAnywhere: true);
+      final code = codes.issue(lifetime: const Duration(minutes: 5));
+      // A stranger guesses over many connections, and from fresh addresses in one IPv6 /64.
+      for (var i = 0; i < 4; i++) {
+        final l = another(address: '2001:db8:5:6::${i + 1}', offNetwork: true, via: svc);
+        expect(((await l.pair(await DeviceKey.generate(), code: 'AAAAA-AAAA$i'))['error'] as Map)['code'], AdminErrors.badCode);
+      }
+      final out = another(address: '2001:db8:5:6::99', offNetwork: true, via: svc);
+      expect(((await out.pair(await DeviceKey.generate(), code: code.code))['error'] as Map)['code'], AdminErrors.rateLimited,
+          reason: 'that network is out of tries, even with the right code');
+      expect(store.claimed, isFalse);
+      final owner = another(via: svc);
+      expect((await owner.pair(phone, code: code.code))['t'], 'paired', reason: 'the code still works for its owner');
+    });
+
+    test('an unclaimed server takes codes only from its own network, unless started to take them from anywhere', () async {
+      final code = codes.issue(lifetime: const Duration(minutes: 5));
+      for (final (address, label) in [('203.0.113.7', 'public'), ('100.64.3.4', 'shared 100.64/10'), ('fd7a:115c:a1e0::5', 'foreign ULA')]) {
+        final l = another(address: address, offNetwork: true);
+        expect(((await l.pair(await DeviceKey.generate(), code: code.code))['error'] as Map)['code'], AdminErrors.notFromHere,
+            reason: label);
+      }
+      expect(codes.live, hasLength(1), reason: 'a refused address costs the code nothing');
+      expect(codes.triesLeft('203.0.113.7', control.settings.pairingAttempts), control.settings.pairingAttempts,
+          reason: 'and is not compared at all');
+
+      final anywhere = AdminService(
+          store: store, codes: codes, control: control, passwordCheck: directCheck, passwordIterations: 1000,
+          clock: () => now, pairFromAnywhere: true);
+      final remote = another(address: '203.0.113.7', offNetwork: true, via: anywhere);
+      expect((await remote.pair(phone, code: code.code))['t'], 'paired', reason: '--pair-from-anywhere');
+
+      // Claimed: a code an admin asked for works from anywhere.
+      final more = codes.issue(lifetime: const Duration(minutes: 5));
+      final laptop = another(address: '198.51.100.4', offNetwork: true);
+      expect((await laptop.pair(await DeviceKey.generate(), code: more.code))['t'], 'paired');
+    });
+
+    test('an admin that authenticates with every admin slot taken is closed', () async {
+      final code = codes.issue(lifetime: const Duration(minutes: 5));
+      link.slotFree = false;
+      expect((await link.pair(phone, code: code.code))['t'], 'paired', reason: 'it is an admin now');
+      expect(link.closed, isTrue, reason: 'but holds no slot');
+      final again = another()..slotFree = false;
+      final body = adminRequestBody(nonce: again.nonce, seq: 1, op: 'status');
+      final sig = await phone.sign(adminRequestSigningBytes(fingerprint: fp, body: body));
+      again._onMessage!(jsonEncode({'v': adminProtocolVersion, 't': 'req', 'admin': phone.memberId, 'body': body, 'sig': b64u(sig)}));
+      for (var i = 0; i < 200 && !again.closed; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(again.closed, isTrue);
+      expect(again.sent.where((m) => m['t'] == 'res'), isEmpty, reason: 'no answer on a connection without a slot');
+    });
+
     test('a pairing whose signature is not the key\'s is refused', () async {
-      final code = codes.issue(lifetime: const Duration(minutes: 5), attempts: 3);
+      final code = codes.issue(lifetime: const Duration(minutes: 5));
       final other = await DeviceKey.generate();
       final sig = await other.sign(adminPairSigningBytes(fingerprint: fp, nonce: link.nonce, name: 'Phone'));
       final r = await link.say({'t': 'pair', 'key': b64u(phone.publicKey), 'name': 'Phone', 'code': code.code, 'sig': b64u(sig)});
@@ -342,16 +452,50 @@ void main() {
       expect(codes.live, isNotEmpty, reason: 'a bad signature costs no try of the code');
     });
 
-    test('the admin password is the backup way in, with a limit on tries', () async {
+    test('the admin password is the backup way in, with a limit on tries per address', () async {
       expect(((await link.pair(phone, password: 'whatever!'))['error'] as Map)['code'], AdminErrors.noPassword);
       store.setPassword(PasswordHash.create('correct horse', iterations: 1000));
       expect(((await link.pair(phone, password: 'wrong one'))['error'] as Map)['code'], AdminErrors.badPassword);
-      expect((await another().pair(phone, password: 'correct horse'))['t'], 'paired');
-      for (var i = 0; i < 3; i++) {
-        await another().pair(await DeviceKey.generate(), password: 'wrong one');
+      expect((await another().pair(phone, password: 'correct horse'))['t'], 'paired', reason: 'one typo costs no wait');
+      Future<String?> tryFrom(String address, String password) async =>
+          ((await another(address: address).pair(await DeviceKey.generate(), password: password))['error'] as Map?)?['code'] as String?;
+      for (var i = 0; i < 5; i++) {
+        expect(await tryFrom('192.168.1.50', 'correct horse'), isNull, reason: 'try $i');
       }
-      final limited = await another().pair(await DeviceKey.generate(), password: 'correct horse');
-      expect((limited['error'] as Map)['code'], AdminErrors.rateLimited, reason: 'five tries a minute by default');
+      expect(await tryFrom('192.168.1.50', 'correct horse'), AdminErrors.rateLimited, reason: 'five tries a minute by default');
+      expect(await tryFrom('192.168.1.51', 'correct horse'), isNull, reason: 'another address is not held back');
+    });
+
+    test('wrong admin passwords back off exponentially, per address', () async {
+      control.settings = control.settings.patched({'pairing': {'passwordTriesPerMinute': 10}});
+      store.setPassword(PasswordHash.create('correct horse', iterations: 1000));
+      Future<String?> tryFrom(String address, String password) async =>
+          ((await another(address: address).pair(await DeviceKey.generate(), password: password))['error'] as Map?)?['code'] as String?;
+      expect(await tryFrom('203.0.113.7', 'wrong one'), AdminErrors.badPassword);
+      expect(await tryFrom('203.0.113.7', 'wrong two'), AdminErrors.badPassword, reason: 'the first failure is free');
+      expect(await tryFrom('203.0.113.7', 'correct horse'), AdminErrors.rateLimited, reason: 'then 1 s');
+      expect(await tryFrom('2001:db8::1', 'correct horse'), isNull, reason: 'others are not held back');
+      now += 1000;
+      expect(await tryFrom('203.0.113.7', 'wrong three'), AdminErrors.badPassword);
+      now += 1000;
+      expect(await tryFrom('203.0.113.7', 'correct horse'), AdminErrors.rateLimited, reason: 'then 2 s');
+      now += 1000;
+      expect(await tryFrom('203.0.113.7', 'wrong four'), AdminErrors.badPassword);
+      expect(AdminService.passwordBackoff(3), const Duration(seconds: 2));
+      expect(AdminService.passwordBackoff(4), const Duration(seconds: 4));
+      expect(AdminService.passwordBackoff(40), AdminService.maxPasswordBackoff);
+      now += 4000;
+      expect(await tryFrom('203.0.113.7', 'correct horse'), isNull, reason: 'after 4 s');
+      expect(await tryFrom('203.0.113.7', 'wrong five'), AdminErrors.badPassword, reason: 'a success starts over');
+    });
+
+    test('an admin password needs at least 12 characters', () async {
+      store.add(phone.publicKey, 'Phone');
+      final short = await link.request(phone, 1, AdminOps.adminsSetPassword, {'password': 'elevenchars'});
+      expect((short['error'] as Map)['code'], AdminErrors.badArgs);
+      expect(store.password, isNull);
+      expect((await link.request(phone, 2, AdminOps.adminsSetPassword, {'password': 'twelve chars'}))['ok'], isTrue);
+      expect(store.password!.verify('twelve chars'), isTrue);
     });
 
     test('unsigned requests, other keys, replays and other connections\' nonces are refused', () async {

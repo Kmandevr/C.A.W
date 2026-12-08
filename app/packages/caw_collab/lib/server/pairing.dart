@@ -1,6 +1,6 @@
-// Claiming a caw-server: one-time pairing codes (expiring, a few tries each), the `caw://pair` link a QR code
-// carries (where to reach the server, its certificate fingerprint and the code), and the stored list of admins
-// (their device keys) with the optional admin password, the backup way in.
+// Claiming a caw-server: one-time pairing codes (expiring, a few wrong tries per address), the `caw://pair` link a
+// QR code carries (where to reach the server, its certificate fingerprint and the code), and the stored list of
+// admins (their device keys) with the optional admin password, the backup way in.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -9,20 +9,20 @@ import 'dart:typed_data';
 import '../codec.dart' show parseJsonLimited;
 import '../host/password.dart';
 import '../limits.dart' show CollabDecodeError;
+import '../net/address.dart' show netAddressGroup;
 import '../net/der.dart';
 import '../net/device_key.dart' show memberIdOf;
 import '../net/invite.dart';
+import 'private_file.dart';
 
 /// Crockford's base32 digits: no I, L, O or U, so a code read aloud or off a screen is hard to get wrong.
 const _digits = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
-/// One pairing code: [code] as shown (`XXXXX-XXXXX`, 50 random bits), until [expiresAt] (ms since the epoch), with
-/// [attemptsLeft] wrong tries before it is burnt.
+/// One pairing code: [code] as shown (`XXXXX-XXXXX`, 50 random bits), until [expiresAt] (ms since the epoch).
 class PairingCode {
-  PairingCode._(this.code, this.expiresAt, this.attemptsLeft);
+  PairingCode._(this.code, this.expiresAt);
   final String code;
   final int expiresAt;
-  int attemptsLeft;
 
   /// The code without its dash, as compared.
   String get _bare => code.replaceAll('-', '');
@@ -30,20 +30,25 @@ class PairingCode {
 
 /// What a pairing attempt with a code came to.
 enum PairCheck {
-  /// The code matched a live one, which is now used up.
+  /// The code matched a live one, which is now used up (and dropped).
   ok,
 
-  /// No live code matched; every live code lost a try.
+  /// No live code matched; the address that tried lost one of its tries.
   wrong,
 
-  /// No code is live (none issued, all expired, used or burnt).
+  /// No code is live (none issued, all expired or used).
   none,
+
+  /// The address that tried has no tries left for now ([PairingCodes.tryWindow]); the code was not compared.
+  limited,
 }
 
-/// The live pairing codes. A code is used once; a wrong try costs every live code one of its tries, since nobody
-/// can tell which code a wrong one was aimed at, and a code with none left stays burnt until it would have expired.
+/// The live pairing codes. A code is used once and then dropped. Wrong tries are counted per address
+/// ([netAddressGroup]: an IPv6 address by its /64) across every code, never against the codes themselves: a stranger
+/// who guesses wrong uses up their own tries, not the code a person on the server's network is about to type.
+/// 50 random bits leave guessing from many addresses hopeless.
 class PairingCodes {
-  PairingCodes({int Function()? clock, Random? random})
+  PairingCodes({int Function()? clock, Random? random, this.tryWindow = const Duration(hours: 1)})
       : _clock = clock ?? (() => DateTime.now().millisecondsSinceEpoch),
         _random = random ?? Random.secure();
 
@@ -51,37 +56,50 @@ class PairingCodes {
   final Random _random;
   final _codes = <PairingCode>[];
 
+  /// How long an address's wrong tries count, from its first.
+  final Duration tryWindow;
+  final _tries = <String, ({int since, int count})>{};
+
   /// The most codes live at once; issuing another drops the oldest.
   static const maxLive = 4;
 
-  /// A new code valid for [lifetime] with [attempts] wrong tries.
-  PairingCode issue({required Duration lifetime, required int attempts}) {
+  /// The most addresses whose tries are remembered; past it the oldest is forgotten.
+  static const maxTracked = 4096;
+
+  /// A new code valid for [lifetime].
+  PairingCode issue({required Duration lifetime}) {
     _prune();
     if (_codes.length >= maxLive) _codes.removeAt(0);
     final chars = List.generate(10, (_) => _digits[_random.nextInt(32)]).join();
-    final c = PairingCode._('${chars.substring(0, 5)}-${chars.substring(5)}', _clock() + lifetime.inMilliseconds, attempts);
+    final c = PairingCode._('${chars.substring(0, 5)}-${chars.substring(5)}', _clock() + lifetime.inMilliseconds);
     _codes.add(c);
     return c;
   }
 
-  /// The codes still usable (not expired, not used, with tries left).
+  /// The codes still usable (not expired, not used).
   List<PairingCode> get live {
     _prune();
-    return [for (final c in _codes) if (c.attemptsLeft > 0) c];
+    return List.unmodifiable(_codes);
   }
 
-  /// Whether any code is waiting (usable or burnt but not yet expired): a burnt code is not replaced early, so a
-  /// stranger can't buy fresh tries by burning codes.
-  bool get pending {
-    _prune();
-    return _codes.isNotEmpty;
+  /// Whether any code is live (so an unclaimed server need not print a new one).
+  bool get pending => live.isNotEmpty;
+
+  /// How many wrong tries the address [from] has left, of [limit].
+  int triesLeft(String from, int limit) {
+    final t = _triesOf(netAddressGroup(from));
+    return t == null ? limit : (limit - t.count).clamp(0, limit);
   }
 
-  /// Checks [presented] (any case, dashes and spaces ignored, O read as 0 and I or L as 1) against the live codes,
-  /// in time that doesn't depend on where a guess differs.
-  PairCheck check(String presented) {
+  /// Checks [presented] (any case, dashes and spaces ignored, O read as 0 and I or L as 1), sent from the address
+  /// [from], against the live codes, in time that doesn't depend on where a guess differs. The address may make
+  /// [tries] wrong tries within [tryWindow].
+  PairCheck check(String presented, {required String from, required int tries}) {
     final usable = live;
     if (usable.isEmpty) return PairCheck.none;
+    final group = netAddressGroup(from);
+    final t = _triesOf(group);
+    if (t != null && t.count >= tries) return PairCheck.limited;
     final p = normalizePairingCode(presented);
     PairingCode? hit;
     for (final c in usable) {
@@ -91,14 +109,25 @@ class PairingCodes {
       _codes.remove(hit);
       return PairCheck.ok;
     }
-    for (final c in usable) {
-      c.attemptsLeft--;
+    if (t == null && _tries.length >= maxTracked) {
+      _tries.remove(_tries.entries.reduce((a, b) => a.value.since <= b.value.since ? a : b).key);
     }
+    _tries[group] = (since: t?.since ?? _clock(), count: (t?.count ?? 0) + 1);
     return PairCheck.wrong;
   }
 
-  /// Drops every code.
+  /// Drops every code (the addresses' tries stay counted).
   void clear() => _codes.clear();
+
+  ({int since, int count})? _triesOf(String group) {
+    final t = _tries[group];
+    if (t == null) return null;
+    if (_clock() - t.since >= tryWindow.inMilliseconds) {
+      _tries.remove(group);
+      return null;
+    }
+    return t;
+  }
 
   void _prune() {
     final now = _clock();
@@ -204,8 +233,8 @@ class AdminRecord {
   Map<String, Object?> toJson() => {'key': b64u(publicKey), 'name': name, 'added': added};
 }
 
-/// The server's admins and admin password, kept in one JSON file (written atomically, owner-readable only where the
-/// platform has such modes), or in memory when [path] is null.
+/// The server's admins and admin password, kept in one JSON file (written with [writePrivateFile]: atomically,
+/// owner-readable only where the platform has such modes, never through a link), or in memory when [path] is null.
 class AdminStore {
   AdminStore._(this.path, this._admins, this._password);
 
@@ -296,16 +325,11 @@ class AdminStore {
   void _save() {
     final p = path;
     if (p == null) return;
-    final f = File(p);
-    f.parent.createSync(recursive: true);
-    final tmp = File('$p.tmp')
-      ..writeAsStringSync(jsonEncode({
-        'v': 1,
-        'admins': [for (final a in _admins) a.toJson()],
-        'password': ?_password?.encoded,
-      }), flush: true);
-    if (!Platform.isWindows) Process.runSync('chmod', ['600', tmp.path]);
-    tmp.renameSync(p);
+    writePrivateFile(p, jsonEncode({
+      'v': 1,
+      'admins': [for (final a in _admins) a.toJson()],
+      'password': ?_password?.encoded,
+    }));
   }
 }
 

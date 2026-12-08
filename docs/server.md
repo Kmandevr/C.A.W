@@ -30,7 +30,9 @@ Each GitHub Release attaches, next to the app:
 Builds from Main are also downloadable as the CI artifacts `caw-server-<target>` (job *Server*, in
 `.github/workflows/app.yml`). **[Fact]** Each binary is compiled with `dart compile exe` on its own target's runner
 and run once (`--version`, `--help`) before upload. The image is made from the same Linux binaries
-(`Dockerfile.release`). `Dockerfile` builds an image from source.
+(`Dockerfile.release`), on the Dart runtime pinned by digest, by a BuildKit image pinned by digest
+(`moby/buildkit:v0.35.1`; both digests read from Docker Hub on 2026-12-08). `Dockerfile` builds an image from
+source.
 
 ## Run
 
@@ -44,9 +46,13 @@ One command, no config. On the first start it:
   `%LOCALAPPDATA%\caw-server` on Windows, `~/Library/Application Support/caw-server` on macOS. Use `--data <dir>`
   to choose another. A lock keeps a second server off the same folder.
 - writes `settings.json` (every setting, defaults below), the TLS identity `host_identity.json` (members and
-  admins pin its fingerprint), `mcp.json` (the AI connector's token, readable by the server's user only),
-  `sessions.json` (sessions the admins opened) and, once a device pairs, `admins.json`. Logs go to stdout as one
-  JSON line per event, and to `logs/caw-server.log` (rotated) unless that is turned off. No secret is ever logged.
+  admins pin its fingerprint), `mcp.json` (the AI connector's token), `sessions.json` (sessions the admins opened)
+  and, once a device pairs, `admins.json`. Logs go to stdout as one JSON line per event, and to
+  `logs/caw-server.log` (rotated) unless that is turned off. No secret is ever logged.
+- keeps the data folder owner-only (mode 700, set at every start on Linux and macOS). Each of those files is
+  written to a fresh, randomly named file created exclusively and made mode 600 before anything is written, then
+  renamed over the old one, so a symbolic link planted at either name is never written through
+  (`lib/server/private_file.dart`). On Windows the files take the folder's access list.
 - listens on `::` (every interface, IPv6 and IPv4) on port **7420**;
 - admits devices from other networks only with an invite or a session password (`internetInvited`). Sessions are
   unlisted unless the host opts in.
@@ -57,8 +63,8 @@ One command, no config. On the first start it:
 
 Flags (`--help` lists them all) change the saved settings: `--port`, `--bind`, `--admission lan|invited|open`,
 `--advertise <address>` (put first in invites and the pairing link), `--no-portmap`/`--portmap`,
-`--admin-password-file <file>`, `--pair`, `--no-qr`, `--qr-light`, `--identity`, `--check`. SIGINT or SIGTERM
-stops it cleanly.
+`--admin-password-file <file>`, `--pair`, `--pair-from-anywhere`, `--no-qr`, `--qr-light`, `--identity`,
+`--check`. SIGINT or SIGTERM stops it cleanly.
 
 **Docker:**
 
@@ -77,13 +83,27 @@ defaults) and forward the port on the router yourself, or run it with `--network
 
 Pairing claims the server for a device:
 
-- **Pairing code** (`XXXXX-XXXXX`, Crockford base32, case and dashes ignored). It works once, for 15 minutes, and
-  is burnt after 5 wrong tries. The server prints a new one while nobody has paired. Once claimed, it prints none
-  unless started with `--pair`, and an admin can ask for one from the app (`admins.pairingCode`). The pairing link
+- **Pairing code** (`XXXXX-XXXXX`, 50 random bits in Crockford base32, case and dashes ignored). It works once,
+  for 15 minutes, and is dropped when used. Wrong tries count against the address that made them (an IPv6
+  address by its /64), not against the code: each address gets 5 wrong tries an hour (`pairing.attempts`), so a
+  stranger guessing can't burn the code for the person about to type it. The server prints a new one whenever
+  none is live while nobody has paired. Once claimed, it prints none unless started with `--pair`, and an admin
+  can ask for one from the app (`admins.pairingCode`). The pairing link
   `caw://pair?v=1&c=<candidates>&f=<fingerprint>&k=<code>` and its QR code carry the addresses, the port and the
   fingerprint, so a scan is all the app needs.
+- **Unclaimed servers pair from their own network only.** Until a device has claimed the server, a code is taken
+  only from this machine and private networks (loopback, 10/8, 172.16/12, 192.168/16, link-local and this
+  machine's own unique local IPv6 prefixes). Shared address space (100.64/10, carrier NAT and overlay VPNs) and
+  other unique local IPv6 addresses count as other networks, as in the admission policies; such a try is answered
+  `not_from_here` and costs nothing. `--pair-from-anywhere` lifts this for a server you can only reach from
+  elsewhere (a VPS); then the code printed on its console is all that stands between it and the internet until
+  you pair. **[Assumption]** Where port publishing hides the peer's address (rootless Docker, or Docker's userland
+  proxy, hand the server a private bridge address), this check admits everyone who reaches the port. Codes an
+  admin asks for work from anywhere.
 - **Admin password**, the backup way in, when one is set (`--admin-password-file`, or `admins.setPassword` from
-  the app). It is kept only as a PBKDF2 hash and allows 5 tries a minute.
+  the app): 12 to 256 characters, kept only as a PBKDF2 hash. Each address gets 5 tries a minute
+  (`pairing.passwordTriesPerMinute`), and after its second wrong password in a row it waits 1 s, then 2 s, 4 s and
+  so on up to 15 minutes; a right one ends the wait. One address's tries never hold back another's.
 
 The paired device's Ed25519 key becomes an admin, and the app pins the server's certificate fingerprint. Each
 side checks the other on every connection. Up to 16 admins; the last one can't be removed.
@@ -104,7 +124,7 @@ connector and the advertised addresses change at once. The answer lists the rest
 | `storage` | `maxTreeBytes`, `maxBlobBytes`, `blobQuotaBytes` (per session), `maxDataBytes` (0: no cap on the data folder) |
 | `mcp` | `enabled` (false), `port` (47615), `bind` (`localhost` or `lan`), `session`, `requestsPerMinute`, `legacyClients`, `activityLog` |
 | `logs` | `stdout` (true), `file` (true), `fileMaxBytes` (4 MiB), `keep` (1000 lines for the admin's view) |
-| `pairing` | `codeMinutes` (15), `attempts` (5), `passwordTriesPerMinute` (5) |
+| `pairing` | `codeMinutes` (15), `attempts` (5 wrong codes an hour per address), `passwordTriesPerMinute` (5 per address) |
 
 **[Fact]** `listed` is stored and reported, but nothing lists sessions publicly yet.
 
@@ -122,6 +142,12 @@ their own message family (`lib/server/admin_protocol.dart`):
 - A request that is unsigned, signed by another key, replayed or made for another connection is refused, and the
   connection closes. Messages are capped at 64 KiB and parsed with depth limits. Requests are answered in order,
   and the rates are limited per connection.
+- A connection authenticates by pairing or with its first signed request. Only authenticated connections count
+  against `limits.maxAdminConnections`. Until then a connection waits in a pool of 4 (one for this machine and
+  private networks, one of its own for everything else), one per address, and has 6 s from its WebSocket upgrade
+  to authenticate (`NetHost.adminAuthTimeout`; **[Assumption]** room for a password check on a small ARM board:
+  600,000 PBKDF2 rounds took 0.7 s on a desktop CPU, 2026-12-08). The app should connect once it has the code or
+  password in hand.
 
 Operations: `status` (version, uptime, listen address, fingerprint, reachability with the candidate addresses and
 the port mapping's state, the AI connector, storage), `settings.get`/`set`, `server.restart`,
@@ -143,15 +169,18 @@ that the server can't make them yet, and nothing renders. `mcp.info` gives an ad
 
 `caw-mcp` is for AI apps that only launch MCP servers as programs. It reads one JSON-RPC message per line on
 stdin, POSTs each to a connector (the app's or the server's) with the bearer token and MCP's headers, and writes
-each answer as one line. Options: `--url`, `--token-file` (or `--token`), `--fingerprint`, or the environment
-variables `CAW_MCP_URL`, `CAW_MCP_TOKEN` and `CAW_MCP_FINGERPRINT`. Plain http is allowed only to this machine.
+each answer as one line. Options: `--url`, `--token-file`, `--fingerprint`, or the environment variables
+`CAW_MCP_URL`, `CAW_MCP_TOKEN` and `CAW_MCP_FINGERPRINT`. There is no `--token`: other programs on the machine can
+read a command line, so the token comes from a file or the environment. Plain http is allowed only to this machine.
 With a fingerprint, https accepts only that certificate. Lines are capped at 8 MiB and answers at 16 MiB.
 
 ## Tests and what only CI checks
 
-`collab_server_admin_test.dart` covers the settings' bounds and round trip, pairing codes, the pairing link, the
-QR encoder against reference symbols from Python's `qrcode`, the admin store, and the admin service over a fake
-link (code and password pairing, unsigned, forged and replayed requests, rate limits).
+`collab_server_admin_test.dart` covers the settings' bounds and round trip, pairing codes (tries per address and
+/64), the pairing link, the QR encoder against reference symbols from Python's `qrcode`, the admin store and its
+private files, and the admin service over a fake link (code pairing from the server's network while unclaimed,
+password pairing with per-address limits and backoff, unsigned, forged and replayed requests, rate limits).
+`collab_net_transport_test.dart` checks the admin endpoint's slots over real TLS.
 `collab_server_bin_test.dart` starts the real server in a temp folder on loopback and drives it with
 `AdminClient`, through to `caw-mcp`. `collab_mcp_bridge_test.dart` runs the bridge against a fake endpoint.
 **[Fact]** The container images, the arm64 and Windows binaries, and the release and GHCR jobs run only in CI. Port

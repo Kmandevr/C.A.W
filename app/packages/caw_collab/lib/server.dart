@@ -7,5 +7,6 @@ export 'server/admin_client.dart';
 export 'server/admin_protocol.dart';
 export 'server/admin_service.dart';
 export 'server/pairing.dart';
+export 'server/private_file.dart';
 export 'server/qr.dart';
 export 'server/server_settings.dart';

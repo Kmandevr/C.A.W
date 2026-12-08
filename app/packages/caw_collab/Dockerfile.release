@@ -5,7 +5,9 @@
 #
 # Assumption (Docker Hub, checked 2026-12-03; re-check on each bump): the official dart:3.13.5 image is the Dart
 # that Flutter 3.47.7 bundles, published for amd64 and arm64, and its /runtime/ holds what an AOT executable needs.
-FROM dart:3.13.5 AS runtime
+# Pinned by digest, so a re-pushed tag can't change what ships: the multi-platform index of dart:3.13.5 (Docker Hub's
+# tag API, 2026-12-08). Bump the tag and the digest together.
+FROM dart:3.13.5@sha256:8604cbd137b6d67c24f49b916f2aa9b67d71b539576e0178bf161d831c9e344f AS runtime
 
 FROM scratch
 ARG TARGETARCH

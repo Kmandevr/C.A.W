@@ -130,11 +130,7 @@ class ServerMcp {
   }
 
   void _save(ConnectorSettings c) {
-    final f = File(file);
-    f.parent.createSync(recursive: true);
-    final tmp = File('$file.tmp')..writeAsStringSync(jsonEncode({'token': c.token, if (c.tlsIdentity != null) 'tls': c.tlsIdentity}), flush: true);
-    if (!Platform.isWindows) Process.runSync('chmod', ['600', tmp.path]);
-    tmp.renameSync(file);
+    writePrivateFile(file, jsonEncode({'token': c.token, if (c.tlsIdentity != null) 'tls': c.tlsIdentity}));
   }
 
   /// Starts the listener when the settings have it on; returns its port, or null when off.

@@ -38,6 +38,10 @@ abstract final class AdminErrors {
   /// No admin password is set.
   static const noPassword = 'no_password';
 
+  /// An unclaimed server takes pairing codes only from its own network (unless started with
+  /// `--pair-from-anywhere`).
+  static const notFromHere = 'not_from_here';
+
   /// Too many tries or requests: wait.
   static const rateLimited = 'rate_limited';
 

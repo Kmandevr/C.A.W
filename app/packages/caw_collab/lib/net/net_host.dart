@@ -103,8 +103,10 @@ class NetRateLimit {
 enum _Stage { opening, knocking, admitted, admin }
 
 /// A connection to the host's admin endpoint ([NetSettings.adminPath]), handed to [NetHost.onAdmin] once TLS and the
-/// WebSocket upgrade are done. Until [authenticated] it is held to [NetSettings.handshakeTimeout] and counts as an
-/// unjoined connection; after, it stays while it pings within [NetSettings.idleTimeout].
+/// WebSocket upgrade are done. Until [authenticated] it is held to [NetHost.adminAuthTimeout], takes one of the few
+/// unauthenticated admin slots ([NetHost.maxPreAuthAdmin], [NetHost.maxPreAuthAdminPerAddress]) and counts as an
+/// unjoined connection; after, it takes one of [NetHost.maxAdminConnections] and stays while it pings within
+/// [NetSettings.idleTimeout].
 abstract interface class NetAdminLink {
   /// The peer's address.
   String get address;
@@ -122,8 +124,9 @@ abstract interface class NetAdminLink {
   /// Called once when the connection ends, whichever side ended it.
   set onClose(void Function()? f);
 
-  /// The peer proved it is an admin (or just paired): lift the handshake deadline and the unjoined limits.
-  void authenticated();
+  /// The peer proved it is an admin (or just paired): lift the handshake deadline and the unjoined limits. False when
+  /// every authenticated admin slot is taken: the connection is then closed.
+  bool authenticated();
 }
 
 class _Peer {
@@ -258,8 +261,19 @@ class NetHost implements HostTransport {
   /// refused.
   void Function(NetAdminLink link)? onAdmin;
 
-  /// The most admin connections at once.
+  /// The most authenticated admin connections at once ([NetAdminLink.authenticated]).
   int maxAdminConnections = 4;
+
+  /// The most admin connections not yet authenticated, from this device and private networks and (a pool of their
+  /// own) from off the network, and from one address group ([netAddressGroup]) at once. Kept small, so strangers
+  /// can't hold the admin endpoint; an admin's connection authenticates with its first request.
+  int maxPreAuthAdmin = 4;
+  int maxPreAuthAdminPerAddress = 1;
+
+  /// How long an admin connection has, from its WebSocket upgrade, to pair or send a signed request. Room for a
+  /// password check (600,000 PBKDF2 rounds took 0.7 s on a desktop CPU, 2026-12-08; assumption: a few seconds on a
+  /// small ARM board).
+  Duration adminAuthTimeout = const Duration(seconds: 6);
 
   /// The largest message an admin connection may send.
   int maxAdminMessageBytes = 64 * 1024;
@@ -414,15 +428,26 @@ class NetHost implements HostTransport {
     }
   }
 
+  /// Admin connections that authenticated ([NetAdminLink.authenticated]).
+  int get _adminsIn => _peers.values.where((o) => o.stage == _Stage.admin && o.welcomed).length;
+
   void _openAdmin(_Peer p, WsConnection ws) {
     final handler = onAdmin;
-    if (handler == null || _peers.values.where((o) => o.stage == _Stage.admin).length >= maxAdminConnections) {
+    // Only authenticated connections count against [maxAdminConnections]; the rest wait in a small pool per side
+    // with one slot per address group, so one address can't take every admin slot before it proves anything.
+    final waiting = _peers.values.where((o) => o.stage == _Stage.admin && !o.welcomed);
+    if (handler == null ||
+        _adminsIn >= maxAdminConnections ||
+        waiting.where((o) => o.offNetwork == p.offNetwork).length >= maxPreAuthAdmin ||
+        waiting.where((o) => o.group == p.group).length >= maxPreAuthAdminPerAddress) {
       ws.send(jsonEncode(refusedMessage(handler == null ? NetRefusal.noSession : NetRefusal.busy,
           handler == null ? 'This host takes no admin connections.' : 'Too many admin connections: try again shortly.')));
       ws.close(WsClose.policy, 'admin');
       return _gone(p, answered: true);
     }
     p.stage = _Stage.admin;
+    p.deadline?.cancel();
+    p.deadline = Timer(adminAuthTimeout, () => _drop(p, 'the admin did not authenticate in time'));
     ws.maxMessageBytes = maxAdminMessageBytes;
     // Answers (a log page, the session list) are larger than a join; the client reads them at once.
     p.channel?.maxQueued = 4 * 1024 * 1024;
@@ -741,11 +766,19 @@ class _AdminLink implements NetAdminLink {
   }
 
   @override
-  void authenticated() {
-    if (_p.gone || _p.welcomed) return;
+  bool authenticated() {
+    if (_p.gone) return false;
+    if (_p.welcomed) return true;
+    if (_net._adminsIn >= _net.maxAdminConnections) {
+      _p.ws?.send(jsonEncode(refusedMessage(NetRefusal.busy, 'Too many admin connections: try again shortly.')));
+      _p.ws?.close(WsClose.policy, 'admin');
+      _net._gone(_p, answered: true);
+      return false;
+    }
     _p.welcomed = true;
     _p.deadline?.cancel();
     _p.deadline = null;
+    return true;
   }
 }
 

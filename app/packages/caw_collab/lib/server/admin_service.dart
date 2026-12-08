@@ -14,7 +14,7 @@ import '../ids.dart' show AuthorIds;
 import '../limits.dart' show CollabDecodeError;
 import '../net/der.dart';
 import '../net/device_key.dart';
-import '../net/net_host.dart' show NetAdminLink;
+import '../net/net_host.dart' show NetAdminLink, netAddressGroup;
 import 'admin_protocol.dart';
 import 'pairing.dart';
 import 'server_settings.dart';
@@ -98,6 +98,7 @@ class AdminService {
     required this.control,
     this.passwordCheck = isolatePasswordCheck,
     this.passwordIterations = PasswordHash.defaultIterations,
+    this.pairFromAnywhere = false,
     this.onEvent,
     int Function()? clock,
     Random? random,
@@ -112,11 +113,17 @@ class AdminService {
   /// The PBKDF2 iterations a new admin password is hashed with.
   final int passwordIterations;
 
+  /// Whether an unclaimed server takes pairing codes from off its network ([NetAdminLink.offNetwork]: public and
+  /// shared addresses, 100.64/10 and other networks' unique local IPv6 included). Off by default: until a device
+  /// has claimed it, only this machine and its private network may pair with a code (caw-server's
+  /// `--pair-from-anywhere` turns it on). A claimed server's codes come from an admin and work from anywhere.
+  final bool pairFromAnywhere;
+
   /// Notes for the server's log: events and their fields, never a code, password, token or key.
   final void Function(String event, Map<String, Object?> fields)? onEvent;
   final int Function() _clock;
   final Random _random;
-  final _passwordTries = <int>[];
+  final _passwordTries = <String, _PasswordTries>{};
 
   /// The most requests one connection may have waiting.
   static const maxQueued = 16;
@@ -124,16 +131,72 @@ class AdminService {
   /// The most pairing tries one connection may make before it is closed.
   static const maxPairTriesPerConnection = 3;
 
+  /// The shortest admin password.
+  static const minPasswordChars = 12;
+
+  /// The longest wait between password tries after failures, and how long an address's failures are remembered
+  /// after its last try.
+  static const maxPasswordBackoff = Duration(minutes: 15);
+  static const passwordFailureMemory = Duration(hours: 1);
+
+  /// The most addresses whose password tries are remembered; past it the least recently seen is forgotten.
+  static const maxPasswordTracked = 4096;
+
   /// Starts the admin conversation on [link].
   void accept(NetAdminLink link) => _Conn(this, link).start();
 
-  bool _passwordTry() {
-    final now = _clock();
-    _passwordTries.removeWhere((t) => now - t >= 60000);
-    if (_passwordTries.length >= control.settings.adminPasswordTriesPerMinute) return false;
-    _passwordTries.add(now);
-    return true;
+  /// How long an address must wait after [failures] wrong passwords in a row: the first is free (a typo), then 1 s,
+  /// 2 s, 4 s and so on, at most [maxPasswordBackoff].
+  static Duration passwordBackoff(int failures) {
+    if (failures < 2) return Duration.zero;
+    final ms = 1000 * (1 << (failures - 2).clamp(0, 20));
+    return ms >= maxPasswordBackoff.inMilliseconds ? maxPasswordBackoff : Duration(milliseconds: ms);
   }
+
+  /// Takes a password try for [address] ([netAddressGroup]): null when it may try now, else how long it must wait.
+  /// Each address has [ServerSettings.adminPasswordTriesPerMinute] tries a minute, and waits [passwordBackoff] after
+  /// failures; one address's tries never hold back another's.
+  Duration? _passwordTry(String address) {
+    final now = _clock();
+    final group = netAddressGroup(address);
+    var t = _passwordTries[group];
+    if (t != null && now - t.last >= passwordFailureMemory.inMilliseconds) {
+      _passwordTries.remove(group);
+      t = null;
+    }
+    if (t == null) {
+      if (_passwordTries.length >= maxPasswordTracked) {
+        _passwordTries.remove(_passwordTries.entries.reduce((a, b) => a.value.last <= b.value.last ? a : b).key);
+      }
+      t = _passwordTries[group] = _PasswordTries(now);
+    }
+    t.recent.removeWhere((at) => now - at >= 60000);
+    final open = t.lastFailure + passwordBackoff(t.failures).inMilliseconds;
+    if (now < open) return Duration(milliseconds: open - now);
+    if (t.recent.length >= control.settings.adminPasswordTriesPerMinute) return Duration(milliseconds: 60000 - (now - t.recent.first));
+    t.recent.add(now);
+    t.last = now;
+    return null;
+  }
+
+  void _passwordResult(String address, {required bool ok}) {
+    final t = _passwordTries[netAddressGroup(address)];
+    if (t == null) return;
+    if (ok) {
+      // A success ends the backoff; its tries still count toward the minute's.
+      t.failures = 0;
+      return;
+    }
+    t.failures++;
+    t.lastFailure = t.last = _clock();
+  }
+}
+
+/// One address's admin password tries: when it tried in the last minute, and its failures in a row.
+class _PasswordTries {
+  _PasswordTries(this.last);
+  final recent = <int>[];
+  int failures = 0, lastFailure = 0, last;
 }
 
 class _Conn {
@@ -218,9 +281,16 @@ class _Conn {
     }
     final String via;
     if (code is String) {
-      switch (svc.codes.check(code)) {
+      if (!svc.store.claimed && link.offNetwork && !svc.pairFromAnywhere) {
+        return refuse(AdminErrors.notFromHere,
+            'Until a device has claimed it, this server takes pairing codes only from its own network. Pair from there, '
+            'or start the server with --pair-from-anywhere.');
+      }
+      switch (svc.codes.check(code, from: link.address, tries: svc.control.settings.pairingAttempts)) {
         case PairCheck.none:
           return refuse(AdminErrors.noCode, 'No pairing code is waiting: ask an admin for a new one, or restart the server.');
+        case PairCheck.limited:
+          return refuse(AdminErrors.rateLimited, 'Too many wrong pairing codes from your address: wait an hour.');
         case PairCheck.wrong:
           return refuse(AdminErrors.badCode, 'That pairing code is wrong.');
         case PairCheck.ok:
@@ -229,8 +299,12 @@ class _Conn {
     } else {
       final hash = svc.store.password;
       if (hash == null) return refuse(AdminErrors.noPassword, 'This server has no admin password set.');
-      if (!svc._passwordTry()) return refuse(AdminErrors.rateLimited, 'Too many password tries: wait a minute.');
-      if (!await svc.passwordCheck(hash, password as String)) return refuse(AdminErrors.badPassword, 'That admin password is wrong.');
+      if (svc._passwordTry(link.address) case final wait?) {
+        return refuse(AdminErrors.rateLimited, 'Too many password tries: wait ${(wait.inMilliseconds / 1000).ceil()} s.');
+      }
+      final ok = await svc.passwordCheck(hash, password as String);
+      svc._passwordResult(link.address, ok: ok);
+      if (!ok) return refuse(AdminErrors.badPassword, 'That admin password is wrong.');
       via = 'password';
     }
     if (_closed) return;
@@ -240,9 +314,10 @@ class _Conn {
     } on StateError catch (e) {
       return refuse(AdminErrors.full, e.message);
     }
-    link.authenticated();
     svc.onEvent?.call('admin_paired', {'admin': r.id, 'via': via, 'address': link.address});
     _send({'t': 'paired', 'admin': r.id, 'name': r.name});
+    // The device is an admin now; with every admin slot taken the link closes, and it connects again later.
+    if (!link.authenticated()) _closed = true;
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -271,7 +346,10 @@ class _Conn {
     if (seq is! int || seq <= _lastSeq) return _fail(AdminErrors.replay, 'The request\'s sequence number did not rise.');
     if (op is! String || args is! Map) return _fail(AdminErrors.invalid, 'The request body is malformed.');
     _lastSeq = seq;
-    link.authenticated();
+    if (!link.authenticated()) {
+      _closed = true;
+      return;
+    }
     final now = svc._clock();
     _requests.removeWhere((t) => now - t >= 60000);
     if (_requests.length >= svc.control.settings.adminRequestsPerMinute) {
@@ -362,11 +440,13 @@ class _Conn {
         return const {};
       case AdminOps.adminsPairingCode:
         final s = c.settings;
-        final code = svc.codes.issue(lifetime: s.pairingCodeLifetime, attempts: s.pairingAttempts);
+        final code = svc.codes.issue(lifetime: s.pairingCodeLifetime);
         return {'code': code.code, 'expiresAt': code.expiresAt, 'link': c.pairLink(code.code).encode()};
       case AdminOps.adminsSetPassword:
         final pw = a.optText('password', 256);
-        if (pw != null && pw.length < 8) throw const AdminError(AdminErrors.badArgs, 'the admin password must be 8 to 256 characters');
+        if (pw != null && pw.length < AdminService.minPasswordChars) {
+          throw const AdminError(AdminErrors.badArgs, 'the admin password must be ${AdminService.minPasswordChars} to 256 characters');
+        }
         final iterations = svc.passwordIterations;
         svc.store.setPassword(pw == null ? null : await isolatePasswordCreate(pw, iterations));
         return const {};

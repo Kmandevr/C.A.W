@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:caw_collab/caw_collab.dart';
+import 'package:caw_collab/server/private_file.dart';
 
 import 'config.dart';
 
@@ -114,7 +115,8 @@ class CawHost {
       {PasswordCheck passwordCheck = isolatePasswordCheck}) async {
     final dir = Directory(options.dataDir);
     try {
-      dir.createSync(recursive: true);
+      // Owner-only on POSIX: it holds the admins, the host identity's key and the AI connector's token.
+      ensurePrivateDir(dir.path);
     } on FileSystemException catch (e) {
       throw ConfigError('the data dir ${options.dataDir} can\'t be created: ${e.osError?.message ?? e.message}');
     }

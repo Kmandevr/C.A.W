@@ -29,8 +29,8 @@ Bridges an AI app that launches MCP servers over stdio to C.A.W's AI connector o
 run this program; it forwards every message to the connector and passes the answers back.
 
   --url <endpoint>        The connector's address, e.g. http://127.0.0.1:47615/mcp (env CAW_MCP_URL).
-  --token-file <file>     A file holding the connector's token (or env CAW_MCP_TOKEN). --token <token> works too,
-                          but other programs on this machine can see a command line.
+  --token-file <file>     A file holding the connector's token (or env CAW_MCP_TOKEN). There is no --token: other
+                          programs on this machine can read a command line.
   --fingerprint <sha256>  The connector's certificate fingerprint (64 hex digits) for an https address: only that
                           certificate is accepted (env CAW_MCP_FINGERPRINT). Plain http is allowed to this
                           machine only.
@@ -87,7 +87,10 @@ Object? _parse(List<String> args, Map<String, String> env) {
     final a = args[i];
     if (a == '--help' || a == '-h') return null;
     if (a == '--version') return 'caw-mcp $bridgeVersion';
-    if (!const {'--url', '--token', '--token-file', '--fingerprint'}.contains(a)) {
+    if (a == '--token') {
+      throw const FormatException('--token is not taken (other programs can read a command line): use --token-file or CAW_MCP_TOKEN');
+    }
+    if (!const {'--url', '--token-file', '--fingerprint'}.contains(a)) {
       throw FormatException('unknown option "${a.length > 40 ? '${a.substring(0, 40)}...' : a}" (see --help)');
     }
     if (i + 1 >= args.length || args[i + 1].isEmpty) throw FormatException('$a needs a value');
@@ -100,9 +103,8 @@ Object? _parse(List<String> args, Map<String, String> env) {
   if (url == null || !(url.scheme == 'http' || url.scheme == 'https') || url.host.isEmpty || url.userInfo.isNotEmpty) {
     throw const FormatException('--url must be an http or https address');
   }
-  String? token = values['--token'];
+  String? token;
   if (values['--token-file'] case final f?) {
-    if (token != null) throw const FormatException('give --token or --token-file, not both');
     final file = File(f);
     if (!file.existsSync() || file.lengthSync() > 1024) throw FormatException('the token file $f is missing or too large');
     token = file.readAsStringSync().trim();

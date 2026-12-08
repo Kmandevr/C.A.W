@@ -107,7 +107,9 @@ class CawServer implements ServerControl {
       if (settings.logFile) log.openFile(inv.file('logs${Platform.pathSeparator}caw-server.log'), settings.logFileMaxBytes);
       if (inv.adminPasswordFile case final f?) {
         final pw = readSecretFile(f, 'admin password');
-        if (pw.length < 8 || pw.length > 256) throw ConfigError('the admin password in $f must be 8 to 256 characters');
+        if (pw.length < AdminService.minPasswordChars || pw.length > 256) {
+          throw ConfigError('the admin password in $f must be ${AdminService.minPasswordChars} to 256 characters');
+        }
         store.setPassword(await isolatePasswordCreate(pw, passwordIterations));
         log.event('admin_password_set', const {});
       }
@@ -118,7 +120,7 @@ class CawServer implements ServerControl {
     }
     s.admin = AdminService(
         store: store, codes: s.codes, control: s, passwordCheck: passwordCheck, passwordIterations: passwordIterations,
-        onEvent: log.event);
+        pairFromAnywhere: inv.pairFromAnywhere, onEvent: log.event);
     s.mcp = ServerMcp(file: inv.file('mcp.json'), settings: () => s._settings, session: s._mcpSession, version: serverVersion);
     net
       ..onAdmin = s.admin.accept
@@ -172,8 +174,7 @@ class CawServer implements ServerControl {
   }
 
   static void _writeJson(String path, Object json) {
-    final tmp = File('$path.tmp')..writeAsStringSync(const JsonEncoder.withIndent('  ').convert(json), flush: true);
-    tmp.renameSync(path);
+    writePrivateFile(path, const JsonEncoder.withIndent('  ').convert(json));
   }
 
   /// Starts the listener, the router mapping, the AI connector and the pairing prompt.
@@ -205,13 +206,14 @@ class CawServer implements ServerControl {
   }
 
   void _issueAndPrint() {
-    final code = codes.issue(lifetime: _settings.pairingCodeLifetime, attempts: _settings.pairingAttempts);
+    final code = codes.issue(lifetime: _settings.pairingCodeLifetime);
     log.event('pairing_code_issued', {'expiresAt': code.expiresAt});
     final link = pairLink(code.code).encode();
     err
       ..writeln()
       ..writeln('caw-server: pair the C.A.W app with this server to manage it. In C.A.W, add a server and scan this')
-      ..writeln('code, or enter the pairing code. It works once, for ${_settings.pairingCodeLifetime.inMinutes} minutes.')
+      ..writeln('code, or enter the pairing code. It works once, for ${_settings.pairingCodeLifetime.inMinutes} minutes'
+          '${store.claimed || inv.pairFromAnywhere ? '' : ', from this machine or its private network only (see --pair-from-anywhere)'}.')
       ..writeln('  Pairing code: ${code.code}')
       ..writeln('  Server fingerprint: ${net.certificate.fingerprint}')
       ..writeln('  Link: $link');
@@ -534,8 +536,7 @@ class CawServer implements ServerControl {
     final f = File(path);
     final text = jsonEncode(json);
     if (f.existsSync() && f.readAsStringSync() == text) return;
-    final tmp = File('$path.tmp')..writeAsStringSync(text, flush: true);
-    tmp.renameSync(path);
+    writePrivateFile(path, text);
   }
 
   int _dataBytes() {

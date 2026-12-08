@@ -63,13 +63,22 @@ Future<(int, List<Map<String, Object?>>, String)> bridge(List<String> args, List
 void main() {
   final token = newAgentToken();
   late FakeEndpoint plain;
+  late Directory tmp;
+  late String tokenFile;
+
+  setUpAll(() {
+    tmp = Directory.systemTemp.createTempSync('caw_mcp_bridge_');
+    tokenFile = '${tmp.path}/token';
+    File(tokenFile).writeAsStringSync('$token\n');
+  });
+  tearDownAll(() => tmp.deleteSync(recursive: true));
 
   setUp(() async => plain = FakeEndpoint(await HttpServer.bind(InternetAddress.loopbackIPv4, 0), FakeEndpoint.echo));
   tearDown(() => plain.server.close(force: true));
 
   test('forwards each line with the token and MCP headers, and passes the answers back', () async {
     final meta = {'io.modelcontextprotocol/protocolVersion': '2026-07-28'};
-    final (code, answers, err) = await bridge(['--url', plain.url, '--token', token], [
+    final (code, answers, err) = await bridge(['--url', plain.url, '--token-file', tokenFile], [
       {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'read_project', '_meta': meta}},
       {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
       {'jsonrpc': '2.0', 'id': 'r', 'method': 'resources/read', 'params': {'uri': 'caw://project/ünï', '_meta': meta}},
@@ -99,7 +108,7 @@ void main() {
     // In one run: initialize, then a request after it carries the version.
     final input = StreamController<List<int>>();
     final out = StringBuffer();
-    final run = caw_mcp.run(['--url', plain.url, '--token', token], input: input.stream, output: out, err: StringBuffer(), environment: const {});
+    final run = caw_mcp.run(['--url', plain.url, '--token-file', tokenFile], input: input.stream, output: out, err: StringBuffer(), environment: const {});
     input.add(utf8.encode('${jsonEncode({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})}\n'));
     while (!out.toString().contains('"id":1')) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -120,7 +129,7 @@ void main() {
   test('an unreachable connector is an error answer, not a crash', () async {
     final port = plain.server.port;
     await plain.server.close(force: true);
-    final (code, answers, _) = await bridge(['--url', 'http://127.0.0.1:$port/mcp', '--token', token], [
+    final (code, answers, _) = await bridge(['--url', 'http://127.0.0.1:$port/mcp', '--token-file', tokenFile], [
       {'jsonrpc': '2.0', 'id': 9, 'method': 'tools/list'},
     ]);
     expect(code, 0);
@@ -134,11 +143,11 @@ void main() {
       .._secure = true;
     addTearDown(() => secure.server.close(force: true));
     final ping = {'jsonrpc': '2.0', 'id': 1, 'method': 'ping'};
-    var (code, answers, err) = await bridge(['--url', secure.url, '--token', token, '--fingerprint', cert.fingerprint], [ping]);
+    var (code, answers, err) = await bridge(['--url', secure.url, '--token-file', tokenFile, '--fingerprint', cert.fingerprint], [ping]);
     expect(code, 0, reason: err);
     expect(answers.single['result'], {'echo': 'ping'});
     final other = HostCertificate.generate();
-    (code, answers, err) = await bridge(['--url', secure.url, '--token', token, '--fingerprint', other.fingerprint], [ping]);
+    (code, answers, err) = await bridge(['--url', secure.url, '--token-file', tokenFile, '--fingerprint', other.fingerprint], [ping]);
     expect(answers.single['error'], isNotNull);
     expect(secure.seen, hasLength(1), reason: 'nothing sent to a certificate that is not the pinned one');
   });
@@ -151,10 +160,15 @@ void main() {
     }
 
     await refused([]);
-    await refused(['--url', plain.url, '--token', 'not-a-token']);
-    expect(await refused(['--url', 'http://192.0.2.5:47615/mcp', '--token', token]), contains('http'));
-    await refused(['--url', 'https://127.0.0.1:1/mcp', '--token', token, '--fingerprint', 'abc']);
-    await refused(['--url', plain.url, '--token', token, '--what']);
+    final notAToken = '${tmp.path}/not-a-token';
+    File(notAToken).writeAsStringSync('not-a-token');
+    await refused(['--url', plain.url, '--token-file', notAToken]);
+    final argv = await refused(['--url', plain.url, '--token', token]);
+    expect(argv, contains('--token-file'), reason: 'a token on the command line is refused');
+    expect(argv, isNot(contains(token)), reason: 'and never echoed');
+    expect(await refused(['--url', 'http://192.0.2.5:47615/mcp', '--token-file', tokenFile]), contains('http'));
+    await refused(['--url', 'https://127.0.0.1:1/mcp', '--token-file', tokenFile, '--fingerprint', 'abc']);
+    await refused(['--url', plain.url, '--token-file', tokenFile, '--what']);
     final version = StringBuffer();
     expect(await caw_mcp.run(['--version'], input: const Stream.empty(), output: version, err: StringBuffer(), environment: const {}), 0);
     expect(version.toString(), startsWith('caw-mcp '));
