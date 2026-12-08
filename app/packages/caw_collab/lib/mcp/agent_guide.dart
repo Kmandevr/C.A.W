@@ -74,8 +74,11 @@ class ToolHelp {
 const Map<String, ToolHelp> cawToolHelp = {
   'caw_help': ToolHelp('This guide in full: the workflow, the facts and every tool with an example.', '{}'),
   'caw_status': ToolHelp('First: what runs without asking, the limits, whether a project is open.', '{}'),
-  'caw_context': ToolHelp('The whole song at once, in bars and beats: start here, and read again after edits.', '{}',
-      'selection.notes is null until the piano roll shares its selection.'),
+  'caw_context': ToolHelp('The whole song at once, in bars and beats: start here.', '{"if_changed_since": 1765238400}',
+      'Its revision moves with any change (the stopped playhead and the selection too); every read takes '
+      'if_changed_since and answers {"unchanged": true} when nothing moved. Edit results give the new state of what '
+      'they changed and the revision after them, so there is no need to read again. selection.notes is null until the '
+      'piano roll shares its selection.'),
   'caw_project_summary': ToolHelp('The project node\'s own fields and its tracks and patterns by id.', '{}',
       'Its fields are the file\'s: loop_bars is the minimum song length, key is only a label.'),
   'caw_list_tracks': ToolHelp('Every track\'s fields and child counts.', '{}'),

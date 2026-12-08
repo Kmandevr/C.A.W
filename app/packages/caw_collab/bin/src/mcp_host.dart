@@ -81,6 +81,12 @@ class ServerWorkspace implements AgentWorkspace {
   Map<String, Object?>? deviceParams(String device, {String? prefix, bool all = false}) => null;
 
   @override
+  String get viewKey => '';
+
+  @override
+  List<String> warningsFor(Set<String> nodes) => const [];
+
+  @override
   List<Map<String, Object?>> presets({String? component, String? kind}) => const [];
 
   /// The server has no playhead or selection: only the session's tempo and meter.

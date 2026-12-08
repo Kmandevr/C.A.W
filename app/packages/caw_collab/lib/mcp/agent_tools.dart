@@ -8,7 +8,7 @@ import 'dart:math' as math;
 
 import '../ids.dart' show rootId;
 import '../tree.dart';
-import '../ops.dart' show InsertOp;
+import '../ops.dart' show InsertOp, MoveOp, Op, SetOp, TextOp;
 import 'agent_guide.dart';
 import 'edits.dart';
 import 'more_tools.dart';
@@ -126,21 +126,18 @@ class CawAgentTools implements McpToolHost {
                 'path ("params.a1_level") or a prefix ("params.a1_*")'},
             'all': {'type': 'boolean', 'description': 'a device\'s params at their defaults too'}}, ['id']),
           readOnly: true, idempotent: true), AgentCategory.read),
-      (McpTool(name: 'caw_read_code', title: 'Read pattern text', description: 'A pattern\'s text by node id: the '
-          'piano roll\'s Text view (header, then "at note(s) len vel extras" lines; at and len in sixteenth steps), '
-          'decoded from the MIDI the project stores; caw_write_pattern takes the same text back. Without an id, every '
-          'pattern with its name and text length.', inputSchema: _obj({'id': {..._str, 'description': 'a pattern node id'}}),
+      (McpTool(name: 'caw_read_code', title: 'Read pattern text', description: 'A pattern\'s text by node id (header, then "at '
+          'note(s) len vel extras" lines in sixteenth steps), as caw_write_pattern takes it. Without an id, every '
+          'pattern\'s name and text length.', inputSchema: _obj({'id': {..._str, 'description': 'a pattern node id'}}),
           readOnly: true, idempotent: true), AgentCategory.read),
-      (McpTool(name: 'caw_read_notes', title: 'Read notes', description: 'A pattern\'s notes (by pattern or clip node '
-          'id): its pattern text, its length in bars and beats, and each note with bar and beat (1-based, within the '
-          'pattern), name and MIDI number, length in beats, velocity, and MPE bend in semitones over the note; plus the '
-          'clips that play it with their song bars.',
+      (McpTool(name: 'caw_read_notes', title: 'Read notes', description: 'A pattern\'s notes (pattern or clip id): its '
+          'text and length, each note with bar and beat (1-based), name, MIDI number, length, velocity and MPE bend, and '
+          'the clips playing it.',
           inputSchema: _obj({'id': {..._str, 'description': 'a pattern or clip node id'}}, ['id']),
           readOnly: true, idempotent: true), AgentCategory.read),
-      (McpTool(name: 'caw_harmony', title: 'Harmony', description: 'What sounds across the pitched, unmuted tracks over '
-          'a span (default the loop range, else the first 32 bars), per step (default one beat) and per bar: the '
-          'pitches with MPE bends and the instrument\'s transpose applied, the bass, a chord label, and the key the notes '
-          'play (Krumhansl-Kessler estimate with confidence, the bass tonic and mode) against the project\'s key field.',
+      (McpTool(name: 'caw_harmony', title: 'Harmony', description: 'What sounds across the pitched tracks over a span '
+          '(default the loop range, else 32 bars), per step and per bar: pitches (bends and transpose applied), the '
+          'bass, a chord label, and the key the notes play with its confidence.',
           inputSchema: _obj({
             'start': positionSchema,
             'end': {...positionSchema, 'description': 'where it ends, not included ({"bar": 17} ends after bar 16)'},
@@ -273,10 +270,8 @@ class CawAgentTools implements McpToolHost {
           'to a WAV in the project (optionally onto a track) or the file library; asks the user. See caw_help.',
           inputSchema: _renderSchema), AgentCategory.render),
       (const McpTool(name: 'caw_analyse', title: 'Analyse audio', description: 'Renders a span of the mix or one track '
-          'without keeping it and measures it: peak, RMS, crest (peak over RMS), stereo correlation and side-to-mid, '
-          'integrated loudness (LUFS), octave-band levels, onset times, a phone-speaker view (loudness above 150 Hz), '
-          'the strongest pitch classes per beat and the audio\'s root and key. Default span: the loop range, else '
-          'the song, cut to 20 s (the result says so); keep spans short so the reply arrives through the tunnel.',
+          'and measures it: peak, RMS, crest, stereo, LUFS, octave bands, onsets, a phone-speaker view, pitch classes '
+          'per beat, root and key. Default span: the loop range, else the song, cut to 20 s; keep spans short.',
           inputSchema: _analyseSchema, readOnly: true, idempotent: true), AgentCategory.read),
       (const McpTool(name: 'caw_help', title: 'Guide', description: 'The full guide: the workflow, the facts about '
           'C.A.W\'s projects (pattern text, MPE bends, loop range, clip loops, what asks the user, render limits) and '
@@ -295,14 +290,45 @@ class CawAgentTools implements McpToolHost {
   /// answers with the first call's result) and `label` (what the user sees for the edit).
   static final List<McpTool> _tools = [
     for (final d in _defs.values)
-      d.$1.readOnly || d.$1.name == 'caw_help' || d.$1.name == 'caw_status' ? d.$1 : _withCallerArgs(d.$1),
+      _revisionReads.contains(d.$1.name)
+          ? _withSince(d.$1)
+          : d.$1.readOnly || d.$1.name == 'caw_help' || d.$1.name == 'caw_status' ? d.$1 : _withCallerArgs(d.$1),
   ];
+
+  /// The reads that take `if_changed_since` and answer with the project's `revision`.
+  static const _revisionReads = {'caw_context', 'caw_project_summary', 'caw_list_tracks', 'caw_read_node',
+    'caw_read_code', 'caw_read_notes', 'caw_harmony'};
+
+  static McpTool _withSince(McpTool t) => McpTool(name: t.name, title: t.title, description: t.description,
+      inputSchema: {
+        ...t.inputSchema,
+        'properties': {
+          ...?(t.inputSchema['properties'] as Map?)?.cast<String, Object?>(),
+          'if_changed_since': {'type': 'integer', 'description': 'a revision'},
+        },
+      },
+      readOnly: t.readOnly, destructive: t.destructive, idempotent: t.idempotent);
+
+  /// The project's revision: it moves whenever the tree or what reads show beside it (the view) differs from when it
+  /// was last asked. It starts from the clock, so a restarted connector never repeats an earlier number.
+  int? _revision() {
+    final t = workspace.readTree();
+    if (t == null) return null;
+    final seen = '${jsonEncode(t.snapshot())}\u0000${workspace.viewKey}';
+    if (seen != _seen) {
+      _seen = seen;
+      _rev++;
+    }
+    return _rev;
+  }
+
+  String? _seen;
+  int _rev = DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   static McpTool _withCallerArgs(McpTool t) {
     final props = Map<String, Object?>.of((t.inputSchema['properties'] as Map?)?.cast<String, Object?>() ?? const {});
-    props['request_key'] = {'type': 'string', 'maxLength': 64, 'description': 'your own id for this call: a repeat '
-        'with the same key (after a lost reply) gives the first result instead of doing it twice'};
-    props.putIfAbsent('label', () => {'type': 'string', 'maxLength': 80, 'description': 'what the user sees for it'});
+    props['request_key'] = {'type': 'string', 'maxLength': 64, 'description': 'a repeat gives the first result'};
+    props.putIfAbsent('label', () => {'type': 'string', 'maxLength': 80, 'description': 'shown to the user'});
     return McpTool(name: t.name, title: t.title, description: t.description,
         inputSchema: {...t.inputSchema, 'properties': props}, readOnly: t.readOnly, destructive: t.destructive,
         idempotent: t.idempotent);
@@ -394,6 +420,18 @@ class CawAgentTools implements McpToolHost {
   }
 
   Future<ToolResult> _run(String name, Map<String, Object?> a, McpCaller caller) async {
+    if (!_revisionReads.contains(name)) return _runTool(name, a, caller);
+    final since = a['if_changed_since'];
+    if (since != null && since is! int) throw ArgumentError('if_changed_since is a revision number (caw_context gives it)');
+    final before = _revision();
+    if (since != null && since == before) return _data({'unchanged': true, 'revision': before});
+    final r = await _runTool(name, {...a}..remove('if_changed_since'), caller);
+    final data = r.structured;
+    if (r.isError || data == null || before == null) return r;
+    return _data({...data, 'revision': before});
+  }
+
+  Future<ToolResult> _runTool(String name, Map<String, Object?> a, McpCaller caller) async {
     switch (name) {
       case 'caw_status':
         return _data(_status());
@@ -662,12 +700,71 @@ class CawAgentTools implements McpToolHost {
       for (final op in p.ops)
         if (op is InsertOp && named.contains(op.kind)) {'id': op.node, 'kind': op.kind},
     ];
+    final ops = List.of(p.ops);
     final r = book.submit(p, label: label, tool: tool, agent: agent, client: caller.label);
     await book.waitFor(r, Duration(seconds: settings().approvalWaitSeconds));
     final res = _request(r, created: p.created);
-    if (made.isEmpty || res.structured == null) return res;
-    final data = {...res.structured!, 'created': made};
+    if (res.structured == null) return res;
+    final applied = r.status == RequestStatus.applied;
+    if (made.isEmpty && !applied) return res;
+    final warnings = applied ? workspace.warningsFor({for (final op in ops) ?_opNode(op)}) : const <String>[];
+    final data = {
+      ...res.structured!,
+      if (made.isNotEmpty) 'created': made,
+      if (applied) 'state': ?_stateAfter(ops),
+      if (applied) 'revision': ?_revision(),
+      if (warnings.isNotEmpty) 'warnings': warnings,
+    };
     return ToolResult(jsonEncode(data), structured: data, isError: res.isError);
+  }
+
+  static String? _opNode(Op op) => switch (op) {
+        InsertOp(:final node) || SetOp(:final node) || TextOp(:final node) || MoveOp(:final node) => node,
+        _ => null,
+      };
+
+  /// The compact new state of what [ops] changed, so the AI need not read it again: by node id, its kind and name
+  /// and the fields set (a new node's every field), long values given by length. At most 16 nodes.
+  Map<String, Object?>? _stateAfter(List<Op> ops) {
+    final t = workspace.readTree();
+    if (t == null) return null;
+    final changed = <String, Set<String>?>{}; // null: the whole node (inserted)
+    void field(String node, String f) {
+      if (changed.containsKey(node) && changed[node] == null) return;
+      (changed[node] ??= <String>{}).add(f);
+    }
+    for (final op in ops) {
+      switch (op) {
+        case InsertOp(:final node):
+          changed[node] = null;
+        case SetOp(:final node, field: final f) || TextOp(:final node, field: final f):
+          field(node, f);
+        case MoveOp(:final node):
+          changed.putIfAbsent(node, () => <String>{});
+        default:
+      }
+    }
+    Object? cut(Object? v) {
+      final size = jsonEncode(v).length;
+      return size > 300 ? {'jsonLength': size} : v;
+    }
+    final out = <String, Object?>{};
+    for (final MapEntry(key: id, value: only) in changed.entries) {
+      final n = t.node(id);
+      if (n == null || !t.isVisible(id)) continue;
+      if (out.length == 16) {
+        out['more'] = changed.length - 16;
+        break;
+      }
+      final shown = _shownFields(t, id, false);
+      out[id] = {
+        'kind': n.kind,
+        if (n.fields['name'] != null) 'name': n.fields['name'],
+        for (final MapEntry(:key, :value) in shown.entries)
+          if (key != 'name' && (only == null || only.contains(key))) key: cut(value),
+      };
+    }
+    return out.isEmpty ? null : out;
   }
 
   // ---------------------------------------------------------------------------------------------------------------

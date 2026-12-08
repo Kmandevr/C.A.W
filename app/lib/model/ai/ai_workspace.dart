@@ -199,11 +199,28 @@ class AppAgentWorkspace implements AgentWorkspace {
     try {
       ProjectTree.fromTree(next, local: host.project, id: host.project.id);
       return null;
+    } on TypeError catch (e) {
+      // A value inside a field (a lane's points, a device's params) of the wrong JSON type: say so, not a Dart cast.
+      final m = RegExp(r"type '(\w+)[^']*' is not a subtype of type '(\w+)").firstMatch('$e');
+      return m == null
+          ? 'a value has the wrong type'
+          : 'a value inside a field is ${_jsonKind(m[1]!)} where the project takes ${_jsonKind(m[2]!)}: check the '
+              'nested values the edit sets (caw_schema, or read the field first)';
     } on Object catch (e) {
       final text = '$e';
       return text.length > 300 ? '${text.substring(0, 300)}…' : text;
     }
   }
+
+  static String _jsonKind(String dart) => switch (dart) {
+        'String' => 'a string',
+        'int' || 'double' || 'num' => 'a number',
+        'bool' => 'true or false',
+        'List' => 'a list',
+        'Map' || '_Map' || 'LinkedHashMap' => 'an object',
+        'Null' => 'null',
+        _ => 'another type',
+      };
 
   @override
   void commit(CollabTree next, Set<String> touched, String label, AgentIdentity agent) {
@@ -491,6 +508,38 @@ class AppAgentWorkspace implements AgentWorkspace {
             },
         ],
     };
+  }
+
+  @override
+  List<String> warningsFor(Set<String> nodes) {
+    final t = readTree();
+    if (t == null) return const [];
+    final p = host.project;
+    final layers = <String>{};
+    for (final id in nodes) {
+      final n = t.node(id);
+      final track = n?.kind == 'send' ? t.node(n!.parent) : n;
+      if (track?.kind == 'track' && track!.fields['id'] is String) layers.add(track.fields['id'] as String);
+    }
+    if (layers.isEmpty) return const [];
+    final plan = RoutingPlan.of(p);
+    String nameOf(String id) => p.layers.where((l) => l.id == id).firstOrNull?.name ?? id;
+    return [
+      for (final l in p.layers)
+        if (layers.contains(l.id))
+          for (final s in l.sends)
+            if (!s.mute && s.to == plan.outputOf(l))
+              '${l.name} sends to ${nameOf(s.to)}, which it already outputs to: it is heard there twice (remove the '
+                  'send, or set its output elsewhere)',
+    ];
+  }
+
+  @override
+  String get viewKey {
+    final v = host.view;
+    // While playing, the playhead moves every moment: only that it plays counts.
+    return [v.playing ? 'playing' : v.playheadStep, v.selectedTrack, (v.selectedClips.toList()..sort()).join(','),
+      v.timeSelection, v.selectedNotes?.pattern, v.selectedNotes?.notes.join(',')].join('|');
   }
 
   @override

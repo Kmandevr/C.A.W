@@ -95,6 +95,12 @@ class FakeWorkspace implements AgentWorkspace {
   Map<String, Object?>? deviceParams(String device, {String? prefix, bool all = false}) => null;
 
   @override
+  String get viewKey => '';
+
+  @override
+  List<String> warningsFor(Set<String> nodes) => const [];
+
+  @override
   List<Map<String, Object?>> presets({String? component, String? kind}) => const [{'preset': 'Init', 'name': 'Init', 'kind': 'device', 'source': 'built-in', 'component': 'org.caw.flagship'}];
 
   /// What caw_context answers.

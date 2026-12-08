@@ -62,6 +62,14 @@ abstract interface class AgentWorkspace {
   /// for an unknown device.
   Map<String, Object?>? deviceParams(String device, {String? prefix, bool all = false});
 
+  /// What a read shows beside the tree (the stopped playhead, the selection) as text, so a revision moves with it;
+  /// '' when nothing.
+  String get viewKey;
+
+  /// What an applied edit that touched [nodes] leaves odd but allowed (a track sending to the bus it already outputs
+  /// to), one line each for the AI; empty when nothing.
+  List<String> warningsFor(Set<String> nodes);
+
   /// Presets an AI can apply, built-in and the user's own: each `{preset, name, kind, source, component}` (a track
   /// preset's `template` for caw_add_track), only those of [component] or [kind] (`device` or `track`) when given.
   List<Map<String, Object?>> presets({String? component, String? kind});

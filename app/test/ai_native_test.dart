@@ -177,4 +177,54 @@ void main() {
     final every = (await tools.call('caw_device_params', {'device': kit.uid, 'all': true}, caller)).structured!;
     expect(every['values'], hasLength(6));
   });
+
+  test('reads carry a revision; if_changed_since answers unchanged; edit results give the new state', () async {
+    final first = (await tools.call('caw_context', {}, caller)).structured!;
+    final rev = first['revision'] as int;
+    expect((await tools.call('caw_context', {'if_changed_since': rev}, caller)).structured, {'unchanged': true, 'revision': rev});
+    final summary = (await tools.call('caw_project_summary', {'if_changed_since': rev}, caller)).structured!;
+    expect(summary['unchanged'], isTrue, reason: 'one revision for every read');
+    // The stopped playhead and the selection count; a playing playhead doesn't.
+    host.view = const AgentView(playheadStep: 8);
+    final moved = (await tools.call('caw_context', {'if_changed_since': rev}, caller)).structured!;
+    expect(moved['revision'], greaterThan(rev));
+    expect(moved.containsKey('tracks') || moved.containsKey('song'), isTrue, reason: 'answered in full');
+    final rev2 = moved['revision'] as int;
+    host.view = const AgentView(playheadStep: 20, playing: true);
+    final rev3 = (await tools.call('caw_context', {}, caller)).structured!['revision'] as int;
+    host.view = const AgentView(playheadStep: 40, playing: true);
+    expect((await tools.call('caw_context', {'if_changed_since': rev3}, caller)).structured!['unchanged'], isTrue);
+    expect(rev3, greaterThan(rev2));
+    // An edit answers with what it changed and the revision after it.
+    final drums = node('track', 'drums');
+    final edit = await call('caw_set_track', {'track': drums, 'volume': 0.5});
+    final state = edit['state'] as Map;
+    expect(state[drums], {'kind': 'track', 'name': 'Drums', 'volume': 0.5});
+    expect(edit['revision'], greaterThan(rev3));
+    final again = (await tools.call('caw_read_node', {'id': drums, 'if_changed_since': edit['revision']}, caller)).structured!;
+    expect(again['unchanged'], isTrue);
+    await expectLater(tools.call('caw_context', {'if_changed_since': 'x'}, caller),
+        throwsA(isA<ArgumentError>().having((e) => '${e.message}', 'message', contains('revision number'))));
+  });
+
+  test('a value of the wrong type names the field; a send to the bus a track outputs to warns', () async {
+    final drums = node('track', 'drums');
+    for (final (field, value, says) in [
+      ('volume', 'loud', 'track field "volume" takes a number, not a string'),
+      ('mute', 3, 'track field "mute" takes true or false, not a number'),
+      ('pan', [1], 'track field "pan" takes a number, not a list'),
+    ]) {
+      final r = await tools.call('caw_apply_edit', {'ops': [{'op': 'set', 'node': drums, 'field': field, 'value': value}],
+        'label': 'x'}, caller);
+      expect(r.isError, isTrue);
+      expect(r.text, contains(says));
+    }
+    // A bus folder holding the drums: they output to it already, so a send there too is heard twice.
+    host.project.layers.add(LayerDoc(id: 'fx', name: 'FX', color: 4, isFolder: true));
+    host.project.layers.firstWhere((l) => l.id == 'drums').parentId = 'fx';
+    final r = await call('caw_set_track', {'track': drums, 'sends': [{'to': node('track', 'fx')}]});
+    expect(r['warnings'], [contains('Drums sends to FX, which it already outputs to')]);
+    final keys = await call('caw_set_track', {'track': node('track', 'keys'), 'sends': [{'to': node('track', 'fx')}]});
+    expect(keys.containsKey('warnings'), isFalse);
+  });
 }
