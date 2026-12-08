@@ -1,0 +1,340 @@
+// The open project as the AI connector's workspace: the project as a caw_collab tree, checked back through the
+// project file's own reader, and an AI's edit applied as another author's change (no step of the user's undo; the
+// user's own steps skip what it changed). Native code: a C++ component's source or dependencies, or a device that loads
+// one, asks unless the user's existing trust choice covers that exact source. Higher-level actions are made with the
+// app's own model on a copy of the project and turned into tree ops.
+import 'dart:convert';
+
+import 'package:caw_collab/caw_collab.dart';
+import 'package:caw_collab/mcp.dart';
+
+import '../../engine/component_info.dart' show NativeComponentInfo;
+import '../../engine/engine.dart' show NativeComponentTrust;
+import '../app_state.dart';
+import '../collab/project_ops.dart' show ProjectDelete, ProjectOp;
+import '../collab/project_tree.dart';
+import '../collab/tree_diff.dart';
+import '../cpp_component.dart';
+import '../files_catalog.dart';
+import '../native_trust.dart';
+import '../project.dart';
+import '../templates.dart';
+
+/// What the workspace needs from the app, so it can be tested without an engine.
+abstract interface class AgentProjectHost {
+  /// The open project.
+  ProjectDoc get project;
+
+  /// Why the project can't take an edit now, or null.
+  String? get editBlocked;
+
+  /// Makes [next] the open project as [agent]'s edit; [touched] names what it changed.
+  void applyAgentProject(ProjectDoc next, Iterable<ProjectOp> touched, AgentIdentity agent);
+
+  /// The user's trust choice for exactly [fingerprint] of [componentId] (null: none, it would ask).
+  NativeComponentTrust? trustFor(String componentId, String fingerprint);
+
+  /// Name, tempo and the like for `caw_status`.
+  Map<String, Object?> status();
+
+  /// The track templates (bundled and the user's).
+  List<TemplateDoc> get trackTemplates;
+
+  /// The engine's built-in and loaded components.
+  List<NativeComponentInfo> get components;
+}
+
+/// The workspace over an [AgentProjectHost].
+class AppAgentWorkspace implements AgentWorkspace {
+  AppAgentWorkspace(this.host, {this.renderer = const UnavailableRenderer()});
+
+  final AgentProjectHost host;
+
+  @override
+  final AgentRenderer renderer;
+
+  static const _cppField = 'cpp_components';
+
+  /// Parameters listed per component in `caw_list_components` (the drums have thousands).
+  static const maxListedParams = 64;
+
+  @override
+  CollabTree? readTree() => ProjectTree.toTree(host.project, author: AgentIdentity.local.id);
+
+  @override
+  String? get projectId => host.project.id;
+
+  @override
+  Map<String, Object?> status() => host.status();
+
+  @override
+  String? get editBlocked => host.editBlocked;
+
+  @override
+  String? check(CollabTree next) {
+    if (_components(next.node(rootId)?.fields[_cppField]) == null) {
+      return 'cpp_components must be a list of components, each with its own non-empty component_id';
+    }
+    try {
+      ProjectTree.fromTree(next, local: host.project, id: host.project.id);
+      return null;
+    } on Object catch (e) {
+      final text = '$e';
+      return text.length > 300 ? '${text.substring(0, 300)}…' : text;
+    }
+  }
+
+  @override
+  void commit(CollabTree next, Set<String> touched, String label, AgentIdentity agent) {
+    final ProjectDoc doc;
+    try {
+      doc = ProjectTree.fromTree(next, local: host.project, id: host.project.id);
+    } on Object catch (e) {
+      throw StateError('The project reader refused the edit: $e');
+    }
+    // Conservative: every touched node counts as changed as a whole, so none of the user's own undo steps puts back
+    // something the AI changed since.
+    host.applyAgentProject(doc, [for (final id in touched) ProjectDelete(_projectId(next, id))], agent);
+  }
+
+  /// The project's own id for node [id] (a track's, clip's or pattern's `id` field), else the node id (a device's,
+  /// send's or lane's uid).
+  static String _projectId(CollabTree t, String id) {
+    final f = t.node(id)?.fields['id'];
+    return f is String ? f : id;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Native code
+
+  /// The project's C++ components by component id, or null when [value] isn't a list of them with distinct,
+  /// non-empty component ids (such a list is refused, never trusted).
+  static Map<String, CppComponentDoc>? _components(Object? value) {
+    if (value == null) return const {};
+    if (value is! List) return null;
+    final out = <String, CppComponentDoc>{};
+    try {
+      for (final c in value) {
+        if (c is! Map) return null;
+        final doc = CppComponentDoc.fromJson(Map<String, dynamic>.from(c));
+        if (doc.componentId.isEmpty || out.containsKey(doc.componentId)) return null;
+        out[doc.componentId] = doc;
+      }
+    } on Object {
+      return null;
+    }
+    return out;
+  }
+
+  /// The component a device op makes a device load, when it is one of the project's C++ components.
+  static String? _deviceComponent(Op op, CollabTree before) {
+    final cpp = _components(before.node(rootId)?.fields[_cppField]) ?? const {};
+    Object? id;
+    if (op is InsertOp && op.kind == 'device') id = op.fields['id'];
+    if (op is SetOp && op.field == 'id' && before.node(op.node)?.kind == 'device') id = op.value;
+    if (op is ReviveOp && before.node(op.node)?.kind == 'device') id = before.node(op.node)!.fields['id'];
+    return id is String && cpp.containsKey(id) ? id : null;
+  }
+
+  @override
+  bool isNative(Op op, CollabTree before) =>
+      (op is SetOp && op.node == rootId && op.field == _cppField) || _deviceComponent(op, before) != null;
+
+  bool _trusted(CppComponentDoc c) =>
+      host.trustFor(c.componentId, NativeTrustStore.sourceFingerprint(c)) == NativeComponentTrust.trusted;
+
+  @override
+  bool nativeTrusted(Op op, CollabTree before) {
+    final had = _components(before.node(rootId)?.fields[_cppField]);
+    final device = _deviceComponent(op, before);
+    if (device != null) return had != null && _trusted(had[device]!);
+    if (op is! SetOp) return false;
+    final now = _components(op.value);
+    if (now == null || had == null) return false;
+    for (final c in now.values) {
+      final old = had[c.componentId];
+      final sameSource = old != null && NativeTrustStore.sourceFingerprint(old) == NativeTrustStore.sourceFingerprint(c);
+      // A new component's dependencies count as unchanged only when it has none.
+      final sameDeps = jsonEncode(old?.dependencies ?? const <String, String>{}) == jsonEncode(c.dependencies);
+      if (sameSource && sameDeps) continue;  // unchanged
+      if (!sameDeps || !_trusted(c)) return false;
+    }
+    return true;
+  }
+
+  @override
+  List<NativeChange> describeNative(Op op, CollabTree before) {
+    final had = _components(before.node(rootId)?.fields[_cppField]) ?? const {};
+    final device = _deviceComponent(op, before);
+    if (device != null) {
+      // A device that loads a component: the whole source the user would be trusting.
+      return [
+        for (final f in had[device]!.files.entries) NativeChange(component: device, file: f.key, before: f.value, after: f.value),
+      ];
+    }
+    if (op is! SetOp) return const [];
+    final now = _components(op.value) ?? const {};
+    final out = <NativeChange>[];
+    for (final id in {...had.keys, ...now.keys}) {
+      final a = had[id], b = now[id];
+      for (final file in {...?a?.files.keys, ...?b?.files.keys}) {
+        final x = a?.files[file], y = b?.files[file];
+        if (x != y) out.add(NativeChange(component: id, file: file, before: x, after: y));
+      }
+      final da = a == null ? null : const JsonEncoder.withIndent('  ').convert(a.dependencies);
+      final db = b == null ? null : const JsonEncoder.withIndent('  ').convert(b.dependencies);
+      if (da != db) out.add(NativeChange(component: id, file: '(dependencies)', before: da, after: db));
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Higher-level actions
+
+  @override
+  List<Map<String, Object?>> trackTemplates() =>
+      [for (final t in host.trackTemplates) {'id': t.id, 'name': t.name, 'summary': t.summary}];
+
+  @override
+  List<Map<String, Object?>> components() => [
+        for (final c in host.components)
+          {
+            'id': c.id,
+            'name': c.name,
+            'role': c.role,
+            'parameterCount': c.parameters.length,
+            'parameters': [
+              for (final p in c.parameters.take(maxListedParams))
+                {'id': p.id, 'name': p.name, 'min': p.min, 'max': p.max, 'default': p.defaultValue},
+            ],
+          },
+        for (final c in host.project.cppComponents) {'id': c.componentId, 'name': c.name, 'role': 'project C++ component'},
+      ];
+
+  @override
+  List<Op> opsFor(AgentAction action, CollabTree current) {
+    final copy = ProjectDoc.fromJson(jsonDecode(jsonEncode(host.project.toJson())) as Map<String, dynamic>);
+    switch (action) {
+      case AddTrackAction(:final templateId, :final name):
+        if (templateId != null) {
+          final t = host.trackTemplates.where((t) => t.id == templateId).firstOrNull;
+          if (t == null) throw ArgumentError('No track template $templateId (caw_list_templates)');
+          final prepared = prepareTrackTemplate(t);
+          if (prepared == null) throw ArgumentError('Track template $templateId has no tracks');
+          prepared.apply(copy);
+          if (name != null) prepared.layers.first.name = name;
+        } else {
+          copy.layers.add(LayerDoc(id: newId('l'), name: name ?? 'Track ${copy.layers.length + 1}',
+              color: copy.layers.length % LayerDoc.trackColors));
+        }
+      case WritePatternAction(:final id, :final name, :final source):
+        // The project keeps only modules whose source is pattern code: anything else would delete the pattern.
+        if (!isPatternSource(source)) {
+          throw ArgumentError('source must be pattern code, starting with its header (---, kind: pattern, length, '
+              '---): keep the header the pattern has now (caw_read_code)');
+        }
+        if (id == null) {
+          copy.modules.add(ModuleDoc(id: newId('m'), name: name ?? 'Pattern ${copy.modules.length + 1}', source: source));
+        } else {
+          final m = copy.modules.where((m) => m.id == _projectIdOf(current, id, 'pattern')).firstOrNull;
+          if (m == null) throw ArgumentError('No pattern $id');
+          m
+            ..source = source
+            ..runSource = source;
+          if (name != null) m.name = name;
+        }
+      case SetParameterAction(:final device, :final param, :final value):
+        final use = _devices(copy).where((d) => d.uid == device).firstOrNull;
+        if (use == null) throw ArgumentError('No device $device');
+        final info = host.components.where((c) => c.id == use.id).firstOrNull;
+        if (info != null) {
+          final p = info.parameters.where((p) => p.id == param).firstOrNull;
+          if (p == null) throw ArgumentError('${use.id} has no parameter $param (caw_list_components)');
+          if (value < p.min || value > p.max) throw ArgumentError('$param must be from ${p.min} to ${p.max}');
+        }
+        use.params[param] = value;
+      case SetTrackAction(:final track, :final name, :final volume, :final pan, :final mute, :final solo):
+        final l = copy.layers.where((l) => l.id == _projectIdOf(current, track, 'track')).firstOrNull;
+        if (l == null) throw ArgumentError('No track $track');
+        if (name != null) l.name = name;
+        if (volume != null) l.volume = volume;
+        if (pan != null) l.pan = pan;
+        if (mute != null) l.mute = mute;
+        if (solo != null) l.solo = solo;
+      case AddDeviceAction(:final track, :final component, :final instrument):
+        final known = host.components.any((c) => c.id == component) ||
+            copy.cppComponents.any((c) => c.componentId == component);
+        if (!known) throw ArgumentError('No component $component (caw_list_components)');
+        if (track == null) {
+          if (instrument) throw ArgumentError('The master has no instrument');
+          copy.masterComponents.add(ComponentUseDoc(component));
+        } else {
+          final l = copy.layers.where((l) => l.id == _projectIdOf(current, track, 'track')).firstOrNull;
+          if (l == null) throw ArgumentError('No track $track');
+          if (instrument) {
+            if (l.instrument != null) throw ArgumentError('Track $track has an instrument: delete it first');
+            l.instrument = ComponentUseDoc(component);
+          } else {
+            l.components.add(ComponentUseDoc(component));
+          }
+        }
+    }
+    final next = ProjectTree.toTree(copy, author: AgentIdentity.local.id);
+    return treeDiff(current, next, author: AgentIdentity.local.id);
+  }
+
+  /// The project's own id of node [node] of [kind] (a track's or pattern's `id` field).
+  static String? _projectIdOf(CollabTree t, String node, String kind) {
+    final n = t.node(node);
+    if (n == null || n.kind != kind || !t.isVisible(node)) return null;
+    final id = n.fields['id'];
+    return id is String ? id : null;
+  }
+
+  static Iterable<ComponentUseDoc> _devices(ProjectDoc p) sync* {
+    yield* p.masterComponents;
+    for (final l in p.layers) {
+      if (l.instrument != null) yield l.instrument!;
+      yield* l.components;
+      yield* l.noteComponents;
+    }
+  }
+}
+
+/// [AgentProjectHost] over the running app.
+class AppStateAgentHost implements AgentProjectHost {
+  AppStateAgentHost(this.state);
+  final AppState state;
+
+  @override
+  ProjectDoc get project => state.project;
+
+  @override
+  String? get editBlocked {
+    if (state.starting) return 'C.A.W is still starting';
+    if (state.sessionSongWaits) return 'The user is recording or previewing: try again in a moment';
+    return null;
+  }
+
+  @override
+  void applyAgentProject(ProjectDoc next, Iterable<ProjectOp> touched, AgentIdentity agent) =>
+      state.applySessionSong(next, touched);
+
+  @override
+  NativeComponentTrust? trustFor(String componentId, String fingerprint) =>
+      state.nativeComponents?.trust.decide(componentId, fingerprint);
+
+  @override
+  Map<String, Object?> status() => {
+        'project': state.project.name,
+        'bpm': state.project.bpm,
+        'tracks': state.project.layers.length,
+        'patterns': state.project.modules.length,
+      };
+
+  @override
+  List<TemplateDoc> get trackTemplates => state.trackTemplates;
+
+  @override
+  List<NativeComponentInfo> get components => state.nativeCatalog;
+}
