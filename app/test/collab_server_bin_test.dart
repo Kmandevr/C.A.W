@@ -82,10 +82,11 @@ void main() {
     }
     expect(link.fingerprint, server.net.certificate.fingerprint);
     expect(link.candidates.single.host, '127.0.0.1');
-    final logged = File('${dir.path}/data/logs/server.log').existsSync()
-        ? File('${dir.path}/data/logs/server.log').readAsStringSync()
-        : run.out.toString();
-    expect(logged, isNot(contains(link.code)), reason: 'the code goes to the terminal only, never the log');
+    final logFile = File('${dir.path}/data/logs/caw-server.log');
+    expect(logFile.readAsStringSync(), contains('pairing_code_issued'));
+    for (final logged in [logFile.readAsStringSync(), run.out.toString()]) {
+      expect(logged, isNot(contains(link.code)), reason: 'the code goes to the terminal only, never the log');
+    }
 
     // A wrong code, then the right one.
     final phone = await DeviceKey.generate();

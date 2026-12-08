@@ -1,4 +1,4 @@
-# App checks: analysis and tests on every pull request; the Android APK, Windows app and session host on Main or on demand;
+# App checks: analysis and tests on every pull request; the Android APK, Windows app and server on Main or on demand;
 # a GitHub Release (pre-release while in beta) from a version tag or from Run workflow with "release"; and each
 # push to Main that builds replaces the rolling "Every change" pre-release (tag latest-main). Both publish the
 # small-update manifest and patches (scripts/update-delta.js).
@@ -518,21 +518,23 @@ jobs:
           path: caw-windows.zip
           retention-days: 30
 
-  # The standalone session host (app/packages/caw_collab/bin/caw_host.dart, docs/app.md "caw_collab"): built with
-  # `dart compile exe` on each target's own runner, run once (--version, --help) and uploaded; the Linux x64 job also
-  # builds its container image (not pushed). Like the installables: on Main or on demand, never on a pull request.
+  # The dedicated server and the MCP bridge (app/packages/caw_collab/bin/caw_server.dart and caw_mcp.dart,
+  # docs/server.md): built with `dart compile exe` on each target's own runner (stamped with app/pubspec.yaml's
+  # version, the app version sessions expect), run once (--version, --help), and uploaded with a SHA-256 file each;
+  # the Linux x64 job also builds the source container image (not pushed). A release attaches them and the
+  # server-image job pushes the release image. Like the installables: on Main or on demand, never on a pull request.
   # The Dart SDK is the one the pinned Flutter (FLUTTER_VERSION) bundles, from Dart's archive, checked by SHA-256.
-  host:
-    name: Session host (${{ matrix.name }})
+  server:
+    name: Server (${{ matrix.name }})
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.installables)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux x64, os: ubuntu-24.04, sdk: linux-x64, sha: ea864bc64df30a6b8bdf30b2e32550f7717d9a890de8f40293aeabb924fe232b, exe: caw_host, artifact: caw-host-linux-x64, docker: true }
-          - { name: Linux Arm64, os: ubuntu-24.04-arm, sdk: linux-arm64, sha: 19a731647c3ed55058ee46dde00330150e6a8729bb6121b4a31e86084c8a3e6d, exe: caw_host, artifact: caw-host-linux-arm64, docker: false }
-          - { name: Windows x64, os: windows-2025, sdk: windows-x64, sha: aed8e4a8932ce8fa18ea32f990e43b4a1c9390a4c73777ab6fdf77fc9f4524d1, exe: caw_host.exe, artifact: caw-host-windows-x64, docker: false }
+          - { name: Linux x64, os: ubuntu-24.04, sdk: linux-x64, sha: ea864bc64df30a6b8bdf30b2e32550f7717d9a890de8f40293aeabb924fe232b, ext: "", target: linux-x64, docker: true }
+          - { name: Linux Arm64, os: ubuntu-24.04-arm, sdk: linux-arm64, sha: 19a731647c3ed55058ee46dde00330150e6a8729bb6121b4a31e86084c8a3e6d, ext: "", target: linux-arm64, docker: false }
+          - { name: Windows x64, os: windows-2025, sdk: windows-x64, sha: aed8e4a8932ce8fa18ea32f990e43b4a1c9390a4c73777ab6fdf77fc9f4524d1, ext: .exe, target: windows-x64, docker: false }
     env:
       DART_VERSION: 3.13.5
     steps:
@@ -548,30 +550,42 @@ jobs:
       - name: Build
         shell: bash
         working-directory: app/packages/caw_collab
+        env:
+          EXT: ${{ matrix.ext }}
         run: |
+          version=$(sed -n 's/^version: *\([^+]*\).*/\1/p' ../../pubspec.yaml)
           dart --disable-analytics
           dart pub get --enforce-lockfile  # the committed pubspec.lock, exactly
           mkdir -p build
-          dart compile exe bin/caw_host.dart -o "build/${{ matrix.exe }}"
-      - name: Run it once
+          dart compile exe "-DCAW_APP_VERSION=$version" bin/caw_server.dart -o "build/caw-server$EXT"
+          dart compile exe bin/caw_mcp.dart -o "build/caw-mcp$EXT"
+          cd build
+          for f in "caw-server$EXT" "caw-mcp$EXT"; do
+            sha256sum "$f" > "$f.sha256"
+          done
+      - name: Run them once
         shell: bash
-        working-directory: app/packages/caw_collab
+        working-directory: app/packages/caw_collab/build
+        env:
+          EXT: ${{ matrix.ext }}
         run: |
-          "build/${{ matrix.exe }}" --version
-          "build/${{ matrix.exe }}" --help > /dev/null
+          "./caw-server$EXT" --version
+          "./caw-server$EXT" --help > /dev/null
+          "./caw-mcp$EXT" --version
+          "./caw-mcp$EXT" --help > /dev/null
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact }}
-          path: app/packages/caw_collab/build/${{ matrix.exe }}
+          name: caw-server-${{ matrix.target }}
+          path: app/packages/caw_collab/build/
           retention-days: 30
       - name: Build the container image
         if: matrix.docker
-        run: docker build -f app/packages/caw_collab/Dockerfile -t caw-host:check app/packages
+        run: docker build -f app/packages/caw_collab/Dockerfile -t caw-server:check app/packages
 
   release:
     name: GitHub Release
     # Publishes only after analysis and the Dart tests pass, not just the builds.
-    needs: [analyze, tests, android, windows]
+    needs: [analyze, tests, android, windows, server]
     if: >-
       startsWith(github.ref, 'refs/tags/v') ||
       (github.event_name == 'workflow_dispatch' && inputs.installables && inputs.release)
@@ -590,6 +604,11 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           name: caw-windows-zip
+      # caw-server and caw-mcp for each target, each in its own folder (server/caw-server-<target>/).
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: caw-server-*
+          path: server
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -611,6 +630,18 @@ jobs:
           mv caw-android.apk "caw-$version-android.apk"
           mv caw-windows.zip "caw-$version-windows.zip"
           mv caw-android-symbols.zip "caw-$version-android-symbols.zip"
+          # The server and the MCP bridge: <program>-<version>-<target>[.exe], each with a .sha256 file.
+          server_files=()
+          for target in linux-x64 linux-arm64 windows-x64; do
+            ext=""; [[ "$target" == windows-* ]] && ext=".exe"
+            for program in caw-server caw-mcp; do
+              f="$program-$version-$target$ext"
+              (cd "server/caw-server-$target" && sha256sum -c "$program$ext.sha256")
+              mv "server/caw-server-$target/$program$ext" "$f"
+              sha256sum "$f" > "$f.sha256"
+              server_files+=("$f")
+            done
+          done
           # Small updates: a manifest of every file, and patches from the channel's previous release where they
           # are smaller (scripts/update-delta.js applies each one and checks it before it is published).
           sudo apt-get install -y -q bsdiff >/dev/null || echo "::warning::bsdiff did not install: changed Windows files go whole."
@@ -632,13 +663,15 @@ jobs:
             echo "- Android (arm64): caw-$version-android.apk"
             echo "- Windows (x64): caw-$version-windows.zip, unzip and run caw.exe"
             echo "- Android debug symbols (for decoding a reported stack trace): caw-$version-android-symbols.zip"
+            echo "- Dedicated server, optional (Linux x64 and Arm64, Windows x64): caw-server-$version-<target>, the MCP"
+            echo "  stdio bridge caw-mcp-$version-<target>, or the image ghcr.io/kmandevr/caw-server:$version"
             if [ "$SIGNED" != "true" ]; then
               echo
               echo "This APK is signed with a throwaway key: uninstall the previous C.A.W. before installing it."
             fi
             echo
             # One line per asset; the app's updater checks a download against it (app/packages/caw_services/lib/updates/releases.dart).
-            for f in "caw-$version-android.apk" "caw-$version-windows.zip" "caw-$version-android-symbols.zip" "${update_assets[@]}"; do
+            for f in "caw-$version-android.apk" "caw-$version-windows.zip" "caw-$version-android-symbols.zip" "${update_assets[@]}" "${server_files[@]}"; do
               echo "SHA256 $f: $(sha256sum "$f" | cut -d' ' -f1)"
             done
           } > notes.md
@@ -646,7 +679,51 @@ jobs:
           [[ "$version" == *-* ]] && prerelease="--prerelease"
           gh release create "$tag" --target "$GITHUB_SHA" --title "C.A.W. $version" $prerelease \
             --notes-file notes.md --generate-notes \
-            "caw-$version-android.apk" "caw-$version-windows.zip" "caw-$version-android-symbols.zip" "${update_assets[@]}"
+            "caw-$version-android.apk" "caw-$version-windows.zip" "caw-$version-android-symbols.zip" "${update_assets[@]}" \
+            "${server_files[@]}" "${server_files[@]/%/.sha256}"
+
+  # The release's server as a container image, ghcr.io/kmandevr/caw-server:<version> (and :latest for a final
+  # release), for linux/amd64 and linux/arm64, from the same binaries the release attached
+  # (app/packages/caw_collab/Dockerfile.release: nothing is compiled or run for the other platform, so no emulator).
+  # Only this job may write packages, with the workflow's own token.
+  server-image:
+    name: Server container image
+    needs: [release]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: caw-server-linux-*
+          path: server
+      - name: Build and push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version: *\([^+]*\).*/\1/p' app/pubspec.yaml)
+          ctx="$RUNNER_TEMP/image"
+          mkdir -p "$ctx/data"
+          for pair in amd64:linux-x64 arm64:linux-arm64; do
+            arch="${pair%%:*}"; target="${pair#*:}"
+            mkdir -p "$ctx/bin/$arch"
+            for program in caw-server caw-mcp; do
+              (cd "server/caw-server-$target" && sha256sum -c "$program.sha256")
+              cp "server/caw-server-$target/$program" "$ctx/bin/$arch/"
+            done
+          done
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/caw-server"
+          tags=(-t "$image:$version")
+          if [[ "$version" != *-* ]]; then tags+=(-t "$image:latest"); fi
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use --driver docker-container
+          docker buildx build --platform linux/amd64,linux/arm64 -f app/packages/caw_collab/Dockerfile.release \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$version" \
+            "${tags[@]}" --push "$ctx"
+          docker logout ghcr.io
 
   # "Every change" (owner, 2026-11-12): each push to Main that builds is published as one rolling pre-release,
   # tag latest-main, whose assets and notes are replaced each time. Never the repository's "latest" release, and

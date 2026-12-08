@@ -1,0 +1,21 @@
+# The release image of caw-server, ghcr.io/kmandevr/caw-server (the server-image job in .github/workflows/app.yml):
+# the release's own Linux binaries on an empty image, for linux/amd64 and linux/arm64. The build context holds
+# bin/<arch>/caw-server, bin/<arch>/caw-mcp and an empty data/ folder; nothing is compiled or run here, so one
+# runner builds both platforms. Dockerfile in this folder builds the same image from source.
+#
+# Assumption (Docker Hub, checked 2026-12-03; re-check on each bump): the official dart:3.13.5 image is the Dart
+# that Flutter 3.47.7 bundles, published for amd64 and arm64, and its /runtime/ holds what an AOT executable needs.
+FROM dart:3.13.5 AS runtime
+
+FROM scratch
+ARG TARGETARCH
+COPY --from=runtime /runtime/ /
+COPY --chmod=0755 bin/${TARGETARCH}/caw-server bin/${TARGETARCH}/caw-mcp /app/
+COPY --chown=65532:65532 data/ /data/
+# An unprivileged user: the server needs no root.
+USER 65532:65532
+VOLUME /data
+EXPOSE 7420
+ENTRYPOINT ["/app/caw-server"]
+# Why IPv4 and how ports are reached: see Dockerfile.
+CMD ["--data", "/data", "--bind", "0.0.0.0"]
