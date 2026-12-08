@@ -1,6 +1,6 @@
 # Handoff
 
-Commit: c973abc on the branch; Main 8ede38e (Main: #339 G15, #340 G16, #341 G17, #342 collab telemetry; Telemetry #1 merged, NOT deployed; Flutter /opt/fl/flutter/bin)
+Commit: 4c4c7f4 on the branch; Main 63b2730 (Main: #339 G15, #340 G16, #341 G17, #342 collab telemetry; Telemetry #1 merged, NOT deployed; Flutter /opt/fl/flutter/bin)
 Branch: ccr-bd7ac4df-86w0bh (the only branch this session may push, in both repositories; restart it from Main after each merge, never force-push)
 
 ## Goal
@@ -23,8 +23,9 @@ The main session coordinates only: plan, merge, record decisions, keep this file
 - Away (owner): raise Arm64 cost ceilings only (overshoot + margin, documented); release 1.1.4-alpha.N after each merged batch (collab UI hidden until done); if usage runs low, merge what's built first, then G15, then UI.
 
 ## In flight
-- Session branch pushed = Main + session UI + Stop/Pause + song bridge (3 security rounds) + Windows DNS-SD + native test fix + 1.1.5 B1 isolation ring (review fixes in; ctest 31/31, TSan/ASan 15/15). Branch dispatch 47314958678 green (before B1).
-- PR creation denied by the permission classifier: owner must open it or allow `gh api` POST pulls (body: scratchpad pr-ui.md). engine.yml runs only on Main/PRs, so isolation_win.cpp is first compiled by the PR. Then merge, version PR 1.1.4-alpha.3, release.
+- #343 merged by the owner (2026-12-04) + owner commits switching CAW_COLLAB on in app.yml's release builds; Main then red (flag test, sanitizer stress ramp) and the owner-made v1.1.4-alpha.3 release has no assets (title says 1.1.3-alpha.10).
+- Fix on the branch (4c4c7f4, pushed): flag test checks only the two release builds pass it; stress ramp at 12 kHz under sanitizers; docs; changes/live-collaboration.md. PR creation denied by the classifier: owner opens it. Then merge, version PR 1.1.4-alpha.4 (alpha.3 tag taken), release.
+- B3 (caw_plugin_host + IsolatedProcessor) done on worktree branch b3-host (c74ff22, b3a265d), not merged; review running. Merge after the fix PR, with CAW_ISOLATED_HOST=ON in engine.yml.
 
 ## Next
 1. 1.1.5 batches (Hub plugin-hosting-plan.md "Build batches"): B3 host exe + IsolatedProcessor next, then B7 CLAP, B9 scan policy; B2 needs the owner's phone. One agent at a time (usage warning).
