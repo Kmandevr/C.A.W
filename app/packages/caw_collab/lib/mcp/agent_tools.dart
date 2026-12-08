@@ -11,6 +11,7 @@ import '../tree.dart';
 import '../ops.dart' show InsertOp, MoveOp, Op, SetOp, TextOp;
 import 'agent_guide.dart';
 import 'edits.dart';
+import 'messages.dart';
 import 'more_tools.dart';
 import 'native_tools.dart';
 import 'permissions.dart';
@@ -44,6 +45,8 @@ class CawAgentTools implements McpToolHost {
 
   final _jobs = <String, Future<RenderOutcome>>{};
   int _jobSeq = 0;
+  /// The AI's notes to the user (`caw_note`), for the app's activity panel.
+  final AgentMessages messages = AgentMessages();
 
   /// The most characters one tool result carries.
   static const maxResultChars = 200000;
@@ -279,6 +282,7 @@ class CawAgentTools implements McpToolHost {
       ...moreToolDefs,
       ...nativeToolDefs,
       ...mixToolDefs,
+      (cawNoteTool, null),
     ])
       d.$1.name: d,
   };
@@ -645,6 +649,12 @@ class CawAgentTools implements McpToolHost {
       case 'caw_context':
         final c = workspace.context();
         return c == null ? ToolResult.error('No project is open in C.A.W') : _data(c);
+      case 'caw_note':
+        final kind = AgentMessageKind.byWire(a['kind']), text = a['text'];
+        if (kind == null) throw ArgumentError('kind must be plan, reply or question');
+        if (text is! String || text.length > 4000) throw ArgumentError('text must be a string of at most 4000 characters');
+        final n = messages.add(kind, text, agent: agent, client: caller.label);
+        return _data({'shown': true, if (n.cut) 'cutTo': AgentMessages.maxChars});
     }
     final more = moreAction(name, a) ?? nativeAction(name, a);
     if (more != null) return _action(more.$1, more.$2, name, caller);

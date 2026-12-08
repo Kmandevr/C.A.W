@@ -73,6 +73,9 @@ class ToolHelp {
 /// Every tool's help, by name.
 const Map<String, ToolHelp> cawToolHelp = {
   'caw_help': ToolHelp('This guide in full: the workflow, the facts and every tool with an example.', '{}'),
+  'caw_note': ToolHelp('Talk to the user in C.A.W\'s activity panel: one short plan before you work, one short reply when done, a question when you need them.',
+      '{"kind": "plan", "text": "Add a piano in E Phrygian under the chorus, bars 9-16."}',
+      'Don\'t narrate each step: every change already shows as a chip. At most 1500 characters.'),
   'caw_status': ToolHelp('First: what runs without asking, the limits, whether a project is open.', '{}'),
   'caw_context': ToolHelp('The whole song at once, in bars and beats: start here.', '{"if_changed_since": 1765238400}',
       'Its revision moves with any change (the stopped playhead and the selection too); every read takes '

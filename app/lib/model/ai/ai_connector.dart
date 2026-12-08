@@ -23,6 +23,7 @@ class AiConnector extends ChangeNotifier {
     log.enabled = _settings.activityLog;
     book = AgentEditBook(workspace: workspace, settings: () => _settings, clock: clock);
     tools = CawAgentTools(workspace: workspace, book: book, settings: () => _settings, agent: agent);
+    if (clock != null) tools.messages.clock = clock;
     core = McpServer(
       tools: tools,
       serverName: 'C.A.W',

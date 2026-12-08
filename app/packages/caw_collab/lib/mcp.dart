@@ -9,6 +9,7 @@ export 'mcp/edits.dart';
 export 'mcp/http_server.dart';
 export 'mcp/more_tools.dart';
 export 'mcp/native_diff.dart';
+export 'mcp/messages.dart';
 export 'mcp/native_tools.dart';
 export 'mcp/permissions.dart';
 export 'mcp/prompt.dart';
