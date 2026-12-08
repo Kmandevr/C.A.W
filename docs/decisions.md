@@ -6,6 +6,14 @@ updated: 2026-12-08
 
 # Decisions
 
+## 2026-12-08: The AI connector's screens and the first control kit pieces (owner's look; placement is Claude's)
+
+- **Owner (2026-12-08):** an **AI** settings section; an **AI helper…** sheet beside Live session…; a permission bottom sheet from anywhere while the music plays, naming the category in plain words ("make sure the permissions aren't hyper specific, or too broad"), with Allow always storing a rule for that category for this AI and saying exactly what it covers; and "Use the kit now", building only what these screens need.
+- **Chosen:** the kit lives in `app/lib/ui/kit/` (one import, `controls.dart`) beside the existing `lib/ui/kit.dart` toolbar pieces, drawn with the theme's tokens and the mockup's sizes (48 dp targets); Settings keeps its glass cards (`SettingsCardView`, which search and the tests rely on) with kit rows and controls inside.
+- **Chosen:** Allow always calls `allowAlways(id, wholeCategory: true)`, so a rule never names one tool from the prompt. A rule is per agent identity, and every client with the token is one identity today, so the rules list says "from AI clients with this token".
+- **Chosen:** a prompt swiped away puts its request off (it waits in the AI helper) rather than reappearing at once; a request settled elsewhere closes its sheet. The connector is made once in `main.dart` (`AiApp`), not under the shell, which a theme change rebuilds.
+- **Chosen:** no foreground service for the connector: it listens while the app is in front; Android may freeze it in the background ([AI connector](ai-connector.md#screens)).
+
 ## 2026-12-08: Hosting across networks wired: candidates, reachability, STUN, join by address, path switching (owner's direction; the details are Claude's choices)
 
 - **Owner (2026-12-08):** the best path by default (LAN, a router mapping, IPv6, then hole punching); a phone on mobile data must work where the network allows; off-network joins need an invite or a password; sessions are unlisted unless the host opts in, and one joins by name or IP; public third-party STUN asks on first use; seamless automatic switching to the best path, cheap, a setting on by default; every reasonable setting exists. UI screens wait for the owner's control kit: only models and controllers are built ([app](app.md), caw_collab "Hosting across networks").

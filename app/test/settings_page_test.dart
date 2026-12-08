@@ -1,4 +1,4 @@
-// Tests the Settings screen: the five sections and every page opening, every setting from before the rework (#244)
+// Tests the Settings screen: the six sections and every page opening, every setting from before the rework (#244)
 // in exactly one card, every searchable setting's row in its card (its More fold opened), search by keyword jumping to
 // a setting (its fold opened, scrolled to and flashing), the desktop's two panes, and a row's control changing it.
 import 'package:caw/model/settings.dart';
