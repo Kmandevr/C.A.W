@@ -26,6 +26,11 @@ class NetSettings {
     this.maxConnectionsPerAddress = 4,
     this.maxUnjoined = 8,
     this.maxUnjoinedPerAddress = 2,
+    this.maxOffNetworkConnections = 24,
+    this.maxUnjoinedOffNetwork = 8,
+    this.offNetworkIPv6GroupBits = 56,
+    this.offNetworkFirstByteTimeout = const Duration(seconds: 2),
+    this.forwarders = const [],
     this.maxKnocks = 8,
     this.maxKnocksPerInvite = 2,
     this.maxKnocksPerAddress = 2,
@@ -74,10 +79,30 @@ class NetSettings {
   final int maxConnectionsPerAddress;
 
   /// The most connections at once that are neither welcomed members nor knocks (still opening, or let in by the
-  /// transport and waiting for the host core), so they can't fill every slot, in all and from one address group
-  /// (so a few addresses can't hold every unjoined slot and lock out everyone else).
+  /// transport and waiting for the host core), so they can't fill every slot: [maxUnjoined] from this device and
+  /// private networks, [maxUnjoinedOffNetwork] from off the network (public and shared addresses, and
+  /// [forwarders]), each a pool of its own so peers from outside can't take a LAN peer's place, and
+  /// [maxUnjoinedPerAddress] from one address group (so a few addresses can't hold every unjoined slot).
   final int maxUnjoined;
+  final int maxUnjoinedOffNetwork;
   final int maxUnjoinedPerAddress;
+
+  /// The most connections at once from off the network, below [maxConnections] so the rest stay for this device
+  /// and private networks.
+  final int maxOffNetworkConnections;
+
+  /// The IPv6 network an off-network peer's address is counted by for the per-address limits (`netAddressGroup`;
+  /// 16 to 64): a subscriber is often given a /56 or a /48, so a /64 each would let one of them hold many groups.
+  final int offNetworkIPv6GroupBits;
+
+  /// How long an off-network peer has from connecting to sending its first byte (the TLS ClientHello), so silent
+  /// connections from outside can't hold their slots for the whole [handshakeTimeout].
+  final Duration offNetworkFirstByteTimeout;
+
+  /// IP addresses whose connections carry other people's (a relay, a tunnel's end or a local proxy forwarding to
+  /// the host): every connection from one counts as off the network, whatever the address, since the host can't
+  /// see where it really comes from.
+  final List<String> forwarders;
 
   /// The most knocks waiting at once, in all, for one invite and from one address group.
   final int maxKnocks;

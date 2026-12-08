@@ -103,14 +103,15 @@ class NetRateLimit {
 enum _Stage { opening, knocking, admitted }
 
 class _Peer {
-  _Peer(this.id, this.address, {required this.offNetwork}) : group = netAddressGroup(address);
+  _Peer(this.id, this.address, this.group, {required this.offNetwork});
   final String id;
   final String address;
 
   /// It came from off the host's network ([isOffNetwork]): [NetAdmission.internetInvited] asks more of it.
   final bool offNetwork;
 
-  /// What the per-address limits count against ([netAddressGroup]).
+  /// What the per-address limits count against ([netAddressGroup]; an off-network IPv6 peer by
+  /// [NetSettings.offNetworkIPv6GroupBits]).
   final String group;
   _Stage stage = _Stage.opening;
   String? session;
@@ -160,7 +161,9 @@ class _Peer {
 class NetHost implements HostTransport {
   /// A listener on [address] and [port] (0: any free one), presenting [certificate]; it listens from [start].
   /// With no [address] it listens on every interface, IPv6 and IPv4 together where the system allows (else IPv4
-  /// only). [classify] places a peer's address ([netAddressClass]); tests replace it.
+  /// only). [classify] places a peer's address (by default [netAddressClass] with this device's own unique local
+  /// prefixes, [localUlaPrefixes], read at [start] and every 30 s); tests replace it. An address in
+  /// [NetSettings.forwarders] is off the network whatever [classify] says.
   NetHost(
       {required this.certificate,
       this.address,
@@ -169,7 +172,11 @@ class NetHost implements HostTransport {
       this.admission = NetAdmission.internetOpen,
       NetAddressClass Function(InternetAddress address)? classify,
       Random? random})
-      : _classify = classify ?? netAddressClass,
+      : _customClassify = classify,
+        _forwarders = {
+          for (final f in settings.forwarders)
+            if (InternetAddress.tryParse(f) case final a?) netAddressText(a.address)
+        },
         _random = random ?? Random.secure(),
         _accepts = NetRateLimit(perSecond: settings.newConnectionsPerSecond, burst: settings.newConnectionBurst),
         _lanAccepts = NetRateLimit(perSecond: settings.newLanConnectionsPerSecond, burst: settings.newLanConnectionBurst);
@@ -185,7 +192,22 @@ class NetHost implements HostTransport {
   /// and chooses [NetAdmission.lan] unless the owner chose otherwise; the standalone host keeps
   /// [NetAdmission.internetOpen] and relies on its `--bind` address.
   final NetAdmission admission;
-  final NetAddressClass Function(InternetAddress address) _classify;
+  final NetAddressClass Function(InternetAddress address)? _customClassify;
+  final Set<String> _forwarders;
+  List<NetPrefix> _local = const [];
+  Timer? _prefixes;
+
+  /// Where a peer at [address] (as [netAddressText] writes it) is ([NetAddressClass]).
+  NetAddressClass _classOf(String address) {
+    final a = InternetAddress.tryParse(address);
+    if (a == null || _forwarders.contains(address)) return NetAddressClass.public;
+    return _customClassify?.call(a) ?? netAddressClass(a, local: _local);
+  }
+
+  Future<void> _readPrefixes() async {
+    final p = await localUlaPrefixes();
+    if (!_closed) _local = p;
+  }
   final Random _random;
   /// New connections from off the network, and (an allowance of their own, so a flood from outside can't hold
   /// them back) from this device and private networks.
@@ -259,6 +281,10 @@ class NetHost implements HostTransport {
       return;
     }
     _server = s;
+    if (_customClassify == null) {
+      await _readPrefixes();
+      _prefixes = Timer.periodic(const Duration(seconds: 30), (_) => unawaited(_readPrefixes()));
+    }
     _sweeper = Timer.periodic(_sweepEvery, (_) => _sweep());
     s.listen(_accept, onError: (Object _) {});
   }
@@ -286,20 +312,23 @@ class NetHost implements HostTransport {
 
   void _accept(RawSocket socket) {
     final address = netAddressText(_addressOf(socket));
-    final group = netAddressGroup(address);
-    final from = InternetAddress.tryParse(address);
-    final cls = from == null ? NetAddressClass.public : _classify(from);
-    // The rate limit is taken last, so connections refused for other reasons don't use it up.
+    final cls = _classOf(address);
+    final off = isOffNetwork(cls);
+    final group = netAddressGroup(address, ipv6Bits: off ? settings.offNetworkIPv6GroupBits : 64);
+    // Peers from off the network have pools of their own, so they can't take the slots of this device's and its
+    // network's peers. The rate limit is taken last, so connections refused for other reasons don't use it up.
+    final side = _peers.values.where((p) => p.offNetwork == off);
     if (_closed ||
         !netAdmitsConnection(admission, cls) || _peers.length >= settings.maxConnections ||
+        (off && side.length >= settings.maxOffNetworkConnections) ||
         _peers.values.where((p) => p.group == group).length >= settings.maxConnectionsPerAddress ||
-        _peers.values.where(_unjoined).length >= settings.maxUnjoined ||
+        side.where(_unjoined).length >= (off ? settings.maxUnjoinedOffNetwork : settings.maxUnjoined) ||
         _peers.values.where((p) => p.group == group && _unjoined(p)).length >= settings.maxUnjoinedPerAddress ||
-        !(isOffNetwork(cls) ? _accepts : _lanAccepts).take()) {
+        !(off ? _accepts : _lanAccepts).take()) {
       socket.close();
       return;
     }
-    final p = _Peer('n${_next++}', address, offNetwork: isOffNetwork(cls))..raw = socket;
+    final p = _Peer('n${_next++}', address, group, offNetwork: off)..raw = socket;
     _peers[p.id] = p;
     p.deadline = Timer(settings.handshakeTimeout, () => _drop(p, 'the join took too long'));
     unawaited(_open(p, socket));
@@ -316,7 +345,7 @@ class NetHost implements HostTransport {
   Future<void> _open(_Peer p, RawSocket socket) async {
     try {
       // Closing the RawSocket ([_drop]) aborts this handshake when the deadline passes.
-      final secure = await RawSecureSocket.secureServer(socket, certificate.serverContext());
+      final secure = await _secureAfterFirstByte(p, socket);
       if (p.gone) {
         await secure.close();
         return;
@@ -340,6 +369,34 @@ class NetHost implements HostTransport {
     } catch (_) {
       _drop(p, 'the handshake failed');
     }
+  }
+
+  /// The TLS handshake, started once the peer's first bytes (its ClientHello) arrive; an off-network peer that
+  /// sends nothing within [NetSettings.offNetworkFirstByteTimeout] is dropped. The bytes already read and the
+  /// socket's subscription are handed to [RawSecureSocket.secureServer] in the same event, so nothing is lost.
+  Future<RawSecureSocket> _secureAfterFirstByte(_Peer p, RawSocket socket) {
+    final done = Completer<RawSecureSocket>();
+    final early = p.offNetwork ? Timer(settings.offNetworkFirstByteTimeout, () => _drop(p, 'no TLS hello in time')) : null;
+    var started = false;
+    void fail(Object e) {
+      early?.cancel();
+      if (!done.isCompleted) done.completeError(e);
+    }
+
+    late final StreamSubscription<RawSocketEvent> sub;
+    sub = socket.listen((e) {
+      if (started) return;
+      if (e == RawSocketEvent.read) {
+        final data = socket.read();
+        if (data == null || data.isEmpty) return;
+        started = true;
+        early?.cancel();
+        done.complete(RawSecureSocket.secureServer(socket, certificate.serverContext(), subscription: sub, bufferedData: data));
+      } else if (e == RawSocketEvent.readClosed || e == RawSocketEvent.closed) {
+        fail(const SocketException('closed before the TLS hello'));
+      }
+    }, onError: fail, onDone: () => fail(const SocketException('closed before the TLS hello')));
+    return done.future;
   }
 
   Future<void> _joinMessage(_Peer p, String text) async {
@@ -568,6 +625,7 @@ class NetHost implements HostTransport {
     if (_closed) return;
     _closed = true;
     _sweeper?.cancel();
+    _prefixes?.cancel();
     await _server?.close();
     for (final p in _peers.values.toList()) {
       if (p.stage == _Stage.knocking) {

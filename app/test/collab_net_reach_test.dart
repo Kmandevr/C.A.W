@@ -77,6 +77,16 @@ class _Silent {
   int get port => server.port;
 }
 
+/// A plain TCP connection to [port] that sends nothing; [closed] turns true when the host closes it.
+class _Quiet {
+  _Quiet._(this.socket) {
+    socket.listen((_) {}, onDone: () => closed = true, onError: (Object _) => closed = true);
+  }
+  final Socket socket;
+  bool closed = false;
+  static Future<_Quiet> open(int port) async => _Quiet._(await Socket.connect(InternetAddress.loopbackIPv4, port));
+}
+
 /// A port on localhost where nothing listens.
 Future<int> _deadPort() async {
   final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
@@ -145,7 +155,7 @@ void main() {
           reason: 'shared address space is not a local network');
       expect(p.candidates.every((c) => c.port == 47100), isTrue);
       expect(InviteCandidate.inferKind('my-pc.local'), InviteCandidateKind.ext);
-      expect(InviteCandidate.inferKind('fd00::1'), InviteCandidateKind.lan);
+      expect(InviteCandidate.inferKind('fd00::1'), InviteCandidateKind.v6, reason: 'a unique local address may be an overlay network\'s');
     });
 
     test('unknown candidate kinds are skipped, but one known one is needed', () {
@@ -357,10 +367,10 @@ void main() {
       expect(cls('127.0.0.1'), NetAddressClass.loopback);
       expect(cls('::1'), NetAddressClass.loopback);
       expect(cls('::ffff:127.0.0.1'), NetAddressClass.loopback);
-      for (final a in ['10.1.2.3', 'fd7a:115c:a1e0::1', 'fe80::1', '::ffff:192.168.0.2']) {
+      for (final a in ['10.1.2.3', 'fe80::1', '::ffff:192.168.0.2']) {
         expect(cls(a), NetAddressClass.private, reason: a);
       }
-      for (final a in ['100.64.0.1', '100.100.100.100', '100.127.255.254', '::ffff:100.64.0.1']) {
+      for (final a in ['100.64.0.1', '100.100.100.100', '100.127.255.254', '::ffff:100.64.0.1', 'fd7a:115c:a1e0::1', 'fc00::1', 'fd12::1']) {
         expect(cls(a), NetAddressClass.shared, reason: a);
         expect(isLanAddress(InternetAddress(a)), isFalse, reason: '$a: a carrier\'s other customers share it');
       }
@@ -463,6 +473,125 @@ void main() {
         link.close();
         await net.stop();
       }
+    });
+  });
+
+  group('unique local addresses and forwarders', () {
+    test('a unique local address is private only inside a prefix this device holds', () {
+      NetAddressClass cls(String a, List<NetPrefix> local) => netAddressClass(InternetAddress(a), local: local);
+      final mine = NetPrefix.ofInterface(InternetAddress('fd12:3456:789a:1::9'), 64);
+      expect(cls('fd12:3456:789a:1::77', [mine]), NetAddressClass.private);
+      expect(cls('fd12:3456:789a:2::77', [mine]), NetAddressClass.shared, reason: 'another /64');
+      expect(cls('fd12:3456:789a:1::77', []), NetAddressClass.shared);
+      expect(isLanAddress(InternetAddress('fd12:3456:789a:1::77'), local: [mine]), isTrue);
+      expect(cls('fe80::1', []), NetAddressClass.private, reason: 'link-local stays private');
+      // CJDNS puts all of fc00::/8 on its interface: that must not make the whole overlay local.
+      final cjdns = NetPrefix.ofInterface(InternetAddress('fc11:2233::1'), 8);
+      expect(cjdns.bits, 64);
+      expect(cls('fc99::1', [cjdns]), NetAddressClass.shared);
+      expect(cls('fc11:2233::5', [cjdns]), NetAddressClass.private);
+      // A /128 (an overlay's own address) makes nothing else local; a /48 counts as given.
+      final tailnet = NetPrefix.ofInterface(InternetAddress('fd7a:115c:a1e0::1'), 128);
+      expect(cls('fd7a:115c:a1e0::2', [tailnet]), NetAddressClass.shared);
+      expect(NetPrefix.ofInterface(InternetAddress('fd00:1:2::1'), 48).contains(InternetAddress('fd00:1:2:ffff::1')), isTrue);
+      expect(NetPrefix.ofInterface(InternetAddress('fd00::1'), null).bits, 64, reason: 'no prefix length: /64');
+      expect(isUniqueLocal(InternetAddress('fd00::1')), isTrue);
+      expect(isUniqueLocal(InternetAddress('fe80::1')), isFalse);
+    });
+
+    test('off-network IPv6 peers are grouped by a wider network', () {
+      String g(String a, [int bits = 64]) => netAddressGroup(a, ipv6Bits: bits);
+      expect(g('2001:db8:1:2::1', 56), g('2001:db8:1:ff::9', 56));
+      expect(g('2001:db8:1:2::1', 56), isNot(g('2001:db8:1:102::1', 56)));
+      expect(g('2001:db8:1:2::1', 48), g('2001:db8:1:ffff::1', 48));
+      expect(g('2001:db8:1:2::1'), isNot(g('2001:db8:1:3::1')), reason: 'a LAN peer stays per /64');
+      expect(g('2001:db8:1:2::1', 56), endsWith('/56'));
+      expect(g('192.0.2.7', 56), '192.0.2.7');
+    });
+
+    test('a forwarder\'s connections count as off the network, however local its address', () async {
+      const s = NetSettings(handshakeTimeout: Duration(seconds: 3), forwarders: ['::ffff:127.0.0.1'], maxUnjoinedPerAddress: 8);
+      final lan = await _host(admission: NetAdmission.lan, settings: s);
+      final e = await _error(NetClientLink.connect(
+          candidates: [_lan(lan.port)], sessionId: 'sess1', fingerprint: cert.fingerprint, key: ownerKey, client: _client(ownerKey),
+          settings: _fast));
+      expect((e as NetJoinError).reason, NetJoinError.unreachable, reason: 'closed before TLS under lan');
+      await lan.stop();
+      final invited = await _host(admission: NetAdmission.internetInvited, settings: s);
+      final key = await DeviceKey.generate();
+      final r = await _error(NetClientLink.connect(
+          candidates: [_lan(invited.port)], sessionId: 'sess1', fingerprint: cert.fingerprint, key: key, client: _client(key),
+          settings: _fast));
+      expect((r as NetJoinError).reason, NetRefusal.offNetwork);
+      await invited.stop();
+    });
+  });
+
+  group('slots kept for the local network', () {
+    test('silent off-network connections fill only their own pool: a LAN member still joins', () async {
+      var from = NetAddressClass.public;
+      final net = await _host(
+          classify: (_) => from,
+          settings: const NetSettings(
+              handshakeTimeout: Duration(seconds: 5), offNetworkFirstByteTimeout: Duration(seconds: 5), maxUnjoined: 2,
+              maxUnjoinedOffNetwork: 2, maxUnjoinedPerAddress: 8, maxConnectionsPerAddress: 10));
+      final quiet = [for (var i = 0; i < 3; i++) await _Quiet.open(net.port)];
+      await until(() => quiet[2].closed, what: 'the third off-network connection refused');
+      expect(quiet[0].closed || quiet[1].closed, isFalse);
+      from = NetAddressClass.private;
+      final c = _client(ownerKey);
+      final link = await NetClientLink.connect(
+          candidates: [_lan(net.port)], sessionId: 'sess1', fingerprint: cert.fingerprint, key: ownerKey, client: c, settings: _fast);
+      await until(() => c.joined, what: 'the LAN member joined past the full off-network pool');
+      link.close();
+      for (final q in quiet) {
+        q.socket.destroy();
+      }
+      await net.stop();
+    });
+
+    test('off-network peers can hold only their share of the connections', () async {
+      var from = NetAddressClass.public;
+      final net = await _host(
+          classify: (_) => from,
+          settings: const NetSettings(
+              handshakeTimeout: Duration(seconds: 5), offNetworkFirstByteTimeout: Duration(seconds: 5), maxConnections: 4,
+              maxOffNetworkConnections: 2, maxUnjoinedOffNetwork: 8, maxUnjoinedPerAddress: 8, maxConnectionsPerAddress: 10));
+      final quiet = [for (var i = 0; i < 3; i++) await _Quiet.open(net.port)];
+      await until(() => quiet[2].closed, what: 'the third off-network connection refused');
+      from = NetAddressClass.private;
+      final lanPeers = [for (var i = 0; i < 2; i++) await _Quiet.open(net.port)];
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(lanPeers.any((q) => q.closed), isFalse, reason: 'the rest of the slots stay for the local network');
+      expect(net.connectionCount, 4);
+      for (final q in [...quiet, ...lanPeers]) {
+        q.socket.destroy();
+      }
+      await net.stop();
+    });
+
+    test('an off-network peer that sends no TLS hello is dropped early; a LAN peer has the whole handshake time', () async {
+      var from = NetAddressClass.public;
+      final net = await _host(
+          classify: (_) => from,
+          settings: const NetSettings(handshakeTimeout: Duration(seconds: 4), offNetworkFirstByteTimeout: Duration(milliseconds: 300)));
+      final sw = Stopwatch()..start();
+      final outside = await _Quiet.open(net.port);
+      await until(() => outside.closed, within: const Duration(seconds: 2), what: 'the silent off-network peer dropped');
+      expect(sw.elapsed, lessThan(const Duration(seconds: 2)));
+      from = NetAddressClass.private;
+      final inside = await _Quiet.open(net.port);
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(inside.closed, isFalse);
+      inside.socket.destroy();
+      // An off-network member that does speak joins as usual (the bytes read before TLS reach the handshake).
+      from = NetAddressClass.public;
+      final c = _client(ownerKey);
+      final link = await NetClientLink.connect(
+          candidates: [_lan(net.port)], sessionId: 'sess1', fingerprint: cert.fingerprint, key: ownerKey, client: c, settings: _fast);
+      await until(() => c.joined, what: 'the off-network owner joined');
+      link.close();
+      await net.stop();
     });
   });
 

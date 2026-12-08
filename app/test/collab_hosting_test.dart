@@ -376,6 +376,17 @@ void main() {
     first.destroy();
     second.destroy();
     await strict.stop();
+    // A forwarder listed in the controller's settings is off the network in the isolate: closed before TLS.
+    final forwarded = SessionHosting(
+        service: service, discovery: discovery, dataDir: dir, netSettings: const NetSettings(forwarders: ['127.0.0.1']));
+    addTearDown(forwarded.stop);
+    await forwarded.start(request(advertise: false), cert);
+    var closed = false;
+    final s = await Socket.connect(InternetAddress.loopbackIPv4, forwarded.port!);
+    s.listen((_) {}, onDone: () => closed = true, onError: (Object _) => closed = true);
+    await until(() => closed, what: 'the forwarder\'s connection closed under lan');
+    s.destroy();
+    await forwarded.stop();
   });
 
   test('a host that cannot listen starts neither the service nor the advertisement', () async {

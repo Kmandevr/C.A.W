@@ -418,6 +418,11 @@ Map<String, Object?> _netSpec(NetSettings s) => {
       'newLanBurst': s.newLanConnectionBurst,
       'attemptMs': s.attemptDelay.inMilliseconds,
       'connectMs': s.connectTimeout.inMilliseconds,
+      'maxOff': s.maxOffNetworkConnections,
+      'maxUnjoinedOff': s.maxUnjoinedOffNetwork,
+      'offV6Bits': s.offNetworkIPv6GroupBits,
+      'offFirstByteMs': s.offNetworkFirstByteTimeout.inMilliseconds,
+      'forwarders': [...s.forwarders],
     };
 
 NetSettings _netFrom(Map spec) => NetSettings(
@@ -431,6 +436,11 @@ NetSettings _netFrom(Map spec) => NetSettings(
       newLanConnectionBurst: spec['newLanBurst'] as int,
       attemptDelay: Duration(milliseconds: spec['attemptMs'] as int),
       connectTimeout: Duration(milliseconds: spec['connectMs'] as int),
+      maxOffNetworkConnections: spec['maxOff'] as int,
+      maxUnjoinedOffNetwork: spec['maxUnjoinedOff'] as int,
+      offNetworkIPv6GroupBits: spec['offV6Bits'] as int,
+      offNetworkFirstByteTimeout: Duration(milliseconds: spec['offFirstByteMs'] as int),
+      forwarders: (spec['forwarders'] as List).cast<String>(),
     );
 
 // ---------------------------------------------------------------------------------------------------------------
