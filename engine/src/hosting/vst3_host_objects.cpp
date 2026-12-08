@@ -176,13 +176,13 @@ ParameterChanges::ParameterChanges(uint32_t queues, uint32_t points, uint32_t sl
     try {
         for (uint32_t k = 0; k < queues; ++k) queues_.push_back(new ParamValueQueue(points, pluginMayAdd));
     } catch (...) {
-        for (ParamValueQueue* q : queues_) q->release();
+        for (ParamValueQueue* q : queues_) q->retire();
         throw;
     }
 }
 
 ParameterChanges::~ParameterChanges() {
-    for (ParamValueQueue*& q : queues_) releaseOnce(q);
+    for (ParamValueQueue*& q : queues_) retireOnce(q);
 }
 
 tresult PLUGIN_API ParameterChanges::queryInterface(const TUID iid, void** obj) {
@@ -245,6 +245,46 @@ tresult PLUGIN_API ComponentHandler::restartComponent(int32 flags) {
     return kResultOk;
 }
 
+// ---- ConnectionProxy
+
+ConnectionProxy::ConnectionProxy(Vst::IConnectionPoint* target, ProxyOwner* owner) noexcept
+    : target_(target), owner_(owner) {
+    if (target) target->addRef();
+}
+
+ConnectionProxy::~ConnectionProxy() { detach(); }
+
+tresult PLUGIN_API ConnectionProxy::queryInterface(const TUID iid, void** obj) {
+    return answer<Vst::IConnectionPoint>(this, iid, obj);
+}
+
+tresult PLUGIN_API ConnectionProxy::notify(Vst::IMessage* message) {
+    ProxyOwner* owner = owner_.load(std::memory_order_acquire);
+    if (!owner || !message) return kResultFalse;
+    if (!owner->onMainThread()) {
+        owner->droppedMessage();
+        return kResultFalse;
+    }
+    // On the main thread, where detach() also runs: the target cannot go while it is used.
+    Vst::IConnectionPoint* target = target_.load(std::memory_order_acquire);
+    if (!target) return kResultFalse;
+    try {
+        return target->notify(message);
+    } catch (...) {
+        return kInternalError;
+    }
+}
+
+void ConnectionProxy::detach() noexcept {
+    owner_.store(nullptr, std::memory_order_release);
+    if (Vst::IConnectionPoint* t = target_.exchange(nullptr, std::memory_order_acq_rel)) {
+        try {
+            t->release();
+        } catch (...) {
+        }
+    }
+}
+
 // ---- AttributeList
 
 namespace {
@@ -284,6 +324,7 @@ AttributeList::Entry* AttributeList::slot(AttrID id) {
 }
 
 tresult PLUGIN_API AttributeList::setInt(AttrID id, int64 value) {
+    if (!onMain()) return kResultFalse;
     try {
         Entry* e = slot(id);
         if (!e) return kResultFalse;
@@ -303,6 +344,7 @@ tresult PLUGIN_API AttributeList::getInt(AttrID id, int64& value) {
 }
 
 tresult PLUGIN_API AttributeList::setFloat(AttrID id, double value) {
+    if (!onMain()) return kResultFalse;
     try {
         Entry* e = slot(id);
         if (!e) return kResultFalse;
@@ -322,6 +364,7 @@ tresult PLUGIN_API AttributeList::getFloat(AttrID id, double& value) {
 }
 
 tresult PLUGIN_API AttributeList::setString(AttrID id, const Vst::TChar* string) {
+    if (!onMain()) return kResultFalse;
     if (!string) return kInvalidArgument;
     size_t n = 0;
     while (n <= kMaxAttributeString && string[n]) ++n;
@@ -349,6 +392,7 @@ tresult PLUGIN_API AttributeList::getString(AttrID id, Vst::TChar* string, uint3
 }
 
 tresult PLUGIN_API AttributeList::setBinary(AttrID id, const void* data, uint32 sizeInBytes) {
+    if (!onMain()) return kResultFalse;
     if (sizeInBytes && !data) return kInvalidArgument;
     const Entry* old = find(id);
     const size_t freed = old ? old->b.size() : 0;
@@ -376,12 +420,13 @@ tresult PLUGIN_API AttributeList::getBinary(AttrID id, const void*& data, uint32
 
 // ---- Message
 
-Message::Message() : attributes_(new AttributeList()) {}
+Message::Message(std::thread::id mainThread) : main_(mainThread), attributes_(new AttributeList(mainThread)) {}
 Message::~Message() { releaseOnce(attributes_); }
 
 tresult PLUGIN_API Message::queryInterface(const TUID iid, void** obj) { return answer<Vst::IMessage>(this, iid, obj); }
 
 void PLUGIN_API Message::setMessageID(FIDString id) {
+    if (std::this_thread::get_id() != main_) return;  // it allocates: main thread only
     try {
         if (!id) {
             id_.clear();
@@ -413,11 +458,13 @@ tresult PLUGIN_API HostApplication::createInstance(TUID cid, TUID iid, void** ob
     if (!obj) return kInvalidArgument;
     *obj = nullptr;
     if (!cid || !iid) return kInvalidArgument;
+    const std::thread::id main = main_.load(std::memory_order_acquire);
+    if (std::this_thread::get_id() != main) return kResultFalse;  // it allocates: never on the audio thread
     try {
         FUnknown* made = nullptr;
-        if (FUnknownPrivate::iidEqual(cid, Vst::IMessage::iid)) made = static_cast<Vst::IMessage*>(new Message());
+        if (FUnknownPrivate::iidEqual(cid, Vst::IMessage::iid)) made = static_cast<Vst::IMessage*>(new Message(main));
         else if (FUnknownPrivate::iidEqual(cid, Vst::IAttributeList::iid))
-            made = static_cast<Vst::IAttributeList*>(new AttributeList());
+            made = static_cast<Vst::IAttributeList*>(new AttributeList(main));
         else return kResultFalse;
         const tresult r = made->queryInterface(iid, obj);
         made->release();  // the caller's reference is the one queryInterface added

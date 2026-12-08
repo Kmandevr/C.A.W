@@ -14,7 +14,12 @@
 //
 // Parameters: the engine's value for each parameter goes to the plug-in at frame 0 of the block when it differs from
 // the last value it received (block rate); at activate the last values are the controller's (getParamNormalized),
-// so an unchanged default is not sent, and after loadState every value is sent again. Notes: MIDI 2.0 (UMP type 4)
+// so an unchanged default is not sent, and after loadState every value is sent again. A value counts as received only
+// when the plug-in took that event and its process returned kResultOk; otherwise it is sent again next block.
+//
+// Main thread: idle() (the owner calls it regularly, as for a CLAP plug-in's main-thread callbacks) runs
+// Vst3Plugin::idle(): restarts are acted on (a latency change updates descriptor().latencyFrames, which the caller
+// then re-reads), and the plug-in's reported values reach its controller and Vst3Plugin::outputValue() (meters). Notes: MIDI 2.0 (UMP type 4)
 // and MIDI 1.0 (type 2) note on and off become VST3 note events at their frames (note id n > 0 becomes VST3 note id
 // n - 1, the reverse of the VST3 export), poly pressure a PolyPressureEvent. VST3 has no MIDI events: control
 // change, channel pressure (Vst::kAfterTouch) and pitch bend (Vst::kPitchBend) reach the plug-in only as the
@@ -58,6 +63,9 @@ public:
     bool saveState(uint8_t* destination, uint32_t capacity, uint32_t& written) const noexcept override;
     bool loadState(const uint8_t* source, uint32_t size, uint32_t version) noexcept override;
 
+    // Main thread: the plug-in's idle work (see the top of this file). True when descriptor().latencyFrames changed.
+    bool idle() noexcept;
+
     Vst3Plugin& plugin() noexcept { return *plugin_; }
     uint64_t droppedNotes() const noexcept { return droppedNotes_.load(std::memory_order_relaxed); }
 
@@ -77,6 +85,7 @@ private:
     std::atomic<bool> resend_{false};
     std::atomic<uint64_t> droppedNotes_{0};
     std::vector<Vst3InputEvent> events_;  // preallocated at activate
+    std::vector<uint8_t> accepted_;       // per event of a block, whether the plug-in took it
     bool notes_ = false;
     bool active_ = false;
     uint32_t maxFrames_ = 0;

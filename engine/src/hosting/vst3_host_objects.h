@@ -5,8 +5,13 @@
 // vst3HostObjectsAlive() and is reference counted as FUnknown says: created with one reference (the creator's),
 // addRef/release atomic, deleted at zero. queryInterface answers FUnknown and the object's own interfaces only, and
 // adds a reference. The objects the audio thread touches (EventList, ParameterChanges and their queues) are sized
-// when made and never allocate afterwards; the host keeps its reference until the plug-in is destroyed, so a release
-// on the audio thread never deletes one. No method lets an exception escape into the plug-in.
+// when made and never allocate afterwards. They, the component handler and the connection proxies are host-owned
+// (CAW_VST3_HOST_OWNED): their count is the plug-in's references alone, and while the host owns one no release
+// deletes it, so a plug-in that releases once too often (on the audio thread or anywhere) cannot free it under the
+// host; the host retires it on the main thread when the plug-in is destroyed, and it goes then or at the plug-in's
+// last release after that. Messages and attribute lists allocate, so they are made and filled on the main thread only
+// (HostApplication::createInstance and every setter refuse elsewhere). No method lets an exception escape into the
+// plug-in.
 
 #include <pluginterfaces/base/ibstream.h>
 #include <pluginterfaces/vst/ivstattributes.h>
@@ -20,6 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace caw::hosting::vst3 {
@@ -57,6 +63,39 @@ public:                                                                         
 private:                                                                                          \
     std::atomic<uint32> refs_{1};
 
+// Host-owned: refs_ counts the plug-in's references only (it may go below zero when a plug-in over-releases); while
+// owned_ no release deletes the object; retire() (the host, main thread, once) ends the host's ownership and deletes it
+// unless the plug-in still holds a reference, in which case its last release does.
+#define CAW_VST3_HOST_OWNED                                                                       \
+public:                                                                                           \
+    uint32 PLUGIN_API addRef() override {                                                         \
+        const int32_t n = refs_.fetch_add(1, std::memory_order_relaxed) + 1;                      \
+        return n > 0 ? static_cast<uint32>(n) : 0u;                                               \
+    }                                                                                             \
+    uint32 PLUGIN_API release() override {                                                        \
+        const int32_t left = refs_.fetch_sub(1, std::memory_order_acq_rel) - 1;                   \
+        if (left == 0 && !owned_.load(std::memory_order_acquire)) delete this;                    \
+        return left > 0 ? static_cast<uint32>(left) : 0u;                                         \
+    }                                                                                             \
+    void retire() noexcept {                                                                      \
+        owned_.store(false, std::memory_order_release);                                           \
+        if (refs_.load(std::memory_order_acquire) <= 0) delete this;                              \
+    }                                                                                             \
+                                                                                                  \
+private:                                                                                          \
+    std::atomic<int32_t> refs_{0};                                                                \
+    std::atomic<bool> owned_{true};
+
+// Retires a host-owned object once (null-safe) and clears the pointer.
+template <class T>
+void retireOnce(T*& p) noexcept {
+    if (p) {
+        T* q = p;
+        p = nullptr;
+        q->retire();
+    }
+}
+
 // A bounded byte stream: writing appends to its own buffer up to a byte budget (a write past it fails and marks
 // tooLarge, nothing is written); reading takes a view of the caller's bytes (which outlive the call). Main thread.
 class MemoryStream final : public IBStream, private Counted {
@@ -87,7 +126,7 @@ private:
 
 // A fixed-capacity event list. The host fills the input list (push); the plug-in may add to an output list only.
 class EventList final : public Vst::IEventList, private Counted {
-    CAW_VST3_REFCOUNT
+    CAW_VST3_HOST_OWNED
 public:
     EventList(uint32_t capacity, bool pluginMayAdd) : events_(capacity), pluginMayAdd_(pluginMayAdd) {}
     tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override;
@@ -118,7 +157,7 @@ private:
 // One parameter's points in a block, at most `capacity`, ordered by offset (a point at the last point's offset
 // replaces it).
 class ParamValueQueue final : public Vst::IParamValueQueue, private Counted {
-    CAW_VST3_REFCOUNT
+    CAW_VST3_HOST_OWNED
 public:
     ParamValueQueue(uint32_t capacity, bool pluginMayAdd) : points_(capacity), pluginMayAdd_(pluginMayAdd) {}
     tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override;
@@ -154,7 +193,7 @@ private:
 // The host side addresses a parameter by its slot (its index in the plug-in's list, < `slots`); a plug-in may add
 // parameters to an output list only.
 class ParameterChanges final : public Vst::IParameterChanges, private Counted {
-    CAW_VST3_REFCOUNT
+    CAW_VST3_HOST_OWNED
 public:
     ParameterChanges(uint32_t queues, uint32_t points, uint32_t slots, bool pluginMayAdd);
     tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override;
@@ -186,7 +225,7 @@ protected:
 };
 
 class ComponentHandler final : public Vst::IComponentHandler, private Counted {
-    CAW_VST3_REFCOUNT
+    CAW_VST3_HOST_OWNED
 public:
     explicit ComponentHandler(HandlerTarget* target) noexcept : target_(target) {}
     tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override;
@@ -201,12 +240,42 @@ private:
     std::atomic<HandlerTarget*> target_;
 };
 
+// What a connection proxy asks of the plug-in instance, until detached.
+class ProxyOwner {
+public:
+    virtual bool onMainThread() const noexcept = 0;
+    virtual void droppedMessage() noexcept = 0;
+
+protected:
+    ~ProxyOwner() = default;
+};
+
+// The host's stand-in for one side of a component-controller connection: the other side is connected to the proxy,
+// never to its peer, and the proxy passes each notify on to the peer on the main thread only (as Steinberg's
+// hosting helper does); a notify from any other thread (the audio thread) is dropped and counted, so a plug-in's
+// message never runs the peer's message handling (which allocates) in the audio callback.
+class ConnectionProxy final : public Vst::IConnectionPoint, private Counted {
+    CAW_VST3_HOST_OWNED
+public:
+    ConnectionProxy(Vst::IConnectionPoint* target, ProxyOwner* owner) noexcept;  // takes a reference on target
+    tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override;
+    tresult PLUGIN_API connect(Vst::IConnectionPoint*) override { return kResultOk; }
+    tresult PLUGIN_API disconnect(Vst::IConnectionPoint*) override { return kResultOk; }
+    tresult PLUGIN_API notify(Vst::IMessage* message) override;
+    void detach() noexcept;  // main thread: later notifies are refused and the peer is released
+
+private:
+    ~ConnectionProxy();
+    std::atomic<Vst::IConnectionPoint*> target_;
+    std::atomic<ProxyOwner*> owner_;
+};
+
 // The attribute list a message carries: at most 128 attributes, ids of at most 128 bytes, strings of at most 65536
-// UTF-16 units, binary data of at most 16 MiB in all.
+// UTF-16 units, binary data of at most 16 MiB in all. Set on `mainThread` only (the setters allocate).
 class AttributeList final : public Vst::IAttributeList, private Counted {
     CAW_VST3_REFCOUNT
 public:
-    AttributeList() = default;
+    explicit AttributeList(std::thread::id mainThread) noexcept : main_(mainThread) {}
     tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override;
     tresult PLUGIN_API setInt(AttrID id, int64 value) override;
     tresult PLUGIN_API getInt(AttrID id, int64& value) override;
@@ -230,6 +299,8 @@ private:
     };
     Entry* find(AttrID id) noexcept;
     Entry* slot(AttrID id);  // existing or new; null past the limits
+    bool onMain() const noexcept { return std::this_thread::get_id() == main_; }
+    std::thread::id main_;
     std::vector<Entry> entries_;
     size_t binaryBytes_ = 0;
 };
@@ -237,7 +308,7 @@ private:
 class Message final : public Vst::IMessage, private Counted {
     CAW_VST3_REFCOUNT
 public:
-    Message();
+    explicit Message(std::thread::id mainThread);  // its id and attributes are set on that thread only
     tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override;
     FIDString PLUGIN_API getMessageID() override { return id_.c_str(); }
     void PLUGIN_API setMessageID(FIDString id) override;
@@ -245,22 +316,25 @@ public:
 
 private:
     ~Message();
+    std::thread::id main_;
     std::string id_;
     AttributeList* attributes_;
 };
 
 // The context given to IPluginFactory3::setHostContext and every IPluginBase::initialize: its name, and IMessage
-// and IAttributeList on request.
+// and IAttributeList on request, on the module's main thread only (they allocate; elsewhere kResultFalse).
 class HostApplication final : public Vst::IHostApplication, private Counted {
     CAW_VST3_REFCOUNT
 public:
-    HostApplication() = default;
+    explicit HostApplication(std::thread::id mainThread) noexcept : main_(mainThread) {}
     tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override;
     tresult PLUGIN_API getName(Vst::String128 name) override;
     tresult PLUGIN_API createInstance(TUID cid, TUID iid, void** obj) override;
+    void bindMainThread(std::thread::id id) noexcept { main_.store(id, std::memory_order_release); }
 
 private:
     ~HostApplication() = default;
+    std::atomic<std::thread::id> main_;
 };
 
 // UTF-16 (a fixed array, read up to `units` or its terminator) to UTF-8, at most `limit` bytes; invalid

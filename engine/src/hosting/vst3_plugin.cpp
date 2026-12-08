@@ -71,6 +71,37 @@ Vst3ClassId toClassId(const TUID cid) {
 
 bool okOrNotImplemented(tresult r) { return r == kResultOk || r == kNotImplemented; }
 
+// A call into the plug-in whose exception (its C++ code throwing across the interface) must not escape: false if it
+// threw.
+template <class F>
+bool shielded(F&& f) noexcept {
+    try {
+        f();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+// Releases a plug-in's interface once (null-safe), whatever its release does, and clears the pointer.
+template <class T>
+void dropPlugin(T*& p) noexcept {
+    if (p) {
+        T* q = p;
+        p = nullptr;
+        shielded([q] { q->release(); });
+    }
+}
+
+// A bounded stream the host made, released when it goes out of scope (also on an exception).
+struct StreamRef {
+    vst3::MemoryStream* p;
+    explicit StreamRef(vst3::MemoryStream* stream) noexcept : p(stream) {}
+    ~StreamRef() { vst3::releaseOnce(p); }
+    StreamRef(const StreamRef&) = delete;
+    StreamRef& operator=(const StreamRef&) = delete;
+};
+
 constexpr uint32_t kMidiControllers = Vst::kCountCtrlNumber;  // 0..127, kAfterTouch, kPitchBend
 
 using EntryFn = bool (*)(void*);  // ModuleEntry
@@ -152,6 +183,8 @@ std::shared_ptr<Vst3Module> Vst3Module::open(const std::string& binaryPath, Vst3
     module->mainThread_ = std::this_thread::get_id();
     const std::u8string absoluteText = absolute.u8string();
     module->path_.assign(reinterpret_cast<const char*>(absoluteText.data()), absoluteText.size());
+    IPluginFactory2* factory2 = nullptr;
+    IPluginFactory3* factory3 = nullptr;
     try {
 #if defined(_WIN32)
         // The plug-in's own dependencies come from its folder and the system folders, never the current folder or
@@ -207,11 +240,9 @@ std::shared_ptr<Vst3Module> Vst3Module::open(const std::string& binaryPath, Vst3
         }
         module->factory_ = factory;  // GetPluginFactory hands over one reference (released at close)
         module->factoryVersion_ = 1;
-        module->host_ = static_cast<Vst::IHostApplication*>(new vst3::HostApplication());
+        module->host_ = static_cast<Vst::IHostApplication*>(new vst3::HostApplication(std::this_thread::get_id()));
 
         void* obj = nullptr;
-        IPluginFactory2* factory2 = nullptr;
-        IPluginFactory3* factory3 = nullptr;
         if (factory->queryInterface(IPluginFactory3::iid, &obj) == kResultOk && obj) {
             factory3 = static_cast<IPluginFactory3*>(obj);
             module->factoryVersion_ = 3;
@@ -281,9 +312,13 @@ std::shared_ptr<Vst3Module> Vst3Module::open(const std::string& binaryPath, Vst3
             if (c.name.empty()) c.name = c.idText();
             module->classes_.push_back(std::move(c));
         }
-        vst3::releaseOnce(factory2);
-        vst3::releaseOnce(factory3);
+        dropPlugin(factory2);
+        dropPlugin(factory3);
     } catch (...) {
+        // Out of memory, or the plug-in's code threw: the interfaces taken here are released, and the module's
+        // destructor (on return) releases the factory, exits and unloads.
+        dropPlugin(factory2);
+        dropPlugin(factory3);
         result = fail(Vst3Error::LoadFailed, "out of memory or an exception while reading the module");
         return nullptr;
     }
@@ -294,8 +329,8 @@ std::shared_ptr<Vst3Module> Vst3Module::open(const std::string& binaryPath, Vst3
 Vst3Module::~Vst3Module() {
     // Closed on its main thread (the exit function and the unload run the plug-in's code).
     assert(onMainThread());
-    if (factory_) static_cast<IPluginFactory*>(factory_)->release();
-    if (exit_) reinterpret_cast<ExitFn>(exit_)();
+    if (factory_) shielded([this] { static_cast<IPluginFactory*>(factory_)->release(); });
+    if (exit_) shielded([this] { reinterpret_cast<ExitFn>(exit_)(); });
     if (host_) static_cast<Vst::IHostApplication*>(host_)->release();
 #if defined(_WIN32)
     if (handle_) FreeLibrary(static_cast<HMODULE>(handle_));
@@ -307,7 +342,11 @@ Vst3Module::~Vst3Module() {
 bool Vst3Module::onMainThread() const noexcept {
     return std::this_thread::get_id() == mainThread_.load(std::memory_order_acquire);
 }
-void Vst3Module::bindMainThread() noexcept { mainThread_.store(std::this_thread::get_id(), std::memory_order_release); }
+void Vst3Module::bindMainThread() noexcept {
+    mainThread_.store(std::this_thread::get_id(), std::memory_order_release);
+    if (host_) static_cast<vst3::HostApplication*>(static_cast<Vst::IHostApplication*>(host_))->bindMainThread(
+        std::this_thread::get_id());
+}
 
 const Vst3ClassInfo* Vst3Module::find(const Vst3ClassId& cid) const noexcept {
     for (const Vst3ClassInfo& c : classes_)
@@ -323,7 +362,7 @@ const Vst3ClassInfo* Vst3Module::findByName(std::string_view name) const noexcep
 
 // ---- One instance
 
-struct Vst3Plugin::Impl final : vst3::HandlerTarget {
+struct Vst3Plugin::Impl final : vst3::HandlerTarget, vst3::ProxyOwner {
     std::shared_ptr<Vst3Module> module;  // first: released last, after every interface of the plug-in
     Vst3ClassInfo info;
     Vst::IComponent* component = nullptr;
@@ -333,6 +372,8 @@ struct Vst3Plugin::Impl final : vst3::HandlerTarget {
     Vst::IConnectionPoint* controllerPoint = nullptr;
     Vst::IMidiMapping* midiMapping = nullptr;
     vst3::ComponentHandler* handler = nullptr;
+    vst3::ConnectionProxy* toController = nullptr;  // the component's peer: passes its messages to the controller
+    vst3::ConnectionProxy* toComponent = nullptr;   // the controller's peer
     bool componentInitialized = false, controllerInitialized = false, separate = false, connected = false;
 
     std::vector<Vst3BusInfo> inputs, outputs;
@@ -342,6 +383,9 @@ struct Vst3Plugin::Impl final : vst3::HandlerTarget {
 
     std::atomic<std::thread::id> mainThread{};
     std::atomic<bool> active{false};
+    std::atomic<bool> inProcess{false};  // a process() or reset() is running (the stop contract's debug check)
+    std::atomic<bool> faulted{false};    // process() or reset() threw: silent until activate()
+    std::atomic<bool> busesStale{false}, recreate{false};
     bool processing = false;
     uint32_t maxFrames = 0;
     uint32_t latency = 0;
@@ -360,6 +404,7 @@ struct Vst3Plugin::Impl final : vst3::HandlerTarget {
     std::vector<int32_t> midiMap;  // channel * kMidiControllers + controller -> parameter slot, or -1
     uint32_t delivered = 0;
     uint32_t outCount = 0;
+    uint32_t lastFrames = 0;  // the last block's frames (output events are clamped to it)
 
     // Single-producer, single-consumer queues of (slot, normalized value): setParameter's, and the controller's
     // performEdit (main thread). Preallocated at create.
@@ -380,9 +425,12 @@ struct Vst3Plugin::Impl final : vst3::HandlerTarget {
         }
     };
     Queue queue, edits;
+    Queue outValues;  // the audio thread's reported values (the last per parameter a block), for idle()
+    std::vector<double> outputValues;   // main thread: the last reported value per slot
+    std::vector<uint8_t> hasOutputValue;
 
     std::atomic<uint32_t> restartFlags{0}, pendingRestart{0}, editCount{0}, refusedEdits{0};
-    std::atomic<uint64_t> droppedEvents{0};
+    std::atomic<uint64_t> droppedEvents{0}, droppedMessages{0}, droppedOutputValues{0};
 
     bool onMain() const noexcept { return std::this_thread::get_id() == mainThread.load(std::memory_order_acquire); }
     int32_t slotOf(uint32_t id) const noexcept {
@@ -408,16 +456,19 @@ struct Vst3Plugin::Impl final : vst3::HandlerTarget {
         restartFlags.fetch_or(static_cast<uint32_t>(flags), std::memory_order_acq_rel);
         pendingRestart.fetch_or(static_cast<uint32_t>(flags), std::memory_order_acq_rel);
     }
+    // ProxyOwner: messages pass on the main thread only.
+    bool onMainThread() const noexcept override { return onMain(); }
+    void droppedMessage() noexcept override { droppedMessages.fetch_add(1, std::memory_order_relaxed); }
 
     Vst3Result readBuses();
     void readParameters();
     void stop() noexcept;
     void destroy() noexcept;
     void releaseLists() noexcept {
-        vst3::releaseOnce(inEvents);
-        vst3::releaseOnce(outEvents);
-        vst3::releaseOnce(inChanges);
-        vst3::releaseOnce(outChanges);
+        vst3::retireOnce(inEvents);
+        vst3::retireOnce(outEvents);
+        vst3::retireOnce(inChanges);
+        vst3::retireOnce(outChanges);
     }
 };
 
@@ -493,36 +544,44 @@ void Vst3Plugin::Impl::readParameters() {
 }
 
 void Vst3Plugin::Impl::stop() noexcept {
-    if (!active) return;
-    if (processing) processor->setProcessing(false);
+    if (!active.load(std::memory_order_seq_cst)) return;
+    // Not active first: a process() that starts from here on outputs silence. The caller has stopped the audio
+    // thread (the stop contract in vst3_plugin.h); a debug build checks that no block is running.
+    active.store(false, std::memory_order_seq_cst);
+    assert(!inProcess.load(std::memory_order_seq_cst) && "stop the audio thread before deactivating a VST3 plug-in");
+    if (processing) shielded([this] { processor->setProcessing(false); });
     processing = false;
-    component->setActive(false);
-    active = false;
+    shielded([this] { component->setActive(false); });
     latency = 0;
 }
 
 void Vst3Plugin::Impl::destroy() noexcept {
     stop();
     // Teardown in the reverse order of create (Steinberg's hosting does the same): the handler first, so the
-    // controller releases it, then the connection, then terminate and release.
-    if (controller && handler) controller->setComponentHandler(nullptr);
+    // controller releases it, then the connection, then terminate and release. Each call is shielded: a plug-in
+    // that throws here still has every other step taken.
+    if (controller && handler) shielded([this] { controller->setComponentHandler(nullptr); });
     if (handler) handler->detach();
     if (connected) {
-        componentPoint->disconnect(controllerPoint);
-        controllerPoint->disconnect(componentPoint);
+        shielded([this] { componentPoint->disconnect(toController); });
+        shielded([this] { controllerPoint->disconnect(toComponent); });
         connected = false;
     }
-    vst3::releaseOnce(componentPoint);
-    vst3::releaseOnce(controllerPoint);
-    vst3::releaseOnce(midiMapping);
-    if (separate && controllerInitialized) controller->terminate();
+    if (toController) toController->detach();
+    if (toComponent) toComponent->detach();
+    vst3::retireOnce(toController);
+    vst3::retireOnce(toComponent);
+    dropPlugin(componentPoint);
+    dropPlugin(controllerPoint);
+    dropPlugin(midiMapping);
+    if (separate && controllerInitialized) shielded([this] { controller->terminate(); });
     controllerInitialized = false;
-    if (componentInitialized) component->terminate();
+    if (componentInitialized) shielded([this] { component->terminate(); });
     componentInitialized = false;
-    vst3::releaseOnce(controller);
-    vst3::releaseOnce(processor);
-    vst3::releaseOnce(component);
-    vst3::releaseOnce(handler);
+    dropPlugin(controller);
+    dropPlugin(processor);
+    dropPlugin(component);
+    vst3::retireOnce(handler);
     releaseLists();
 }
 
@@ -599,7 +658,7 @@ std::unique_ptr<Vst3Plugin> Vst3Plugin::create(std::shared_ptr<Vst3Module> modul
                 if (s.controller->initialize(host) != kResultOk)
                     return refuse(Vst3Error::InitializeFailed, s.info.name + ": IEditController::initialize failed");
                 s.controllerInitialized = true;
-                // Connected directly (in-process, the same main thread): each side's notify reaches the other.
+                // Connected through the host's proxies: each side's notify reaches the other on the main thread only.
                 void* a = nullptr;
                 void* b = nullptr;
                 if (s.component->queryInterface(Vst::IConnectionPoint::iid, &a) == kResultOk && a)
@@ -607,9 +666,11 @@ std::unique_ptr<Vst3Plugin> Vst3Plugin::create(std::shared_ptr<Vst3Module> modul
                 if (s.controller->queryInterface(Vst::IConnectionPoint::iid, &b) == kResultOk && b)
                     s.controllerPoint = static_cast<Vst::IConnectionPoint*>(b);
                 if (s.componentPoint && s.controllerPoint) {
+                    s.toController = new vst3::ConnectionProxy(s.controllerPoint, &s);
+                    s.toComponent = new vst3::ConnectionProxy(s.componentPoint, &s);
                     s.connected = true;
-                    s.componentPoint->connect(s.controllerPoint);
-                    s.controllerPoint->connect(s.componentPoint);
+                    s.componentPoint->connect(s.toController);
+                    s.controllerPoint->connect(s.toComponent);
                 }
             }
         }
@@ -620,18 +681,19 @@ std::unique_ptr<Vst3Plugin> Vst3Plugin::create(std::shared_ptr<Vst3Module> modul
             if (s.controller->queryInterface(Vst::IMidiMapping::iid, &obj) == kResultOk && obj)
                 s.midiMapping = static_cast<Vst::IMidiMapping*>(obj);
             // The controller starts from the component's state (setComponentState), as a host does after loading.
-            auto* out = new vst3::MemoryStream(kMaxVst3StateBytes);
-            if (s.component->getState(out) == kResultOk && !out->tooLarge()) {
-                auto* in = new vst3::MemoryStream(out->bytes().data(), out->bytes().size());
-                s.controller->setComponentState(in);
-                in->release();
+            StreamRef out(new vst3::MemoryStream(kMaxVst3StateBytes));
+            if (s.component->getState(out.p) == kResultOk && !out.p->tooLarge()) {
+                StreamRef in(new vst3::MemoryStream(out.p->bytes().data(), out.p->bytes().size()));
+                s.controller->setComponentState(in.p);
             }
-            out->release();
         }
         if (Vst3Result r = s.readBuses(); !r.ok) return refuse(r.error, r.message);
         s.readParameters();
         s.queue.items.assign(kVst3ParamQueueCapacity + 1, Impl::Change{});
         s.edits.items.assign(kVst3EditQueueCapacity + 1, Impl::Change{});
+        s.outValues.items.assign(kVst3OutputValueQueueCapacity + 1, Impl::Change{});
+        s.outputValues.assign(s.paramInfo.size(), 0.0);
+        s.hasOutputValue.assign(s.paramInfo.size(), 0);
     } catch (...) {
         return refuse(Vst3Error::CreateFailed, s.info.name + ": out of memory or an exception while creating it");
     }
@@ -646,6 +708,15 @@ bool Vst3Plugin::separateController() const noexcept { return impl_->separate; }
 bool Vst3Plugin::hasController() const noexcept { return impl_->controller != nullptr; }
 bool Vst3Plugin::hasMidiMapping() const noexcept { return impl_->midiMapping != nullptr; }
 bool Vst3Plugin::active() const noexcept { return impl_->active; }
+bool Vst3Plugin::faulted() const noexcept { return impl_->faulted.load(std::memory_order_acquire); }
+bool Vst3Plugin::needsReactivate() const noexcept { return impl_->busesStale.load(std::memory_order_acquire); }
+bool Vst3Plugin::needsRecreate() const noexcept { return impl_->recreate.load(std::memory_order_acquire); }
+uint64_t Vst3Plugin::droppedMessages() const noexcept {
+    return impl_->droppedMessages.load(std::memory_order_relaxed);
+}
+uint64_t Vst3Plugin::droppedOutputValues() const noexcept {
+    return impl_->droppedOutputValues.load(std::memory_order_relaxed);
+}
 uint32_t Vst3Plugin::latency() const noexcept { return impl_->latency; }
 const std::vector<Vst3ParamInfo>& Vst3Plugin::parameters() const noexcept { return impl_->paramInfo; }
 const Vst3ParamInfo* Vst3Plugin::parameter(uint32_t id) const noexcept {
@@ -662,7 +733,9 @@ bool Vst3Plugin::outputEvent(uint32_t index, Vst3OutputEvent& out) const noexcep
     if (index >= s.outCount || !s.outEvents) return false;
     const Vst::Event& e = s.outEvents->at(index);
     out = Vst3OutputEvent{};
-    out.frame = e.sampleOffset > 0 ? static_cast<uint32_t>(e.sampleOffset) : 0u;
+    // Clamped to the block: a plug-in's offset is not trusted.
+    const uint32_t last = s.lastFrames ? s.lastFrames - 1 : 0u;
+    out.frame = e.sampleOffset > 0 ? std::min(static_cast<uint32_t>(e.sampleOffset), last) : 0u;
     out.type = e.type;
     switch (e.type) {
         case Vst::Event::kNoteOnEvent:
@@ -696,6 +769,21 @@ Vst3Result Vst3Plugin::activate(double sampleRate, uint32_t maxFrames) {
         return fail(Vst3Error::InvalidArgument, "bad sample rate or block size");
     bool setActive = false;
     try {
+        // Buses the plug-in changed (a kIoChanged or kReloadComponent restart) are read again first.
+        if (s.busesStale.load(std::memory_order_acquire)) {
+            if (Vst3Result r = s.readBuses(); !r.ok) return r;
+            s.busesStale.store(false, std::memory_order_release);
+        }
+        // At most kMaxVst3BusBufferBytes of buffers a direction: 16 buses of 64 channels at 2^20 frames would be 4 GiB.
+        auto bytes = [maxFrames](const std::vector<Vst3BusInfo>& buses) {
+            size_t channels = 0;
+            for (const Vst3BusInfo& b : buses) channels += b.channels;
+            return channels * size_t(maxFrames) * sizeof(float);
+        };
+        if (bytes(s.inputs) > kMaxVst3BusBufferBytes || bytes(s.outputs) > kMaxVst3BusBufferBytes)
+            return fail(Vst3Error::UnsupportedBuses,
+                        s.info.name + ": its buses need more than " + std::to_string(kMaxVst3BusBufferBytes >> 20) +
+                            " MiB of buffers a direction at " + std::to_string(maxFrames) + " frames");
         // Every buffer and list the audio thread uses, sized here.
         auto layout = [maxFrames](const std::vector<Vst3BusInfo>& buses, std::vector<float>& store,
                                   std::vector<float*>& channels, std::vector<Vst::AudioBusBuffers>& buffers) {
@@ -743,13 +831,14 @@ Vst3Result Vst3Plugin::activate(double sampleRate, uint32_t maxFrames) {
         setActive = true;
         s.latency = s.processor->getLatencySamples();
         if (!okOrNotImplemented(s.processor->setProcessing(true))) {
-            s.component->setActive(false);
+            shielded([&s] { s.component->setActive(false); });
             return fail(Vst3Error::ActivateFailed, s.info.name + ": setProcessing(true) refused");
         }
     } catch (...) {
-        if (setActive) s.component->setActive(false);
+        if (setActive) shielded([&s] { s.component->setActive(false); });
         return fail(Vst3Error::ActivateFailed, s.info.name + ": out of memory or an exception while activating");
     }
+    s.faulted.store(false, std::memory_order_release);
     s.processing = true;
     s.active = true;
     s.sampleRate = sampleRate;
@@ -769,8 +858,8 @@ void Vst3Plugin::deactivate() noexcept {
 bool Vst3Plugin::parameterValue(uint32_t id, double& normalized) const noexcept {
     const Impl& s = *impl_;
     if (!s.onMain() || !s.controller || s.slotOf(id) < 0) return false;
-    const double v = s.controller->getParamNormalized(id);
-    if (!std::isfinite(v)) return false;
+    double v = 0.0;
+    if (!shielded([&] { v = s.controller->getParamNormalized(id); }) || !std::isfinite(v)) return false;
     normalized = v;
     return true;
 }
@@ -778,8 +867,10 @@ bool Vst3Plugin::parameterValue(uint32_t id, double& normalized) const noexcept 
 bool Vst3Plugin::plainValue(uint32_t id, double normalized, double& plain) const noexcept {
     const Impl& s = *impl_;
     if (!s.onMain() || !s.controller || s.slotOf(id) < 0 || !std::isfinite(normalized)) return false;
-    const double v = s.controller->normalizedParamToPlain(id, std::clamp(normalized, 0.0, 1.0));
-    if (!std::isfinite(v)) return false;
+    double v = 0.0;
+    if (!shielded([&] { v = s.controller->normalizedParamToPlain(id, std::clamp(normalized, 0.0, 1.0)); }) ||
+        !std::isfinite(v))
+        return false;
     plain = v;
     return true;
 }
@@ -791,7 +882,9 @@ Vst3Result Vst3Plugin::setParameter(uint32_t id, double normalized) noexcept {
     if (!std::isfinite(normalized)) return {false, Vst3Error::InvalidArgument, {}};
     normalized = std::clamp(normalized, 0.0, 1.0);
     if (!s.queue.push({static_cast<uint32_t>(slot), normalized})) return {false, Vst3Error::QueueFull, {}};
-    if (s.controller && s.onMain()) s.controller->setParamNormalized(id, normalized);
+    // The processor has the value queued; a controller that throws is reported (WrongState), not trusted further.
+    if (s.controller && s.onMain() && !shielded([&] { s.controller->setParamNormalized(id, normalized); }))
+        return {false, Vst3Error::WrongState, {}};
     return {};
 }
 
@@ -800,43 +893,30 @@ Vst3Result Vst3Plugin::saveState(std::vector<uint8_t>& component, std::vector<ui
     component.clear();
     controller.clear();
     if (!s.onMain()) return fail(Vst3Error::WrongState, "state is a main-thread call");
-    vst3::MemoryStream* a = nullptr;
-    vst3::MemoryStream* b = nullptr;
     try {
-        a = new vst3::MemoryStream(kMaxVst3StateBytes);
-        const tresult r = s.component->getState(a);
-        if (a->tooLarge()) {
-            a->release();
+        StreamRef a(new vst3::MemoryStream(kMaxVst3StateBytes));
+        const tresult r = s.component->getState(a.p);
+        if (a.p->tooLarge())
             return fail(Vst3Error::StateTooLarge, s.info.name + ": state over " + std::to_string(kMaxVst3StateBytes) + " bytes");
-        }
-        if (r != kResultOk) {
-            a->release();
-            return fail(Vst3Error::StateFailed, s.info.name + ": IComponent::getState failed");
-        }
-        component.swap(a->bytes());
-        vst3::releaseOnce(a);
+        if (r != kResultOk) return fail(Vst3Error::StateFailed, s.info.name + ": IComponent::getState failed");
+        component.swap(a.p->bytes());
         if (s.controller) {
-            b = new vst3::MemoryStream(kMaxVst3StateBytes - component.size());
-            const tresult c = s.controller->getState(b);
-            if (b->tooLarge()) {
-                b->release();
+            StreamRef b(new vst3::MemoryStream(kMaxVst3StateBytes - component.size()));
+            const tresult c = s.controller->getState(b.p);
+            if (b.p->tooLarge()) {
                 component.clear();
                 return fail(Vst3Error::StateTooLarge, s.info.name + ": state over " + std::to_string(kMaxVst3StateBytes) + " bytes");
             }
             if (!okOrNotImplemented(c)) {
-                b->release();
                 component.clear();
                 return fail(Vst3Error::StateFailed, s.info.name + ": IEditController::getState failed");
             }
-            if (c == kResultOk) controller.swap(b->bytes());
-            vst3::releaseOnce(b);
+            if (c == kResultOk) controller.swap(b.p->bytes());
         }
     } catch (...) {
-        vst3::releaseOnce(a);
-        vst3::releaseOnce(b);
         component.clear();
         controller.clear();
-        return fail(Vst3Error::StateFailed, s.info.name + ": out of memory while saving state");
+        return fail(Vst3Error::StateFailed, s.info.name + ": out of memory or an exception while saving state");
     }
     return {};
 }
@@ -850,26 +930,23 @@ Vst3Result Vst3Plugin::loadState(const uint8_t* component, size_t componentSize,
     if ((componentSize && !component) || (controllerSize && !controller))
         return fail(Vst3Error::InvalidArgument, "no state bytes");
     try {
-        auto* a = new vst3::MemoryStream(component, componentSize);
-        const tresult r = s.component->setState(a);
-        a->release();
+        StreamRef a(new vst3::MemoryStream(component, componentSize));
+        const tresult r = s.component->setState(a.p);
         if (r != kResultOk) return fail(Vst3Error::StateFailed, s.info.name + ": IComponent::setState failed");
         if (s.controller) {
-            auto* again = new vst3::MemoryStream(component, componentSize);
-            const tresult c = s.controller->setComponentState(again);
-            again->release();
+            StreamRef again(new vst3::MemoryStream(component, componentSize));
+            const tresult c = s.controller->setComponentState(again.p);
             if (!okOrNotImplemented(c))
                 return fail(Vst3Error::StateFailed, s.info.name + ": IEditController::setComponentState failed");
             if (controllerSize) {
-                auto* b = new vst3::MemoryStream(controller, controllerSize);
-                const tresult d = s.controller->setState(b);
-                b->release();
+                StreamRef b(new vst3::MemoryStream(controller, controllerSize));
+                const tresult d = s.controller->setState(b.p);
                 if (!okOrNotImplemented(d))
                     return fail(Vst3Error::StateFailed, s.info.name + ": IEditController::setState failed");
             }
         }
     } catch (...) {
-        return fail(Vst3Error::StateFailed, s.info.name + ": out of memory while loading state");
+        return fail(Vst3Error::StateFailed, s.info.name + ": out of memory or an exception while loading state");
     }
     return {};
 }
@@ -883,31 +960,82 @@ Vst3HostRequests Vst3Plugin::takeRequests() noexcept {
     return r;
 }
 
-void Vst3Plugin::idle() {
+bool Vst3Plugin::idle() noexcept {
     Impl& s = *impl_;
-    if (!s.onMain()) return;
+    if (!s.onMain()) return false;
+    bool latencyChanged = false;
     const uint32_t flags = s.pendingRestart.exchange(0, std::memory_order_acq_rel);
-    if ((flags & Vst::kLatencyChanged) && s.active) s.latency = s.processor->getLatencySamples();
+    if ((flags & Vst::kLatencyChanged) && s.active) {
+        uint32_t latency = s.latency;
+        if (shielded([&] { latency = s.processor->getLatencySamples(); })) {
+            latencyChanged = latency != s.latency;
+            s.latency = latency;
+        }
+    }
+    if (flags & (Vst::kIoChanged | Vst::kReloadComponent)) {
+        // Buses: read again now while inactive (no block runs: the stop contract), else at the next activate().
+        bool reread = false;
+        if (!s.active) shielded([&] { reread = s.readBuses().ok; });
+        s.busesStale.store(!reread, std::memory_order_release);
+    }
+    if (flags & Vst::kReloadComponent) s.recreate.store(true, std::memory_order_release);
+
+    // The values the plug-in reported, oldest first: kept for outputValue() and given to the controller.
+    Impl::Queue& q = s.outValues;
+    for (uint32_t head = q.head.load(std::memory_order_relaxed); head != q.tail.load(std::memory_order_acquire);) {
+        const Impl::Change c = q.items[head];
+        head = (head + 1) % static_cast<uint32_t>(q.items.size());
+        q.head.store(head, std::memory_order_release);
+        if (c.slot >= s.outputValues.size()) continue;
+        s.outputValues[c.slot] = c.value;
+        s.hasOutputValue[c.slot] = 1;
+        if (s.controller) shielded([&] { s.controller->setParamNormalized(s.paramInfo[c.slot].id, c.value); });
+    }
+    return latencyChanged;
 }
+
+bool Vst3Plugin::outputValue(uint32_t id, double& normalized) const noexcept {
+    const Impl& s = *impl_;
+    const int32_t slot = s.slotOf(id);
+    if (!s.onMain() || slot < 0 || !s.hasOutputValue[uint32_t(slot)]) return false;
+    normalized = s.outputValues[uint32_t(slot)];
+    return true;
+}
+
+namespace {
+// Marks a block running for the stop contract's debug check.
+struct InProcess {
+    std::atomic<bool>& flag;
+    explicit InProcess(std::atomic<bool>& f) noexcept : flag(f) { flag.store(true, std::memory_order_seq_cst); }
+    ~InProcess() { flag.store(false, std::memory_order_release); }
+};
+}  // namespace
 
 void Vst3Plugin::reset() noexcept {
     Impl& s = *impl_;
-    if (!s.active || !s.processing) return;
+    const InProcess running(s.inProcess);
+    if (!s.active.load(std::memory_order_seq_cst) || !s.processing || s.faulted.load(std::memory_order_acquire)) return;
     const FpControlGuard keep;
-    s.processor->setProcessing(false);
-    s.processor->setProcessing(true);
+    if (!shielded([&s] {
+            s.processor->setProcessing(false);
+            s.processor->setProcessing(true);
+        }))
+        s.faulted.store(true, std::memory_order_release);
 }
 
 bool Vst3Plugin::process(const float* const* in, float* const* out, uint32_t frames, const Vst3InputEvent* events,
-                         uint32_t eventCount, const Vst3Transport* transport) noexcept {
+                         uint32_t eventCount, const Vst3Transport* transport, uint8_t* accepted) noexcept {
     Impl& s = *impl_;
+    const InProcess running(s.inProcess);
     s.delivered = 0;
     s.outCount = 0;
+    if (accepted && events && eventCount) std::memset(accepted, 0, eventCount);
     auto silence = [&] {
         if (out && out[0] && out[1])
             for (uint32_t c = 0; c < 2; ++c) std::memset(out[c], 0, sizeof(float) * frames);
     };
-    if (!s.active || frames == 0 || frames > s.maxFrames || !out || !out[0] || !out[1]) {
+    if (!s.active.load(std::memory_order_seq_cst) || s.faulted.load(std::memory_order_acquire) || frames == 0 ||
+        frames > s.maxFrames || !out || !out[0] || !out[1]) {
         silence();
         return false;
     }
@@ -1002,6 +1130,7 @@ bool Vst3Plugin::process(const float* const* in, float* const* out, uint32_t fra
         if (ok) {
             ++s.delivered;
             lastFrame = frame;
+            if (accepted) accepted[k] = 1;
         } else {
             s.droppedEvents.fetch_add(1, std::memory_order_relaxed);
         }
@@ -1067,15 +1196,37 @@ bool Vst3Plugin::process(const float* const* in, float* const* out, uint32_t fra
     data.inputEvents = s.eventInputs ? s.inEvents : nullptr;
     data.outputEvents = s.outEvents;
     data.processContext = &c;
-    tresult status;
-    {
+    tresult status = kResultFalse;
+    s.lastFrames = frames;
+    try {
         const FpControlGuard keep;  // the caller's rounding and flush-to-zero, whatever the plug-in does to them
         status = s.processor->process(data);
+    } catch (...) {
+        // The plug-in's code threw: whatever it left half done is not trusted again until activate().
+        s.faulted.store(true, std::memory_order_release);
+        s.outEvents->clear();
+        silence();
+        return false;
     }
     s.projectSamples += frames;
     s.outCount = s.outEvents->count();
     if (const uint64_t refused = s.outEvents->takeRefused())
         s.droppedEvents.fetch_add(refused, std::memory_order_relaxed);
+    // The values it reported (the last point of each output parameter queue), for the controller and meters at idle().
+    if (status == kResultOk) {
+        const uint32_t reported = s.outChanges->used();
+        for (uint32_t k = 0; k < reported; ++k) {
+            Vst::IParamValueQueue* q = s.outChanges->getParameterData(static_cast<int32>(k));
+            const int32 points = q ? q->getPointCount() : 0;
+            int32 offset = 0;
+            Vst::ParamValue value = 0.0;
+            if (points <= 0 || q->getPoint(points - 1, offset, value) != kResultOk || !std::isfinite(value)) continue;
+            const int32_t slot = s.slotOf(q->getParameterId());
+            if (slot < 0) continue;
+            if (!s.outValues.push({static_cast<uint32_t>(slot), std::clamp(value, 0.0, 1.0)}))
+                s.droppedOutputValues.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     if (status != kResultOk || s.outputs.empty() || s.outputs[0].channels == 0) {
         silence();
         return status == kResultOk;  // a plug-in with no audio output processed fine (silence)

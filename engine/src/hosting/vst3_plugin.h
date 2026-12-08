@@ -14,7 +14,9 @@
 //
 // Every call into the plug-in is untrusted: interface pointers are checked, tresults are checked, counts are clamped,
 // strings are copied with bounds (fixed char8/char16 arrays read up to their size), and anything a plug-in gets wrong
-// refuses with a reason. Callbacks the plug-in makes into the host never let an exception escape.
+// refuses with a reason. Every call into the plug-in is inside try/catch: an exception from its C++ fails closed
+// (WrongState, false or silence), and one from process() or reset() marks the instance faulted: silent until the next
+// activate(). Callbacks the plug-in makes into the host never let an exception escape.
 //
 // Threads: VST3's UI thread is this adapter's main thread. A module and every plug-in made from it share one main
 // thread: the one that opened the module, until bindMainThread() moves it (call it on the new thread, while no other
@@ -22,7 +24,14 @@
 // closing the module (dropping its last reference: ModuleExit/ExitDll and the unload) happen there; elsewhere the
 // calls refuse (WrongState) or do nothing, and a debug build asserts it in the destructors. process() and reset() run
 // on whichever thread calls them, one at a time; only they and setParameter() are real-time safe (no allocation,
-// lock, log or I/O: everything is preallocated by activate()).
+// lock, log or I/O: everything is preallocated by activate()). What the plug-in does from its audio thread is held to
+// the same: a message it sends there (IConnectionPoint::notify) is dropped and counted (droppedMessages()), since the
+// component and controller are connected through host proxies that pass messages on the main thread only, and the
+// host application makes messages and attribute lists, and their setters fill them, on the main thread only.
+//
+// Stopping: the caller stops calling process() and reset() before deactivate() or destroying the instance (as with
+// ClapPlugin). deactivate() clears active() first, so a process() that starts after it outputs silence, but one
+// already running is not waited for; a debug build asserts that none is.
 
 #include <array>
 #include <atomic>
@@ -136,6 +145,7 @@ inline constexpr uint32_t kMaxVst3Classes = 4096;            // classes one fact
 inline constexpr uint32_t kMaxVst3Parameters = 8192;
 inline constexpr uint32_t kMaxVst3Buses = 16;                // per direction and media type
 inline constexpr uint32_t kMaxVst3BusChannels = 64;
+inline constexpr size_t kMaxVst3BusBufferBytes = 64u << 20;  // every bus's buffers, per direction, at activate
 inline constexpr size_t kMaxVst3StateBytes = 64u << 20;      // component and controller state together: 64 MiB
 inline constexpr uint32_t kVst3EventCapacity = 4096;         // input events per block (notes, pressure)
 inline constexpr uint32_t kVst3OutputEventCapacity = 1024;   // events a plug-in may add per block
@@ -143,6 +153,7 @@ inline constexpr uint32_t kVst3ParamQueueCapacity = 1024;    // setParameter cha
 inline constexpr uint32_t kVst3EditQueueCapacity = 1024;     // the controller's performEdit changes, likewise
 inline constexpr uint32_t kVst3PointsPerParameter = 64;      // points one parameter's queue holds in a block
 inline constexpr uint32_t kVst3OutputParameterQueues = 256;  // parameters a plug-in may report in a block
+inline constexpr uint32_t kVst3OutputValueQueueCapacity = 1024;  // reported values held for the main thread
 
 // Live host-side COM objects (streams, lists, queues, handlers, host applications, messages, attribute lists) of
 // every module and plug-in: 0 once all are closed and the plug-in released every reference it took.
@@ -150,7 +161,11 @@ int64_t vst3HostObjectsAlive() noexcept;
 
 // What the plug-in asked of the host since the last takeRequests().
 struct Vst3HostRequests {
-    uint32_t restartFlags = 0;  // IComponentHandler::restartComponent flags (Vst::RestartFlags), or-ed
+    // IComponentHandler::restartComponent flags (Vst::RestartFlags), or-ed. idle() acts on kLatencyChanged
+    // (latency() re-read), kIoChanged (the buses re-read: at once while inactive, else at the next activate(), with
+    // needsReactivate() true until then) and kReloadComponent (the buses likewise, and needsRecreate(): the parameter
+    // list may have changed, which only a new instance reads); the others are recorded only.
+    uint32_t restartFlags = 0;
     uint32_t edits = 0;         // performEdit calls taken (queued for the processor)
     uint32_t refusedEdits = 0;  // performEdit calls refused: off the main thread, unknown id, queue full
 };
@@ -182,11 +197,15 @@ public:
     bool hasMidiMapping() const noexcept;         // the controller implements IMidiMapping
 
     // ---- Main thread
-    // Sizes every buffer and list, maps MIDI controllers (IMidiMapping), then setupProcessing, setActive(true),
-    // reads the latency and setProcessing(true). Frames 1..2^20.
+    // Sizes every buffer and list (UnsupportedBuses past kMaxVst3BusBufferBytes a direction), maps MIDI controllers
+    // (IMidiMapping), then setupProcessing, setActive(true), reads the latency and setProcessing(true). Frames
+    // 1..2^20. Clears a fault.
     Vst3Result activate(double sampleRate, uint32_t maxFrames);
-    void deactivate() noexcept;  // setProcessing(false), setActive(false)
+    void deactivate() noexcept;  // clears active(), then setProcessing(false), setActive(false) (see Stopping above)
     bool active() const noexcept;
+    bool faulted() const noexcept;          // process() or reset() threw: silent until activate()
+    bool needsReactivate() const noexcept;  // a kIoChanged or kReloadComponent restart came while active
+    bool needsRecreate() const noexcept;    // a kReloadComponent restart came: make a new instance for its parameters
     uint32_t latency() const noexcept;  // getLatencySamples, read at activate and after a kLatencyChanged restart
 
     const std::vector<Vst3ParamInfo>& parameters() const noexcept;
@@ -207,22 +226,31 @@ public:
     Vst3Result loadState(const uint8_t* component, size_t componentSize, const uint8_t* controller,
                          size_t controllerSize);
 
-    // Requests recorded since the last call (cleared). idle() re-reads the latency after a kLatencyChanged restart.
+    // Requests recorded since the last call (cleared).
     Vst3HostRequests takeRequests() noexcept;
-    void idle();
+    // Acts on the restarts asked for (Vst3HostRequests::restartFlags), and passes the parameter values the plug-in
+    // reported in its output parameter changes to the controller (setParamNormalized) and to outputValue(). Returns
+    // true when latency() changed.
+    bool idle() noexcept;
+    // The last value the plug-in reported for a parameter (a meter, or a value it changed itself), as of idle().
+    bool outputValue(uint32_t id, double& normalized) const noexcept;
 
     // ---- Audio thread
     // One block: `in` and `out` are stereo (in may be null: silence). Events sorted by frame. Returns false and
-    // writes silence on any failure (inactive, too many frames, process refused). NaN and Inf output become 0.
+    // writes silence on any failure (inactive, faulted, too many frames, process refused or threw). NaN and Inf
+    // output become 0. `accepted`, when given, has eventCount entries: 1 for each event passed on, else 0. The
+    // values the plug-in reports (its output parameter changes, the last per parameter) are queued for idle().
     bool process(const float* const* in, float* const* out, uint32_t frames, const Vst3InputEvent* events,
-                 uint32_t eventCount, const Vst3Transport* transport = nullptr) noexcept;
+                 uint32_t eventCount, const Vst3Transport* transport = nullptr, uint8_t* accepted = nullptr) noexcept;
     // VST3 has no reset: setProcessing(false) then setProcessing(true), which the interface allows on the
     // processing thread for clearing delay lines and the like.
     void reset() noexcept;
     uint64_t droppedEvents() const noexcept;     // past a capacity, unknown parameter, unmapped controller, ...
     uint32_t deliveredEvents() const noexcept;   // the caller's events the last process() passed on
     uint32_t outputEventCount() const noexcept;  // valid until the next process()
-    bool outputEvent(uint32_t index, Vst3OutputEvent& out) const noexcept;
+    bool outputEvent(uint32_t index, Vst3OutputEvent& out) const noexcept;  // frame clamped to the block
+    uint64_t droppedMessages() const noexcept;   // notify calls off the main thread, refused
+    uint64_t droppedOutputValues() const noexcept;  // reported values past the queue for idle()
 
     bool isMainThread() const noexcept;
 

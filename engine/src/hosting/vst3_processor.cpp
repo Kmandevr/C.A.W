@@ -64,6 +64,7 @@ bool Vst3Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
     try {
         deactivate();
         events_.assign(paramIds_.size() + kVst3EventCapacity, Vst3InputEvent{});
+        accepted_.assign(events_.size(), 0);
         resend_.store(false, std::memory_order_relaxed);
         // What the plug-in holds now (the controller's view): an engine value equal to it is not sent.
         for (size_t k = 0; k < paramIds_.size(); ++k) {
@@ -77,6 +78,14 @@ bool Vst3Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
     maxFrames_ = active_ ? maxFrames : 0;
     descriptor_.latencyFrames = active_ ? plugin_->latency() : 0;
     return active_;
+}
+
+bool Vst3Processor::idle() noexcept {
+    plugin_->idle();
+    const uint32_t latency = active_ ? plugin_->latency() : 0;
+    const bool changed = latency != descriptor_.latencyFrames;
+    descriptor_.latencyFrames = latency;
+    return changed;
 }
 
 void Vst3Processor::deactivate() noexcept {
@@ -182,13 +191,16 @@ bool Vst3Processor::run(const float* const* in, float* const* out, uint32_t fram
         t.beatsPerBar = static_cast<uint16_t>(transport->beatsPerBar > 0 && transport->beatsPerBar < 65536 ? transport->beatsPerBar : 4);
         t.playing = transport->playing;
     }
-    const bool ok = plugin_->process(in, out, frames, events_.data(), count, transport ? &t : nullptr);
+    const bool ok =
+        plugin_->process(in, out, frames, events_.data(), count, transport ? &t : nullptr, accepted_.data());
+    if (!ok) return false;  // nothing counts as received: every changed value is sent again next block
     // The engine's events the plug-in could not take (no event bus, an unmapped controller, a full list) are
-    // dropped notes; parameter values always find room (one queue per parameter).
-    const uint32_t delivered = plugin_->deliveredEvents();
-    if (ok && count > delivered) droppedNotes_.fetch_add(count - delivered, std::memory_order_relaxed);
-    for (uint32_t k = 0; k < paramEvents && k < delivered; ++k) lastSent_[sentIndex_[k]] = events_[k].value;
-    return ok;
+    // dropped notes; a parameter value is received only if its own event was taken.
+    for (uint32_t k = 0; k < paramEvents; ++k)
+        if (accepted_[k]) lastSent_[sentIndex_[k]] = events_[k].value;
+    for (uint32_t k = paramEvents; k < count; ++k)
+        if (!accepted_[k]) droppedNotes_.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }
 
 bool Vst3Processor::process(const AudioProcessBlock& block) noexcept {

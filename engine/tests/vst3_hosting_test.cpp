@@ -1,4 +1,5 @@
 // Host-side VST3 adapter tests (src/hosting/): loads C.A.W's own exported .vst3 bundles and a raw fixture module, and checks them against the same components run natively.
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -36,9 +37,11 @@ constexpr const char* kDrive = "org.caw.tests.clap.drive";
 constexpr double kRate = 48000.0;
 constexpr double kTwoPi = 6.283185307179586;
 constexpr uint32_t kLatencyChanged = 1u << 3;  // Vst::kLatencyChanged
+constexpr int kIoChanged = 1 << 1;             // Vst::kIoChanged
+constexpr int kReloadComponent = 1 << 0;       // Vst::kReloadComponent
 
 // The fixture module's parameters (tests/vst3_hosting_fixture.cpp).
-constexpr uint32_t kGain = 100, kMod = 101, kBend = 102, kPressure = 103;
+constexpr uint32_t kGain = 100, kMod = 101, kBend = 102, kPressure = 103, kMeter = 104;
 
 struct Stereo {
     std::vector<float> l, r;
@@ -193,9 +196,10 @@ TEST(vst3_host_loads_a_bundle_and_lists_its_audio_classes) {
     auto fixture = openBundle(CAW_VST3_HOSTING_FIXTURE_BUNDLE);
     if (!fixture) return;
     CHECK_EQ(fixture->factoryVersion(), 3u);
-    CHECK_EQ(fixture->classes().size(), size_t(2));
-    CHECK(fixture->findByName("Fixture synth") != nullptr);
+    CHECK_EQ(fixture->classes().size(), size_t(3));
+    CHECK(fixture->findByName("Fixture synth") != nullptr && fixture->findByName("Fixture thrower") != nullptr);
     CHECK(fixture->findByName("Fixture controller") == nullptr);
+    CHECK(fixture->findByName("Fixture thrower controller") == nullptr);
 }
 
 TEST(vst3_host_refuses_bad_paths_missing_entries_no_factory_and_wrong_classes_with_reasons) {
@@ -275,7 +279,7 @@ TEST(vst3_host_enumerates_parameters_buses_and_latency) {
     FixtureControls controls(binary);
     controls(5);
     CHECK(f->takeRequests().restartFlags & kLatencyChanged);
-    f->idle();
+    CHECK(!f->idle());  // re-read, unchanged
     CHECK_EQ(f->latency(), 7u);
 }
 
@@ -554,6 +558,15 @@ TEST(vst3_host_output_events_are_kept) {
     Vst3OutputEvent e;
     CHECK(p->outputEvent(0, e) && e.key == 72 && e.frame == 5 && e.noteId == 9 && e.type == 0);
     CHECK(!p->outputEvent(1, e));
+    // A plug-in's offset outside the block is clamped into it.
+    FixtureControls controls(binaryOf(CAW_VST3_HOSTING_FIXTURE_BUNDLE));
+    controls(14, 1000);
+    CHECK(p->process(nullptr, out.outs(), 64, &on, 1));
+    CHECK(p->outputEvent(0, e) && e.frame == 63);
+    controls(14, -100);
+    CHECK(p->process(nullptr, out.outs(), 32, &on, 1));
+    CHECK(p->outputEvent(0, e) && e.frame == 0);
+    controls(14, 0);
 }
 
 TEST(vst3_host_state_round_trips_for_component_and_controller) {
@@ -667,6 +680,13 @@ TEST(vst3_host_balances_reference_counts) {
                 CHECK(p->activate(kRate, 64).ok);
                 Stereo out(64);
                 CHECK(p->process(nullptr, out.outs(), 64, nullptr, 0));
+                // One release too many on every list and on the handler: the host's own reference keeps them.
+                controls(13);
+                CHECK(p->process(nullptr, out.outs(), 64, nullptr, 0));
+                CHECK(p->process(nullptr, out.outs(), 64, nullptr, 0));
+                CHECK_EQ(controls(3, 250), 0);  // the handler still takes edits
+                CHECK(p->process(nullptr, out.outs(), 64, nullptr, 0));
+                CHECK_NEAR(out.r[0], 0.25, 1e-6);
                 std::vector<uint8_t> a, b;
                 CHECK(p->saveState(a, b).ok);
                 CHECK(p->loadState(a.data(), a.size(), b.data(), b.size()).ok);
@@ -697,6 +717,186 @@ TEST(vst3_host_balances_reference_counts) {
         CHECK(runNotes(hosted, out, 64, &on, 1));
     }
     CHECK_EQ(vst3HostObjectsAlive(), before);
+}
+
+TEST(vst3_host_fails_closed_when_the_plugin_throws) {
+    const int64_t before = vst3HostObjectsAlive();
+    FixtureControls controls(binaryOf(CAW_VST3_HOSTING_FIXTURE_BUNDLE));
+    {
+        auto module = openBundle(CAW_VST3_HOSTING_FIXTURE_BUNDLE);
+        if (!module) return;
+        {
+            auto p = make(module, "Fixture thrower");
+            if (!p) return;
+            CHECK(p->separateController());
+            CHECK(p->activate(kRate, 64).ok);
+            Stereo out(64);
+            auto fill = [&] {
+                std::fill(out.l.begin(), out.l.end(), 1.0f);
+                std::fill(out.r.begin(), out.r.end(), 1.0f);
+            };
+            // The controller throws: refused, nothing escapes.
+            double v = 0.0;
+            controls(6, 4);
+            CHECK(!p->parameterValue(kGain, v));
+            controls(6, 8);
+            CHECK(p->setParameter(kGain, 0.3).error == Vst3Error::WrongState);
+            controls(6, 0);
+            CHECK(p->parameterValue(kGain, v));
+            // process throws: silence, and silence until activated again.
+            controls(6, 1);
+            fill();
+            CHECK(!p->process(nullptr, out.outs(), 64, nullptr, 0));
+            CHECK(p->faulted() && out.l[0] == 0.0f && out.r[63] == 0.0f);
+            controls(6, 0);
+            fill();
+            CHECK(!p->process(nullptr, out.outs(), 64, nullptr, 0));
+            CHECK_EQ(out.l[0], 0.0f);
+            p->deactivate();
+            CHECK(p->activate(kRate, 64).ok);
+            CHECK(!p->faulted());
+            CHECK(p->process(nullptr, out.outs(), 64, nullptr, 0));
+            // reset throws (setProcessing): faulted too.
+            controls(6, 2);
+            p->reset();
+            CHECK(p->faulted());
+            CHECK(!p->process(nullptr, out.outs(), 64, nullptr, 0));
+            // Deactivating while setProcessing and setActive throw still deactivates; activating fails closed.
+            controls(6, 2 | 32);
+            p->deactivate();
+            CHECK(!p->active());
+            const Vst3Result r = p->activate(kRate, 64);
+            CHECK(!r.ok && r.error == Vst3Error::ActivateFailed);
+            controls(6, 0);
+            CHECK(p->activate(kRate, 64).ok);
+            CHECK(p->process(nullptr, out.outs(), 64, nullptr, 0));
+            // Destroyed while terminate, setProcessing and setActive throw: every step is still taken.
+            controls(6, 2 | 16 | 32);
+        }
+        controls(6, 0);
+        CHECK_EQ(controls(2), 1);  // only the factory is left
+    }
+    CHECK_EQ(vst3HostObjectsAlive(), before);
+}
+
+TEST(vst3_host_refuses_bus_buffers_past_the_cap) {
+    FixtureControls controls(binaryOf(CAW_VST3_HOSTING_FIXTURE_BUNDLE));
+    auto module = openBundle(CAW_VST3_HOSTING_FIXTURE_BUNDLE);
+    if (!module) return;
+    controls(7, 1);  // 16 output buses of 64 channels
+    auto p = make(module, "Fixture synth");
+    controls(7, 0);
+    if (!p) return;
+    CHECK_EQ(p->audioOutputs().size(), size_t(16));
+    // 1024 channels of 2^20 frames would be 4 GiB.
+    const Vst3Result r = p->activate(kRate, 1u << 20);
+    CHECK(!r.ok && r.error == Vst3Error::UnsupportedBuses);
+    CHECK(r.message.find("MiB") != std::string::npos);
+    CHECK(!p->active());
+    CHECK(p->activate(kRate, 64).ok);  // 256 KiB
+}
+
+TEST(vst3_host_keeps_messages_and_allocation_off_the_audio_thread) {
+    FixtureControls controls(binaryOf(CAW_VST3_HOSTING_FIXTURE_BUNDLE));
+    auto module = openBundle(CAW_VST3_HOSTING_FIXTURE_BUNDLE);
+    if (!module) return;
+    auto p = make(module, "Fixture synth");
+    if (!p) return;
+    CHECK(p->activate(kRate, 64).ok);
+    const int pings = controls(9);
+    // From an audio thread: making a message and setting an attribute are refused, and the plug-in's message is
+    // dropped by the host's proxy (counted), never reaching the controller.
+    controls(8);
+    bool processed = false;
+    std::thread audio([&] {
+        Stereo out(64);
+        processed = p->process(nullptr, out.outs(), 64, nullptr, 0);
+    });
+    audio.join();
+    CHECK(processed);
+    CHECK_EQ(p->droppedMessages(), 1u);
+    CHECK_EQ(controls(9), pings);
+    CHECK(controls(10) != 0);  // createInstance: not kResultOk
+    CHECK(controls(11) != 0);  // setInt: not kResultOk
+    // On the main thread the same calls pass.
+    controls(8);
+    Stereo out(64);
+    CHECK(p->process(nullptr, out.outs(), 64, nullptr, 0));
+    CHECK_EQ(controls(9), pings + 1);
+    CHECK_EQ(controls(10), 0);
+    CHECK_EQ(controls(11), 0);
+    CHECK_EQ(p->droppedMessages(), 1u);
+}
+
+TEST(vst3_host_acts_on_restarts_and_forwards_reported_values_in_idle) {
+    FixtureControls controls(binaryOf(CAW_VST3_HOSTING_FIXTURE_BUNDLE));
+    auto module = openBundle(CAW_VST3_HOSTING_FIXTURE_BUNDLE);
+    if (!module) return;
+    auto plugin = make(module, "Fixture synth");
+    if (!plugin) return;
+    Vst3Processor hosted(std::move(plugin));
+    Vst3Plugin& p = hosted.plugin();
+    CHECK(hosted.activate(kRate, 64));
+    CHECK_EQ(hosted.descriptor().latencyFrames, 7u);
+
+    // A latency change reaches the descriptor through the processor's idle().
+    controls(12, 12);
+    controls(5);
+    CHECK(hosted.idle());
+    CHECK_EQ(hosted.descriptor().latencyFrames, 12u);
+    CHECK(!hosted.idle());
+    controls(12, 7);
+
+    // The plug-in's reported value (the meter, from poly pressure) reaches outputValue() and the controller at idle.
+    Vst3InputEvent pressure;
+    pressure.type = Vst3InputEvent::Type::PolyPressure;
+    pressure.key = 60;
+    pressure.velocity = 0.6;
+    Stereo out(64);
+    CHECK(p.process(nullptr, out.outs(), 64, &pressure, 1));
+    double v = 0.0;
+    hosted.idle();
+    CHECK(p.outputValue(kMeter, v));
+    CHECK_NEAR(v, 0.6, 1e-6);
+    v = 0.0;
+    CHECK(p.parameterValue(kMeter, v));
+    CHECK_NEAR(v, 0.6, 1e-6);
+    CHECK(!p.outputValue(kGain, v));  // never reported
+
+    // Buses changed while active: re-read at the next activate.
+    controls(7, 1);
+    controls(5, kIoChanged);
+    hosted.idle();
+    CHECK(p.needsReactivate() && !p.needsRecreate());
+    CHECK_EQ(p.audioOutputs().size(), size_t(1));
+    hosted.deactivate();
+    CHECK(hosted.activate(kRate, 64));
+    CHECK(!p.needsReactivate());
+    CHECK_EQ(p.audioOutputs().size(), size_t(16));
+    // While inactive: re-read at once. A reload also asks for a new instance (its parameters).
+    hosted.deactivate();
+    controls(7, 0);
+    controls(5, kReloadComponent);
+    hosted.idle();
+    CHECK(!p.needsReactivate() && p.needsRecreate());
+    CHECK_EQ(p.audioOutputs().size(), size_t(1));
+    CHECK(p.takeRequests().restartFlags & uint32_t(kReloadComponent));
+}
+
+TEST(vst3_host_resends_parameter_values_a_refused_block_did_not_take) {
+    FixtureControls controls(binaryOf(CAW_VST3_HOSTING_FIXTURE_BUNDLE));
+    auto module = openBundle(CAW_VST3_HOSTING_FIXTURE_BUNDLE);
+    if (!module) return;
+    auto plugin = make(module, "Fixture synth");
+    if (!plugin) return;
+    Vst3Processor hosted(std::move(plugin));
+    CHECK(hosted.activate(kRate, 64));
+    const ParameterValue values[4] = {{nullptr, 0.5}, {nullptr, 0.3}, {nullptr, 0.5}, {nullptr, 0.0}};  // mod 0.3
+    Stereo out(64);
+    controls(15);  // the next process refuses before reading its changes
+    CHECK(!runNotes(hosted, out, 64, nullptr, 0, values, 4));
+    CHECK(runNotes(hosted, out, 64, nullptr, 0, values, 4));
+    CHECK_NEAR(out.r[0], 0.3, 1e-6);  // sent again, so it arrived
 }
 
 #if CAW_HOSTING_COUNT_ALLOCATIONS
