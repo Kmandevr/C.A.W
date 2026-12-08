@@ -97,7 +97,7 @@ class ReconnectBackoff {
       reason == Refused.wrongPassword ? 'The password is wrong.' : 'The session ended, or the host removed you.';
 }
 
-class LiveCollabLink implements CollabLink, SongLink {
+class LiveCollabLink implements CollabLink, SongLink, AgentLink {
   LiveCollabLink({
     required this.hosting,
     required this.discovery,
@@ -179,6 +179,7 @@ class LiveCollabLink implements CollabLink, SongLink {
   final _sender = PresenceSender();
   CollabAssets? _assets;
   BlobUploader? _uploader;
+  AgentMembers? _agents;
   HostCertificate? _cert;
   bool _reconnecting = false;
   final _song = StreamController<Change?>.broadcast();
@@ -189,6 +190,8 @@ class LiveCollabLink implements CollabLink, SongLink {
 
   @override
   SyncClient? get songClient => _phase == SessionPhase.hosting || _phase == SessionPhase.joined ? _client : null;
+  @override
+  AgentMembers? get songAgents => _phase == SessionPhase.hosting || _phase == SessionPhase.joined ? _agents : null;
   @override
   CollabAssets? get songAssets => _assets;
   @override
@@ -271,8 +274,18 @@ class LiveCollabLink implements CollabLink, SongLink {
         out.add(_member(r.id, p[r.id], grants: r.grants, connected: r.connected));
       }
     }
+    final agents = _agents?.roster ?? const <String, SessionAgent>{};
     for (final e in p.entries) {
-      if (seen.add(e.key)) out.add(_member(e.key, e.value));
+      if (!agents.containsKey(e.key) && seen.add(e.key)) out.add(_member(e.key, e.value));
+    }
+    // AI agents after the people, each named for its owner ("Claude (Kim's AI)").
+    String? nameOf(String member) => member == me ? _myName : p[member]?.avatar?.name;
+    for (final a in agents.values) {
+      if (!seen.add(a.id)) continue;
+      final pr = p[a.id];
+      out.add(SessionMember(
+          id: a.id, name: a.name, grants: a.grants, agentOwner: a.owner, ownerName: nameOf(a.owner), isSelf: false,
+          locks: pr?.locks ?? const [], recording: pr?.recording, selection: pr?.selection ?? const []));
     }
     return out;
   }
@@ -565,6 +578,8 @@ class LiveCollabLink implements CollabLink, SongLink {
         password: password);
     _presence = PresenceView(self: id.memberId);
     _presence.onChange = (_) => _changed();
+    _agents?.close();
+    _agents = AgentMembers(client: client, key: id.deviceKey)..onChange = _changed;
     client.onJoined = () {
       _ownerId = client.owner;
       _hold(client);
@@ -573,12 +588,14 @@ class LiveCollabLink implements CollabLink, SongLink {
       if (client.drafts.any((d) => d.reason == null)) client.publishDrafts();
       _assets?.fetcher.connected();
       _uploader?.connected();
+      unawaited(_agents?.joined());
       _changed();
       _songChanged();
     };
     client.onSideMessage = (m) {
       if (m is PresenceNotice) _presence.apply(m);
       if (m is LockAnswer) _sender.answer(m);
+      _agents?.receive(m);
       _assets?.fetcher.receive(m);
       _uploader?.receive(m);
     };
@@ -609,6 +626,7 @@ class LiveCollabLink implements CollabLink, SongLink {
     _hold(c);
     _assets?.fetcher.tick();
     _uploader?.tick();
+    _agents?.tick();
     if (c.joined) {
       final m = _sender.next(c.epoch);
       if (m != null) c.sendSide((_) => m);
@@ -842,6 +860,8 @@ class LiveCollabLink implements CollabLink, SongLink {
     _link?.close();
     _link = null;
     _client = null;
+    _agents?.close();
+    _agents = null;
     _heldGrants = const [];
     _uploader = null;
     _target = null;

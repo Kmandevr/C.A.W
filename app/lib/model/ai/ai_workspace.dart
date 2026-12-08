@@ -1,8 +1,9 @@
 // The open project as the AI connector's workspace: the project as a caw_collab tree, checked back through the
 // project file's own reader, and an AI's edit applied as another author's change (no step of the user's undo; the
 // user's own steps skip what it changed). Native code: a C++ component's source or dependencies, or a device that loads
-// one, asks unless the user's existing trust choice covers that exact source. Higher-level actions are made with the
-// app's own model on a copy of the project and turned into tree ops.
+// one, asks unless the user's existing trust choice covers that exact source (in a live session it always asks).
+// Higher-level actions are made with the app's own model on a copy of the project and turned into tree ops. In a
+// live session the edit goes to the session as the AI's own member's ops (collab/agent_sink.dart).
 import 'dart:convert';
 
 import 'package:caw_collab/caw_collab.dart';
@@ -28,7 +29,11 @@ abstract interface class AgentProjectHost {
   /// Why the project can't take an edit now, or null.
   String? get editBlocked;
 
-  /// Makes [next] the open project as [agent]'s edit; [touched] names what it changed.
+  /// Whether the open project is a live session's song ([AgentWorkspace.liveSession]).
+  bool get liveSession;
+
+  /// Makes [next] the open project as [agent]'s edit; [touched] names what it changed. In a live session it goes to
+  /// the session as the agent's own member's ops.
   void applyAgentProject(ProjectDoc next, Iterable<ProjectOp> touched, AgentIdentity agent);
 
   /// The user's trust choice for exactly [fingerprint] of [componentId] (null: none, it would ask).
@@ -69,6 +74,9 @@ class AppAgentWorkspace implements AgentWorkspace {
 
   @override
   String? get editBlocked => host.editBlocked;
+
+  @override
+  bool get liveSession => host.liveSession;
 
   @override
   String? check(CollabTree next) {
@@ -317,8 +325,19 @@ class AppStateAgentHost implements AgentProjectHost {
   }
 
   @override
-  void applyAgentProject(ProjectDoc next, Iterable<ProjectOp> touched, AgentIdentity agent) =>
+  bool get liveSession => state.agentSessionSink?.takesAgentEdits ?? false;
+
+  /// In a live session the edit goes up as the agent member's ops through this device's link (the song bridge);
+  /// outside one it applies as another author's change.
+  @override
+  void applyAgentProject(ProjectDoc next, Iterable<ProjectOp> touched, AgentIdentity agent) {
+    final sink = state.agentSessionSink;
+    if (sink != null && sink.takesAgentEdits) {
+      sink.pushAgentEdit(next, agent);
+    } else {
       state.applySessionSong(next, touched);
+    }
+  }
 
   @override
   NativeComponentTrust? trustFor(String componentId, String fingerprint) =>

@@ -31,6 +31,10 @@ class ServerWorkspace implements AgentWorkspace {
   @override
   String? get projectId => _session()?.config.sessionId;
 
+  /// A session's tree, but read-only: nothing goes up as an AI member's ops from here.
+  @override
+  bool get liveSession => true;
+
   @override
   Map<String, Object?> status() {
     final h = _session();

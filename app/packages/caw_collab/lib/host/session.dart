@@ -183,12 +183,16 @@ String fenceProof(String migrationSecret, String sessionId, int epoch) =>
 /// a successor that may manage access), every member's grants and token hash, and the epoch and sequence the
 /// sender was at. The host sends it to ranked successors only.
 class SessionState {
-  const SessionState({required this.config, required this.grants, required this.tokens, required this.epoch, required this.seq});
+  const SessionState({required this.config, required this.grants, required this.tokens, this.agents = const {}, required this.epoch, required this.seq});
   final SessionConfig config;
   final Map<String, List<Grant>> grants;
 
   /// Each known member's token hash ([secretHash]), so members rejoin the successor with their tokens.
   final Map<String, String> tokens;
+
+  /// Which member owns each agent id the session has seen (absent from a 1.0 host), so a successor dedupes and
+  /// undoes agents' ops as the previous host did.
+  final Map<String, String> agents;
   final int epoch;
   final int seq;
 
@@ -196,6 +200,7 @@ class SessionState {
         'config': config.toJson(),
         'grants': {for (final e in grants.entries) e.key: [for (final g in e.value) g.toJson()]},
         'tokens': tokens,
+        if (agents.isNotEmpty) 'agents': agents,
         'epoch': epoch,
         'seq': seq,
       };
@@ -211,7 +216,17 @@ class SessionState {
       }
       tokens[e.key as String] = e.value as String;
     }
-    return SessionState(config: SessionConfig.fromJson(json['config']), grants: grantsFromJson(g), tokens: tokens, epoch: epoch, seq: seq);
+    final a = json['agents'];
+    if (a != null && (a is! Map || a.length > 1 << 16)) throw const FormatException('session state agents are malformed');
+    final agents = <String, String>{};
+    for (final e in ((a as Map?) ?? const {}).entries) {
+      if (e.key is! String || e.value is! String || !AuthorIds.isValid(e.key as String) || !AuthorIds.isValid(e.value as String)) {
+        throw const FormatException('session state agents are malformed');
+      }
+      agents[e.key as String] = e.value as String;
+    }
+    return SessionState(
+        config: SessionConfig.fromJson(json['config']), grants: grantsFromJson(g), tokens: tokens, agents: agents, epoch: epoch, seq: seq);
   }
 }
 

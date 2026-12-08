@@ -51,6 +51,7 @@ import 'templates.dart';
 import 'easter_eggs.dart';
 import 'project_names.dart';
 import 'collab/project_ops.dart';
+import 'collab/agent_sink.dart' show AgentSessionSink;
 import 'collab/rights.dart' show SessionCopyGate, SessionCopyRefused;
 import 'play_ahead_intent.dart';
 
@@ -244,6 +245,10 @@ class AppState extends ChangeNotifier implements StressHost {
   /// Called after every edit of the open project and every bookkeeping change of it (the live session's song
   /// bridge, collab/song_bridge.dart, sends what changed); null outside a session.
   void Function()? onProjectEdit;
+
+  /// Where AI connector edits go while the open project is a live session's song (the song bridge sets it); null
+  /// outside one, when they apply to the project as another author's change.
+  AgentSessionSink? agentSessionSink;
 
   /// The id of a project whose paths another device named (a live session's song on a member): nothing of opening
   /// a file is done to it by itself (no linked samples resolved, no files hashed or found by content), so a path
