@@ -10,7 +10,9 @@
 #include <thread>
 #include <vector>
 
+#if CAW_HOSTING_COUNT_ALLOCATIONS
 #include "alloc_counter.h"
+#endif
 #include "clap_plugin.h"
 #include "clap_processor.h"
 #include "module_registry.h"
@@ -372,6 +374,35 @@ TEST(clap_host_answers_thread_checks_from_recorded_threads) {
     CHECK(p->isAudioThread());  // the main thread was the audio thread for stop_processing
 }
 
+TEST(clap_host_takes_parameter_changes_while_another_thread_processes) {
+    constexpr uint32_t kFrames = 64;
+    auto bundle = openFixture();
+    if (!bundle) return;
+    auto p = make(bundle, kDrive);
+    if (!p) return;
+    CHECK(p->activate(kRate, 1, kFrames).ok);
+    std::atomic<bool> done{false};
+    std::atomic<uint32_t> failed{0};
+    std::thread audio([&] {
+        Stereo in = sine(kFrames, 0), out(kFrames);
+        while (!done.load(std::memory_order_acquire))
+            if (!p->process(in.ins(), out.outs(), kFrames, nullptr, 0)) failed.fetch_add(1);
+        p->process(in.ins(), out.outs(), kFrames, nullptr, 0);  // takes the last change
+    });
+    uint32_t refused = 0;
+    for (int k = 0; k < 2000; ++k)
+        if (!p->setParameter(fnv("drive"), 1.0 + (k % 7)).ok) ++refused;  // a full queue refuses, never blocks
+    while (!p->setParameter(fnv("drive"), 7.5).ok) std::this_thread::yield();
+    done.store(true, std::memory_order_release);
+    audio.join();
+    CHECK_EQ(failed.load(), 0u);
+    p->deactivate();
+    double v = 0.0;
+    CHECK(p->parameterValue(fnv("drive"), v) && v == 7.5);
+    (void)refused;
+}
+
+#if CAW_HOSTING_COUNT_ALLOCATIONS  // not under ThreadSanitizer (CMakeLists.txt)
 TEST(clap_host_process_never_allocates) {
     constexpr uint32_t kFrames = 256;
     auto bundle = openFixture();
@@ -412,6 +443,8 @@ TEST(clap_host_process_never_allocates) {
     CHECK_EQ(scope.count(), 0u);
 }
 
+#endif
+
 TEST(clap_host_deactivates_reactivates_and_destroys_cleanly) {
     std::unique_ptr<ClapPlugin> p;
     {
@@ -424,7 +457,9 @@ TEST(clap_host_deactivates_reactivates_and_destroys_cleanly) {
     CHECK(!p->process(in.ins(), out.outs(), 128, nullptr, 0));  // inactive: refused, silence
     CHECK_EQ(out.l[5], 0.0f);
     CHECK(p->activate(kRate, 1, 128).ok);
-    CHECK(!p->process(in.ins(), out.outs(), 129, nullptr, 0));  // past maxFrames
+    Stereo longIn = sine(129, 0), longOut(129);
+    CHECK(!p->process(longIn.ins(), longOut.outs(), 129, nullptr, 0));  // past maxFrames: refused, silence
+    CHECK_EQ(longOut.l[128], 0.0f);
     CHECK(p->process(in.ins(), out.outs(), 128, nullptr, 0));
     p->deactivate();
     p->deactivate();  // twice is harmless

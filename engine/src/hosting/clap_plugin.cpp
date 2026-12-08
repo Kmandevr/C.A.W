@@ -913,8 +913,9 @@ bool ClapPlugin::process(const float* const* in, float* const* out, uint32_t fra
     }
 
     // Audio: the caller's stereo into input port 0 (a mono port takes their mean), every other channel silent.
-    std::memset(s.inStore.data(), 0, sizeof(float) * s.inStore.size());
-    std::memset(s.outStore.data(), 0, sizeof(float) * s.outStore.size());
+    // (A side with no ports has no store: memset of its null data would be undefined even for 0 bytes.)
+    if (!s.inStore.empty()) std::memset(s.inStore.data(), 0, sizeof(float) * s.inStore.size());
+    if (!s.outStore.empty()) std::memset(s.outStore.data(), 0, sizeof(float) * s.outStore.size());
     if (in && in[0] && in[1] && !s.inputs.empty() && s.inputs[0].channels) {
         float* const* port = s.inBuffers[0].data32;
         if (s.inputs[0].channels == 1) {
