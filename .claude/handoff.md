@@ -35,7 +35,6 @@ The main session coordinates only: plan, merge, record decisions, keep this file
 ## Open
 - Echo: appears after voice typing in another app, fades out by itself, survives swipe-away, not always force-stop; Rook measured clean. Likely phone audio processing; #337 switches to MEDIA and logs the audio mode. Owner to try: Sound → Battery and back while it echoes.
 
-"allowed_warning", resets 2026-12-08 10:00 UTC (get_session rate_limit_info).
 
 ## Read first
 - AutoStacc-Hub docs/caw/collaboration-design.md (Builder steps) and docs/caw/decisions.md (2026-12-03). Usage limit resets 2026-12-08 10:00 UTC.
