@@ -18,11 +18,11 @@ import 'package:caw_collab/mcp.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// A stereo 32-bit float WAV of [samples] (the same on both sides) at [rate].
-void writeFloatWav(String path, List<double> samples, {int rate = 48000}) {
+void writeFloatWav(String path, List<double> samples, {int rate = 48000, List<double>? right}) {
   final data = ByteData(samples.length * 8);
   for (var i = 0; i < samples.length; i++) {
     data.setFloat32(i * 8, samples[i], Endian.little);
-    data.setFloat32(i * 8 + 4, samples[i], Endian.little);
+    data.setFloat32(i * 8 + 4, (right ?? samples)[i], Endian.little);
   }
   final h = ByteData(44);
   void tag(int at, String s) {
@@ -99,12 +99,26 @@ void main() {
   tearDown(() => dir.delete(recursive: true));
 
   group('measuring', () {
+    test('stereo: opposite channels correlate -1 and are all side; a sine against its cosine correlates 0, side equal '
+        'to mid', () {
+      final path = '${dir.path}/stereo.wav';
+      final l = sine(1000, 0.5, 48000);
+      writeFloatWav(path, l, right: [for (final x in l) -x]);
+      expect(analyseWavFile(path)['stereo'], {'correlation': -1.0, 'sideToMidDb': 200.0});
+      writeFloatWav(path, l, right: [for (var i = 0; i < l.length; i++) 0.5 * math.cos(2 * math.pi * 1000 * i / 48000)]);
+      final st = analyseWavFile(path)['stereo'] as Map;
+      expect(st['correlation'] as double, closeTo(0, 0.01));
+      expect(st['sideToMidDb'] as double, closeTo(0, 0.1));
+    });
+
     test('a 1 kHz sine at half scale: peak -6.02 dBFS, RMS -9.03 dBFS, the 1 kHz band loudest, one onset at its start', () {
       final path = '${dir.path}/sine.wav';
       writeFloatWav(path, sine(1000, 0.5, 48000));
       final m = analyseWavFile(path);
       expect(m['peakDb'] as double, closeTo(-6.02, 0.02));
       expect(m['rmsDb'] as double, closeTo(-9.03, 0.02));
+      expect(m['crestDb'] as double, closeTo(3.01, 0.02));
+      expect(m['stereo'], {'correlation': 1.0, 'sideToMidDb': -200.0});
       final bands = (m['octaveBandsDb'] as Map).cast<String, double>();
       final loudest = bands.entries.reduce((a, b) => a.value >= b.value ? a : b);
       expect(loudest.key, '1000.0');

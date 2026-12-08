@@ -265,8 +265,9 @@ class CawAgentTools implements McpToolHost {
           'to a WAV in the project (optionally onto a track) or the file library; asks the user. See caw_help.',
           inputSchema: _renderSchema), AgentCategory.render),
       (const McpTool(name: 'caw_analyse', title: 'Analyse audio', description: 'Renders a span of the mix or one track '
-          'without keeping it and measures it: peak, RMS, integrated loudness (LUFS), octave-band levels, onset '
-          'times, a phone-speaker view (loudness above 150 Hz), the strongest pitch classes per beat and the audio\'s root and key. Default span: the loop range, else '
+          'without keeping it and measures it: peak, RMS, crest (peak over RMS), stereo correlation and side-to-mid, '
+          'integrated loudness (LUFS), octave-band levels, onset times, a phone-speaker view (loudness above 150 Hz), '
+          'the strongest pitch classes per beat and the audio\'s root and key. Default span: the loop range, else '
           'the song, cut to 20 s (the result says so); keep spans short so the reply arrives through the tunnel.',
           inputSchema: _analyseSchema, readOnly: true, idempotent: true), AgentCategory.read),
       (const McpTool(name: 'caw_help', title: 'Guide', description: 'The full guide: the workflow, the facts about '

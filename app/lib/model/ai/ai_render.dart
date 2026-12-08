@@ -421,6 +421,9 @@ class _Meter {
   double _peak = 0, _sum = 0;
   int _samples = 0;
 
+  // Stereo: the first two channels' sums for their correlation and the side-to-mid level.
+  double _left = 0, _ll = 0, _rr = 0, _lr = 0, _mid = 0, _side = 0;
+
   late final _loud = Loudness(rate);
   late final _phone = Loudness(rate, highPassHz: phoneHighPassHz);
 
@@ -431,6 +434,26 @@ class _Meter {
     if (a > _peak) _peak = a;
     _sum += x * x;
     _samples++;
+    if (channel == 0) {
+      _left = x;
+    } else if (channel == 1) {
+      final l = _left;
+      _ll += l * l;
+      _rr += x * x;
+      _lr += l * x;
+      _mid += (l + x) * (l + x) / 4;
+      _side += (l - x) * (l - x) / 4;
+    }
+  }
+
+  /// The stereo picture: correlation from -1 (out of phase) through 0 (unrelated, wide) to 1 (mono), and the side's
+  /// level against the mid's in dB (-200: mono). Null with one channel or silence.
+  Map<String, Object?>? _stereo(int channels) {
+    if (channels < 2 || _ll <= 1e-20 || _rr <= 1e-20) return null;
+    return {
+      'correlation': (_lr / math.sqrt(_ll * _rr) * 1000).round() / 1000,
+      'sideToMidDb': _r(_mid <= 1e-20 ? 200 : _db(math.sqrt(_side / _mid))),
+    };
   }
 
   void frame(double mono) {
@@ -450,6 +473,10 @@ class _Meter {
         'channels': channels,
         'peakDb': _r(_db(_peak)),
         'rmsDb': _r(_db(_samples == 0 ? 0 : math.sqrt(_sum / _samples))),
+        // Peak over RMS: about 3 dB for a sine, 12-20 dB for an unmastered mix with clean transients, under 8 dB
+        // for a heavily limited master (common mastering guidance, an assumption rather than a standard).
+        if (_peak > 1e-10) 'crestDb': _r(_db(_peak) - _db(math.sqrt(_sum / _samples))),
+        'stereo': ?_stereo(channels),
         if (full) 'octaveBandsDb': {for (final b in _bands) '${b.fc}': _r(_db(b.frames == 0 ? 0 : math.sqrt(b.sum / b.frames)))},
         if (full) 'onsetsSeconds': _onsets.onsets(),
         'measuredLufs': _loud.integrated(),
