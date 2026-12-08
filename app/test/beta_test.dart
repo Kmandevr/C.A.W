@@ -12,6 +12,11 @@ void main() {
     expect(line.substring(8).trim().split('+').first, appVersion);
   });
 
+  test('the AI connector\'s version is the app version plus the build commit, when the build has one', () {
+    expect(appVersionAndCommit, appCommit.isEmpty ? appVersion : '$appVersion+$appCommit');
+    expect(appVersionAndCommit, startsWith(appVersion));
+  });
+
   test('the problem report carries the version and the last 20 errors', () {
     ProblemLog.clear();
     for (var i = 0; i < 25; i++) {
