@@ -192,6 +192,15 @@ class AiConnector extends ChangeNotifier {
     await tunnel.start(http.port ?? _settings.port);
   }
 
+  /// Starts the public tunnel again after it failed (the AI helper's Retry), with a new token as every start has.
+  /// Does nothing unless the connector is on and listening with the public-tunnel setting on.
+  Future<void> retryTunnel() async {
+    if (!_settings.enabled || !_settings.publicTunnel || !http.running) return;
+    await _stopTunnel();
+    await _startTunnel();
+    notifyListeners();
+  }
+
   Future<void> _stopTunnel() async {
     final was = tunnel.status.value.phase;
     await tunnel.stop();
