@@ -3,8 +3,6 @@
 #include "engine_impl.h"
 #include "thread_tuning.h"
 
-#include <chrono>
-#include <thread>
 
 namespace caw {
 
@@ -301,8 +299,10 @@ int Engine::aheadRenderStaged(AheadTrack& t, int most) noexcept {
         t.limitStage.load(std::memory_order_relaxed) <= t.stages)
         if (const uint32_t n = gTestStageChunkHold.exchange(0, std::memory_order_relaxed); n > 0) {
             const uint64_t from = aheadCallbacksForTest_.load(std::memory_order_relaxed);
+            // (PlayAhead::nap: on Windows a 500 us sleep_for lasts the timer's ~15.6 ms, and the test's callbacks, paced by
+            // sleeps too, start on the same ticks: the thread let go a callback late, at the start of the one after.)
             for (int guard = 0; guard < 2000 && aheadCallbacksForTest_.load(std::memory_order_relaxed) < from + n; ++guard)
-                std::this_thread::sleep_for(std::chrono::microseconds(500));
+                PlayAhead::nap(500000LL);
         }
     aheadStagedTables(s, t);
     int did = 0;
