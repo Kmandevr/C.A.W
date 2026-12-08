@@ -1,11 +1,12 @@
 // The connector's Streamable HTTP listener: POST /mcp only, answered with application/json (never SSE, no GET stream),
-// after the Host and Origin checks, the bearer token, rate and size limits. Binds 127.0.0.1 unless the user opts into
-// the local network.
+// after the Host and Origin checks, the bearer token, rate and size limits. Binds 127.0.0.1 over plain HTTP unless the
+// user opts into the local network, which is served over TLS with the connector's own certificate.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data' show BytesBuilder;
 
+import '../net/certificate.dart';
 import 'rpc.dart';
 import 'server_core.dart';
 import 'settings.dart';
@@ -73,12 +74,33 @@ class McpHttpServer {
   /// The address bound (127.0.0.1, or 0.0.0.0 for the local network), or null when stopped.
   InternetAddress? get address => _server?.address;
 
-  /// Binds per [settings] and starts serving; returns the port. Throws [SocketException] when the port is taken.
+  /// The LAN listener's certificate fingerprint (SHA-256 of its DER, hex), or null when serving plain HTTP.
+  String? get certificateFingerprint => _certificate?.fingerprint;
+
+  /// The LAN listener's certificate as PEM, for an AI client to trust, or null when serving plain HTTP.
+  String? get certificatePem => _certificate?.certificatePem;
+  HostCertificate? _certificate;
+
+  /// `https` on the local network, `http` on this device.
+  String get scheme => _certificate == null ? 'http' : 'https';
+
+  /// Binds per [settings] and starts serving; returns the port. Bound to the local network it serves TLS with
+  /// [ConnectorSettings.tlsIdentity] (the caller makes one first; [StateError] without it). Throws
+  /// [SocketException] when the port is taken.
   Future<int> start() async {
     if (_server != null) return _server!.port;
     final s = settings();
-    final addr = s.bind == ConnectorBind.lan ? InternetAddress.anyIPv4 : InternetAddress.loopbackIPv4;
-    final server = await HttpServer.bind(addr, s.port);
+    final HttpServer server;
+    if (s.bind == ConnectorBind.lan) {
+      final id = s.tlsIdentity;
+      if (id == null) throw StateError('The local-network listener needs a TLS identity');
+      final cert = HostCertificate.fromJson(id);
+      server = await HttpServer.bindSecure(InternetAddress.anyIPv4, s.port, cert.serverContext());
+      _certificate = cert;
+    } else {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, s.port);
+      _certificate = null;
+    }
     server
       ..autoCompress = false
       ..idleTimeout = const Duration(seconds: 30)
@@ -92,6 +114,7 @@ class McpHttpServer {
   Future<void> stop() async {
     final s = _server;
     _server = null;
+    _certificate = null;
     await s?.close(force: true);
   }
 

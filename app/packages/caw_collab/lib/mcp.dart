@@ -6,6 +6,8 @@ library;
 export 'mcp/agent_tools.dart';
 export 'mcp/edits.dart';
 export 'mcp/http_server.dart';
+export 'mcp/native_diff.dart';
+export 'mcp/permissions.dart';
 export 'mcp/prompt.dart';
 export 'mcp/rpc.dart';
 export 'mcp/server_core.dart';

@@ -26,7 +26,7 @@ void main() {
 
   setUp(() async {
     ws = FakeWorkspace();
-    settings = ConnectorSettings(enabled: true, port: 0, edits: AgentPermission.direct);
+    settings = ConnectorSettings(enabled: true, port: 0, autoAllow: AutoAllow.allButNative);
     final book = AgentEditBook(workspace: ws, settings: () => settings);
     final tools = CawAgentTools(workspace: ws, book: book, settings: () => settings);
     final core = McpServer(

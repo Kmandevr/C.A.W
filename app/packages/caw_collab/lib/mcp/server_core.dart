@@ -6,6 +6,7 @@ import 'dart:convert';
 
 import '../codec.dart' show parseJsonLimited;
 import '../limits.dart' show CollabDecodeError;
+import 'permissions.dart' show plainAiText;
 import 'rpc.dart';
 import 'tools.dart';
 
@@ -47,6 +48,17 @@ class ActivityEntry {
 
   Map<String, Object?> toJson() =>
       {'at': at.toUtc().toIso8601String(), 'client': client, 'method': method, if (tool != null) 'tool': tool, 'outcome': outcome};
+
+  /// Reads a stored entry (untrusted: null when malformed; text is cleaned and cut).
+  static ActivityEntry? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final at = j['at'] is String ? DateTime.tryParse(j['at'] as String) : null;
+    final client = j['client'], method = j['method'], tool = j['tool'], outcome = j['outcome'];
+    if (at == null || client is! String || method is! String || outcome is! String || (tool != null && tool is! String)) return null;
+    return ActivityEntry(
+        at: at, client: plainAiText(client, 64), method: plainAiText(method, 64),
+        tool: tool == null ? null : plainAiText(tool as String, 64), outcome: plainAiText(outcome, 200));
+  }
 }
 
 /// The last [capacity] activity entries, in memory only.
@@ -72,6 +84,17 @@ class ActivityLog {
   }
 
   void clear() => _entries.clear();
+
+  /// The entries as stored data, oldest first.
+  List<Map<String, Object?>> toStorage() => [for (final e in _entries) e.toJson()];
+
+  /// Puts back stored entries before the ones already here (malformed ones are skipped).
+  void restore(Object? stored) {
+    if (stored is! List) return;
+    final back = [for (final j in stored.take(capacity)) ?ActivityEntry.fromJson(j)];
+    _entries.insertAll(0, back);
+    if (_entries.length > capacity) _entries.removeRange(0, _entries.length - capacity);
+  }
 }
 
 /// The protocol core. [allowLegacy] is read per request, so a settings change applies at once.

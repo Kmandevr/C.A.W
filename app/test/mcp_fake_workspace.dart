@@ -20,6 +20,9 @@ class FakeWorkspace implements AgentWorkspace {
   int commits = 0;
   final Set<String> lastTouched = {};
   bool trustNative = false;
+  String? project = 'proj1';
+  AgentIdentity? lastAgent;
+  int opsForCalls = 0;
 
   @override
   CollabTree? readTree() => CollabTree.fromSnapshot(projectSchema, tree.snapshot());
@@ -35,7 +38,11 @@ class FakeWorkspace implements AgentWorkspace {
       invalidWhen != null && next.node(rootId)!.fields.containsKey(invalidWhen) ? '$invalidWhen is not allowed' : null;
 
   @override
-  void commit(CollabTree next, Set<String> touched, String label) {
+  String? get projectId => project;
+
+  @override
+  void commit(CollabTree next, Set<String> touched, String label, AgentIdentity agent) {
+    lastAgent = agent;
     tree = CollabTree.fromSnapshot(projectSchema, next.snapshot());
     commits++;
     lastTouched
@@ -48,6 +55,31 @@ class FakeWorkspace implements AgentWorkspace {
 
   @override
   bool nativeTrusted(Op op, CollabTree before) => trustNative;
+
+  @override
+  List<NativeChange> describeNative(Op op, CollabTree before) {
+    if (op is! SetOp || op.field != 'cpp_components') return const [];
+    String? src(Object? v) => v is List && v.isNotEmpty && v.first is Map ? (((v.first as Map)['files'] as Map?)?['main.cpp'] as String?) : null;
+    return [NativeChange(component: 'comp', file: 'main.cpp', before: src(before.node(rootId)!.fields['cpp_components']), after: src(op.value))];
+  }
+
+  /// Sets a track's name or a pattern's source; anything else is refused.
+  @override
+  List<Op> opsFor(AgentAction action, CollabTree current) {
+    opsForCalls++;
+    Op set(String node, String field, Object? value) => SetOp(node: node, field: field, value: value, author: 'agent', clientSeq: 0, baseSeq: 0);
+    return switch (action) {
+      SetTrackAction(:final track, :final name?) when current.node(track) != null => [set(track, 'name', name)],
+      WritePatternAction(:final id?, :final source) when current.node(id) != null => [set(id, 'source', source)],
+      _ => throw ArgumentError('Not in this fake'),
+    };
+  }
+
+  @override
+  List<Map<String, Object?>> trackTemplates() => const [{'id': 'tpl1', 'name': 'Kick', 'summary': 'A kick'}];
+
+  @override
+  List<Map<String, Object?>> components() => const [];
 
   @override
   AgentRenderer get renderer => const UnavailableRenderer();

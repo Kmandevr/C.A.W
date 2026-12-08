@@ -1,48 +1,43 @@
-// The AI's edits: ops on the project tree checked on a copy and shown as a diff, then applied at once (Direct) or
-// held for the user's approval (Ask), each kept with its inverse so it can be undone while nothing has changed it
-// since. Only the app resolves an approval: no tool can.
+// What AI clients ask for and its answers: edits (ops on the project tree checked on a copy and shown as a diff) and
+// other calls (reads, renders) are let through by the user's auto-allow level or an "Allow always" rule, or wait for
+// the user's Allow once, Allow always or Deny, which only the app can give. Applied edits keep their inverses so an AI
+// can undo its own edit while nothing has changed or been put inside what it changed. Kept across restarts (bounded).
 import 'dart:async';
 import 'dart:math';
 
-import '../codec.dart' show opFromJsonBody;
+import '../codec.dart' show opFromJson, opFromJsonBody;
 import '../fractional_key.dart';
 import '../ids.dart';
 import '../limits.dart';
 import '../ops.dart';
 import '../tree.dart';
 import '../values.dart' show canonicalJson;
+import 'native_diff.dart';
+import 'permissions.dart';
 import 'settings.dart';
 import 'workspace.dart';
 
-/// The author id the AI's ops carry.
-const String agentAuthor = 'agent';
-
-/// What an edit does, for the permission it needs.
-enum EditCategory {
-  /// Adds or changes things.
-  edit('edit'),
-
-  /// Deletes something.
-  destructive('destructive'),
-
-  /// Touches native code: always asks unless the user's trust choice already allows it.
-  native('native');
-
-  const EditCategory(this.wire);
-  final String wire;
-}
-
-/// Where an edit stands.
-enum EditStatus {
+/// Where a request stands.
+enum RequestStatus {
   pending('pending'),
+
+  /// A call other than an edit the user let through once.
+  allowed('allowed'),
   applied('applied'),
-  rejected('rejected'),
+  denied('denied'),
   expired('expired'),
   failed('failed'),
   undone('undone');
 
-  const EditStatus(this.wire);
+  const RequestStatus(this.wire);
   final String wire;
+
+  static RequestStatus? byWire(Object? w) {
+    for (final s in values) {
+      if (s.wire == w) return s;
+    }
+    return null;
+  }
 }
 
 /// The node-id prefix for a kind, as the app's project tree uses them (lib/model/collab/project_tree.dart).
@@ -59,6 +54,10 @@ const Map<String, String> kindPrefixes = {
 /// Kinds whose node keeps its own id as its `id` field (the project tree reads it back from there).
 const Set<String> _idFieldKinds = {'track', 'clip', 'audio_clip', 'pattern'};
 
+/// The tools whose "Allow always" covers their whole category: they can do anything in it, so a narrower rule
+/// would not be narrower.
+const Set<String> generalTools = {'caw_apply_edit', 'caw_undo_edit'};
+
 /// Why an edit was refused before anything changed; the tool sends [message] back to the AI.
 class EditRefused implements Exception {
   const EditRefused(this.message);
@@ -67,65 +66,137 @@ class EditRefused implements Exception {
   String toString() => message;
 }
 
-/// The result of checking ops on a copy of the project.
+/// An edit checked on a copy of the project. Once it is settled what only the check needed is dropped
+/// ([AgentRequest] does): the edited tree and each change's before and after values.
 class EditPreview {
-  EditPreview._(this.ops, this.inverses, this.next, this.touched, this.after, this.changes, this.category, this.created);
+  EditPreview(this.ops, this.inverses, this.next, this.touched, this.after, this.hidden, this.changes, this.category,
+      this.created, this.native);
 
-  final List<Op> ops;
+  List<Op> ops;
 
   /// Each op's inverse, in the order the ops ran (undo applies them reversed).
-  final List<Op> inverses;
+  List<Op> inverses;
 
-  /// The project's tree with the edit.
-  final CollabTree next;
+  /// The project's tree with the edit (null once settled).
+  CollabTree? next;
   final Set<String> touched;
 
   /// Each touched node's state after the edit, as canonical JSON (an undo checks nothing has changed it since).
   final Map<String, String> after;
 
-  /// One readable line per op.
-  final List<Map<String, Object?>> changes;
-  final EditCategory category;
+  /// For each node the edit added or brought back (an undo would hide it), what was visible under it after the edit:
+  /// an undo is refused if anything else has been put there since.
+  final Map<String, Set<String>> hidden;
+
+  /// One entry per op: `line` (readable; names in it are text from the project or the AI), and its parts.
+  List<Map<String, Object?>> changes;
+  final AgentCategory category;
 
   /// Node ids the connector made for inserts that gave none.
   final List<String> created;
 
+  /// The native source the edit changes, whole, for the approval prompt (empty once settled).
+  List<NativeChange> native;
+
   List<String> get lines => [for (final c in changes) c['line'] as String];
+
+  void _release({required bool keepUndo}) {
+    next = null;
+    native = const [];
+    changes = [for (final c in changes) {for (final e in c.entries) if (e.key != 'from' && e.key != 'to') e.key: e.value}];
+    if (!keepUndo) {
+      ops = const [];
+      inverses = const [];
+      after.clear();
+      hidden.clear();
+    }
+  }
 }
 
-/// One AI edit as the app and the AI see it.
-class AgentEdit {
-  AgentEdit._(this.id, this.label, this.client, this.at, this.category, this.preview);
-  final String id, label, client;
-  final DateTime at;
-  final EditCategory category;
-  EditPreview preview;
-  EditStatus status = EditStatus.pending;
+/// One request from an AI as the app and the AI see it: an edit ([preview] set) or another call that needed the
+/// user's answer.
+class AgentRequest {
+  AgentRequest._(this.id, this.label, this.tool, this.category, this.agent, this.client, this.at, this.projectId, this.preview);
 
-  /// Why it was rejected, failed or couldn't be undone.
+  final String id;
+
+  /// What the AI says the request is: its own text (cleaned of control and bidirectional characters), to be shown
+  /// as the AI's words.
+  final String label;
+  final String tool;
+  final AgentCategory category;
+  final AgentIdentity agent;
+
+  /// The client's self-reported name (display only).
+  final String client;
+  final DateTime at;
+  final String? projectId;
+  final EditPreview? preview;
+  RequestStatus status = RequestStatus.pending;
+
+  /// Why it was denied, failed or couldn't be undone.
   String? reason;
 
-  /// Whether this record is the AI's undo of another edit ([undoOf] is its id).
+  /// The edit this one undoes.
   String? undoOf;
+
+  /// A last check before an approved request applies (an undo's "changed since"); a reason refuses it.
+  String? Function(CollabTree current)? _guard;
 
   final _settled = Completer<void>();
 
-  List<String> get lines => preview.lines;
+  bool get isEdit => preview != null;
+  List<String> get lines => preview?.lines ?? const [];
 
+  /// The native source changes, each with its whole text and a line diff, for the approval prompt.
+  List<Map<String, Object?>> get nativeChanges => [
+        for (final n in preview?.native ?? const <NativeChange>[])
+          {
+            ...n.toJson(),
+            'diff': lineDiff(n.before, n.after),
+            'hiddenCharacters': hasHiddenCharacters(n.after ?? ''),
+          },
+      ];
+
+  /// For the AI and the app. `aiText` names the fields that hold text the AI wrote (show it as the AI's words).
   Map<String, Object?> toJson() => {
         'id': id,
         'label': label,
+        'tool': tool,
+        'category': category.wire,
+        'agent': agent.toJson(),
         'client': client,
         'at': at.toUtc().toIso8601String(),
         'status': status.wire,
-        'category': category.wire,
         if (undoOf != null) 'undoOf': undoOf,
         if (reason != null) 'reason': reason,
-        'changes': lines,
+        if (isEdit) 'changes': lines,
+        'aiText': ['label', if (isEdit) 'changes'],
+      };
+
+  /// What is kept across restarts: for an applied edit also what its undo needs.
+  Map<String, Object?> toStorage() => {
+        ...toJson(),
+        if (projectId != null) 'projectId': projectId,
+        if (status == RequestStatus.applied && preview != null) ...{
+          'inverses': [for (final o in preview!.inverses) o.toJson()],
+          'after': preview!.after,
+          'hidden': {for (final e in preview!.hidden.entries) e.key: e.value.toList()},
+          'touched': preview!.touched.toList(),
+        },
       };
 }
 
-/// The AI's edits: checking, the approval queue, the applied ones and their undo.
+/// The outcome of [AgentEditBook.gate] for a call other than an edit.
+class Gate {
+  const Gate._(this.allowed, this.request);
+  final bool allowed;
+
+  /// The request the user was asked (null when nothing asked).
+  final AgentRequest? request;
+}
+
+/// AI clients' requests: the permission check, the approval queue, the applied edits and their undo.
 class AgentEditBook {
   AgentEditBook({required this.workspace, required this.settings, DateTime Function()? clock, Random? random})
       : _clock = clock ?? DateTime.now,
@@ -136,51 +207,97 @@ class AgentEditBook {
   final DateTime Function() _clock;
   final Random _random;
 
-  /// The most edits remembered (the oldest settled ones go first) and the most waiting for approval at once.
+  /// The most requests remembered (the oldest settled ones go first) and the most waiting at once.
   static const maxRecords = 100, maxPending = 16;
 
-  final _edits = <String, AgentEdit>{};
-  final _changes = StreamController<AgentEdit>.broadcast(sync: true);
+  final _requests = <String, AgentRequest>{};
+  final _once = <String>{};
+  final _changes = StreamController<AgentRequest>.broadcast(sync: true);
 
-  /// Each edit when it is added or changes status: the app's approval prompt listens.
-  Stream<AgentEdit> get changes => _changes.stream;
+  /// Each request when it is added or changes status: the app's approval prompt and history store listen.
+  Stream<AgentRequest> get changes => _changes.stream;
 
-  /// Every remembered edit, oldest first.
-  List<AgentEdit> get all {
+  /// Every remembered request, oldest first.
+  List<AgentRequest> get all {
     _expire();
-    return List.unmodifiable(_edits.values);
+    return List.unmodifiable(_requests.values);
   }
 
-  /// The edits waiting for the user, oldest first.
-  List<AgentEdit> get pending => [for (final e in all) if (e.status == EditStatus.pending) e];
+  /// The requests waiting for the user, oldest first.
+  List<AgentRequest> get pending => [for (final e in all) if (e.status == RequestStatus.pending) e];
 
-  AgentEdit? byId(String id) {
+  AgentRequest? byId(String id) {
     _expire();
-    return _edits[id];
+    return _requests[id];
   }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Calls other than edits
+
+  /// Whether [agent] may run [tool] ([category]) now: the level or a rule lets it through, a one-time allow given
+  /// after an earlier call timed out is used up, or the user is asked and the call waits for the answer.
+  Future<Gate> gate(AgentCategory category, String tool, AgentIdentity agent, {required String client, required String label}) async {
+    if (settings().allows(category, tool, agent)) return const Gate._(true, null);
+    if (_once.remove(_onceKey(category, tool, agent))) return const Gate._(true, null);
+    _expire();
+    if (pending.length >= maxPending) throw const EditRefused('Too many requests are waiting for the user: wait for answers');
+    final r = AgentRequest._(_newId(), plainAiText(label), tool, category, agent, plainAiText(client, 64), _clock(),
+        workspace.projectId, null);
+    _remember(r);
+    _changes.add(r);
+    await waitFor(r, Duration(seconds: settings().approvalWaitSeconds));
+    if (r.status == RequestStatus.allowed) {
+      _once.remove(_onceKey(category, tool, agent));
+      return Gate._(true, r);
+    }
+    return Gate._(false, r);
+  }
+
+  static String _onceKey(AgentCategory c, String tool, AgentIdentity a) => '${a.id}/${c.wire}/$tool';
 
   // ---------------------------------------------------------------------------------------------------------------
   // Checking
 
   /// Checks [raw] (the AI's ops as JSON) on a copy of the open project: each op is read, given a default key or id
   /// where it left one out, and applied in order; then the whole is checked as a project. Throws [EditRefused].
-  EditPreview preview(Object? raw) {
-    final blocked = workspace.editBlocked;
-    if (blocked != null) throw EditRefused(blocked);
+  EditPreview preview(Object? raw, {AgentIdentity agent = AgentIdentity.local}) {
     if (raw is! List || raw.isEmpty) throw const EditRefused('ops must be a non-empty array of ops');
-    final most = settings().maxOpsPerEdit;
-    if (raw.length > most) throw EditRefused('${raw.length} ops is over the limit of $most per edit: split it');
-    final tree = workspace.readTree();
-    if (tree == null) throw const EditRefused('No project is open');
-    return _check(tree, [for (var i = 0; i < raw.length; i++) _read(raw[i], i, tree)], fresh: true);
+    final tree = _openTree(raw.length);
+    final made = <String>{};
+    return _check(tree, [for (var i = 0; i < raw.length; i++) _read(raw[i], i, agent, made)], made: made);
   }
 
-  /// Applies [ops] in order to [tree] (changing it), collecting inverses and the readable changes.
-  EditPreview _check(CollabTree tree, List<Op Function(CollabTree)> ops, {bool fresh = false}) {
-    if (fresh) _generated.clear();
-    final before = workspace.readTree()!;
-    final applied = <Op>[], inverses = <Op>[], touched = <String>{}, changes = <Map<String, Object?>>[], created = <String>[];
-    var category = EditCategory.edit;
+  /// Checks ops the app built for an action ([AgentWorkspace.opsFor]).
+  EditPreview previewAction(AgentAction action, AgentIdentity agent) {
+    final tree = _openTree(0);
+    final List<Op> ops;
+    try {
+      ops = workspace.opsFor(action, tree);  // reads the tree only; the ops then apply to it
+    } on ArgumentError catch (e) {
+      throw EditRefused('${e.message}');
+    }
+    if (ops.isEmpty) throw const EditRefused('That changes nothing');
+    if (ops.length > settings().maxOpsPerEdit) throw EditRefused('${ops.length} ops is over the limit of ${settings().maxOpsPerEdit} per edit');
+    return _check(tree, [for (final op in ops) (_) => op.withHeader(author: agent.id, clientSeq: 0, baseSeq: 0)]);
+  }
+
+  CollabTree _openTree(int count) {
+    final blocked = workspace.editBlocked;
+    if (blocked != null) throw EditRefused(blocked);
+    final most = settings().maxOpsPerEdit;
+    if (count > most) throw EditRefused('$count ops is over the limit of $most per edit: split it');
+    final tree = workspace.readTree();
+    if (tree == null) throw const EditRefused('No project is open');
+    return tree;
+  }
+
+  /// Applies [ops] in order to [tree] (changing it), collecting inverses, the readable changes and the category.
+  /// Native checks look at the tree as it is just before each op.
+  EditPreview _check(CollabTree tree, List<Op Function(CollabTree)> ops, {Set<String> made = const {}, AgentCategory? atLeast}) {
+    final applied = <Op>[], inverses = <Op>[], touched = <String>{}, changes = <Map<String, Object?>>[];
+    final native = <NativeChange>[];
+    var category = atLeast ?? AgentCategory.edit;
+    AgentCategory most(AgentCategory a, AgentCategory b) => a.index >= b.index ? a : b;
     for (var i = 0; i < ops.length; i++) {
       final Op op;
       try {
@@ -188,8 +305,11 @@ class AgentEditBook {
       } on EditRefused catch (e) {
         throw EditRefused('op $i: ${e.message}');
       }
-      if (op is InsertOp && fresh && !_existed(before, op.node) && _generated.contains(op.node)) created.add(op.node);
       final change = _describe(op, tree);
+      if (workspace.isNative(op, tree) && !workspace.nativeTrusted(op, tree)) {
+        category = AgentCategory.native;
+        native.addAll(workspace.describeNative(op, tree));
+      }
       final Op? inverse;
       try {
         inverse = tree.apply(op);
@@ -200,23 +320,22 @@ class AgentEditBook {
       if (inverse != null) inverses.add(inverse);
       touched.add(_nodeOf(op));
       changes.add(change);
-      if (op is DeleteOp && category == EditCategory.edit) category = EditCategory.destructive;
-      if (workspace.isNative(op, before) && !workspace.nativeTrusted(op, before)) category = EditCategory.native;
+      if (op is DeleteOp) category = most(category, AgentCategory.destructive);
     }
-    _generated.clear();
     final problem = workspace.check(tree);
     if (problem != null) throw EditRefused('The result is not a valid project: $problem');
-    return EditPreview._(applied, inverses, tree, touched, {for (final id in touched) id: _state(tree, id)}, changes,
-        category, created);
+    // What an undo would hide: the nodes this edit added or brought back.
+    final hidden = <String, Set<String>>{
+      for (final op in applied)
+        if (op is InsertOp || op is ReviveOp) _nodeOf(op): _visibleUnder(tree, _nodeOf(op)),
+    };
+    return EditPreview(applied, inverses, tree, touched, {for (final id in touched) id: _state(tree, id)}, hidden,
+        changes, category, [for (final id in made) if (touched.contains(id)) id], native);
   }
-
-  final _generated = <String>{};
-
-  static bool _existed(CollabTree t, String id) => t.node(id) != null;
 
   /// Reads op [i] of the AI's list into a function that makes the op against the tree it will apply to (so a key
   /// or id left out is filled from the tree as it stands after the ops before it).
-  Op Function(CollabTree) _read(Object? raw, int i, CollabTree start) {
+  Op Function(CollabTree) _read(Object? raw, int i, AgentIdentity agent, Set<String> made) {
     if (raw is! Map) throw EditRefused('op $i is not an object');
     final m = <String, Object?>{for (final e in raw.entries) if (e.key is String) e.key as String: e.value};
     final name = m.remove('op');
@@ -234,7 +353,7 @@ class AgentEditBook {
         if (body['node'] == null) {
           final id = NodeIds.create(kindPrefixes[kind] ?? 'n', _random);
           body['node'] = id;
-          _generated.add(id);
+          made.add(id);
         }
         if (_idFieldKinds.contains(kind)) {
           final f = <String, Object?>{
@@ -249,17 +368,15 @@ class AgentEditBook {
       if ((type == OpType.insert || type == OpType.move) && body['key'] == null) {
         final parent = body['parent'], list = body['list'];
         if (parent is! String || list is! String) throw const EditRefused('needs "parent" and "list"');
-        final siblings = tree.children(parent, list, includeDeleted: true);
         String? last;
-        for (final s in siblings) {
+        for (final s in tree.children(parent, list, includeDeleted: true)) {
           final k = tree.node(s)!.key;
           if (last == null || k.compareTo(last) > 0) last = k;
         }
         body['key'] = FractionalKeys.between(last, null);
       }
       try {
-        return opFromJsonBody(type, body, CollabLimits.standard)
-            .withHeader(author: agentAuthor, clientSeq: 0, baseSeq: 0);
+        return opFromJsonBody(type, body, CollabLimits.standard).withHeader(author: agent.id, clientSeq: 0, baseSeq: 0);
       } on CollabDecodeError catch (e) {
         throw EditRefused(e.message);
       }
@@ -278,32 +395,30 @@ class AgentEditBook {
     return canonicalJson({'kind': n.kind, 'parent': n.parent, 'list': n.list, 'key': n.key, 'deleted': n.deleted, 'fields': n.fields});
   }
 
+  /// Every visible node under [id].
+  static Set<String> _visibleUnder(CollabTree t, String id) {
+    final out = <String>{};
+    final stack = [id];
+    while (stack.isNotEmpty) {
+      final at = t.node(stack.removeLast());
+      if (at == null) continue;
+      for (final list in t.schema.kinds[at.kind]?.lists.keys ?? const <String>[]) {
+        for (final c in t.children(at.id, list)) {
+          if (out.add(c)) stack.add(c);
+        }
+      }
+    }
+    return out;
+  }
+
   static String _name(CollabTree t, String id) {
     final n = t.node(id);
     if (n == null) return id;
     final name = n.fields['name'];
-    return name is String && name.isNotEmpty ? '${n.kind} $id "${_cut(name, 40)}"' : '${n.kind} $id';
+    return name is String && name.isNotEmpty ? '${n.kind} $id "${plainAiText(name, 40)}"' : '${n.kind} $id';
   }
 
-  static String _cut(String s, int max) => s.length <= max ? s : '${s.substring(0, max)}…';
-
-  static String _value(Object? v) => _cut(canonicalJson(v), 80);
-
-  static int _under(CollabTree t, String id) {
-    var n = 0;
-    final stack = [id];
-    while (stack.isNotEmpty) {
-      final at = t.node(stack.removeLast())!;
-      final kind = t.schema.kinds[at.kind];
-      for (final list in kind?.lists.keys ?? const <String>[]) {
-        for (final c in t.children(at.id, list)) {
-          n++;
-          stack.add(c);
-        }
-      }
-    }
-    return n;
-  }
+  static String _value(Object? v) => plainAiText(canonicalJson(v), 80);
 
   /// The change [op] makes to [t] (before it applies), as a line and its parts.
   Map<String, Object?> _describe(Op op, CollabTree t) {
@@ -311,20 +426,20 @@ class AgentEditBook {
       case SetOp(:final node, :final field, :final value):
         final old = t.node(node)?.fields[field];
         return {'op': 'set', 'node': node, 'field': field, 'from': old, 'to': value,
-          'line': 'set ${_name(t, node)} .$field: ${_value(old)} -> ${_value(value)}'};
+          'line': 'set ${_name(t, node)} .${plainAiText(field, 64)}: ${_value(old)} -> ${_value(value)}'};
       case TextOp(:final node, :final field, :final value):
         final old = t.node(node)?.fields[field];
         return {'op': 'text', 'node': node, 'field': field,
-          'line': 'rewrite ${_name(t, node)} .$field (${old is String ? old.length : 0} -> ${value.length} characters)'};
+          'line': 'rewrite ${_name(t, node)} .${plainAiText(field, 64)} (${old is String ? old.length : 0} -> ${value.length} characters)'};
       case InsertOp(:final node, :final kind, :final parent, :final list, :final fields):
         final name = fields['name'];
         return {'op': 'insert', 'node': node, 'kind': kind, 'parent': parent, 'list': list,
-          'line': 'add $kind $node${name is String ? ' "${_cut(name, 40)}"' : ''} to ${_name(t, parent)} .$list'};
+          'line': 'add $kind $node${name is String ? ' "${plainAiText(name, 40)}"' : ''} to ${_name(t, parent)} .$list'};
       case MoveOp(:final node, :final parent, :final list):
         return {'op': 'move', 'node': node, 'parent': parent, 'list': list,
           'line': 'move ${_name(t, node)} to ${_name(t, parent)} .$list'};
       case DeleteOp(:final node):
-        final under = t.node(node) == null ? 0 : _under(t, node);
+        final under = t.node(node) == null ? 0 : _visibleUnder(t, node).length;
         return {'op': 'delete', 'node': node,
           'line': 'delete ${_name(t, node)}${under > 0 ? ' and $under node${under == 1 ? '' : 's'} under it' : ''}'};
       case ReviveOp(:final node):
@@ -337,141 +452,178 @@ class AgentEditBook {
   // ---------------------------------------------------------------------------------------------------------------
   // Applying
 
-  /// The permission [category] needs under the current settings.
-  AgentPermission permissionFor(EditCategory category) {
-    final s = settings();
-    return switch (category) {
-      EditCategory.edit => s.edits,
-      EditCategory.destructive => s.effectiveDestructive,
-      // Native code asks even in Direct, unless trust already allows it (then it is an ordinary edit).
-      EditCategory.native => s.edits == AgentPermission.blocked ? AgentPermission.blocked : AgentPermission.ask,
-    };
-  }
+  /// An edit: applied at once when the level or a rule lets its category through for [tool], else queued for the
+  /// user. Throws [EditRefused] when it can't be applied or queued.
+  AgentRequest submit(EditPreview p, {required String label, required String tool, required AgentIdentity agent, required String client}) =>
+      _submit(p, label, tool, agent, client);
 
-  /// The AI's edit: checked, then applied (Direct), queued for the user (Ask), or refused (blocked). Throws
-  /// [EditRefused] when it can't be applied or queued.
-  AgentEdit submit(Object? rawOps, {required String label, required String client}) {
-    final p = preview(rawOps);
-    return _submit(p, label, client);
-  }
-
-  AgentEdit _submit(EditPreview p, String label, String client, {String? undoOf}) {
-    final permission = permissionFor(p.category);
-    if (permission == AgentPermission.blocked) {
-      throw EditRefused(switch (p.category) {
-        EditCategory.destructive => 'The user does not let AI clients delete things',
-        _ => 'The user has set AI clients to read-only',
-      });
-    }
+  AgentRequest _submit(EditPreview p, String label, String tool, AgentIdentity agent, String client,
+      {String? undoOf, String? Function(CollabTree)? guard}) {
     _expire();
-    if (permission == AgentPermission.ask && pending.length >= maxPending) {
-      throw const EditRefused('Too many edits are waiting for the user: wait for answers (caw_edit_status)');
+    final direct = settings().allows(p.category, tool, agent) || _once.remove(_onceKey(p.category, tool, agent));
+    if (!direct && pending.length >= maxPending) {
+      throw const EditRefused('Too many requests are waiting for the user: wait for answers (caw_edit_status)');
     }
-    final edit = AgentEdit._(_newId(), _cut(label.trim().isEmpty ? 'AI edit' : label.trim(), 80), client, _clock(), p.category, p)
-      ..undoOf = undoOf;
-    _remember(edit);
-    if (permission == AgentPermission.direct) {
-      _commit(edit, fresh: false);
+    final r = AgentRequest._(_newId(), plainAiText(label.trim().isEmpty ? 'AI edit' : label), tool, p.category, agent,
+        plainAiText(client, 64), _clock(), workspace.projectId, p)
+      ..undoOf = undoOf
+      .._guard = guard;
+    _remember(r);
+    if (direct) {
+      _commit(r, fresh: false);
     } else {
-      _changes.add(edit);
+      _changes.add(r);
     }
-    return edit;
+    return r;
   }
 
-  /// Waits up to [wait] for [edit] to leave pending.
-  Future<void> waitFor(AgentEdit edit, Duration wait) async {
-    if (edit.status != EditStatus.pending || wait == Duration.zero) return;
-    await edit._settled.future.timeout(wait, onTimeout: () {});
+  /// Waits up to [wait] for [r] to leave pending.
+  Future<void> waitFor(AgentRequest r, Duration wait) async {
+    if (r.status != RequestStatus.pending || wait == Duration.zero) return;
+    await r._settled.future.timeout(wait, onTimeout: () {});
   }
 
-  /// The user approved [id]: its ops are applied to the project as it is now (it may have changed since the AI asked;
-  /// if they no longer apply, the edit fails and nothing changes). Returns the edit, or null when no pending one has
-  /// that id.
-  AgentEdit? approve(String id) {
-    final e = byId(id);
-    if (e == null || e.status != EditStatus.pending) return null;
-    _commit(e, fresh: true);
-    return e;
+  /// The user's "Allow once": an edit applies to the project as it is now (re-checked: if it no longer applies, or
+  /// an undo's target changed since, it fails and nothing changes); another call goes ahead, or, if the AI's call
+  /// already answered "pending", its next call of that tool does. Null when no pending request has that id.
+  AgentRequest? allowOnce(String id) {
+    final r = byId(id);
+    if (r == null || r.status != RequestStatus.pending) return null;
+    if (r.isEdit) {
+      _commit(r, fresh: true);
+    } else {
+      _once.add(_onceKey(r.category, r.tool, r.agent));
+      _settle(r, RequestStatus.allowed, null);
+    }
+    return r;
   }
 
-  /// The user declined [id].
-  AgentEdit? reject(String id, {String reason = 'The user declined it'}) {
-    final e = byId(id);
-    if (e == null || e.status != EditStatus.pending) return null;
-    _settle(e, EditStatus.rejected, reason);
-    return e;
+  /// The user's "Allow always": a rule for the request's category and agent, through its tool alone unless that tool
+  /// can do anything in its category ([generalTools]) or [wholeCategory]; then as [allowOnce]. The caller saves the
+  /// settings. Null when no pending request has that id.
+  AgentRequest? allowAlways(String id, {bool wholeCategory = false}) {
+    final r = byId(id);
+    if (r == null || r.status != RequestStatus.pending) return null;
+    settings().addRule(r.category, r.agent,
+        tool: wholeCategory || generalTools.contains(r.tool) ? null : r.tool, random: _random, now: _clock());
+    return allowOnce(id);
   }
 
-  /// Declines every pending edit (the connector stops, or the user turns it off).
-  void rejectAll(String reason) {
-    for (final e in pending) {
-      _settle(e, EditStatus.rejected, reason);
+  /// The user's "Deny".
+  AgentRequest? deny(String id, {String reason = 'The user denied it'}) {
+    final r = byId(id);
+    if (r == null || r.status != RequestStatus.pending) return null;
+    _settle(r, RequestStatus.denied, reason);
+    return r;
+  }
+
+  /// Denies every pending request (the connector stops).
+  void denyAll(String reason) {
+    for (final r in pending) {
+      _settle(r, RequestStatus.denied, reason);
     }
   }
 
-  void _commit(AgentEdit e, {required bool fresh}) {
-    var p = e.preview;
+  void _commit(AgentRequest r, {required bool fresh}) {
+    var p = r.preview!;
     try {
       if (fresh) {
         final blocked = workspace.editBlocked;
         if (blocked != null) throw EditRefused(blocked);
         final tree = workspace.readTree();
         if (tree == null) throw const EditRefused('No project is open');
-        p = _check(tree, [for (final op in p.ops) (_) => op]);
-        e.preview = p;
+        if (r.projectId != workspace.projectId) throw const EditRefused('Another project is open now');
+        final refused = r._guard?.call(tree);
+        if (refused != null) throw EditRefused(refused);
+        final ops = p.ops;
+        final again = _check(tree, [for (final op in ops) (_) => op], atLeast: p.category);
+        p = EditPreview(again.ops, again.inverses, again.next, again.touched, again.after, again.hidden, p.changes,
+            p.category, p.created, const []);
       }
-      workspace.commit(p.next, p.touched, e.label);
-      _settle(e, EditStatus.applied, null);
+      workspace.commit(p.next!, p.touched, r.label, r.agent);
+      // An approval re-ran the ops: what was applied replaces what was checked (on the direct path p is the
+      // request's own preview, and clearing it would lose what its undo checks).
+      if (!identical(p, r.preview)) {
+        r.preview!
+          ..ops = p.ops
+          ..inverses = p.inverses
+          ..after.clear()
+          ..after.addAll(p.after)
+          ..hidden.clear()
+          ..hidden.addAll(p.hidden);
+      }
+      _settle(r, RequestStatus.applied, null);
     } on EditRefused catch (x) {
-      _settle(e, EditStatus.failed, x.message);
+      _settle(r, RequestStatus.failed, x.message);
     } on StateError catch (x) {
-      _settle(e, EditStatus.failed, x.message);
+      _settle(r, RequestStatus.failed, x.message);
     }
   }
 
-  void _settle(AgentEdit e, EditStatus status, String? reason) {
-    e
+  void _settle(AgentRequest r, RequestStatus status, String? reason) {
+    r
       ..status = status
-      ..reason = reason;
-    if (!e._settled.isCompleted) e._settled.complete();
-    _changes.add(e);
+      ..reason = reason
+      .._guard = null;
+    r.preview?._release(keepUndo: status == RequestStatus.applied);
+    if (!r._settled.isCompleted) r._settled.complete();
+    _changes.add(r);
   }
 
-  /// Undoes applied edit [id]: its inverses, reversed, as a new edit. Refused when another edit (the user's or the
-  /// AI's) changed what it changed since. [byUser]: the user asked in the app, so no approval is needed; otherwise
-  /// it needs the edit permission like any edit and is returned as the new edit.
-  AgentEdit undo(String id, {required bool byUser, String client = 'AI client'}) {
+  /// Why undoing [e] on [tree] would overwrite something, or null when it wouldn't.
+  String? _undoProblem(AgentRequest e, CollabTree tree) {
+    final p = e.preview!;
+    final changed = [for (final n in p.after.entries) if (_state(tree, n.key) != n.value) n.key];
+    if (changed.isNotEmpty) {
+      return 'Changed since edit ${e.id}: ${changed.take(8).map((n) => _name(tree, n)).join(', ')}'
+          '${changed.length > 8 ? ' and ${changed.length - 8} more' : ''}. Undo would overwrite those changes';
+    }
+    for (final h in p.hidden.entries) {
+      final added = _visibleUnder(tree, h.key).difference(h.value);
+      if (added.isNotEmpty) {
+        return 'Since edit ${e.id}, ${added.take(8).map((n) => _name(tree, n)).join(', ')} '
+            '${added.length == 1 ? 'was' : 'were'} put inside ${_name(tree, h.key)}. Undo would hide '
+            '${added.length == 1 ? 'it' : 'them'}';
+      }
+    }
+    return null;
+  }
+
+  /// Undoes applied edit [id]: its inverses, reversed, as a new edit with the category they really have (removing
+  /// what the edit added is a delete). Refused when anything changed what it changed, or was put inside what it
+  /// added, since. [byUser]: the user asked in the app, so no approval is needed; otherwise it goes through the
+  /// permission check like any edit (its "changed since" check runs again when it is approved).
+  AgentRequest undo(String id, {required bool byUser, AgentIdentity agent = AgentIdentity.local, String client = 'AI client'}) {
     final e = byId(id);
-    if (e == null) throw EditRefused('No edit $id');
-    if (e.status != EditStatus.applied) throw EditRefused('Edit $id is ${e.status.wire}, not applied');
+    if (e == null || !e.isEdit) throw EditRefused('No edit $id');
+    if (e.status != RequestStatus.applied) throw EditRefused('Edit $id is ${e.status.wire}, not applied');
+    if (!byUser && e.agent != agent) throw EditRefused('Edit $id is another AI\'s');
+    if (e.projectId != workspace.projectId) throw EditRefused('Edit $id was made on another project');
+    if (e.preview!.inverses.isEmpty) throw EditRefused('Edit $id can no longer be undone here (its undo was not kept)');
     final tree = workspace.readTree();
     if (tree == null) throw const EditRefused('No project is open');
-    final changed = [for (final n in e.preview.after.entries) if (_state(tree, n.key) != n.value) n.key];
-    if (changed.isNotEmpty) {
-      throw EditRefused('Changed since edit $id: ${changed.take(8).map((n) => _name(tree, n)).join(', ')}'
-          '${changed.length > 8 ? ' and ${changed.length - 8} more' : ''}. Undo would overwrite those changes');
-    }
-    final inv = e.preview.inverses.reversed.toList();
-    final p = _check(tree, [for (final op in inv) (_) => op]);
+    final problem = _undoProblem(e, tree);
+    if (problem != null) throw EditRefused(problem);
+    final p = _check(tree, [for (final op in e.preview!.inverses.reversed) (_) => op]);
     if (byUser) {
       final blocked = workspace.editBlocked;
       if (blocked != null) throw EditRefused(blocked);
-      workspace.commit(p.next, p.touched, 'Undo ${e.label}');
-      _settle(e, EditStatus.undone, null);
+      workspace.commit(p.next!, p.touched, 'Undo ${e.label}', e.agent);
+      _settle(e, RequestStatus.undone, null);
       return e;
     }
-    final u = _submit(EditPreview._(p.ops, p.inverses, p.next, p.touched, p.after, p.changes, EditCategory.edit, const []),
-        'Undo: ${e.label}', client, undoOf: e.id);
+    final u = _submit(p, 'Undo: ${e.label}', 'caw_undo_edit', agent, client,
+        undoOf: e.id, guard: (t) => e.status == RequestStatus.applied ? _undoProblem(e, t) : 'Edit ${e.id} is ${e.status.wire} now');
     _watchUndo(u, e);
     return u;
   }
 
-  void _watchUndo(AgentEdit u, AgentEdit of) {
+  void _watchUndo(AgentRequest u, AgentRequest of) {
     void done() {
-      if (u.status == EditStatus.applied && of.status == EditStatus.applied) _settle(of, EditStatus.undone, null);
+      if (u.status == RequestStatus.applied && of.status == RequestStatus.applied) _settle(of, RequestStatus.undone, null);
     }
 
-    if (u.status != EditStatus.pending) {
+    if (u.status != RequestStatus.pending) {
       done();
     } else {
       u._settled.future.then((_) => done());
@@ -483,26 +635,84 @@ class AgentEditBook {
     String id;
     do {
       id = 'e${List.generate(6, (_) => digits[_random.nextInt(36)]).join()}';
-    } while (_edits.containsKey(id));
+    } while (_requests.containsKey(id));
     return id;
   }
 
-  void _remember(AgentEdit e) {
-    _edits[e.id] = e;
-    if (_edits.length <= maxRecords) return;
-    for (final old in _edits.values.toList()) {
-      if (_edits.length <= maxRecords) break;
-      if (old.status != EditStatus.pending) _edits.remove(old.id);
+  void _remember(AgentRequest r) {
+    _requests[r.id] = r;
+    if (_requests.length <= maxRecords) return;
+    for (final old in _requests.values.toList()) {
+      if (_requests.length <= maxRecords) break;
+      if (old.status != RequestStatus.pending) _requests.remove(old.id);
     }
   }
 
   void _expire() {
     final limit = Duration(minutes: settings().pendingExpiryMinutes);
     final now = _clock();
-    for (final e in _edits.values.toList()) {
-      if (e.status == EditStatus.pending && now.difference(e.at) >= limit) {
-        _settle(e, EditStatus.expired, 'Nobody answered within ${limit.inMinutes} minutes');
+    for (final r in _requests.values.toList()) {
+      if (r.status == RequestStatus.pending && now.difference(r.at) >= limit) {
+        _settle(r, RequestStatus.expired, 'Nobody answered within ${limit.inMinutes} minutes');
       }
     }
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Keeping across restarts
+
+  /// The settled requests, newest last, as stored data.
+  List<Map<String, Object?>> toStorage() =>
+      [for (final r in _requests.values) if (r.status != RequestStatus.pending) r.toStorage()];
+
+  /// Puts back what [toStorage] gave (untrusted: anything malformed is skipped). Requests already here stay.
+  void restore(Object? stored) {
+    if (stored is! List) return;
+    for (final j in stored.take(maxRecords)) {
+      final r = _fromStorage(j);
+      if (r != null && !_requests.containsKey(r.id)) _remember(r);
+    }
+  }
+
+  AgentRequest? _fromStorage(Object? j) {
+    if (j is! Map) return null;
+    final id = j['id'], label = j['label'], tool = j['tool'], at = j['at'];
+    final category = AgentCategory.byWire(j['category']);
+    final status = RequestStatus.byWire(j['status']);
+    if (id is! String || id.length > 16 || label is! String || tool is! String || category == null || status == null ||
+        status == RequestStatus.pending || at is! String) {
+      return null;
+    }
+    final when = DateTime.tryParse(at);
+    if (when == null) return null;
+    EditPreview? p;
+    final changes = j['changes'];
+    if (changes is List) {
+      final lines = [for (final c in changes) if (c is String) {'line': plainAiText(c, 400)}];
+      var ops = const <Op>[];
+      final after = <String, String>{}, hidden = <String, Set<String>>{};
+      final touched = <String>{};
+      var applied = status == RequestStatus.applied;
+      if (applied) {
+        try {
+          ops = [for (final o in j['inverses'] as List) opFromJson(o)];
+          (j['after'] as Map).forEach((k, v) => after[k as String] = v as String);
+          (j['hidden'] as Map).forEach((k, v) => hidden[k as String] = {for (final x in v as List) x as String});
+          touched.addAll([for (final t in j['touched'] as List) t as String]);
+        } on Object {
+          applied = false;  // what its undo needs is damaged: it is history only
+        }
+      }
+      p = EditPreview(const [], applied ? ops : const [], null, touched, after, hidden, lines, category, const [], const []);
+    }
+    final projectId = j['projectId'];
+    final r = AgentRequest._(id, plainAiText(label), plainAiText(tool, 64), category, AgentIdentity.fromJson(j['agent']),
+        plainAiText(j['client'] is String ? j['client'] as String : 'AI client', 64), when,
+        projectId is String ? projectId : null, p)
+      ..status = status
+      ..reason = j['reason'] is String ? plainAiText(j['reason'] as String, 400) : null
+      ..undoOf = j['undoOf'] is String ? j['undoOf'] as String : null;
+    if (!r._settled.isCompleted) r._settled.complete();
+    return r;
   }
 }
