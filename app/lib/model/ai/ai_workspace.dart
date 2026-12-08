@@ -28,6 +28,7 @@ import '../device_names.dart';
 import '../field_guides.dart';
 import 'ai_actions.dart';
 import 'ai_edits.dart';
+import 'ai_native.dart';
 import 'ai_music.dart' as music;
 import 'ai_render.dart';
 import '../project.dart';
@@ -704,6 +705,7 @@ class AppAgentWorkspace implements AgentWorkspace {
         }
         if (action.parent case final parent?) _moveTrack(copy, current, l, parent);
         applyRouting(copy, current, l, action);
+        applyTrackPlace(copy, l, action);
       case AddDeviceAction(:final track, :final component, :final instrument, :final replace, :final preset):
         final known = host.components.any((c) => c.id == component) ||
             copy.cppComponents.any((c) => c.componentId == component);
@@ -750,12 +752,20 @@ class AppAgentWorkspace implements AgentWorkspace {
         if (preset != null) _loadPreset(use, preset);
         if (bypass != null) use.bypass = bypass;
         if (key != null || clearKey) _setKey(copy, current, use, key);
+        if (action.index != null || action.toTrack != null) applyDeviceMove(copy, current, action);
       case PlaceAction():
         applyPlace(copy, current, action, host.view);
       case EditNotesAction():
         applyEditNotes(copy, current, action, host.view);
+      case SetClipAction(:final take, :final splitAt, :final join) when take != null || splitAt != null || join.isNotEmpty:
+        applyClipNative(copy, current, action, host.view);
+        if (splitAt == null && join.isEmpty && _hasClipChanges(action)) applySetClip(copy, current, action, host.view);
       case SetClipAction():
         applySetClip(copy, current, action, host.view);
+      case SetSongAction():
+        applySetSong(copy, action, host.view);
+      case DeleteAction():
+        applyDelete(copy, current, action);
       case SetTempoAction():
         applySetTempo(copy, action, host.view);
       case SetAutomationAction():
@@ -774,6 +784,12 @@ class AppAgentWorkspace implements AgentWorkspace {
         final next = ProjectTree.toTree(copy, author: AgentIdentity.local.id);
     return treeDiff(current, next, author: AgentIdentity.local.id);
   }
+
+  /// Whether [a] changes more of its clip than the take.
+  static bool _hasClipChanges(SetClipAction a) => a.start != null || a.track != null || a.lengthBeats != null ||
+      a.loop != null || a.loopBeats != null || a.offsetBeats != null || a.fadeIn != null || a.fadeOut != null ||
+      a.fadeInCurve != null || a.fadeOutCurve != null || a.gainDb != null || a.mute != null || a.lock != null ||
+      a.name != null;
 
   /// Moves [l] (with what is inside it) into folder track [parent] (node id), at the end of its tracks, or out of
   /// any folder for "root" (to the end of the song), through the project's own move (ProjectMove: no folder goes

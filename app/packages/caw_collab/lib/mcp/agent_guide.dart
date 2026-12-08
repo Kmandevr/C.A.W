@@ -117,14 +117,16 @@ const Map<String, ToolHelp> cawToolHelp = {
       'Keep the header; at and len are sixteenth steps. A new pattern plays only once a clip uses it (caw_place).'),
   'caw_set_parameter': ToolHelp('One device parameter, in its range.', '{"device": "d0k3x9q2a", "param": "cutoff", "value": 0.4}',
       'A choice parameter takes its value\'s index: caw_list_components with ids gives the labels.'),
-  'caw_set_track': ToolHelp('A track\'s name, volume, pan, mute, solo, colour, output and sends.',
-      '{"track": "l0k3x9q2a", "volume": 0.6, "pan": -0.2}', 'Removing a send asks the user.'),
+  'caw_set_track': ToolHelp('A track\'s name, volume, pan, mute, solo, colour, output, sends, folder (parent) and '
+      'place among its folder\'s tracks (index).',
+      '{"track": "l0k3x9q2a", "volume": 0.6, "pan": -0.2, "index": 0}', 'Removing a send asks the user.'),
   'caw_add_device': ToolHelp('An instrument or effect on a track, or an effect on the master, optionally from a '
       'preset; replace: true swaps the track\'s instrument in one step.',
       '{"track": "l0k3x9q2a", "component": "org.caw.starling", "instrument": true, "replace": true, "preset": "Grand piano"}',
       'Swapping out a third-party or C++ instrument asks the user (its state goes).'),
-  'caw_set_device': ToolHelp('Load a preset into a device that is already there, bypass it, or key it from another '
-      'track (sidechain: a compressor or ducker on the bass keyed from the kick).',
+  'caw_set_device': ToolHelp('Load a preset into a device that is already there, bypass it, key it from another '
+      'track (sidechain: a compressor or ducker on the bass keyed from the kick), or move it: index in its chain, '
+      'track for another track\'s effects or "master".',
       '{"device": "d0k3x9q2a", "key": {"track": "l0k3x9q2a", "tap": "pre"}}',
       'A preset sets every value: the ones it leaves out go to their defaults.'),
   'caw_list_presets': ToolHelp('Find a preset: the built-in ones and the user\'s own ("My presets": device and track '
@@ -134,16 +136,25 @@ const Map<String, ToolHelp> cawToolHelp = {
       'that fills the loop range exactly.',
       '{"track": "l0k3x9q2a", "at": {"bar": 9, "beat": 1}, "notes": [{"pitch": 52, "start_beats": 0, "length_beats": 2, "velocity": 0.7}]}',
       'Notes go into the clip already playing there (every clip of its pattern hears them); start_beats counts from at.'),
-  'caw_edit_notes': ToolHelp('Move, resize, delete, velocity, quantize... notes picked by pitch and start.',
+  'caw_edit_notes': ToolHelp('Move, resize, delete, velocity, quantize, split, join... notes picked by pitch and '
+      'start, and the piano roll\'s generators: euclid and random write notes; arpeggiate, chord_stamp, connect, '
+      'tremolo, vibrato and invert_pitch change the picked ones (settings in options).',
       '{"action": "move", "track": "l0k3x9q2a", "at": {"bar": 9}, "notes": [{"pitch": 52, "start_beats": 0}], "by_semitones": -1}',
       'Changes the pattern: every clip of it hears the change. delete asks the user.'),
-  'caw_set_clip': ToolHelp('Move, trim, loop, offset, mute, fade or rename a clip.',
+  'caw_set_clip': ToolHelp('Move, trim, loop, offset, mute, fade or rename a clip, pick a take, split it (split_at) '
+      'or glue clips (join).',
       '{"clip": "c0k3x9q2a", "start": {"bar": 9}, "length_beats": 32, "loop_beats": 16}',
-      'A locked clip moves only after lock: false.'),
+      'A locked clip changes only after lock: false. join deletes the clips it glues, so it asks.'),
   'caw_set_tempo': ToolHelp('The tempo, tempo changes and time signatures.', '{"bpm": 92}'),
   'caw_set_automation': ToolHelp('Points of a volume, pan or parameter lane.',
       '{"action": "set", "track": "l0k3x9q2a", "target": "volume", "points": [{"at": {"bar": 9}, "value": 0.5}]}',
       'Clearing a whole lane asks the user.'),
+  'caw_set_song': ToolHelp('The song\'s key label, master volume, loop range and markers and sections.',
+      '{"loop": {"start": {"bar": 9}, "end": {"bar": 17}}, "markers": [{"at": {"bar": 9}, "end": {"bar": 17}, "name": "Chorus"}]}',
+      'Sections never overlap; removing a marker asks.'),
+  'caw_delete': ToolHelp('Delete tracks, clips, devices, unused patterns, lanes, sends or markers, in one edit.',
+      '{"ids": ["c0k3x9q2a", "d0k3x9q2a"]}', 'Asks the user. A pattern goes only once no clip plays it (delete them in '
+      'the same call).'),
   'caw_edit_status': ToolHelp('Where a pending request stands.', '{"id": "r1"}'),
   'caw_list_edits': ToolHelp('Your recent requests and edits.', '{}'),
   'caw_undo_edit': ToolHelp('Undo one of your applied edits.', '{"id": "r1"}',

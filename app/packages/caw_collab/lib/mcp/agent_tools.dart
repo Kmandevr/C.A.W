@@ -12,6 +12,7 @@ import '../ops.dart' show InsertOp;
 import 'agent_guide.dart';
 import 'edits.dart';
 import 'more_tools.dart';
+import 'native_tools.dart';
 import 'permissions.dart';
 import 'settings.dart';
 import 'tools.dart';
@@ -218,6 +219,8 @@ class CawAgentTools implements McpToolHost {
             'mute': {'type': 'boolean'}, 'solo': {'type': 'boolean'}, 'color': {'type': 'integer', 'minimum': 0, 'maximum': 7},
             'output': _str,
             'parent': {..._str, 'description': 'a folder track\'s id to move it into, or "root" to take it out'},
+            'index': {'type': 'integer', 'minimum': 0, 'description': 'its place among its folder\'s tracks, 0 first'},
+            'length_beats': {'type': 'number', 'minimum': 0, 'description': 'an old clipless track\'s length; 0 follows the loop'},
             'scale_automation': {'type': 'boolean', 'description': 'the volume is automated: scale the lane\'s points '
                 'by new volume / old instead'},
             'sends': {'type': 'array', 'maxItems': 8, 'items': _obj({'to': _str,
@@ -236,11 +239,12 @@ class CawAgentTools implements McpToolHost {
               'properties': {'track': _str, 'tap': {'type': 'string', 'enum': ['pre', 'post']}}, 'required': ['track'],
               'additionalProperties': false},},
               ['component'])), null),
-      (McpTool(name: 'caw_set_device', title: 'Set a device', description: 'Loads a preset (built-in or the user\'s '
-          'own, caw_list_presets) into a device, every value at once, bypasses it, or sets its sidechain key. One undoable '
-          'edit.',
+      (McpTool(name: 'caw_set_device', title: 'Set a device', description: 'Loads a preset (caw_list_presets) into a '
+          'device, bypasses it, sets its sidechain key, or moves it in its chain or to another track. One undoable edit.',
           inputSchema: _obj({'device': {..._str, 'description': 'the device\'s node id'},
             'preset': {..._str, 'description': 'its "preset" from caw_list_presets'}, 'bypass': {'type': 'boolean'},
+            'index': {'type': 'integer', 'minimum': 0, 'description': 'its place in its chain, 0 first'},
+            'track': {..._str, 'description': 'move it to this track\'s effects, or "master"'},
             'key': {'description': 'a sidechain key {"track": <track id>, "tap": "pre" or "post"}, or false to remove '
                 'it', 'anyOf': [{'type': 'boolean', 'const': false}, {'type': 'object',
               'properties': {'track': _str, 'tap': {'type': 'string', 'enum': ['pre', 'post']}}, 'required': ['track'],
@@ -274,6 +278,7 @@ class CawAgentTools implements McpToolHost {
           'C.A.W\'s projects (pattern text, MPE bends, loop range, clip loops, what asks the user, render limits) and '
           'every tool with an example call and its pitfalls.', inputSchema: _empty, readOnly: true, idempotent: true), null),
       ...moreToolDefs,
+      ...nativeToolDefs,
     ])
       d.$1.name: d,
   };
@@ -528,7 +533,8 @@ class CawAgentTools implements McpToolHost {
                 pan: num01('pan', -1, 1), mute: flag('mute'), solo: flag('solo'), color: color as int?,
                 output: _text(a, 'output', required: false),
                 sends: [for (final s in (sends as List?) ?? const []) AgentSend.parse(s)],
-                scaleAutomation: _flag(a, 'scale_automation') ?? false, parent: _text(a, 'parent', required: false)),
+                scaleAutomation: _flag(a, 'scale_automation') ?? false, parent: _text(a, 'parent', required: false),
+                index: _int(a, 'index'), lengthBeats: num01('length_beats', 0, 1048576)),
             'Change ${_nameOf(track)}: ${_trackChanges(a)}', name, caller);
       case 'caw_add_device':
         final inst = _flag(a, 'instrument'), replace = _flag(a, 'replace');
@@ -546,12 +552,18 @@ class CawAgentTools implements McpToolHost {
         final device = _text(a, 'device')!, preset = _text(a, 'preset', required: false), bypass = _flag(a, 'bypass');
         final rawKey = a['key'];
         final key = rawKey == null || rawKey == false ? null : AgentKey.parse(rawKey);
-        if (preset == null && bypass == null && !a.containsKey('key')) throw ArgumentError('give preset, bypass or key');
-        return _action(SetDeviceAction(device: device, preset: preset, bypass: bypass, key: key, clearKey: rawKey == false),
+        final index = _int(a, 'index'), to = _text(a, 'track', required: false);
+        if (index != null && index < 0) throw ArgumentError('index must be 0 or more');
+        if (preset == null && bypass == null && !a.containsKey('key') && index == null && to == null) {
+          throw ArgumentError('give preset, bypass, key, index or track');
+        }
+        return _action(SetDeviceAction(device: device, preset: preset, bypass: bypass, key: key, clearKey: rawKey == false,
+            index: index, toTrack: to),
             [if (preset != null) 'Load preset $preset into ${_nameOf(device)}',
               if (bypass != null) '${bypass ? 'Bypass' : 'Un-bypass'} ${_nameOf(device)}',
               if (key != null) 'Key ${_nameOf(device)} from ${_nameOf(key.track)} (${key.pre ? 'pre' : 'post'} fader)',
-              if (rawKey == false) 'Remove the key of ${_nameOf(device)}'].join('; '), name, caller);
+              if (rawKey == false) 'Remove the key of ${_nameOf(device)}',
+              if (to != null || index != null) 'Move ${_nameOf(device)}${to == null ? '' : ' to ${to == 'master' ? 'the master' : _nameOf(to)}'}'].join('; '), name, caller);
       case 'caw_list_presets':
         final kind = _text(a, 'kind', required: false);
         if (kind != null && kind != 'device' && kind != 'track') throw ArgumentError('kind is device or track');
@@ -582,7 +594,7 @@ class CawAgentTools implements McpToolHost {
         final c = workspace.context();
         return c == null ? ToolResult.error('No project is open in C.A.W') : _data(c);
     }
-    final more = moreAction(name, a);
+    final more = moreAction(name, a) ?? nativeAction(name, a);
     if (more != null) return _action(more.$1, more.$2, name, caller);
     throw ArgumentError('unknown tool $name');
   }

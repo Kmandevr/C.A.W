@@ -152,8 +152,14 @@ const double agentMaxTrackGain = 3.9810717055349722;
 /// `master` or `default` (its folder's bus, else the master); [sends] add, change or remove its sends.
 class SetTrackAction extends AgentAction {
   const SetTrackAction({required this.track, this.name, this.volume, this.pan, this.mute, this.solo, this.color,
-      this.output, this.sends = const [], this.scaleAutomation = false, this.parent});
+      this.output, this.sends = const [], this.scaleAutomation = false, this.parent, this.index, this.lengthBeats});
   final String track;
+
+  /// Its place among the tracks of its folder (or of the song), 0 first; past the end: last.
+  final int? index;
+
+  /// The track's own length (0 follows the loop): matters only to an old track with no clips.
+  final double? lengthBeats;
 
   /// Moves the track (with what is inside it) into folder track [parent] (node id), or out of any folder with "root".
   final String? parent;
@@ -254,8 +260,13 @@ class AgentKey {
 /// Loads preset [preset] ([AgentWorkspace.presets]' `preset`) into device [device] (its node id), and/or sets its
 /// [bypass]: one undoable edit.
 class SetDeviceAction extends AgentAction {
-  const SetDeviceAction({required this.device, this.preset, this.bypass, this.key, this.clearKey = false});
+  const SetDeviceAction({required this.device, this.preset, this.bypass, this.key, this.clearKey = false, this.index,
+      this.toTrack});
   final String device;
+
+  /// Its place in its chain (0 first), and the track node id (or `master`) whose effects it moves to.
+  final int? index;
+  final String? toTrack;
 
   /// A sidechain key to set, or [clearKey] to remove the one it has.
   final AgentKey? key;
@@ -342,7 +353,12 @@ class PlaceAction extends AgentAction {
 /// What `caw_edit_notes` does to the notes it picks.
 enum NoteEditKind {
   add, move, resize, delete, velocity, quantize, legato, reverse, invertUp('invert_up'), invertDown('invert_down'),
-  humanize;
+  humanize, split, join,
+  // The piano roll's generators: euclid and random write new notes from the position; the rest change the picked notes.
+  euclid, random, arpeggiate, chordStamp('chord_stamp'), connect, tremolo, vibrato, invertPitch('invert_pitch');
+
+  /// Writes new notes: needs no notes picked.
+  bool get writes => this == add || this == euclid || this == random;
 
   const NoteEditKind([this._wire]);
   final String? _wire;
@@ -374,8 +390,11 @@ class NotePick {
 class EditNotesAction extends AgentAction {
   const EditNotesAction({required this.kind, this.track, this.pattern, this.at = const AgentPosition.playhead(),
       this.notes = const [], this.picks = const [], this.spanBeats, this.byBeats = 0, this.bySemitones = 0,
-      this.lengthBeats, this.byLengthBeats, this.velocity, this.gridBeats, this.amount});
+      this.lengthBeats, this.byLengthBeats, this.velocity, this.gridBeats, this.amount, this.options = const {}});
   final NoteEditKind kind;
+
+  /// A generator's settings (pulses, steps, cell_beats...), as the AI gave them; the app checks them.
+  final Map<String, Object?> options;
   final String? track, pattern;
   final AgentPosition at;
   final List<AgentNote> notes;
@@ -394,8 +413,17 @@ class EditNotesAction extends AgentAction {
 class SetClipAction extends AgentAction {
   const SetClipAction({required this.clip, this.start, this.track, this.lengthBeats, this.loop, this.loopBeats,
       this.offsetBeats, this.fadeIn, this.fadeOut, this.fadeInCurve, this.fadeOutCurve, this.gainDb, this.mute, this.lock,
-      this.name});
+      this.name, this.take, this.splitAt, this.join = const []});
   final String clip;
+
+  /// The take it plays: 1-based among its takes, or "next" / "prev".
+  final Object? take;
+
+  /// Splits it there (song time): the right part is a new clip with its own pattern.
+  final AgentPosition? splitAt;
+
+  /// Joins these clips (node ids, on its track) with it into one clip of a new pattern.
+  final List<String> join;
   final AgentPosition? start;
   final String? track, fadeInCurve, fadeOutCurve, name;
   final double? lengthBeats, loopBeats, offsetBeats, fadeIn, fadeOut, gainDb;
@@ -449,6 +477,57 @@ class SetAutomationAction extends AgentAction {
   final bool clear;
   final List<AgentAutomationPoint> points;
   final AgentPosition? from, to;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The song's own settings and deletes (native_tools.dart).
+
+/// A marker or section an AI adds ([id] null), changes or [remove]s: [at] (and [end] for a section), [name], [color].
+class AgentMarker {
+  const AgentMarker({this.id, this.at, this.end, this.name, this.color, this.remove = false});
+  final String? id, name;
+  final AgentPosition? at, end;
+  final int? color;
+  final bool remove;
+
+  static AgentMarker parse(Object? v) {
+    if (v is! Map) throw ArgumentError('each marker is an object {id?, at?, end?, name?, color?, remove?}');
+    final id = v['id'], name = v['name'], color = v['color'], remove = v['remove'];
+    if (id != null && (id is! String || id.isEmpty || id.length > 64)) throw ArgumentError('a marker\'s id is a string');
+    if (name != null && (name is! String || name.length > 64)) throw ArgumentError('a marker\'s name is a string of up to 64');
+    if (color != null && (color is! int || color < 0 || color > 7)) throw ArgumentError('a marker\'s color is 0 to 7');
+    if (remove != null && remove is! bool) throw ArgumentError('a marker\'s remove is true or false');
+    final m = AgentMarker(id: id as String?, name: name as String?, color: color as int?, remove: remove == true,
+        at: v['at'] == null ? null : AgentPosition.parse(v['at']), end: v['end'] == null ? null : AgentPosition.parse(v['end']));
+    if (m.id == null && (m.at == null || m.remove)) throw ArgumentError('a new marker needs at');
+    return m;
+  }
+}
+
+/// The song's own settings: its [key] ("A minor"), [masterVolume] (linear), the loop range ([loopOn], [loopStart],
+/// [loopEnd]; [clearLoop] removes it) and [markers].
+class SetSongAction extends AgentAction {
+  const SetSongAction({this.key, this.masterVolume, this.loopOn, this.loopStart, this.loopEnd, this.clearLoop = false,
+      this.markers = const []});
+  final String? key;
+  final double? masterVolume;
+  final bool? loopOn;
+  final AgentPosition? loopStart, loopEnd;
+  final bool clearLoop;
+  final List<AgentMarker> markers;
+
+  @override
+  AgentCategory get atLeast => markers.any((m) => m.remove) ? AgentCategory.destructive : AgentCategory.edit;
+}
+
+/// Deletes nodes by id: tracks (those inside a folder move up), clips, audio clips, devices, patterns no clip plays,
+/// automation lanes, sends, and markers (by their own id).
+class DeleteAction extends AgentAction {
+  const DeleteAction(this.ids);
+  final List<String> ids;
+
+  @override
+  AgentCategory get atLeast => AgentCategory.destructive;
 }
 
 /// What a render or an analysis gives back.

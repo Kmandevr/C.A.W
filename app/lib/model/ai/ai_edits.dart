@@ -17,6 +17,7 @@ import '../project.dart';
 import '../routing.dart';
 import '../tempo_map.dart';
 import 'ai_actions.dart';
+import 'ai_native.dart' show applyNoteTool;
 
 /// [EditNotesAction] on [copy] (the project the AI's edit is made on), [current] its tree.
 void applyEditNotes(ProjectDoc copy, CollabTree current, EditNotesAction a, AgentView view) {
@@ -96,6 +97,7 @@ void applyEditNotes(ProjectDoc copy, CollabTree current, EditNotesAction a, Agen
     NoteEditKind.invertDown => d.invertDown(sel),
     NoteEditKind.humanize => d.humanize(sel, timing: a.amount ?? 0.1, velocity: a.amount ?? 0.1),
     NoteEditKind.add => d,
+    _ => applyNoteTool(d, sel, a, origin, copy),
   };
   _write(m, doc);
 }
