@@ -47,13 +47,14 @@ class AgentMessage {
 
 /// The newest notes, in memory only (they are the AI's chat, not the song's history).
 class AgentMessages {
-  AgentMessages({this.capacity = 50, DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
+  AgentMessages({this.capacity = 50, DateTime Function()? clock}) : clock = clock ?? DateTime.now;
 
   /// The most characters a note keeps (owner: about 1500).
   static const maxChars = 1500;
 
   final int capacity;
-  final DateTime Function() _clock;
+  /// The time each message carries (the connector sets its own, so messages and requests share one clock).
+  DateTime Function() clock;
   final _notes = <AgentMessage>[];
   final _added = StreamController<AgentMessage>.broadcast(sync: true);
   var _next = 0;
@@ -73,7 +74,7 @@ class AgentMessages {
       id: 'n${_next++}',
       kind: kind,
       text: cut ? '${clean.substring(0, maxChars).trimRight()}…' : clean,
-      at: _clock(),
+      at: clock(),
       agent: agent,
       client: plainAiText(client, 64),
       cut: cut,

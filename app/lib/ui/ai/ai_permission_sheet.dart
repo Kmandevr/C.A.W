@@ -122,7 +122,7 @@ class _AiPermissionSheetState extends State<AiPermissionSheet> {
           ],
         ),
         const SizedBox(height: Space.m),
-        _AiWords(label: r.label, lines: r.lines),
+        AiWords(label: r.label, lines: r.lines),
         for (final n in native) _NativeChangeView(change: n),
         const SizedBox(height: Space.m),
         Row(
@@ -158,8 +158,8 @@ class _AiPermissionSheetState extends State<AiPermissionSheet> {
 }
 
 /// The AI's own words: its label and the change lines, quoted and marked as the AI's, in a scrolling box.
-class _AiWords extends StatelessWidget {
-  const _AiWords({required this.label, required this.lines});
+class AiWords extends StatelessWidget {
+  const AiWords({super.key, required this.label, required this.lines});
   final String label;
   final List<String> lines;
 
