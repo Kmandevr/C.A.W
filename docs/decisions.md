@@ -6,6 +6,14 @@ updated: 2026-12-08
 
 # Decisions
 
+## 2026-12-08: The AI connector's screens and the first control kit pieces (owner's look; placement is Claude's)
+
+- **Owner (2026-12-08):** an **AI** settings section; an **AI helper…** sheet beside Live session…; a permission bottom sheet from anywhere while the music plays, naming the category in plain words ("make sure the permissions aren't hyper specific, or too broad"), with Allow always storing a rule for that category for this AI and saying exactly what it covers; and "Use the kit now", building only what these screens need.
+- **Chosen:** the kit lives in `app/lib/ui/kit/` (one import, `controls.dart`) beside the existing `lib/ui/kit.dart` toolbar pieces, drawn with the theme's tokens and the mockup's sizes (48 dp targets); Settings keeps its glass cards (`SettingsCardView`, which search and the tests rely on) with kit rows and controls inside.
+- **Chosen:** Allow always calls `allowAlways(id, wholeCategory: true)`, so a rule never names one tool from the prompt. A rule is per agent identity, and every client with the token is one identity today, so the rules list says "from AI clients with this token".
+- **Chosen:** a prompt swiped away puts its request off (it waits in the AI helper) rather than reappearing at once; a request settled elsewhere closes its sheet. The connector is made once in `main.dart` (`AiApp`), not under the shell, which a theme change rebuilds.
+- **Chosen:** no foreground service for the connector: it listens while the app is in front; Android may freeze it in the background ([AI connector](ai-connector.md#screens)).
+
 ## 2026-12-08: The AI connector's public tunnel: a Cloudflare Quick Tunnel run from the bundled cloudflared (Claude's choices; owner's goal: a cloud AI reaches the phone by 2026-12-11)
 
 - **Chosen:** a Cloudflare Quick Tunnel, opt-in (`publicTunnel`, off), started and stopped with the connector ([AI connector](ai-connector.md#public-tunnel-cloudflare-quick-tunnel)). **Why:** [Fact] (research notes, sources checked 2026-12-08) claude.ai custom connectors call from Anthropic's cloud and need public HTTPS on 443 with a public IPv4 name, which a phone on mobile data (usually CGNAT) or a LAN address can't give; a Quick Tunnel needs no account or domain, shows no interstitial page (Anthropic's maintainers recommend it for local servers), allows 200 requests in flight, and its lack of SSE doesn't matter because the connector answers JSON only. Against: a random `*.trycloudflare.com` address each start (the connector is added again in claude.ai each time), no uptime promise, and Cloudflare terminates TLS and can see the traffic; the warning text says all three. Rejected: localhost.run, serveo and Pinggy over SSH (short-lived or warning pages), localtunnel (reminder page), bore (no HTTPS), Tailscale Funnel (an account, and unconfirmed on Android).

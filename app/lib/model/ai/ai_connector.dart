@@ -1,6 +1,7 @@
 // The AI connector in the app: its settings (saved), the MCP server on this device while it is on, the opt-in public
 // tunnel in front of it, the AI's requests waiting for the user or settled, the allow rules, the activity log and
-// history (kept across restarts while the log setting is on) and the prompt to copy. No widgets: the screens come later.
+// history (kept across restarts while the log setting is on) and the prompt to copy. The app makes one at start
+// (ai_app.dart); the screens are in lib/ui/ai/.
 import 'dart:async';
 import 'dart:io';
 
@@ -15,10 +16,11 @@ import 'ai_tunnel.dart';
 import 'ai_workspace.dart';
 
 class AiConnector extends ChangeNotifier {
-  AiConnector._(this.store, this.history, this._settings, this.workspace, this.tunnel, {required String appVersion}) {
+  AiConnector._(this.store, this.history, this._settings, this.workspace, this.tunnel,
+      {required String appVersion, DateTime Function()? clock}) {
     tunnel.status.addListener(notifyListeners);
     log.enabled = _settings.activityLog;
-    book = AgentEditBook(workspace: workspace, settings: () => _settings);
+    book = AgentEditBook(workspace: workspace, settings: () => _settings, clock: clock);
     tools = CawAgentTools(workspace: workspace, book: book, settings: () => _settings, agent: agent);
     core = McpServer(
       tools: tools,
@@ -44,9 +46,10 @@ class AiConnector extends ChangeNotifier {
     AiHistoryStore? history,
     AiTunnel? tunnel,
     Duration historyDelay = const Duration(seconds: 2),
+    DateTime Function()? clock,
   }) async {
     final c = AiConnector._(store, history ?? AiHistoryStore(null), await store.load(), workspace,
-        tunnel ?? AiTunnel(home: null), appVersion: appVersion)
+        tunnel ?? AiTunnel(home: null), appVersion: appVersion, clock: clock)
       .._historyDelay = historyDelay;
     if (c._settings.activityLog) {
       final kept = await c.history.load();
@@ -189,6 +192,15 @@ class AiConnector extends ChangeNotifier {
     await tunnel.start(http.port ?? _settings.port);
   }
 
+  /// Starts the public tunnel again after it failed (the AI helper's Retry), with a new token as every start has.
+  /// Does nothing unless the connector is on and listening with the public-tunnel setting on.
+  Future<void> retryTunnel() async {
+    if (!_settings.enabled || !_settings.publicTunnel || !http.running) return;
+    await _stopTunnel();
+    await _startTunnel();
+    notifyListeners();
+  }
+
   Future<void> _stopTunnel() async {
     final was = tunnel.status.value.phase;
     await tunnel.stop();
@@ -272,8 +284,21 @@ class AiConnector extends ChangeNotifier {
         withToken: withToken,
       );
 
+  /// Stops cleanly (the app is closing): stops the server (waiting requests are denied), writes the kept history and
+  /// disposes this connector.
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    await _stop();
+    await saveHistory();
+    dispose();
+  }
+
+  bool _closed = false;
+
   @override
   void dispose() {
+    _closed = true;
     unawaited(_bookChanges.cancel());
     unawaited(_logAdded.cancel());
     if (_historyTimer?.isActive ?? false) unawaited(saveHistory());
