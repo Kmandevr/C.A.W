@@ -99,6 +99,15 @@ env:
   FLUTTER_VERSION: 3.47.7
   FLUTTER_SHA_LINUX: af7455f540df951184c7953fbe3cf884766e7541dacf8571f9f582db03dd6230
   FLUTTER_SHA_WINDOWS: c2c875da25a1a1448d18ee4e8f398b2f6fce888b4775d8f9130538e16d826cb4
+  # cloudflared, the AI connector's opt-in public tunnel (docs/ai-connector.md, docs/decisions.md): the release tag,
+  # the commit it names, the SHA-256 of GitHub's source archive of it and of the official Windows build, and the Go
+  # its go.mod names (with go.dev's SHA-256 of the linux-amd64 archive). Checked 2026-12-08; bump them together.
+  CLOUDFLARED_VERSION: 2026.12.0
+  CLOUDFLARED_COMMIT: 735442ba3f83806cb7e9c350d94b1b3904de1638
+  CLOUDFLARED_SRC_SHA256: 9fc06845ea8ca992ecdfb08874253a38020bb978693b4446822f8f004d19547f
+  CLOUDFLARED_WINDOWS_SHA256: d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba
+  GO_VERSION: 1.27.4
+  GO_SHA256: 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
 
 jobs:
   analyze:
@@ -332,6 +341,40 @@ jobs:
         if: steps.package-cache.outputs.cache-hit != 'true' && steps.llvm-cache.outputs.cache-hit != 'true'
         run: |
           echo "::warning::This APK has no C++ compiler yet: the Compiler workflow has not cached its LLVM build. Re-run this job when it has."
+      # cloudflared for the AI connector's public tunnel, built from the pinned source for GOOS=android with cgo
+      # through NDK r30 (app/android/cloudflared/build.sh) and cached by version. A failed build leaves the tunnel out
+      # of this APK with a warning instead of failing it.
+      - name: Restore cloudflared for Android
+        id: tunnel-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/tunnel-package
+          key: cloudflared-${{ env.CLOUDFLARED_VERSION }}-android-arm64-go${{ env.GO_VERSION }}-${{ hashFiles('app/android/cloudflared/build.sh') }}
+      - name: Build cloudflared for Android
+        id: tunnel-build
+        if: steps.tunnel-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          if [ ! -d "$RUNNER_TEMP/android-ndk-r30" ]; then
+            curl --fail --location --retry 3 https://dl.google.com/android/repository/android-ndk-r30-linux.zip \
+              --output "$RUNNER_TEMP/android-ndk.zip"
+            echo "5107f898313790e449e87eee2183d9a20602dee9  $RUNNER_TEMP/android-ndk.zip" | sha1sum --check
+            unzip -q "$RUNNER_TEMP/android-ndk.zip" -d "$RUNNER_TEMP" && rm "$RUNNER_TEMP/android-ndk.zip"
+          fi
+          app/android/cloudflared/build.sh "$RUNNER_TEMP/android-ndk-r30" "$RUNNER_TEMP/tunnel-package"
+      - name: Save cloudflared for Android
+        if: steps.tunnel-build.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/tunnel-package
+          key: ${{ steps.tunnel-cache.outputs.cache-primary-key }}
+      - name: Bundle cloudflared
+        run: |
+          if [ -s "$RUNNER_TEMP/tunnel-package/jniLibs/arm64-v8a/libcloudflared.so" ]; then
+            echo "CAW_TUNNEL_PACKAGE=$RUNNER_TEMP/tunnel-package" >> "$GITHUB_ENV"
+          else
+            echo "::warning::This APK has no AI tunnel: cloudflared did not build (see the Build cloudflared for Android step)."
+          fi
       - name: Telemetry channel
         # Release channel only for a final version published as a GitHub Release (a tag push, or Run workflow with
         # "release"); a pre-release version such as 1.0.0-beta.1 is a beta build, as are plain Main and dispatch builds.
@@ -370,6 +413,9 @@ jobs:
             --dart-define=CAW_COLLAB=true --android-project-arg=hubCertSha256="$HUB_CERT_SHA256"
           ccache --show-stats || true
           mv build/app/outputs/flutter-apk/app-github-release.apk "$GITHUB_WORKSPACE/caw-android.apk"
+          if [ -n "${CAW_TUNNEL_PACKAGE:-}" ] && ! unzip -l "$GITHUB_WORKSPACE/caw-android.apk" | grep -q 'lib/arm64-v8a/libcloudflared.so'; then
+            echo "::error::cloudflared was built but is not in the APK (lib/arm64-v8a/libcloudflared.so)"; exit 1
+          fi
           (cd build/symbols && zip -q "$GITHUB_WORKSPACE/caw-android-symbols.zip" ./*.symbols)
       - uses: actions/upload-artifact@v7
         with:
@@ -504,6 +550,27 @@ jobs:
             --dart-define=CAW_RELAY_URL="$env:CAW_RELAY_URL" --dart-define=CAW_APP_KEY="$env:CAW_APP_KEY" `
             --dart-define=CAW_BUILD="$($env:GITHUB_SHA.Substring(0, 12))" `
             --dart-define=CAW_COLLAB=true
+      # The official cloudflared build for the AI connector's public tunnel, beside caw.exe
+      # (lib/platform/tunnel_binary.dart), checked by SHA-256 and cached by version.
+      - name: Restore cloudflared for Windows
+        id: tunnel-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cloudflared
+          key: cloudflared-${{ env.CLOUDFLARED_VERSION }}-windows-amd64-${{ env.CLOUDFLARED_WINDOWS_SHA256 }}
+      - name: Bundle cloudflared
+        shell: pwsh
+        run: |
+          $exe = "$env:RUNNER_TEMP\cloudflared\cloudflared.exe"
+          if (-not (Test-Path $exe)) {
+            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\cloudflared" | Out-Null
+            Invoke-WebRequest "https://github.com/cloudflare/cloudflared/releases/download/$env:CLOUDFLARED_VERSION/cloudflared-windows-amd64.exe" -OutFile $exe
+          }
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne $env:CLOUDFLARED_WINDOWS_SHA256) {
+            Remove-Item $exe
+            throw "cloudflared $env:CLOUDFLARED_VERSION checksum mismatch"
+          }
+          Copy-Item $exe app/build/windows/x64/runner/Release/cloudflared.exe
       - uses: actions/upload-artifact@v7
         with:
           name: caw-windows
