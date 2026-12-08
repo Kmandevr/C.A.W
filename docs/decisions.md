@@ -1,10 +1,17 @@
 ---
 title: Decisions
 summary: Dated record of what was chosen and why, newest first.
-updated: 2026-12-04
+updated: 2026-12-08
 ---
 
 # Decisions
+
+## 2026-12-08: CLAP hosting: a self-contained adapter, block-rate engine parameters, stop on the control thread (Claude's choices)
+
+- **Chosen:** the host-side CLAP adapter is its own static library (`caw_plugin_hosting`, `engine/src/hosting/`) that needs only the standard library, the SDK headers and the CLAP headers already recorded (MIT, 1.2.9): no `caw_core`, registry or isolation code, so the isolated host process can link the same unit the in-process (Trusted) path uses. It loads with `dlopen`/`LoadLibraryExW` in `engine/src/hosting/`, as `module_registry.cpp` does, rather than in `engine/platform/`; it is behind `CAW_PLUGIN_HOSTING`, off, because it fetches the headers. No new dependency.
+- **Chosen:** the adapter's engine face is `ClapProcessor`, a `caw::ModuleProcessor` like the registry's `ComponentProcessor`, so wiring it in later (the registry's Trusted path, or the isolated host's loop) needs no new engine interface. Parameter ids are the CLAP ids in decimal. The engine's resolved values go to the plug-in at frame 0 of a block when they change (block rate); `ClapPlugin::process` itself takes sample-accurate changes.
+- **Chosen:** CLAP marks `stop_processing` an audio-thread call; the engine deactivates on the control thread once the audio thread no longer runs the instance, so `deactivate` calls it there and the thread-check answers that thread as the audio thread for that call (CLAP's thread-check lets a host mark any one thread, the main one included). `start_processing` runs on the first `process`, on the audio thread.
+- **Chosen:** every buffer and event list is sized at `activate`, and `setParameter` feeds a fixed single-producer queue, so `process` never allocates; a log call on the audio thread is counted and dropped. Limits refuse or clamp what a plug-in reports (16 audio ports a side, 64 channels, 8192 parameters, 4096 plug-ins a file, 4096-byte strings, 4096 input and 1024 output events a block, 64 MiB of state).
 
 ## 2026-12-04: The isolation ring: shared memory, a fixed delay, polling by default (Claude's choices)
 

@@ -1,7 +1,7 @@
 ---
 title: Architecture
 summary: Technical architecture and verified engine/app boundaries; future design proposals are kept privately.
-updated: 2026-12-04
+updated: 2026-12-08
 covers: [app/pubspec.yaml, app/packages/caw_services/pubspec.yaml, app/packages/caw_collab/pubspec.yaml, engine/CMakeLists.txt]
 ---
 
