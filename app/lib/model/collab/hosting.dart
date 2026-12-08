@@ -30,6 +30,7 @@ class HostingRequest {
     this.invites = const {},
     this.port = 0,
     this.bindAddress,
+    this.admission = NetAdmission.lan,
     this.advertise = true,
     this.memberCopies = MemberCopies.byRole,
     this.terms,
@@ -70,10 +71,14 @@ class HostingRequest {
   /// The port to listen on (0: any free one).
   final int port;
 
-  /// The local address to listen on; null: the Wi-Fi or Ethernet address when the platform knows it
-  /// ([LanDiscovery.lanAddress]), else every IPv4 interface. Either way only peers on this device or its local
-  /// network are taken (`NetHost.lanOnly`).
+  /// The local address to listen on; null: with [NetAdmission.lan], the Wi-Fi or Ethernet address when the platform
+  /// knows it ([LanDiscovery.lanAddress]), else every interface; with any other [admission], every interface (IPv6
+  /// and IPv4 where the system allows), mobile data included.
   final String? bindAddress;
+
+  /// Who may connect (`NetHost.admission`). [NetAdmission.lan] (the default) takes only peers on this device or its
+  /// local network, and on Android refuses to host without Wi-Fi or Ethernet.
+  final NetAdmission admission;
 
   /// Whether to advertise the session on the local network.
   final bool advertise;
@@ -162,7 +167,8 @@ class SessionHosting {
   /// The port the session listens on, while running.
   int? get port => _port;
 
-  /// The local address the session listens on, while running ('0.0.0.0': every IPv4 interface).
+  /// The local address the session listens on, while running ('0.0.0.0': every interface, IPv6 too where the
+  /// system allows).
   String? get bindAddress => _bound;
 
   /// How many members are connected.
@@ -198,12 +204,14 @@ class SessionHosting {
     exit.listen((_) => _onExit(started));
     try {
       final any = InternetAddress.anyIPv4.address;
-      final bind = request.bindAddress ?? await discovery.lanAddress() ?? (allowAnyInterface ? any : null);
-      if (bind == null || (bind == any && !allowAnyInterface)) {
+      // Off the local network a host may run on mobile data, so only the LAN policy needs Wi-Fi or Ethernet.
+      final lan = request.admission == NetAdmission.lan;
+      final bind = request.bindAddress ?? (lan ? await discovery.lanAddress() ?? (allowAnyInterface ? any : null) : any);
+      if (bind == null || (lan && bind == any && !allowAnyInterface)) {
         throw HostingError('Hosting needs Wi-Fi or Ethernet: connect to your local network and try again.');
       }
       final a = InternetAddress.tryParse(bind);
-      if (a == null || (bind != any && !isLanAddress(a))) {
+      if (a == null || (lan && bind != any && !isLanAddress(a))) {
         throw HostingError('$bind is not an address on this device\'s local network');
       }
       _bound = bind;
@@ -228,7 +236,9 @@ class SessionHosting {
 
   Map<String, Object?> _spec(HostingRequest r, HostCertificate cert, SendPort reply, String bind) => {
         'reply': reply,
-        'bind': bind,
+        // Every interface ('0.0.0.0' here) becomes the collab isolate's dual-stack listener.
+        'bind': bind == InternetAddress.anyIPv4.address ? null : bind,
+        'admission': r.admission.name,
         'dir': '${dataDir.path}${Platform.pathSeparator}${r.sessionId}',
         'certificate': cert.toJson(),
         'sessionId': r.sessionId,
@@ -402,6 +412,17 @@ Map<String, Object?> _netSpec(NetSettings s) => {
       'idleMs': s.idleTimeout.inMilliseconds,
       'pingMs': s.pingInterval.inMilliseconds,
       'knockMs': s.knockTimeout.inMilliseconds,
+      'newPerSecond': s.newConnectionsPerSecond,
+      'newBurst': s.newConnectionBurst,
+      'newLanPerSecond': s.newLanConnectionsPerSecond,
+      'newLanBurst': s.newLanConnectionBurst,
+      'attemptMs': s.attemptDelay.inMilliseconds,
+      'connectMs': s.connectTimeout.inMilliseconds,
+      'maxOff': s.maxOffNetworkConnections,
+      'maxUnjoinedOff': s.maxUnjoinedOffNetwork,
+      'offV6Bits': s.offNetworkIPv6GroupBits,
+      'offFirstByteMs': s.offNetworkFirstByteTimeout.inMilliseconds,
+      'forwarders': [...s.forwarders],
     };
 
 NetSettings _netFrom(Map spec) => NetSettings(
@@ -409,6 +430,17 @@ NetSettings _netFrom(Map spec) => NetSettings(
       idleTimeout: Duration(milliseconds: spec['idleMs'] as int),
       pingInterval: Duration(milliseconds: spec['pingMs'] as int),
       knockTimeout: Duration(milliseconds: spec['knockMs'] as int),
+      newConnectionsPerSecond: spec['newPerSecond'] as double,
+      newConnectionBurst: spec['newBurst'] as int,
+      newLanConnectionsPerSecond: spec['newLanPerSecond'] as double,
+      newLanConnectionBurst: spec['newLanBurst'] as int,
+      attemptDelay: Duration(milliseconds: spec['attemptMs'] as int),
+      connectTimeout: Duration(milliseconds: spec['connectMs'] as int),
+      maxOffNetworkConnections: spec['maxOff'] as int,
+      maxUnjoinedOffNetwork: spec['maxUnjoinedOff'] as int,
+      offNetworkIPv6GroupBits: spec['offV6Bits'] as int,
+      offNetworkFirstByteTimeout: Duration(milliseconds: spec['offFirstByteMs'] as int),
+      forwarders: (spec['forwarders'] as List).cast<String>(),
     );
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -431,10 +463,10 @@ Future<void> _hostMain(Map<String, Object?> spec) async {
     final cert = HostCertificate.fromJson(spec['certificate']);
     net = NetHost(
         certificate: cert,
-        address: InternetAddress(spec['bind'] as String),
+        address: spec['bind'] == null ? null : InternetAddress(spec['bind'] as String),
         requestedPort: spec['port'] as int,
         settings: _netFrom(spec['net'] as Map),
-        lanOnly: true);
+        admission: NetAdmission.values.byName(spec['admission'] as String));
     storage = FileHostStorage(Directory(spec['dir'] as String));
     host = _openSession(spec, storage, net.outboxFor(sessionId));
     net.attach(sessionId, host);

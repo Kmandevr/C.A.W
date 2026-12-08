@@ -507,7 +507,7 @@ class LiveCollabLink implements CollabLink, SongLink {
         try {
           c.lastRefusal = null;
           final l = await NetClientLink.connect(
-              addresses: invite.addresses, port: invite.port, sessionId: invite.sessionId, fingerprint: invite.fingerprint,
+              candidates: invite.candidates, sessionId: invite.sessionId, fingerprint: invite.fingerprint,
               key: id.deviceKey, client: c, settings: net);
           if (!current()) {
             l.close();

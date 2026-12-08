@@ -300,7 +300,7 @@ void main() {
         hosting.start(
             HostingRequest(
                 sessionId: 'sess-host-1', owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp,
-                fileVersion: _fileVersion, displayName: 'Song', bindAddress: '100.64.0.1'),
+                fileVersion: _fileVersion, displayName: 'Song', bindAddress: '203.0.113.5'),
             cert),
         throwsA(isA<HostingError>()));
     expect(service.calls, ['show', 'hide', 'show', 'hide']);
@@ -331,6 +331,62 @@ void main() {
     await phone.start(request(), cert);
     expect(phone.bindAddress, '127.0.0.1');
     await phone.stop();
+  });
+
+  test('off the local network (any policy but lan) a phone hosts without Wi-Fi, on every interface', () async {
+    final phone = SessionHosting(service: service, discovery: discovery, dataDir: dir, allowAnyInterface: false);
+    addTearDown(phone.stop);
+    expect(request().admission, NetAdmission.lan, reason: 'the default until the owner chooses otherwise');
+    discovery.wifi = '127.0.0.1';
+    for (final policy in [NetAdmission.internetInvited, NetAdmission.internetOpen]) {
+      await phone.start(
+          HostingRequest(
+              sessionId: 'sess-host-1', owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp,
+              fileVersion: _fileVersion, displayName: 'Song', admission: policy, advertise: false,
+              invites: {inviteSecretHash(inviteSecret): Role.collaborator}),
+          cert);
+      expect(phone.bindAddress, '0.0.0.0', reason: '$policy: every interface, mobile data included, even with Wi-Fi known');
+      final owner = await joinAsOwner(phone.port!);
+      await until(() => owner.joined, what: 'the owner\'s welcome ($policy)');
+      await phone.stop();
+    }
+    discovery.wifi = null;
+    await phone.start(
+        HostingRequest(
+            sessionId: 'sess-host-1', owner: ownerKey.memberId, ownerToken: _ownerToken, hostApp: _hostApp,
+            fileVersion: _fileVersion, admission: NetAdmission.internetInvited, advertise: false,
+            invites: {inviteSecretHash(inviteSecret): Role.collaborator}),
+        cert);
+    expect(phone.state, HostingState.running, reason: 'no Wi-Fi needed');
+    await phone.stop();
+  });
+
+  test('the collab isolate\'s host honours the controller\'s new-connection limits', () async {
+    final strict = SessionHosting(
+        service: service, discovery: discovery, dataDir: dir,
+        netSettings: const NetSettings(newLanConnectionBurst: 1, newLanConnectionsPerSecond: 0.001, connectTimeout: Duration(seconds: 7)));
+    addTearDown(strict.stop);
+    discovery.wifi = '127.0.0.1';
+    await strict.start(request(advertise: false), cert);
+    final first = await Socket.connect(InternetAddress.loopbackIPv4, strict.port!);
+    var secondClosed = false;
+    final second = await Socket.connect(InternetAddress.loopbackIPv4, strict.port!);
+    second.listen((_) {}, onDone: () => secondClosed = true, onError: (Object _) => secondClosed = true);
+    await until(() => secondClosed, what: 'the second connection closed past a LAN burst of 1');
+    first.destroy();
+    second.destroy();
+    await strict.stop();
+    // A forwarder listed in the controller's settings is off the network in the isolate: closed before TLS.
+    final forwarded = SessionHosting(
+        service: service, discovery: discovery, dataDir: dir, netSettings: const NetSettings(forwarders: ['127.0.0.1']));
+    addTearDown(forwarded.stop);
+    await forwarded.start(request(advertise: false), cert);
+    var closed = false;
+    final s = await Socket.connect(InternetAddress.loopbackIPv4, forwarded.port!);
+    s.listen((_) {}, onDone: () => closed = true, onError: (Object _) => closed = true);
+    await until(() => closed, what: 'the forwarder\'s connection closed under lan');
+    s.destroy();
+    await forwarded.stop();
   });
 
   test('a host that cannot listen starts neither the service nor the advertisement', () async {
