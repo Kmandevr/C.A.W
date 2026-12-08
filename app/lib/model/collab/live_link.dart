@@ -3,7 +3,10 @@
 // TLS transport (a join can be cancelled while it connects or knocks), presence both ways, the session's sounds on
 // this device (assets.dart: fetched on demand, uploaded when they are this device's own; deleted on leaving without
 // a copy grant, moved to the kept folder with one, and swept at start when a crash left them) and LAN discovery
-// (nsd.dart). A dropped member connection is made again with backoff under the same device key; the link goes idle
+// (nsd.dart). Invites carry the host's candidates (cross_network.dart) and are refreshed when they change; a member
+// can join by address after the host's status answer and a trust-on-first-use check of its key (saved servers in
+// network_settings.dart), and while joined moves to a clearly better path by itself (make before break,
+// path_switch.dart in caw_collab). A dropped member connection is made again with backoff under the same device key; the link goes idle
 // by itself when the host ends the session or removes this member, or the host stays out of reach, and
 // CollabSession (session.dart) sees that and drops a session-only copy. As a SongLink it gives the song bridge
 // (song_bridge.dart) the session's client.
@@ -21,7 +24,34 @@ import 'assets.dart';
 import 'hosting.dart';
 import 'identity.dart';
 import 'link.dart';
+import 'network_settings.dart';
+import 'reachability.dart';
 import 'rights.dart';
+
+/// Where a member connects: the host's candidates (updated when it announces new ones), its session and the pinned
+/// certificate fingerprint.
+class _Target {
+  _Target(this.candidates, this.sessionId, this.fingerprint);
+  List<InviteCandidate> candidates;
+  final String sessionId, fingerprint;
+}
+
+/// What joining by address found before joining: the host's status, and whether its key is trusted.
+class AddressCheck {
+  const AddressCheck({required this.address, required this.status, required this.trust, this.savedName, this.versionProblem});
+  final HostAddress address;
+  final HostStatus status;
+
+  /// [HostTrust.firstUse]: show [fingerprint] and ask; [HostTrust.changed]: the key is not the one trusted before,
+  /// and a join is refused until the user trusts the new one ([LiveCollabLink.trustHost]).
+  final HostTrust trust;
+  final String? savedName;
+
+  /// Why this app can't join the host's sessions (versions), or null.
+  final VersionRefusal? versionProblem;
+
+  String get fingerprint => status.fingerprint;
+}
 
 /// The waits between tries to reach the host again after a dropped connection; null once they are used up.
 class ReconnectBackoff {
@@ -42,11 +72,15 @@ class ReconnectBackoff {
   Duration? next() => _tries < delays.length ? delays[_tries++] : null;
 
   /// Whether a host's answer [reason] ends the session rather than asking for another try: removed, ended, gone,
-  /// not this member's.
+  /// not this member's, or a wrong password (trying it again can't help).
   static bool ends(String? reason) => const {
         Refused.removed, Refused.sessionEnded, Refused.noSession, Refused.unauthorized, Refused.replaced, NetJoinError.pinMismatch,
-        NetJoinError.wrongSession,
+        NetJoinError.wrongSession, Refused.wrongPassword,
       }.contains(reason);
+
+  /// The line shown when [reason] ended the session ([ends]).
+  static String endedBecause(String? reason) =>
+      reason == Refused.wrongPassword ? 'The password is wrong.' : 'The session ended, or the host removed you.';
 }
 
 class LiveCollabLink implements CollabLink, SongLink {
@@ -60,8 +94,15 @@ class LiveCollabLink implements CollabLink, SongLink {
     this.net = const NetSettings(),
     this.passwordIterations = PasswordHash.defaultIterations,
     this.reconnectDelays = ReconnectBackoff.defaultDelays,
-  }) : keptRoot = keptRoot ?? Directory('${cacheRoot.parent.path}${Platform.pathSeparator}kept') {
+    NetworkSettingsStore? networkStore,
+    CrossNetworkSettings? network,
+    this.pathProber = const TcpPathProber(),
+    this.pathPolicy = const PathSwitchPolicy(),
+  })  : networkStore = networkStore ?? NetworkSettingsStore(null),
+        keptRoot = keptRoot ?? Directory('${cacheRoot.parent.path}${Platform.pathSeparator}kept') {
+    _network = network;
     _hostingSub = hosting.changes.listen((_) => _changed());
+    _candidatesSub = hosting.candidateChanges.listen(_refreshInvites);
     _nearbySub = discovery.sessions.listen((_) => _changed());
     // No session is open yet: whatever is under the cache root was left by a crash or a forced stop.
     try {
@@ -88,7 +129,21 @@ class LiveCollabLink implements CollabLink, SongLink {
   /// The waits between tries to reach the host again ([ReconnectBackoff]).
   final List<Duration> reconnectDelays;
 
+  /// Where the settings for sessions across networks and the saved servers are kept.
+  final NetworkSettingsStore networkStore;
+
+  /// How a joined member probes the host's other paths, and when it moves ([PathMonitor]).
+  final PathProber pathProber;
+  final PathSwitchPolicy pathPolicy;
+
+  CrossNetworkSettings? _network;
+  KnownHosts? _known;
+  _Target? _target;
+  PathMonitor? _paths;
+  bool _switching = false;
+
   late final StreamSubscription<void> _hostingSub, _nearbySub;
+  late final StreamSubscription<List<InviteCandidate>> _candidatesSub;
   final _changes = StreamController<void>.broadcast();
   SessionPhase _phase = SessionPhase.idle;
   CollabIdentity? _id;
@@ -106,7 +161,6 @@ class LiveCollabLink implements CollabLink, SongLink {
   CollabAssets? _assets;
   BlobUploader? _uploader;
   HostCertificate? _cert;
-  InviteLink? _invite;
   bool _reconnecting = false;
   final _song = StreamController<Change?>.broadcast();
 
@@ -222,6 +276,8 @@ class LiveCollabLink implements CollabLink, SongLink {
     try {
       final id = _id ??= await identity();
       final cert = _cert = await id.hostCertificate();
+      final network = await networkSettings();
+      hosting.crossNetwork = network;
       final sessionId = _randomSessionId();
       final ownerToken = randomSecret();
       final pw = draft.lobby == Lobby.private && draft.password.isNotEmpty ? draft.password : null;
@@ -242,6 +298,9 @@ class LiveCollabLink implements CollabLink, SongLink {
             // port), so it starts with one whose secret no one ever had, revoked as soon as it runs.
             invites: {seed: Role.viewer},
             advertise: draft.advertise,
+            port: network.listenPort,
+            admission: network.admission,
+            listed: network.listed,
             memberCopies: draft.rights.memberCopies,
             terms: draft.rights.wire,
             maxMembers: draft.maxMembers,
@@ -277,27 +336,67 @@ class LiveCollabLink implements CollabLink, SongLink {
     return List.generate(16, (_) => alphabet[r.nextInt(alphabet.length)]).join();
   }
 
-  /// The addresses an invite names: the one the host listens on, or this device's LAN addresses when it listens on
-  /// every interface (desktop).
-  Future<List<String>> _inviteAddresses() async {
+  /// Where an invite points: the hosting's candidates (cross_network.dart: LAN addresses, global IPv6, the mapped
+  /// outside address, relays, as the settings allow), or the address it listens on when it has none yet.
+  List<InviteCandidate> _inviteCandidates() {
+    final c = hosting.candidates;
+    if (c.isNotEmpty) return c;
     final bound = hosting.bindAddress!;
-    if (bound != InternetAddress.anyIPv4.address) return [bound];
-    final out = <String>[];
-    for (final i in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
-      for (final a in i.addresses) {
-        if (isLanAddress(a) && !a.isLoopback) out.add(a.address);
-      }
+    return [InviteCandidate.inferred(bound == InternetAddress.anyIPv4.address ? InternetAddress.loopbackIPv4.address : bound, hosting.port!)];
+  }
+
+  /// The host's candidates changed: each live invite gets them (same secret, so the host's record still holds), and
+  /// the screens hear of it to offer the new text. Members already heard over their live links.
+  void _refreshInvites(List<InviteCandidate> candidates) {
+    if (_phase != SessionPhase.hosting || candidates.isEmpty) return;
+    for (var i = 0; i < _invites.length; i++) {
+      final inv = _invites[i];
+      if (inv.revoked) continue;
+      final l = inv.link;
+      _invites[i] = SessionInvite(
+          link: InviteLink(candidates: candidates, sessionId: l.sessionId, secret: l.secret, fingerprint: l.fingerprint, terms: l.terms),
+          role: inv.role, uses: inv.uses, made: inv.made);
     }
-    return out.isEmpty ? [InternetAddress.loopbackIPv4.address] : out.take(InviteLink.maxAddresses).toList();
+    _changed();
+  }
+
+  /// How the hosted session can be reached from other networks, while hosting.
+  ReachabilityReport? get reachability => _phase == SessionPhase.hosting ? hosting.reachability : null;
+
+  /// Whether a screen should ask about STUN now ([answerStun]).
+  bool get needsStunConsent => _phase == SessionPhase.hosting && hosting.needsStunConsent;
+
+  /// The user's answer to STUN's first-use question: kept in the settings and applied to the running session.
+  Future<void> answerStun(bool allow) async {
+    final s = (await networkSettings()).copyWith(stun: allow ? StunMode.on : StunMode.off);
+    await setNetworkSettings(s);
+    await hosting.answerStun(allow);
+  }
+
+  /// The settings for sessions across networks (read from [networkStore] once).
+  Future<CrossNetworkSettings> networkSettings() async => _network ??= await networkStore.load();
+
+  /// Saves [s]; it applies from the next session hosted or joined (seamless switching from now on).
+  Future<void> setNetworkSettings(CrossNetworkSettings s) async {
+    _network = s;
+    hosting.crossNetwork = s;
+    if (!s.seamlessSwitching) _stopPaths();
+    await networkStore.save(s);
+    _changed();
+  }
+
+  /// The platform saw another network (Wi-Fi changed, mobile data): the host reads its addresses again, a member
+  /// probes every path at once.
+  Future<void> networkChanged() async {
+    if (_phase == SessionPhase.hosting) await hosting.networkChanged();
+    await _paths?.networkChanged();
   }
 
   @override
   Future<SessionInvite> makeInvite({required Role role, required int uses}) async {
     final cert = _cert, session = _sessionId;
     if (_phase != SessionPhase.hosting || cert == null || session == null) throw const CollabLinkError('Not hosting.');
-    final link = InviteLink.create(
-        addresses: await _inviteAddresses(), port: hosting.port!, sessionId: session, fingerprint: cert.fingerprint,
-        terms: _rights?.wire);
+    final link = InviteLink.create(candidates: _inviteCandidates(), sessionId: session, fingerprint: cert.fingerprint, terms: _rights?.wire);
     if (!await hosting.addInvite(link.secretHash, role: role, uses: uses)) {
       throw const CollabLinkError('The host has too many live invites: revoke one first.');
     }
@@ -351,11 +450,15 @@ class LiveCollabLink implements CollabLink, SongLink {
   Future<void> stopDiscovery() => discovery.stopDiscovery();
 
   @override
-  Future<void> join(InviteLink invite, {required String name, String? password}) async {
+  Future<void> join(InviteLink invite, {required String name, String? password}) => _joinTo(
+      _Target([...invite.candidates], invite.sessionId, invite.fingerprint),
+      secret: invite.secret, terms: invite.terms, name: name, password: password);
+
+  Future<void> _joinTo(_Target target, {String? secret, String? terms, required String name, String? password}) async {
     if (_phase != SessionPhase.idle) throw const CollabLinkError('Already in a session.');
     _phase = SessionPhase.connecting;
     _problem = null;
-    _rights = _invitedRights = ContributionRights.byWire(invite.terms);
+    _rights = _invitedRights = ContributionRights.byWire(terms);
     final attempt = ++_attempt;
     final cancel = _cancel = Completer<void>();
     _changed();
@@ -363,12 +466,13 @@ class LiveCollabLink implements CollabLink, SongLink {
       final id = _id ??= await identity();
       if (attempt != _attempt) return;
       _myName = name;
-      final client = _newClient(id, invite: invite.secret, password: password);
-      _sessionId = invite.sessionId;
-      _invite = invite;
-      _attachAssets(client, invite.sessionId);
-      final joined = await NetClientLink.join(invite, key: id.deviceKey, client: client, settings: net, cancel: cancel.future,
-          onKnocking: () {
+      final client = _newClient(id, invite: secret, password: password);
+      _sessionId = target.sessionId;
+      _target = target;
+      _attachAssets(client, target.sessionId);
+      final joined = await NetClientLink.connect(
+          candidates: target.candidates, sessionId: target.sessionId, fingerprint: target.fingerprint, key: id.deviceKey,
+          client: client, inviteSecret: secret, settings: net, cancel: cancel.future, onKnocking: () {
         if (attempt != _attempt) return;
         _phase = SessionPhase.knocking;
         _changed();
@@ -379,6 +483,7 @@ class LiveCollabLink implements CollabLink, SongLink {
       }
       _link = joined;
       _phase = SessionPhase.joined;
+      _watchPaths(joined);
       _changed();
     } on Object catch (e) {
       if (attempt != _attempt || (e is NetJoinError && e.reason == NetJoinError.cancelled)) return;
@@ -478,8 +583,8 @@ class LiveCollabLink implements CollabLink, SongLink {
     }
     if (_phase == SessionPhase.joined && !_reconnecting && _link != null && _link!.isClosed && !c.connected) {
       if (ReconnectBackoff.ends(c.lastRefusal?.reason)) {
-        // The host ended the session or removed this member.
-        _problem = 'The session ended, or the host removed you.';
+        // The host ended the session, removed this member or refused its password.
+        _problem = ReconnectBackoff.endedBecause(c.lastRefusal?.reason);
         unawaited(leave());
       } else {
         // A dropped connection: made again under the same device key, the session kept meanwhile.
@@ -491,8 +596,9 @@ class LiveCollabLink implements CollabLink, SongLink {
   /// Tries to reach the host again with [c] (its queue and drafts kept) with backoff; ends the session on this
   /// device when the host says it is over or stays out of reach.
   Future<void> _reconnect(SyncClient c) async {
-    final invite = _invite, id = _id;
-    if (invite == null || id == null) return;
+    final target = _target, id = _id;
+    if (target == null || id == null) return;
+    _stopPaths();
     _reconnecting = true;
     _changed();
     _songChanged();
@@ -507,17 +613,18 @@ class LiveCollabLink implements CollabLink, SongLink {
         try {
           c.lastRefusal = null;
           final l = await NetClientLink.connect(
-              candidates: invite.candidates, sessionId: invite.sessionId, fingerprint: invite.fingerprint,
+              candidates: target.candidates, sessionId: target.sessionId, fingerprint: target.fingerprint,
               key: id.deviceKey, client: c, settings: net);
           if (!current()) {
             l.close();
             return;
           }
           _link = l;
+          _watchPaths(l);
           return;
         } on NetJoinError catch (e) {
           if (ReconnectBackoff.ends(e.reason)) {
-            _problem = 'The session ended, or the host removed you.';
+            _problem = ReconnectBackoff.endedBecause(e.reason);
             break;
           }
         }
@@ -530,6 +637,139 @@ class LiveCollabLink implements CollabLink, SongLink {
     } finally {
       _reconnecting = false;
       _changed();
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Joining by address
+
+  Future<KnownHosts> _knownHosts() async => _known ??= await networkStore.loadServers();
+
+  /// The servers joined by address before, newest first.
+  Future<List<KnownHost>> savedHosts() async => (await _knownHosts()).all;
+
+  /// Reads [text] as an address and asks the host there for its status (nothing secret is sent). Throws
+  /// [CollabLinkError] with a line for the sheet.
+  Future<AddressCheck> checkAddress(String text) async {
+    final HostAddress address;
+    final HostStatus status;
+    try {
+      address = HostAddress.parse(text);
+      status = await queryHostStatus(address, settings: net);
+    } on AddressJoinError catch (e) {
+      throw CollabLinkError(e.message);
+    }
+    final known = await _knownHosts();
+    return AddressCheck(
+        address: address,
+        status: status,
+        trust: known.check(address, status.fingerprint),
+        savedName: known[address]?.name,
+        versionProblem: status.versionFit(VersionInfo(
+            appVersion: appVersion,
+            format: ProjectFormat(fileVersion: ProjectDoc.fileVersion, schemaHash: projectSchema.hash),
+            protocol: collabProtocol)));
+  }
+
+  /// Trusts the key [check] saw for its address (the first time, or the user accepting a changed key) and saves it.
+  Future<void> trustHost(AddressCheck check) async {
+    final known = await _knownHosts();
+    final named = check.status.sessions.where((s) => s.name != null).firstOrNull?.name;
+    known.trust(check.address, check.fingerprint, name: named ?? check.savedName);
+    await networkStore.saveServers(known);
+  }
+
+  /// Forgets a saved server.
+  Future<void> forgetHost(HostAddress address) async {
+    final known = await _knownHosts();
+    if (known.forget(address)) await networkStore.saveServers(known);
+  }
+
+  /// Joins session [session] of the host [check] found, pinned to the key trusted for its address: refused while
+  /// that key is untrusted or changed, when the session needs an invite (join with the invite instead) and when the
+  /// versions don't fit.
+  Future<void> joinAddress(AddressCheck check, {required String name, String? password, int session = 0}) async {
+    final known = await _knownHosts();
+    switch (known.check(check.address, check.fingerprint)) {
+      case HostTrust.firstUse:
+        throw const CollabLinkError('Check the host\'s key and trust it first.');
+      case HostTrust.changed:
+        throw const CollabLinkError('This host\'s key changed since you last joined: not joining until you trust the new key.');
+      case HostTrust.trusted:
+        break;
+    }
+    if (check.versionProblem != null) throw CollabLinkError(check.versionProblem!.message);
+    if (session < 0 || session >= check.status.sessions.length) throw const CollabLinkError('That host has no such session.');
+    final s = check.status.sessions[session];
+    final id = s.sessionId;
+    if (s.access == HostAccess.invite || id == null) throw const CollabLinkError('This session needs an invite: ask the host for one.');
+    if (s.access == HostAccess.password && (password == null || password.isEmpty)) throw const CollabLinkError('This session needs its password.');
+    await _joinTo(_Target([check.address.candidate], id, check.fingerprint), name: name, password: password);
+    known.seen(check.address, name: s.name);
+    await networkStore.saveServers(known);
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Path switching
+
+  /// Where the host can be reached as this member knows it: its invite's or address's candidates, updated when the
+  /// host announces new ones.
+  List<InviteCandidate> get hostCandidates => _phase == SessionPhase.joined ? List.unmodifiable(_target?.candidates ?? const []) : const [];
+
+  /// The path the member's connection uses now.
+  InviteCandidate? get currentPath => _phase == SessionPhase.joined ? _link?.via : null;
+
+  /// Each candidate path's probed quality while joined with seamless switching on.
+  Map<InviteCandidate, PathStats> get pathStats => _paths?.stats ?? const {};
+
+  /// Listens to [l] for the host's new candidates and, with seamless switching on and more than one path, watches
+  /// the others.
+  void _watchPaths(NetClientLink l) {
+    l.onCandidates = (c) {
+      _target?.candidates = c;
+      _paths?.setCandidates(c);
+    };
+    _stopPaths();
+    final t = _target, s = _network;
+    if (t == null || !(s?.seamlessSwitching ?? true) || _phase != SessionPhase.joined) return;
+    final m = _paths = PathMonitor(candidates: t.candidates, current: l.via, prober: pathProber, policy: pathPolicy);
+    m.onBetter = (c) => unawaited(switchPath(c));
+    m.start();
+  }
+
+  void _stopPaths() {
+    _paths?.stop();
+    _paths = null;
+  }
+
+  /// Moves the member's connection to [to], make before break: the new connection's pinned TLS handshake and signed
+  /// join finish first, the client resumes on it (the host moves the member, unacked ops are sent again and
+  /// deduplicated), and the old connection closes once the new one is welcomed. A failed move leaves the old
+  /// connection as it was; false then.
+  Future<bool> switchPath(InviteCandidate to) async {
+    final c = _client, t = _target, id = _id;
+    if (_switching || _reconnecting || c == null || t == null || id == null || _phase != SessionPhase.joined) return false;
+    _switching = true;
+    try {
+      final l = await NetClientLink.connect(
+          candidates: [to], sessionId: t.sessionId, fingerprint: t.fingerprint, key: id.deviceKey, client: c, settings: net);
+      if (!identical(_client, c) || _phase != SessionPhase.joined) {
+        l.close();
+        return false;
+      }
+      final paths = _paths;
+      _link = l;
+      l.onCandidates = (cs) {
+        _target?.candidates = cs;
+        _paths?.setCandidates(cs);
+      };
+      paths?.moved(to);
+      _changed();
+      return true;
+    } on NetJoinError {
+      return false;
+    } finally {
+      _switching = false;
     }
   }
 
@@ -563,7 +803,8 @@ class LiveCollabLink implements CollabLink, SongLink {
     _client = null;
     _heldGrants = const [];
     _uploader = null;
-    _invite = null;
+    _target = null;
+    _stopPaths();
     final a = _assets;
     if (purge) {
       a?.leave();
@@ -595,6 +836,7 @@ class LiveCollabLink implements CollabLink, SongLink {
 
   Future<void> dispose() async {
     await leave();
+    await _candidatesSub.cancel();
     await _hostingSub.cancel();
     await _nearbySub.cancel();
     await _changes.close();
