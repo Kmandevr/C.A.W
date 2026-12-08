@@ -145,7 +145,7 @@ Future<void> main(List<String> args) async {
   listenForAppClose(() => AppClose.run(state));
   // The AI connector (docs/ai-connector.md): made once, listening only while the user has it on; closing the app
   // stops it and writes its history.
-  unawaited(AiApp.start(state, appVersion: appVersion));
+  unawaited(AiApp.start(state, appVersion: appVersionAndCommit));
   AppClose.savers.add(AiApp.close);
 
   runApp(CawApp(state: state));

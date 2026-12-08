@@ -48,16 +48,56 @@ abstract interface class AgentWorkspace {
   /// Track templates an AI may add from: each `{id, name, summary}`.
   List<Map<String, Object?>> trackTemplates();
 
-  /// Components a device can be: each `{id, name, role, parameters: [{id, name, min, max, default}]}`.
-  List<Map<String, Object?>> components();
+  /// Components a device can be, compact: each `{id, name, role, source (built-in, third-party, project C++),
+  /// description, models, presets, parameterCount}`, only those of [role] or [ids] when given.
+  List<Map<String, Object?>> components({String? role, List<String>? ids});
+
+  /// [component]'s parameters in full (name, group, unit, range, default, scale, choice labels, what leaves one
+  /// inert), only those matching [prefix], [group], [ids] and [search] when given; repeated per-slot sets (a drum
+  /// kit's pads) once, as a template, when none is. Null for an unknown component.
+  Map<String, Object?>? componentParams(String component, {String? prefix, String? group, List<String>? ids, String? search});
+
+  /// Device [device]'s values as the engine plays them: its own, else its preset's, else the defaults, with choice
+  /// labels; only ids starting with [prefix] when given. Null for an unknown device.
+  Map<String, Object?>? deviceParams(String device, {String? prefix});
+
+  /// Presets an AI can apply, built-in and the user's own: each `{preset, name, kind, source, component}` (a track
+  /// preset's `template` for caw_add_track), only those of [component] or [kind] (`device` or `track`) when given.
+  List<Map<String, Object?>> presets({String? component, String? kind});
 
   /// Where the user is, for plain requests ("put a kick here"): the playhead (bar, beat, seconds), the selected
   /// tracks, clips and notes (node ids), the loop range and time selection, the tempo and the time signature. Null
   /// when no project is open.
   Map<String, Object?>? context();
 
+  /// A pattern's notes as pattern text (the piano roll's Text view: a header, then `at note(s) len vel extras` lines,
+  /// decoded from the MIDI the project stores), for `caw_read_code`; null when [pattern] is no pattern node. Throws
+  /// [EditRefused] when this host can't read notes.
+  String? patternText(String pattern);
+
+  /// `caw_read_notes`: pattern [node]'s (a pattern or a clip node id) text, length, and notes in bars and beats with
+  /// their bends in semitones, and the clips that play it; null when [node] is neither. Throws [EditRefused] when this
+  /// host can't read notes.
+  Map<String, Object?>? readNotes(String node);
+
+  /// `caw_harmony` for arguments [args] (span, step, tracks); null when no project is open. Throws [ArgumentError]
+  /// for arguments that don't fit, [EditRefused] when this host can't read notes.
+  Map<String, Object?>? harmony(Map<String, Object?> args);
+
+  /// A clip's or audio clip's times in bars and beats (range, loop length) for `caw_read_node`; null for other nodes
+  /// or where the host can't tell.
+  Map<String, Object?>? clipTimes(String node);
+
   /// Rendering and analysis ([UnavailableRenderer] where there is no engine).
   AgentRenderer get renderer;
+}
+
+/// A tool's call refused with a reason the AI reads (an edit that doesn't apply, a read this host can't do).
+class EditRefused implements Exception {
+  const EditRefused(this.message);
+  final String message;
+  @override
+  String toString() => message;
 }
 
 /// One native source file a change touches: its text before and after, whole (null: the file is new, or removed).
@@ -78,10 +118,16 @@ sealed class AgentAction {
   AgentCategory get atLeast => AgentCategory.edit;
 }
 
-/// A new track: from track template [templateId], or empty, named [name].
+/// A new track: from track template [templateId] (an instrument template with its [preset]), or empty, named [name].
 class AddTrackAction extends AgentAction {
-  const AddTrackAction({this.templateId, this.name});
-  final String? templateId, name;
+  const AddTrackAction({this.templateId, this.name, this.preset, this.folder = false, this.parent});
+  final String? templateId, name, preset;
+
+  /// An empty folder track (a group whose bus mixes its tracks) instead of a track.
+  final bool folder;
+
+  /// The folder track (node id) it goes into, at the end of its tracks.
+  final String? parent;
 }
 
 /// Writes pattern [id]'s source (both what the editor shows and what plays), or adds a pattern when [id] is null.
@@ -98,12 +144,23 @@ class SetParameterAction extends AgentAction {
   final double value;
 }
 
+/// The most a track's volume gains: +12 dB, 10^(12/20), as the app's faders and the engine hold it (the app's
+/// `kMaxMixGain`; a test keeps the two equal). 1 is 0 dB.
+const double agentMaxTrackGain = 3.9810717055349722;
+
 /// Changes a track's mix, name, colour and routing: only the fields given. [output] is a bus folder's track node id,
 /// `master` or `default` (its folder's bus, else the master); [sends] add, change or remove its sends.
 class SetTrackAction extends AgentAction {
   const SetTrackAction({required this.track, this.name, this.volume, this.pan, this.mute, this.solo, this.color,
-      this.output, this.sends = const []});
+      this.output, this.sends = const [], this.scaleAutomation = false, this.parent});
   final String track;
+
+  /// Moves the track (with what is inside it) into folder track [parent] (node id), or out of any folder with "root".
+  final String? parent;
+
+  /// When the track's volume is automated, scale the lane's points by the new volume over the old one (else a
+  /// volume is refused: the lane would override it).
+  final bool scaleAutomation;
   final String? name, output;
   final double? volume, pan;
   final bool? mute, solo;
@@ -141,10 +198,70 @@ class AgentSend {
 
 /// Adds a device of component [component] to [track] (or the master when null), as its instrument or an effect.
 class AddDeviceAction extends AgentAction {
-  const AddDeviceAction({this.track, required this.component, this.instrument = false});
+  const AddDeviceAction({this.track, required this.component, this.instrument = false, this.replace = false, this.preset,
+      this.replacesThirdParty = false, this.key});
+
+  /// The new effect's sidechain key.
+  final AgentKey? key;
   final String? track;
   final String component;
-  final bool instrument;
+
+  /// As the track's instrument; with [replace], in place of the one it has (asks the user when that one is a
+  /// third-party or C++ component: its state goes).
+  final bool instrument, replace;
+
+  /// A preset of [component] to start from ([AgentWorkspace.presets]' `preset`).
+  final String? preset;
+
+  /// The instrument [replace] swaps out is not a built-in one (its saved state goes): checked as a delete.
+  final bool replacesThirdParty;
+
+  @override
+  AgentCategory get atLeast => replacesThirdParty ? AgentCategory.destructive : AgentCategory.edit;
+}
+
+/// A rendered file to add to the project: its [asset] (the project file's form), and a clip of it on project track
+/// [layer] at song step [atStep] with id [clipId] when it goes onto the timeline.
+class RenderedAudio {
+  const RenderedAudio({required this.asset, this.layer, this.atStep, this.clipId, this.name = ''});
+  final Map<String, Object?> asset;
+  final String? layer, clipId;
+  final double? atStep;
+  final String name;
+}
+
+/// Adds a rendered file (and its clip) to the project ([RenderedAudio]).
+class AddAudioAction extends AgentAction {
+  const AddAudioAction(this.audio);
+  final RenderedAudio audio;
+}
+
+/// A sidechain key: track [track] (its node id) heard [pre] or post its fader.
+class AgentKey {
+  const AgentKey(this.track, {this.pre = true});
+  final String track;
+  final bool pre;
+
+  /// Reads `{"track": id, "tap": "pre" | "post"}` (tap defaults to pre, as the app's key picker).
+  static AgentKey parse(Object? v) {
+    if (v is! Map || v['track'] is! String) throw ArgumentError('key is {"track": <track node id>, "tap": "pre" or "post"}');
+    final tap = v['tap'] ?? 'pre';
+    if (tap != 'pre' && tap != 'post') throw ArgumentError('key.tap is "pre" or "post"');
+    return AgentKey(v['track'] as String, pre: tap == 'pre');
+  }
+}
+
+/// Loads preset [preset] ([AgentWorkspace.presets]' `preset`) into device [device] (its node id), and/or sets its
+/// [bypass]: one undoable edit.
+class SetDeviceAction extends AgentAction {
+  const SetDeviceAction({required this.device, this.preset, this.bypass, this.key, this.clearKey = false});
+  final String device;
+
+  /// A sidechain key to set, or [clearKey] to remove the one it has.
+  final AgentKey? key;
+  final bool clearKey;
+  final String? preset;
+  final bool? bypass;
 }
 
 /// A place in the song an AI names: the playhead, a bar and beat (both from 1; the beat in the bar's own signature
@@ -208,15 +325,18 @@ class AgentNote {
 }
 
 /// Places [notes] (or a clip of pattern [pattern]) on [track] at [at]: into the pattern of the clip that plays
-/// there, or a new pattern clip when none does. [lengthBeats] is a new clip's length (default: whole bars).
+/// there, or a new pattern clip when none does. [lengthBeats] is a new clip's length (default: whole bars). With
+/// [loop], a new clip fills the loop range exactly, looping at the loop length the other tracks' clips there use
+/// (notes count from the loop's start).
 class PlaceAction extends AgentAction {
   const PlaceAction({required this.track, this.at = const AgentPosition.playhead(), this.notes = const [], this.pattern,
-      this.lengthBeats});
+      this.lengthBeats, this.loop = false});
   final String track;
   final AgentPosition at;
   final List<AgentNote> notes;
   final String? pattern;
   final double? lengthBeats;
+  final bool loop;
 }
 
 /// What `caw_edit_notes` does to the notes it picks.
@@ -335,14 +455,19 @@ class SetAutomationAction extends AgentAction {
 class RenderOutcome {
   const RenderOutcome.unavailable(this.reason)
       : available = false,
-        data = const {};
-  const RenderOutcome.done(this.data)
+        data = const {},
+        addToProject = null;
+  const RenderOutcome.done(this.data, {this.addToProject})
       : available = true,
         reason = null;
 
   final bool available;
   final String? reason;
   final Map<String, Object?> data;
+
+  /// A file rendered into the project, for the connector to add as one undoable edit (the render was allowed: the
+  /// edit applies at once).
+  final RenderedAudio? addToProject;
 
   Map<String, Object?> toJson() => {'available': available, if (reason != null) 'reason': reason, ...data};
 }

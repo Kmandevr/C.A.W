@@ -1,0 +1,183 @@
+// The guide every AI client gets, kept beside the tools so it matches the build: the first paragraph (it stands on
+// its own within 512 characters), the recommended workflow, the one-off facts about C.A.W's projects, and per tool
+// when to use it, an example call and its pitfalls. `instructions` and caw_help both carry all of it. A test checks
+// that every tool has its entry.
+
+/// The guide's first paragraph. [Fact] OpenAI's "Add custom MCP server" guide (checked 2026-12-08) advises that the
+/// first 512 characters stand alone.
+const String cawGuideLead = '''
+C.A.W is a code-driven music workspace; these tools read and edit the music project open in the user's C.A.W app.
+Start with caw_status and caw_project_summary, and read before you change. An edit the user has not allowed in advance
+waits for their answer in C.A.W: the result says "pending" with a request id; check it later with caw_edit_status.
+You cannot answer requests yourself. Your edits can be undone with caw_undo_edit.''';
+
+/// How to work, in order.
+const String cawGuideWorkflow = '''
+Workflow:
+1. Read the context: caw_context gives the whole song in musical terms (tracks with instruments and effects, every
+   clip's bar range and loop, each pattern's notes as pattern text, the loop range and selection as bars, tempo,
+   time signature, and the key the notes actually play beside the project's key field).
+2. Before writing parts, read caw_harmony (what sounds, beat by beat and bar by bar, with chord labels and the key)
+   and caw_read_notes for the parts you build on. Trust what sounds over the project's key field.
+3. State a plan for the user to confirm: a chord chart by bar, which track, which bars.
+4. Write with the higher-level tools (caw_place, caw_edit_notes, caw_write_pattern, caw_add_track...), in bars and
+   beats.
+5. Check: caw_harmony again (does the new part fit the chords?), caw_analyse for levels and the audio's key.''';
+
+/// The one-off facts an AI needs about C.A.W's projects.
+const String cawGuideFacts = '''
+Facts:
+- Positions are 1-based bars and beats ({"bar": 9, "beat": 1}); the beat is in the bar's own signature units.
+  "bars 9-16" includes both bars. Steps are sixteenth notes (4 a beat, 16 a 4/4 bar); only the pattern text and
+  fields named *_steps use them.
+- Patterns are stored as MIDI (the project file's base64 "midi"; never decode it) and read and written as pattern
+  text: a header between --- lines (name, length), then one line per note: at  note(s)  len  vel  extras, with at and
+  len in sixteenth steps from the pattern's start, note as C4 (MIDI 60), C#4 or Db4 (flats are read; reads write sharps), or a number, a chord as E3,G3,B3, vel 0-1. caw_read_code and
+  caw_read_notes give that text; caw_write_pattern takes it back.
+- MPE: a note's own pitch bend is written as "bend t:semitones" points over the note (t 0-1): "bend 0:0 1:-7" glides
+  down seven semitones. caw_read_notes and caw_harmony resolve bends to the pitches that sound.
+- loop_bars is the song's minimum length in bars, not the loop range. The loop range is loop_start_steps to
+  loop_end_steps; caw_context gives it as bars.
+- A clip plays its pattern from its start and repeats it every loop length until the clip ends: "loop": true with no
+  loop_steps loops by the pattern's own length (the header's "length: 16" is 16 steps, "length: 4 bars" four bars;
+  without one, the whole bars that cover its notes). Patterns can differ in length; caw_place with "at":
+  {"loop": true} fills the loop range with the loop length the other clips use.
+- A track's own length_steps (sixteenths, 0 follows the loop) matters only to an old track with no clips; clips set
+  what plays. "bus": true on a folder track mixes its tracks through the folder's volume, effects and sends; false
+  makes it only a group. Other tracks ignore it.
+- Gains (track volume, sends, volume automation) are linear: 1 is 0 dB, 0.5 about -6 dB, 0 silent, 3.98 the most
+  (+12 dB). Pan is -1 to 1.
+- The project's key field is only a stored label: every project starts at A minor and nothing but the user changes
+  it, so "unset (default A minor)" means nobody chose a key. The notes may play in another key or mode; caw_harmony
+  and caw_context give the stated key beside the sounding one.
+- Ask the user first: plain edits land at the default level; new tracks, deletes, renders and native code wait for
+  the user's answer in C.A.W (the call says "pending"). Reads and caw_analyse never ask.
+- caw_analyse's onsetsSeconds are where the audio's spectrum jumps (a slow pad's swell may have none); noteOnsSeconds
+  are where the notes start, from the patterns. A silent render while notes play is retried once, then an error.
+- caw_analyse's phoneSpeaker is the same audio through a 150 Hz high-pass at 24 dB per octave, a rough stand-in for
+  a phone's speaker: a kick or bass that is loud in integratedLufs but far quieter there will barely be heard on a
+  phone. Give it upper harmonics (drive, a click, a higher note) rather than more level.
+- caw_analyse's crestDb is peak over RMS (a sine is 3 dB; a lower crest means more squashed transients), and stereo
+  gives the correlation (1 mono, 0 wide, below 0 phase trouble that thins out on a mono phone) and sideToMidDb.
+- Rendering costs time: caw_analyse renders up to 20 s by default and says when it shortened the span. A render or
+  analysis still running after a minute answers {"status": "rendering", "job": id}: call the same tool with
+  {"job": id} for the result (through the public link a reply must come within about 100 s). The app must stay
+  open: if the user closes it, calls fail.''';
+
+/// One tool's help: when to use it, an example call's arguments (JSON), and pitfalls.
+class ToolHelp {
+  const ToolHelp(this.when, this.example, [this.pitfalls = '']);
+  final String when, example, pitfalls;
+}
+
+/// Every tool's help, by name.
+const Map<String, ToolHelp> cawToolHelp = {
+  'caw_help': ToolHelp('This guide in full: the workflow, the facts and every tool with an example.', '{}'),
+  'caw_status': ToolHelp('First: what runs without asking, the limits, whether a project is open.', '{}'),
+  'caw_context': ToolHelp('The whole song at once, in bars and beats: start here, and read again after edits.', '{}',
+      'selection.notes is null until the piano roll shares its selection.'),
+  'caw_project_summary': ToolHelp('The project node\'s own fields and its tracks and patterns by id.', '{}',
+      'Its fields are the file\'s: loop_bars is the minimum song length, key is only a label.'),
+  'caw_list_tracks': ToolHelp('Every track\'s fields and child counts.', '{}'),
+  'caw_read_node': ToolHelp('One node of the tree, e.g. a device\'s parameters; clips also get their times in bars.',
+      '{"id": "c0k3x9q2a", "depth": 1}', 'Large fields are left out; pass "field" to read one. Never decode "midi".'),
+  'caw_read_code': ToolHelp('A pattern\'s text (the same text caw_write_pattern takes), or every pattern\'s size.',
+      '{"id": "m0k3x9q2a"}'),
+  'caw_read_notes': ToolHelp('A pattern\'s notes: the text, plus each note in bars and beats with its name, length, '
+      'velocity and bend in semitones, and the clips that play it. Read it before editing or writing beside a part.',
+      '{"id": "m0k3x9q2a"}', 'Bars and beats count within the pattern, not the song; played_by gives the song bars.'),
+  'caw_harmony': ToolHelp('What sounds across the tracks over a span (default the loop range), per beat and per bar: '
+      'pitches with bends and transpose applied, chord labels, and the key the notes play. Read it before writing a '
+      'part, and after, to check it fits.', '{"start": {"bar": 9}, "end": {"bar": 17}, "step_beats": 1}',
+      'end is not included: {"bar": 17} ends after bar 16. Drums are left out.'),
+  'caw_schema': ToolHelp('The tree\'s node kinds and the op format, for caw_propose_edit and caw_apply_edit.', '{}'),
+  'caw_list_templates': ToolHelp('Track templates for caw_add_track: starters, the user\'s own, and one per built-in '
+      'instrument (Starling\'s piano, strings, winds, organ, mallets, drums, synths) with its presets.', '{}',
+      'For "add a piano" pick the Piano template, not Keys (a synth pad).'),
+  'caw_list_components': ToolHelp('Which instruments and effects there are: a compact catalogue.', '{"role": "effect"}'),
+  'caw_component_params': ToolHelp('Look up a component\'s parameters before setting one: range, unit, scale, a '
+      'choice parameter\'s labels ({"0": "Off", "1": "Soft"...}) and inert_when (a switch that turns it off).',
+      '{"component": "org.caw.drums", "prefix": "a1_click"}',
+      'A knob whose inert_when holds does nothing until that switch changes (Rook\'s kit_drive while kit_drive_type '
+      'is 0, Off). Rook\'s pads come once as a template: ask for one pad\'s with a prefix.'),
+  'caw_device_params': ToolHelp('What a device on a track is set to now, before changing its sound.',
+      '{"device": "d0k3x9q2a", "prefix": "a1_"}',
+      'A device stores only what differs from its preset; this gives the values it plays.'),
+  'caw_propose_edit': ToolHelp('Check raw tree ops without changing anything.',
+      '{"ops": [{"op": "set", "node": "l0k3x9q2a", "field": "volume", "value": 0.7}]}'),
+  'caw_apply_edit': ToolHelp('Raw tree ops as one undoable edit, when no higher-level tool fits.',
+      '{"ops": [{"op": "set", "node": "l0k3x9q2a", "field": "volume", "value": 0.7}], "label": "Quieter bass"}',
+      'Ops must keep the tree a valid project; prefer the higher-level tools.'),
+  'caw_add_track': ToolHelp('A new track, empty or from a template (an instrument with a preset), or a folder '
+      '(folder: true: a group whose bus mixes its tracks); parent puts it in a folder.',
+      '{"template": "instrument:org.caw.starling:0", "name": "Piano", "preset": "Grand piano"}',
+      'A new track asks the user at the default level.'),
+  'caw_write_pattern': ToolHelp('Replace a pattern\'s notes with pattern text, or add a pattern (no id).',
+      '{"id": "m0k3x9q2a", "source": "---\\ncaw: 1\\nkind: pattern\\nname: Piano\\nlength: 4 bars\\n---\\n0 E3,G3,B3 16 0.7\\n"}',
+      'Keep the header; at and len are sixteenth steps. A new pattern plays only once a clip uses it (caw_place).'),
+  'caw_set_parameter': ToolHelp('One device parameter, in its range.', '{"device": "d0k3x9q2a", "param": "cutoff", "value": 0.4}',
+      'A choice parameter takes its value\'s index: caw_list_components with ids gives the labels.'),
+  'caw_set_track': ToolHelp('A track\'s name, volume, pan, mute, solo, colour, output and sends.',
+      '{"track": "l0k3x9q2a", "volume": 0.6, "pan": -0.2}', 'Removing a send asks the user.'),
+  'caw_add_device': ToolHelp('An instrument or effect on a track, or an effect on the master, optionally from a '
+      'preset; replace: true swaps the track\'s instrument in one step.',
+      '{"track": "l0k3x9q2a", "component": "org.caw.starling", "instrument": true, "replace": true, "preset": "Grand piano"}',
+      'Swapping out a third-party or C++ instrument asks the user (its state goes).'),
+  'caw_set_device': ToolHelp('Load a preset into a device that is already there, bypass it, or key it from another '
+      'track (sidechain: a compressor or ducker on the bass keyed from the kick).',
+      '{"device": "d0k3x9q2a", "key": {"track": "l0k3x9q2a", "tap": "pre"}}',
+      'A preset sets every value: the ones it leaves out go to their defaults.'),
+  'caw_list_presets': ToolHelp('Find a preset: the built-in ones and the user\'s own ("My presets": device and track '
+      'presets). Use the user\'s when they name one ("my kick").', '{"component": "org.caw.drums"}',
+      'A track preset goes to caw_add_track as its template ("preset:<id>").'),
+  'caw_place': ToolHelp('Notes (or a clip of a pattern) on a track at a position; "at": {"loop": true} makes a clip '
+      'that fills the loop range exactly.',
+      '{"track": "l0k3x9q2a", "at": {"bar": 9, "beat": 1}, "notes": [{"pitch": 52, "start_beats": 0, "length_beats": 2, "velocity": 0.7}]}',
+      'Notes go into the clip already playing there (every clip of its pattern hears them); start_beats counts from at.'),
+  'caw_edit_notes': ToolHelp('Move, resize, delete, velocity, quantize... notes picked by pitch and start.',
+      '{"action": "move", "track": "l0k3x9q2a", "at": {"bar": 9}, "notes": [{"pitch": 52, "start_beats": 0}], "by_semitones": -1}',
+      'Changes the pattern: every clip of it hears the change. delete asks the user.'),
+  'caw_set_clip': ToolHelp('Move, trim, loop, offset, mute, fade or rename a clip.',
+      '{"clip": "c0k3x9q2a", "start": {"bar": 9}, "length_beats": 32, "loop_beats": 16}',
+      'A locked clip moves only after lock: false.'),
+  'caw_set_tempo': ToolHelp('The tempo, tempo changes and time signatures.', '{"bpm": 92}'),
+  'caw_set_automation': ToolHelp('Points of a volume, pan or parameter lane.',
+      '{"action": "set", "track": "l0k3x9q2a", "target": "volume", "points": [{"at": {"bar": 9}, "value": 0.5}]}',
+      'Clearing a whole lane asks the user.'),
+  'caw_edit_status': ToolHelp('Where a pending request stands.', '{"id": "r1"}'),
+  'caw_list_edits': ToolHelp('Your recent requests and edits.', '{}'),
+  'caw_undo_edit': ToolHelp('Undo one of your applied edits.', '{"id": "r1"}',
+      'Refused when the user changed it since; undoing an insert asks like a delete.'),
+  'caw_render': ToolHelp('Render a span (start and end, or length_beats or length_seconds; default the loop range, '
+      'else the song; at most 10 minutes, tail_seconds up to 10) of the mix or one track to a 32-bit WAV: destination '
+      '"project" (its audio files; with place_track and place_at also onto a track as an audio clip) or "library" '
+      '(a folder of the file library). Returns the path, seconds, peak, RMS and integrated loudness.',
+      '{"start": {"bar": 9}, "end": {"bar": 17}, "destination": "project"}',
+      'Asks the user; one render at a time; place_track must be an existing track (add one first).'),
+  'caw_analyse': ToolHelp('Listen without keeping a file: levels, loudness, octave bands, onsets, and the pitch '
+      'classes per beat with the audio\'s root and key.', '{"start": {"bar": 9}, "length_beats": 16}',
+      'Renders take time: keep spans short (default at most 20 s) so the reply comes back through the tunnel.'),
+};
+
+/// The guide: the lead, the workflow, the facts, and one line per tool of [tools] (in that order); [full] adds each
+/// tool's example call and pitfalls.
+String cawGuide(Iterable<String> tools, {bool full = false}) {
+  final b = StringBuffer()
+    ..writeln(cawGuideLead)
+    ..writeln()
+    ..writeln(cawGuideWorkflow)
+    ..writeln()
+    ..writeln(cawGuideFacts)
+    ..writeln()
+    ..writeln(full ? 'Tools (when, example arguments, pitfalls):' : 'Tools (caw_help gives each one\'s example call and pitfalls):');
+  for (final t in tools) {
+    final h = cawToolHelp[t];
+    if (h == null) continue;
+    b.writeln('- $t: ${h.when}');
+    if (full) {
+      b.writeln('  e.g. ${h.example}');
+      if (h.pitfalls.isNotEmpty) b.writeln('  Mind: ${h.pitfalls}');
+    }
+  }
+  return b.toString().trimRight();
+}

@@ -1,7 +1,10 @@
 // The AI's requests (packages/caw_collab/lib/mcp/edits.dart, permissions.dart and the tools): the auto-allow level,
-// Allow once / Allow always / Deny and revoking rules; reads asking when the level says so; native code at the top;
+// Allow once / Allow always / Deny and revoking rules; reads never asking; native code at the top; a long render
+// answering with a job to ask again with;
 // an undo classed by what it really does and refused when it would hide or overwrite later work, re-checked when
 // approved; settled edits dropping what they no longer need; history kept across restarts; the agent's identity.
+import 'dart:async';
+
 import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_collab/mcp.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -70,7 +73,7 @@ void main() {
 
     test('each level allows its categories and everything below, native only at the top', () {
       bool ok(AutoAllow l, AgentCategory c) => l.allows(c);
-      expect(AgentCategory.values.where((c) => ok(AutoAllow.nothing, c)), isEmpty);
+      expect(AgentCategory.values.where((c) => ok(AutoAllow.nothing, c)), [AgentCategory.read]);  // reads never ask
       expect(AgentCategory.values.where((c) => ok(AutoAllow.reads, c)), [AgentCategory.read]);
       expect(AgentCategory.values.where((c) => ok(AutoAllow.edits, c)), [AgentCategory.read, AgentCategory.edit]);
       expect(AgentCategory.values.where((c) => ok(AutoAllow.editsAndDeletes, c)),
@@ -133,26 +136,39 @@ void main() {
       expect(settings.allows(AgentCategory.edit, 'caw_apply_edit', const AgentIdentity(id: 'agent2', name: 'Other')), false);
     });
 
-    test('a read asks under "nothing": Allow once lets the next call through, then it asks again', () async {
+    test('reads never ask, even under "nothing"; a render asks: Allow once lets the next call through, then it asks '
+        'again', () async {
       settings.autoAllow = AutoAllow.nothing;
-      final first = await call('caw_list_tracks', const {});
+      for (final t in CawAgentTools.toolNames) {
+        if (CawAgentTools.categoryOf(t) == AgentCategory.read) {
+          expect(settings.allows(AgentCategory.read, t, AgentIdentity.local), true, reason: t);
+        }
+      }
+      expect((await call('caw_list_tracks', const {})).isError, false);
+      expect((await call('caw_read_notes', {'id': 'pbeat0001'})).isError, false);
+      expect((await call('caw_harmony', const {})).isError, false);
+      expect((await call('caw_help', const {})).isError, false);
+      final first = await call('caw_render', const {});
       expect(first.isError, true);
       expect(first.structured!['status'], 'pending');
       final req = book.pending.single;
-      expect(req.category, AgentCategory.read);
+      expect(req.category, AgentCategory.render);
       expect(req.isEdit, false);
       book.allowOnce(req.id);
       expect(req.status, RequestStatus.allowed);
-      expect((await call('caw_list_tracks', const {})).isError, false);
-      expect((await call('caw_list_tracks', const {})).isError, true);
-      // Allow always: that read tool from now on, other reads still ask.
+      expect((await call('caw_render', const {})).structured!['status'], isNot('pending'));
+      expect((await call('caw_render', const {})).structured!['status'], 'pending');
+      // Allow always: that tool from now on.
       book.allowAlways(book.pending.single.id);
-      expect((await call('caw_list_tracks', const {})).isError, false);
-      expect((await call('caw_project_summary', const {})).isError, true);
-      // Status shows no project state while reads aren't allowed.
+      expect((await call('caw_render', const {})).structured!['status'], isNot('pending'));
+      // Status shows the project's state: reads are always allowed.
       final s = await call('caw_status', const {});
-      expect(s.structured!.containsKey('app'), false);
+      expect(s.structured!.containsKey('app'), true);
       expect(s.structured!['withoutAsking'], AutoAllow.nothing.label);
+      final perms = s.structured!['permissions'] as Map;
+      expect(perms['read'], 'without asking');
+      expect(perms[book.all.first.category.wire], startsWith('asks, except through caw_render'));
+      expect(perms['native'], 'asks');
     });
 
     test('the call waits for an answer that comes within the wait', () async {
@@ -358,6 +374,46 @@ void main() {
       expect(u.text, contains('another AI'));
       expect((await other.call('caw_list_edits', const {}, caller)).structured!['requests'], isEmpty);
     });
+
+    test('caw_list_edits lists the open project\'s requests; all_projects lists every project', () async {
+      settings.autoAllow = AutoAllow.edits;
+      final r = await call('caw_apply_edit', {'ops': setVolume, 'label': 'x'});
+      final here = (await call('caw_list_edits', const {})).structured!;
+      expect(here['project'], ws.projectId);
+      expect([for (final e in here['requests'] as List) (e as Map)['id']], [r.structured!['id']]);
+      ws.project = 'p-other';
+      expect((await call('caw_list_edits', const {})).structured!['requests'], isEmpty);
+      final all = (await call('caw_list_edits', const {'all_projects': true})).structured!['requests'] as List;
+      expect(all.single['projectId'], isNot('p-other'));
+    });
+  });
+
+  group('long renders', () {
+    test('a render slower than the reply wait answers "rendering" with a job; asking with the job gives the result once',
+        () async {
+      final slow = _SlowRenderer();
+      ws.render = slow;
+      tools = CawAgentTools(workspace: ws, book: book, settings: () => settings,
+          renderReplyWait: const Duration(milliseconds: 20));
+      final first = await call('caw_analyse', const {});
+      expect(first.isError, false);
+      expect(first.structured!['status'], 'rendering');
+      final job = first.structured!['job'] as String;
+      expect((await call('caw_analyse', {'job': job})).structured!['status'], 'rendering');
+      slow.done.complete(const RenderOutcome.done({'peakDb': -6.0}));
+      final done = await call('caw_analyse', {'job': job});
+      expect(done.structured!['peakDb'], -6.0);
+      expect((await call('caw_analyse', {'job': job})).isError, true);  // given once
+      // Asking for a render's result doesn't ask the user again.
+      settings.autoAllow = AutoAllow.nothing;
+      slow.done = Completer();
+      settings.addRule(AgentCategory.render, AgentIdentity.local, tool: 'caw_render');
+      final r = await call('caw_render', const {});
+      settings.rules.clear();
+      expect(r.structured!['status'], 'rendering');
+      slow.done.complete(const RenderOutcome.done({'path': 'x.wav'}));
+      expect((await call('caw_render', {'job': r.structured!['job']})).structured!['path'], 'x.wav');
+    });
   });
 
   group('memory and history', () {
@@ -405,8 +461,9 @@ void main() {
       expect((await call('caw_write_pattern', {'id': 'pbeat0001', 'source': '0 C3 1 1'})).structured!['status'], 'applied');
       expect(ws.tree.node('pbeat0001')!.fields['source'], '0 C3 1 1');
       expect(ws.opsForCalls, 2);
-      // A bad argument is the protocol's invalid params (McpServer turns the ArgumentError into -32602).
-      expect(() => call('caw_set_track', {'track': 'tbass0001', 'volume': 3}),
+      // A bad argument is the protocol's invalid params (McpServer turns the ArgumentError into -32602); volume tops out at
+      // 3.98 (+12 dB).
+      expect(() => call('caw_set_track', {'track': 'tbass0001', 'volume': 5}),
           throwsA(isA<ArgumentError>().having((e) => '${e.message}', 'message', contains('volume'))));
       final refused = await call('caw_add_track', const {'template': 'nope'});
       expect(refused.isError, true);
@@ -433,7 +490,7 @@ void main() {
       });
       expect(r.structured!['status'], 'applied');
       final id = (r.structured!['createdIds'] as List).single as String;
-      expect(id, startsWith('t'));
+      expect(id, startsWith('l'), reason: 'tracks are layers: the app\'s own prefix');
       expect(NodeIds.isValid(id), true);
       expect(ws.tree.children(rootId, 'tracks').last, id);
       expect(ws.tree.node(id)!.fields['id'], id);
@@ -488,4 +545,12 @@ void main() {
       expect((await call('caw_read_node', {'id': 'tmissing0'})).isError, true);
     });
   });
+}
+
+class _SlowRenderer implements AgentRenderer {
+  Completer<RenderOutcome> done = Completer();
+  @override
+  Future<RenderOutcome> render(Map<String, Object?> request) => done.future;
+  @override
+  Future<RenderOutcome> analyse(Map<String, Object?> request) => done.future;
 }

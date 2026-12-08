@@ -15,14 +15,12 @@ Map<String, Object?> _obj(Map<String, Object?> props, [List<String> required = c
 
 /// A position: "playhead", a bar and beat (from 1), or sixteenth steps from the start.
 const Map<String, Object?> positionSchema = {
-  'description': '"playhead", {"bar": 1.., "beat": 1..} (the beat in the bar\'s own signature units, fractions '
-      'allowed) or {"steps": sixteenths from the start}',
+  'description': '"playhead", {"bar": 9, "beat": 1} (1-based) or {"steps": n}',
   'anyOf': [
     {'type': 'string', 'enum': ['playhead']},
     {
       'type': 'object',
-      'properties': {'bar': {'type': 'integer', 'minimum': 1}, 'beat': {'type': 'number', 'minimum': 1}, 'steps': {'type': 'number', 'minimum': 0}},
-      'additionalProperties': false,
+      'properties': {'bar': {'type': 'integer'}, 'beat': {'type': 'number'}, 'steps': {'type': 'number'}},
     },
   ],
 };
@@ -40,9 +38,12 @@ const Map<String, Object?> _noteSchema = {
 
 /// The tools this file adds, with the category their calls are checked as (null: checked by the edit they make).
 final List<(McpTool, AgentCategory?)> moreToolDefs = [
-  (const McpTool(name: 'caw_context', title: 'Where the user is', description: 'The playhead (bar, beat, seconds), '
-      'whether it plays, the selected tracks, clips and notes, the loop range and time selection, the tempo and the '
-      'time signature: what "here", "this track" or "this clip" mean in the user\'s request.',
+  (const McpTool(name: 'caw_context', title: 'The song and where the user is', description: 'The whole song in '
+      'musical terms, in one call: every track with its instrument and effects, every clip\'s bar range (1-based, '
+      'inclusive) and loop length, each pattern\'s notes as pattern text (large ones point to caw_read_notes), the '
+      'loop range and selection as bars, the tempo and time signature, the key the notes play beside the project\'s '
+      'key field, and warnings (loop_bars against the loop range). Also the playhead and what is selected: what '
+      '"here", "this track" or "this clip" mean.',
       inputSchema: {'type': 'object', 'additionalProperties': false}, readOnly: true, idempotent: true), AgentCategory.read),
   (McpTool(name: 'caw_place', title: 'Place notes or a clip', description: 'Places notes (or a clip of an existing '
       'pattern) on a track at a position: the playhead, a bar and beat, or steps. Notes go into the pattern of the '
@@ -50,7 +51,11 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
       'when none plays there. One undoable edit.',
       inputSchema: _obj({
         'track': _str,
-        'at': positionSchema,
+        'at': {
+          'description': '${positionSchema['description']}, or {"loop": true}: a new clip filling the loop range exactly, '
+              'looping at the loop length the other clips there use (notes\' start_beats count from the loop\'s start)',
+          'anyOf': [...positionSchema['anyOf'] as List, _obj({'loop': {'type': 'boolean', 'const': true}}, ['loop'])],
+        },
         'notes': {'type': 'array', 'items': _noteSchema, 'maxItems': AgentNote.maxPerCall},
         'pattern': {..._str, 'description': 'a pattern node id: place a clip of it instead of notes'},
         'length_beats': {..._num, 'description': 'a new clip\'s length (default: whole bars around the notes)'},
@@ -63,7 +68,8 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
       inputSchema: _obj({
         'action': {'type': 'string', 'enum': [for (final k in NoteEditKind.values) k.wire]},
         'track': _str,
-        'pattern': {..._str, 'description': 'a pattern node id instead of track and at'},
+        'pattern': {..._str, 'description': 'a pattern node id instead of track and at (not with at; note times '
+            'are from the pattern start)'},
         'at': positionSchema,
         'notes': {'type': 'array', 'items': _noteSchema, 'maxItems': AgentNote.maxPerCall, 'description': 'add: the '
             'notes; otherwise the notes to change, each by pitch (left out: any) and start_beats after the position'},
@@ -111,7 +117,7 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
         'remove_time_signature_bar': {'type': 'integer', 'minimum': 2},
       }), idempotent: true), null),
   (McpTool(name: 'caw_set_automation', title: 'Set automation', description: 'Sets or clears points of an '
-      'automation lane: a track\'s volume (0-3.98, 1 is 0 dB) or pan (-1 to 1) with track and target, or a '
+      'automation lane: a track\'s volume (linear gain 0-3.98: 1 is 0 dB, 3.98 is +12 dB) or pan (-1 to 1) with track and target, or a '
       'device\'s parameter (in its range, caw_list_components) with device and param. set adds the points (one at the '
       'same place is replaced), making the lane when there is none; clear removes the points from..to, or the whole '
       'lane without them (a delete: it asks the user). One undoable edit.',
@@ -141,7 +147,9 @@ const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
   switch (name) {
     case 'caw_place':
       final track = _text(a, 'track')!;
-      final at = AgentPosition.parse(a['at']);
+      final rawAt = a['at'];
+      final loop = rawAt is Map && rawAt['loop'] == true && rawAt.length == 1;
+      final at = loop ? const AgentPosition.playhead() : AgentPosition.parse(rawAt);
       final pattern = _text(a, 'pattern', required: false);
       final raw = a['notes'];
       if (raw != null && raw is! List) throw ArgumentError('notes must be an array');
@@ -152,9 +160,11 @@ const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
       if (length != null && (length is! num || !length.isFinite || length <= 0)) {
         throw ArgumentError('length_beats must be a number above 0');
       }
-      final where = _where(at);
+      if (loop && length != null) throw ArgumentError('a clip at the loop fills the loop range: leave length_beats out');
+      final where = loop ? 'over the loop range' : _where(at);
       return (
-        PlaceAction(track: track, at: at, notes: notes, pattern: pattern, lengthBeats: (length as num?)?.toDouble()),
+        PlaceAction(track: track, at: at, notes: notes, pattern: pattern, lengthBeats: (length as num?)?.toDouble(),
+            loop: loop),
         pattern != null ? 'Place pattern $pattern $where' : 'Place ${notes.length} note${notes.length == 1 ? '' : 's'} $where',
       );
     case 'caw_edit_notes':

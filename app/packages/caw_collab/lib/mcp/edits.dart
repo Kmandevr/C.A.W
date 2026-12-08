@@ -24,6 +24,9 @@ enum RequestStatus {
   /// A call other than an edit the user let through once.
   allowed('allowed'),
   applied('applied'),
+
+  /// A call other than an edit that ran after the user allowed it.
+  done('done'),
   denied('denied'),
   expired('expired'),
   failed('failed'),
@@ -42,10 +45,10 @@ enum RequestStatus {
 
 /// The node-id prefix for a kind, as the app's project tree uses them (lib/model/collab/project_tree.dart).
 const Map<String, String> kindPrefixes = {
-  'track': 't',
+  'track': 'l',
   'clip': 'c',
   'audio_clip': 'ac',
-  'pattern': 'p',
+  'pattern': 'm',
   'device': 'd',
   'send': 's',
   'lane': 'al',
@@ -88,14 +91,6 @@ String summarizeChanges(List<Map<String, Object?>> changes) {
           '${[for (final k in valueNodes.entries) '${k.value.length} ${plural(k.key, k.value.length)}'].join(', ')}',
   ];
   return parts.join('; ');
-}
-
-/// Why an edit was refused before anything changed; the tool sends [message] back to the AI.
-class EditRefused implements Exception {
-  const EditRefused(this.message);
-  final String message;
-  @override
-  String toString() => message;
 }
 
 /// An edit checked on a copy of the project. Once it is settled what only the check needed is dropped
@@ -253,6 +248,9 @@ class AgentEditBook {
 
   final _requests = <String, AgentRequest>{};
   final _once = <String>{};
+
+  /// The allowed request each [_once] entry came from, so the call it lets through can finish it.
+  final _onceRequests = <String, AgentRequest>{};
   final _changes = StreamController<AgentRequest>.broadcast(sync: true);
 
   /// Each request when it is added or changes status: the app's approval prompt and history store listen.
@@ -279,7 +277,8 @@ class AgentEditBook {
   /// after an earlier call timed out is used up, or the user is asked and the call waits for the answer.
   Future<Gate> gate(AgentCategory category, String tool, AgentIdentity agent, {required String client, required String label}) async {
     if (settings().allows(category, tool, agent)) return const Gate._(true, null);
-    if (_once.remove(_onceKey(category, tool, agent))) return const Gate._(true, null);
+    final key = _onceKey(category, tool, agent);
+    if (_once.remove(key)) return Gate._(true, _onceRequests.remove(key));
     _expire();
     if (pending.length >= maxPending) throw const EditRefused('Too many requests are waiting for the user: wait for answers');
     final r = AgentRequest._(_newId(), plainAiText(label), tool, category, agent, plainAiText(client, 64), _clock(),
@@ -288,7 +287,8 @@ class AgentEditBook {
     _changes.add(r);
     await waitFor(r, Duration(seconds: settings().approvalWaitSeconds));
     if (r.status == RequestStatus.allowed) {
-      _once.remove(_onceKey(category, tool, agent));
+      _once.remove(key);
+      _onceRequests.remove(key);
       return Gate._(true, r);
     }
     return Gate._(false, r);
@@ -501,15 +501,27 @@ class AgentEditBook {
 
   /// An edit: applied at once when the level or a rule lets its category through for [tool], else queued for the
   /// user. Throws [EditRefused] when it can't be applied or queued.
-  AgentRequest submit(EditPreview p, {required String label, required String tool, required AgentIdentity agent, required String client}) =>
-      _submit(p, label, tool, agent, client);
+  /// [preAllowed]: the user already let the call through (a render's file going into the project).
+  AgentRequest submit(EditPreview p, {required String label, required String tool, required AgentIdentity agent, required String client,
+      bool preAllowed = false}) =>
+      _submit(p, label, tool, agent, client, preAllowed: preAllowed);
 
   AgentRequest _submit(EditPreview p, String label, String tool, AgentIdentity agent, String client,
-      {String? undoOf, String? Function(CollabTree)? guard}) {
+      {String? undoOf, String? Function(CollabTree)? guard, bool preAllowed = false}) {
     _expire();
     // In a live session native code always waits for the user: no level, rule or earlier trust lets it through.
     final askNative = p.category == AgentCategory.native && workspace.liveSession;
-    final direct = !askNative && (settings().allows(p.category, tool, agent) || _once.remove(_onceKey(p.category, tool, agent)));
+    final direct = !askNative &&
+        (preAllowed || settings().allows(p.category, tool, agent) || _once.remove(_onceKey(p.category, tool, agent)));
+    if (!direct) {
+      // A retry after a lost reply (a 502 through the tunnel) asks again for what is already waiting: the same
+      // client, tool, label and changes get the waiting request back, not a second one. An edit that inserts makes
+      // new ids each time, so it differs: request_key covers those (CawAgentTools).
+      final cleaned = plainAiText(label.trim().isEmpty ? 'AI edit' : label), from = plainAiText(client, 64);
+      final same = pending.where((r) => r.agent == agent && r.client == from && r.tool == tool && r.label == cleaned &&
+          r.projectId == workspace.projectId && r.undoOf == undoOf && _sameLines(r.lines, p.lines)).firstOrNull;
+      if (same != null) return same;
+    }
     if (!direct && pending.length >= maxPending) {
       throw const EditRefused('Too many requests are waiting for the user: wait for answers (caw_edit_status)');
     }
@@ -524,6 +536,20 @@ class AgentEditBook {
       _changes.add(r);
     }
     return r;
+  }
+
+  static bool _sameLines(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// The call request [r] let through has run: done, or failed with [failure]. Every request ends in a final state.
+  void finished(AgentRequest r, {String? failure}) {
+    if (r.status != RequestStatus.allowed) return;
+    _settle(r, failure == null ? RequestStatus.done : RequestStatus.failed, failure == null ? null : plainAiText(failure, 200));
   }
 
   /// Waits up to [wait] for [r] to leave pending.
@@ -543,6 +569,7 @@ class AgentEditBook {
       _commit(r, fresh: true);
     } else {
       _once.add(_onceKey(r.category, r.tool, r.agent));
+      _onceRequests[_onceKey(r.category, r.tool, r.agent)] = r;
       _settle(r, RequestStatus.allowed, null);
     }
     return r;

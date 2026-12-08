@@ -181,22 +181,29 @@ extension RoutingEdit on AppState {
     if (slot < 0 || slot >= layer.components.length) return false;
     if (sourceId != null && !routing.canKey(layer, sourceId)) return false;
     final use = layer.components[slot];
-    final page = MergedDevices.pageIdOf(use.id, use.params);  // a merged device: the old effect its variant is
-    // A compressor, gate or Swoop listens to the key once it has one (Sidechain: External), and back to itself without.
-    if (page == 'org.caw.compressor' || page == 'org.caw.gate' || page == MergedDevices.duckPageId) {
-      setNativeParamLive(layer, slot, 'sidechain', sourceId == null ? 0 : 1);
-    }
-    // A ducker on Tempo (it needs no input) starts following the key's audio when given one.
-    if (page == 'org.caw.ducker' && sourceId != null && (use.params['mode'] ?? 2) == 2) {
-      setNativeParamLive(layer, slot, 'mode', 0);
-    }
-    // fx-creative: a ring mod takes the key as its carrier when given one, and goes back to a sine without.
-    if (use.id == 'org.caw.ringmod') {
-      final keyed = (use.params['source'] ?? 0).round() == 5;
-      if (sourceId != null && !keyed) setNativeParamLive(layer, slot, 'source', 5);
-      if (sourceId == null && keyed) setNativeParamLive(layer, slot, 'source', 0);
+    for (final e in componentKeyParams(use, sourceId != null).entries) {
+      setNativeParamLive(layer, slot, e.key, e.value);
     }
     editLayer(layer, (l) => use.key = sourceId == null ? null : ComponentKeyDoc(sourceId, pre: pre));
     return true;
   }
+}
+
+/// The parameters a device changes when it gets a sidechain key ([keyed]) or loses it: a compressor, gate or Swoop
+/// listens to the key (Sidechain: External) and back to itself without; a ducker on Tempo starts following the key's
+/// audio; a ring mod takes the key as its carrier, and goes back to a sine without. Shared by
+/// [RoutingEdit.setComponentKey] and the AI connector.
+Map<String, double> componentKeyParams(ComponentUseDoc use, bool keyed) {
+  final out = <String, double>{};
+  final page = MergedDevices.pageIdOf(use.id, use.params);  // a merged device: the old effect its variant is
+  if (page == 'org.caw.compressor' || page == 'org.caw.gate' || page == MergedDevices.duckPageId) {
+    out['sidechain'] = keyed ? 1 : 0;
+  }
+  if (page == 'org.caw.ducker' && keyed && (use.params['mode'] ?? 2) == 2) out['mode'] = 0;
+  if (use.id == 'org.caw.ringmod') {
+    final isKeyed = (use.params['source'] ?? 0).round() == 5;
+    if (keyed && !isKeyed) out['source'] = 5;
+    if (!keyed && isKeyed) out['source'] = 0;
+  }
+  return out;
 }

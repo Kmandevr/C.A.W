@@ -25,12 +25,13 @@ void main() {
   late HttpClient client;
   late int port;
   late bool reachable;
+  late CawAgentTools tools;
 
   setUp(() async {
     ws = FakeWorkspace();
     settings = ConnectorSettings(enabled: true, port: 0, autoAllow: AutoAllow.allButNative);
     final book = AgentEditBook(workspace: ws, settings: () => settings);
-    final tools = CawAgentTools(workspace: ws, book: book, settings: () => settings);
+    tools = CawAgentTools(workspace: ws, book: book, settings: () => settings);
     final core = McpServer(
         tools: tools, serverName: 'C.A.W', serverVersion: 'test', instructions: cawAgentInstructions,
         allowLegacy: () => settings.legacyClients);
@@ -320,13 +321,32 @@ void main() {
     }
   });
 
+  test('an earlier client keeps the name its initialize declared, cleaned and cut', () async {
+    final log = ActivityLog();
+    final ws2 = FakeWorkspace();
+    final core = McpServer(
+        tools: CawAgentTools(workspace: ws2, book: AgentEditBook(workspace: ws2, settings: () => settings), settings: () => settings),
+        serverName: 'C.A.W', serverVersion: 'test', instructions: cawAgentInstructions, log: log);
+    const v = McpRequestMeta(protocolVersion: '2025-06-18');
+    await core.handle(jsonEncode({
+      'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+      'params': {'protocolVersion': '2025-06-18', 'clientInfo': {'name': 'Claude\u202e${'x' * 80}', 'version': '1'}},
+    }), const McpRequestMeta());
+    await core.handle(jsonEncode({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'caw_status', 'arguments': {}}}), v);
+    final client = log.entries.last.client;
+    expect(client, startsWith('Claude'));
+    expect(client, isNot(contains('AI client')));
+    expect(client.contains('\u202e'), false);
+    expect(client.length, lessThanOrEqualTo(41 + 2), reason: 'name cut to 40 and an ellipsis, then the version');
+  });
+
   group('tool annotations and the guide', () {
     test('every tool that only reads says readOnlyHint; tools that delete or overwrite say destructiveHint', () async {
       final (_, _, body) = await modern('tools/list');
       final tools = {for (final t in result(body)['tools'] as List) (t as Map)['name']: t['annotations'] as Map};
       const reads = ['caw_status', 'caw_project_summary', 'caw_list_tracks', 'caw_read_node', 'caw_read_code', 'caw_schema',
         'caw_list_templates', 'caw_list_components', 'caw_propose_edit', 'caw_edit_status', 'caw_list_edits', 'caw_analyse',
-        'caw_context'];
+        'caw_context', 'caw_read_notes', 'caw_harmony', 'caw_help', 'caw_list_presets', 'caw_component_params', 'caw_device_params'];
       const destructive = ['caw_apply_edit', 'caw_write_pattern', 'caw_undo_edit', 'caw_edit_notes',
         'caw_set_automation', 'caw_set_track'];
       for (final MapEntry(:key, :value) in tools.entries) {
@@ -334,6 +354,27 @@ void main() {
         if (!reads.contains(key)) expect(value['destructiveHint'], destructive.contains(key), reason: '$key destructiveHint');
       }
       expect(tools.keys, containsAll([...reads, ...destructive]));
+    });
+
+    test('the guide names every tool: one line each in instructions, an example in caw_help, no stale entries', () async {
+      final names = CawAgentTools.toolNames.toList();
+      expect(cawToolHelp.keys.toSet(), names.toSet());
+      final help = await tools.call('caw_help', const {}, const McpCaller(clientName: 'Test', protocolVersion: '2026-07-28'));
+      for (final n in names) {
+        expect(cawAgentInstructions, contains('- $n: '), reason: n);
+        expect(help.text, contains('- $n: '), reason: n);
+        expect(cawToolHelp[n]!.example, isNotEmpty, reason: n);
+      }
+      for (final fact in ['pattern text', 'bend', 'loop_bars', 'loop length', 'ask', '100 s', 'must stay', 'Workflow']) {
+        expect(cawAgentInstructions, contains(fact));
+      }
+      // Each example's arguments are JSON the tool's schema names.
+      final schemas = {for (final t in tools.tools) t.name: t.inputSchema};
+      for (final n in names) {
+        final args = jsonDecode(cawToolHelp[n]!.example) as Map;
+        final props = (schemas[n]!['properties'] as Map?) ?? const {};
+        expect(props.keys, containsAll(args.keys), reason: n);
+      }
     });
 
     test('the guide\'s first paragraph stands alone within 512 characters, on the server too', () {
