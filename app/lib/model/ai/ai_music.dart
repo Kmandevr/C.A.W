@@ -396,7 +396,10 @@ Map<String, Object?> soundingKey(ProjectDoc p, List<SoundingNote> notes, double 
 /// Whether the project's key field still holds the default every project starts with (`ProjectDoc.key`'s default),
 /// so the user most likely never set it. The file keeps no "set" flag, so a user who picked that same key reads as
 /// unset too: the AI is told it is the default, not that it is wrong.
-bool statedKeyIsDefault(ProjectDoc p) => p.key == ProjectDoc.defaultKey;
+bool statedKeyIsDefault(ProjectDoc p) => p.key == projectDefaultKey;
+
+/// The key a new project starts with, read from `ProjectDoc`'s own default so the two can't disagree.
+final String projectDefaultKey = ProjectDoc(id: '', name: '').key;
 
 /// `caw_harmony`: the sounding pitches across the pitched, unmuted tracks over a span, per step (default a beat) and
 /// per bar, each with a chord label, and the key they play.

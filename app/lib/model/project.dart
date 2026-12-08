@@ -992,9 +992,6 @@ class NewerProjectFormat implements Exception {
 }
 
 class ProjectDoc {
-  /// The key every new project starts with; nothing but the user changes it.
-  static const String defaultKey = 'A minor';
-
   ProjectDoc({
     required this.id,
     required this.name,
@@ -1003,7 +1000,7 @@ class ProjectDoc {
     List<TempoPoint>? tempoMap,
     List<TimeSignature>? timeSignatures,
     this.loopBars = 4,
-    this.key = defaultKey,
+    this.key = 'A minor',
     this.seed = 0x7f3a,
     this.master = 0.7,
     this.seamCrossfade = true,
@@ -1700,7 +1697,7 @@ class ProjectDoc {
       bpm: switch (j['bpm']) { final num b when b.isFinite => b.toDouble().clamp(kMinMapBpm, kMaxMapBpm).toDouble(), _ => 140 },
       beatsPerBar: ((j['beats_per_bar'] as num?)?.toInt() ?? 4).clamp(1, 16),  // the engine's meter range
       loopBars: (j['loop_bars'] as num?)?.toInt() ?? 4,
-      key: (j['key'] as String?) ?? defaultKey,
+      key: (j['key'] as String?) ?? 'A minor',
       seed: (j['seed'] as num?)?.toInt() ?? 0,
       master: (j['master'] as num?)?.toDouble() ?? 0.7,
       seamCrossfade: j['seam_crossfade'] != false,
