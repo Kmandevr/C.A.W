@@ -517,8 +517,11 @@ class AgentMarker {
 /// [loopEnd]; [clearLoop] removes it) and [markers].
 class SetSongAction extends AgentAction {
   const SetSongAction({this.key, this.masterVolume, this.loopOn, this.loopStart, this.loopEnd, this.clearLoop = false,
-      this.markers = const []});
+      this.markers = const [], this.aiNote});
   final String? key;
+
+  /// The project's AI note, whole ('' clears it).
+  final String? aiNote;
   final double? masterVolume;
   final bool? loopOn;
   final AgentPosition? loopStart, loopEnd;

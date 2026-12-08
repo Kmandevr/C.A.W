@@ -162,7 +162,14 @@ class AppAgentWorkspace implements AgentWorkspace {
   Map<String, Object?>? context() {
     final t = readTree();
     if (t == null) return null;
-    return {...agentContext(host.project, t, host.view), ...music.songPicture(host.project, t)};
+    final note = host.project.aiNote;
+    return {
+      // First, so every AI reads what an earlier one learnt before the song itself (owner, 2026-12-08).
+      'ai_note': note ?? 'None yet: at the end, write what you learnt about this song and the user\'s style with '
+          'caw_set_song ai_note',
+      ...agentContext(host.project, t, host.view),
+      ...music.songPicture(host.project, t),
+    };
   }
 
   @override

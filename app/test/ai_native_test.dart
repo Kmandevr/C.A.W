@@ -227,4 +227,25 @@ void main() {
     final keys = await call('caw_set_track', {'track': node('track', 'keys'), 'sends': [{'to': node('track', 'fx')}]});
     expect(keys.containsKey('warnings'), isFalse);
   });
+
+  test('the AI note: caw_context leads with it, caw_set_song writes it whole, and older files load without it', () async {
+    expect((await tools.call('caw_context', {}, caller)).structured!['ai_note'], contains('None yet'));
+    const note = 'Likes A minor and Dorian, dry drums, the bass mono and loud; lays out drums, bass, keys, pad.';
+    final r = await call('caw_set_song', {'ai_note': note});
+    expect(host.project.aiNote, note);
+    expect(r['category'], 'edit');
+    final ctx = (await tools.call('caw_context', {}, caller)).structured!;
+    expect((ctx.keys.first, ctx['ai_note']), ('ai_note', note));
+    final again = ProjectDoc.fromJson(host.project.toJson());
+    expect(again.aiNote, note);
+    expect(_project().toJson().containsKey('ai_note'), isFalse, reason: 'optional in the file');
+    final long = ProjectDoc.fromJson({..._project().toJson(), 'ai_note': 'x' * 5000});
+    expect(long.aiNote!.length, ProjectDoc.maxAiNoteChars);
+    await expectLater(tools.call('caw_set_song', {'ai_note': 'x' * 4001}, caller), throwsArgumentError);
+    await call('caw_undo_edit', {'id': r['id']});
+    expect(host.project.aiNote, isNull);
+    await call('caw_set_song', {'ai_note': note});
+    await call('caw_set_song', {'ai_note': ''});
+    expect(host.project.aiNote, isNull, reason: '"" clears it');
+  });
 }

@@ -15,8 +15,8 @@ Map<String, Object?> _obj(Map<String, Object?> props, [List<String> required = c
 /// The tools this file adds, with the category their calls are checked as (null: checked by the edit they make).
 final List<(McpTool, AgentCategory?)> nativeToolDefs = [
   (McpTool(name: 'caw_set_song', title: 'Song settings', description: 'The song\'s own settings, only those given: '
-      'its key label, the master volume (linear, 1 is 0 dB), the loop range (false removes it), and markers and '
-      'sections (a marker with end is a section; with id it changes or removes that one). One undoable edit.',
+      'its key label, the master volume (linear, 1 is 0 dB), the loop range (false removes it), markers and sections '
+      '(a marker with end is a section; with id it changes or removes that one), and ai_note. One undoable edit.',
       inputSchema: _obj({
         'key': {..._str, 'description': '"A minor", "F# major"'},
         'master_volume': {'type': 'number', 'minimum': 0, 'maximum': agentMaxTrackGain},
@@ -27,6 +27,8 @@ final List<(McpTool, AgentCategory?)> nativeToolDefs = [
         'markers': {'type': 'array', 'maxItems': 64, 'items': _obj({'id': _str, 'at': positionSchema,
           'end': positionSchema, 'name': _str, 'color': {'type': 'integer', 'minimum': 0, 'maximum': 7},
           'remove': {'type': 'boolean'}})},
+        'ai_note': {..._str, 'maxLength': 4000, 'description': 'the whole AI note: what you learnt about this song and '
+            'the user\'s style, for the next AI ("" clears it)'},
       }), destructive: true, idempotent: true), null),
   (McpTool(name: 'caw_delete', title: 'Delete', description: 'Deletes by node id: tracks (tracks in a deleted folder '
       'move up), clips, audio clips, devices, patterns no clip plays, automation lanes, sends, and markers by their '
@@ -75,7 +77,8 @@ final List<(McpTool, AgentCategory?)> mixToolDefs = [
 (AgentAction, String)? nativeAction(String name, Map<String, Object?> a) {
   switch (name) {
     case 'caw_set_song':
-      final key = a['key'], volume = a['master_volume'], loop = a['loop'], markers = a['markers'];
+      final key = a['key'], volume = a['master_volume'], loop = a['loop'], markers = a['markers'], note = a['ai_note'];
+      if (note != null && (note is! String || note.length > 4000)) throw ArgumentError('ai_note is text of at most 4000 characters');
       if (key != null && (key is! String || key.isEmpty || key.length > 24)) throw ArgumentError('key is like "A minor"');
       if (volume != null && (volume is! num || !volume.isFinite || volume < 0 || volume > agentMaxTrackGain)) {
         throw ArgumentError('master_volume is a linear gain from 0 to $agentMaxTrackGain (1 is 0 dB)');
@@ -93,15 +96,17 @@ final List<(McpTool, AgentCategory?)> mixToolDefs = [
         loopStart: l?['start'] == null ? null : AgentPosition.parse(l!['start']),
         loopEnd: l?['end'] == null ? null : AgentPosition.parse(l!['end']),
         markers: [for (final m in (markers as List?) ?? const []) AgentMarker.parse(m)],
+        aiNote: note as String?,
       );
-      if (key == null && volume == null && loop == null && action.markers.isEmpty) {
-        throw ArgumentError('give key, master_volume, loop or markers');
+      if (key == null && volume == null && loop == null && action.markers.isEmpty && note == null) {
+        throw ArgumentError('give key, master_volume, loop, markers or ai_note');
       }
       return (action, [
         if (key != null) 'Key $key',
         if (volume != null) 'Master volume $volume',
         if (loop == false) 'Remove the loop range' else if (loop != null) 'Loop range',
         if (action.markers.isNotEmpty) '${action.markers.length} marker change${action.markers.length == 1 ? '' : 's'}',
+        if (note != null) 'Update the AI note',
       ].join('; '));
     case 'caw_delete':
       final ids = a['ids'];

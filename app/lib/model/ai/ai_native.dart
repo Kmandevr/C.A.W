@@ -22,6 +22,7 @@ void applySetSong(ProjectDoc copy, SetSongAction a, AgentView view) {
     copy.key = '${key.root} ${key.minor ? 'minor' : 'major'}';
   }
   if (a.masterVolume case final v?) copy.master = v.clamp(0.0, kMaxMixGain).toDouble();
+  if (a.aiNote case final n?) copy.aiNote = n.trim().isEmpty ? null : n;
   final max = copy.maxArrangementSteps;
   int step(AgentPosition p) => resolvePosition(copy, p, view).round().clamp(0, max).toInt();
   if (a.clearLoop) {

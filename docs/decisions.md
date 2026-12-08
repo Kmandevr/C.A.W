@@ -6,6 +6,12 @@ updated: 2026-12-08
 
 # Decisions
 
+## 2026-12-08: The AI note in each project (owner's decision; the details are Claude's choices)
+
+- **Owner (2026-12-08):** an AI note in each project: a short summary the AI writes about the user's style and the song (keys, sounds, how they lay out tracks and how they mix), stored in the project, seen and edited by the user, read by every AI that connects as part of `caw_context`; the guide tells the AI to read it first and update it at the end of a session; bounded.
+- **Chosen:** the project file gains an optional `ai_note` string (`ProjectDoc.aiNote`), written only when non-empty and read cut to 4,000 characters, so older files load unchanged and an older app ignores it. It is a root field of the shared tree like any other, so a live session carries it.
+- **Chosen:** it is written by `caw_set_song`'s `ai_note` (the whole note, `""` clears it; an undoable edit of category edit) rather than a tool of its own, to keep tools/list short. `caw_context` gives it first, or a line asking for one. The user sees and edits it in Arrange's project settings (an **AI note** row opening a text dialog), the only UI.
+
 ## 2026-12-08: The AI activity panel (owner's design; the details are Claude's choices)
 
 - **Owner (2026-12-08):** an in-app AI activity panel, "more of an in-session help tool": the AI (in its own app) sends a short plan and a short reply through one new tool, `caw_note`, which never asks and tells the AI not to narrate each step (tokens); the app makes a chip for every change from the edit history with no tokens (summary, state, Undo, details, Allow and Deny while it waits); a notification when the AI needs the user while the app is in the background; a small markdown subset; a bottom panel with a handle on phones that swipes away and comes back from a small AI button with a badge, a right-hand side panel on wide screens; shown only while an AI is connected or recently active. No typing in C.A.W for now. "Make every element earn its place."

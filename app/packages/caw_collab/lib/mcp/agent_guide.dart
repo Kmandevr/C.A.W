@@ -14,7 +14,8 @@ You cannot answer requests yourself. Your edits can be undone with caw_undo_edit
 /// How to work, in order.
 const String cawGuideWorkflow = '''
 Workflow:
-1. Read the context: caw_context gives the whole song in musical terms (tracks with instruments and effects, every
+1. Read the context: caw_context starts with ai_note, what earlier AIs learnt about this song and the user's style:
+   read it first and follow it. It then gives the whole song in musical terms (tracks with instruments and effects, every
    clip's bar range and loop, each pattern's notes as pattern text, the loop range and selection as bars, tempo,
    time signature, and the key the notes actually play beside the project's key field).
 2. Before writing parts, read caw_harmony (what sounds, beat by beat and bar by bar, with chord labels and the key)
@@ -22,7 +23,9 @@ Workflow:
 3. State a plan for the user to confirm: a chord chart by bar, which track, which bars.
 4. Write with the higher-level tools (caw_place, caw_edit_notes, caw_write_pattern, caw_add_track...), in bars and
    beats.
-5. Check: caw_harmony again (does the new part fit the chords?), caw_analyse for levels and the audio's key.''';
+5. Check: caw_harmony again (does the new part fit the chords?), caw_analyse for levels and the audio's key.
+6. At the end, update the AI note (caw_set_song ai_note, the whole note, at most 4000 characters) with what you
+   learnt: the keys, sounds, track layout and mixing habits the user likes. Keep it short and current.''';
 
 /// The one-off facts an AI needs about C.A.W's projects.
 const String cawGuideFacts = '''
@@ -155,9 +158,10 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_set_automation': ToolHelp('Points of a volume, pan or parameter lane.',
       '{"action": "set", "track": "l0k3x9q2a", "target": "volume", "points": [{"at": {"bar": 9}, "value": 0.5}]}',
       'Clearing a whole lane asks the user.'),
-  'caw_set_song': ToolHelp('The song\'s key label, master volume, loop range and markers and sections.',
+  'caw_set_song': ToolHelp('The song\'s key label, master volume, loop range, markers and sections, and the AI note.',
       '{"loop": {"start": {"bar": 9}, "end": {"bar": 17}}, "markers": [{"at": {"bar": 9}, "end": {"bar": 17}, "name": "Chorus"}]}',
-      'Sections never overlap; removing a marker asks.'),
+      'Sections never overlap; removing a marker asks. ai_note replaces the whole note: rewrite it, keeping what still '
+      'holds.'),
   'caw_delete': ToolHelp('Delete tracks, clips, devices, unused patterns, lanes, sends or markers, in one edit.',
       '{"ids": ["c0k3x9q2a", "d0k3x9q2a"]}', 'Asks the user. A pattern goes only once no clip plays it (delete them in '
       'the same call).'),
