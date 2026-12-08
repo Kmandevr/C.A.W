@@ -386,7 +386,7 @@ void main() {
       await _close(c);
     });
   
-    test('ChatGPT\'s setup is the secret link with no authentication; the link works only while the tunnel is ready', () async {
+    test('the public link is the secret link with no authentication, on with the tunnel, working only while it is ready', () async {
       final c = await open();
       expect(c.connectorSetup(kind: AiClientKind.chatgpt), isNull);
       expect(c.setupProblem(AiClientKind.chatgpt), contains('connector on'));
@@ -401,14 +401,14 @@ void main() {
       expect(c.setupProblem(AiClientKind.chatgpt), contains('tunnel to be ready'));
       spawns.made.single.say([..._startup, _registered]);
       expect(c.setupProblem(AiClientKind.claude), isNull);
-      expect(c.setupProblem(AiClientKind.chatgpt), contains('secret link on'));
-      expect(c.http.linkActive, false);
-
-      await c.update((s) => s.linkAccess = true);
-      expect(c.settings.linkSecret, s1, reason: 'turning it on keeps the secret the tunnel started with');
+      // The secret link is on whenever the tunnel is (owner, 2026-12-08: one link for every AI).
+      expect(c.settings.linkAccess, true);
+      expect(c.setupProblem(AiClientKind.chatgpt), isNull);
       expect(c.http.linkActive, true);
       final gpt = c.connectorSetup(kind: AiClientKind.chatgpt)!;
       expect(gpt.serverUrl, '$_url/mcp/$s1');
+      expect(c.publicLink(), gpt.serverUrl, reason: 'the one link the screen gives every AI');
+      expect(c.publicLink(withSecret: false)!.contains(s1), false);
       expect(gpt.authentication, 'No authentication');
       expect(gpt.authorizationHeader, isNull);
       expect(gpt.steps.join(' '), contains('Add custom MCP server'));

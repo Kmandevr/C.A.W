@@ -186,13 +186,15 @@ class AiConnector extends ChangeNotifier {
 
   /// A new token and link secret for every tunnel: the ones the AI is given have never been anywhere else, and (with
   /// [_stopTunnel]) ones that crossed Cloudflare stop working when the tunnel does, even if the app was killed while
-  /// it ran.
+  /// it ran. The secret link is on whenever the tunnel is (owner, 2026-12-08: one link for every AI), so it is
+  /// turned on here; it still answers only while the tunnel is ready.
   Future<void> _startTunnel() async {
     if (_settings.bind != ConnectorBind.localhost) {
       await tunnel.refuse('The public tunnel works only while the connector is on this device, not the local network');
       return;
     }
     _settings
+      ..linkAccess = true
       ..regenerateToken()
       ..regenerateLinkSecret();
     await store.save(_settings);
@@ -310,6 +312,12 @@ class AiConnector extends ChangeNotifier {
     }
     return null;
   }
+
+  /// The one link the user pastes into any AI client's connectors with no authentication (owner, 2026-12-08): the
+  /// tunnel's address with the secret path `/mcp/caw_link_…`. Null until the tunnel is ready. [withSecret] false puts
+  /// a placeholder in place of the secret.
+  String? publicLink({bool withSecret = true}) =>
+      connectorSetup(kind: AiClientKind.chatgpt, withSecrets: withSecret)?.serverUrl;
 
   /// The text the user copies into an AI client ([withToken] false: the token is left out, for a shared screen).
   Future<String> prompt({bool withToken = true}) async => connectionPrompt(
