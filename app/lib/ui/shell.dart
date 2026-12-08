@@ -23,6 +23,7 @@ import '../model/audio_edit.dart' show audioExtensions;
 import '../platform/desktop_window.dart';
 import '../platform/system_bars.dart';
 import 'audio_file_actions.dart' show AudioSource, importAudioSources;
+import 'ai/ai_activity_panel.dart';
 import 'ai/ai_helper_sheet.dart';
 import 'arranger_screen.dart';
 import 'audio_record_ui.dart';
@@ -438,7 +439,8 @@ class _ShellState extends State<Shell> {
             Selected(select: _transportLook, builder: (_) => _TransportBar(state: s, dock: _dock)),
             ?_banner(),
             Expanded(
-              child: LayoutBuilder(
+              // The AI's activity as a right-hand side panel while an AI works (ai_activity_panel.dart).
+              child: AiActivityLayer(wide: true, child: LayoutBuilder(
                 builder: (context, box) => Stack(children: [
                   Positioned.fill(
                     child: DockView(
@@ -468,7 +470,7 @@ class _ShellState extends State<Shell> {
                       child: screens[f.id] ?? const SizedBox.shrink(),
                     ),
                 ]),
-              ),
+              )),
             ),
             // The on-screen keys and pads slide up from the bottom edge here.
             if (LiveMidi.current case final m?)
@@ -507,10 +509,13 @@ class _ShellState extends State<Shell> {
     // The top bars hide only on a deliberate pull of this grip (owner, 2026-11-10); in landscape only Arrange has a
     // bar to hide (its toolbar). It hides while the keyboard is open, which keeps the bars shown.
     final grip = !keyboard && !_reach && (!landscape || _sections.current == Section.arrange);
-    final body = !grip ? content : Stack(children: [
+    final bars = !grip ? content : Stack(children: [
       Positioned.fill(child: content),
       Positioned(top: 0, left: 0, right: 0, child: Center(child: BarsHandle(sections: _sections))),
     ]);
+    // The AI's activity while an AI works (ai_activity_panel.dart): in portrait it rises over the song from the
+    // bottom; in landscape, where the height is short, it sits at the right like on wide screens.
+    final body = AiActivityLayer(wide: landscape, child: bars);
     if (landscape) {
       final lefty = s.settings.leftHanded;
       final small = IconButton.styleFrom(iconSize: 18, visualDensity: VisualDensity.compact,
@@ -552,6 +557,7 @@ class _ShellState extends State<Shell> {
                   inset: lefty ? EdgeInsets.only(left: pad.left, bottom: pad.bottom)
                       : EdgeInsets.only(right: pad.right, bottom: pad.bottom),
                   extras: [
+                    const AiActivityButton(),
                     UpdateChip(state: s),
                     _BpmButton(state: s),
                     const SizedBox(width: 8),
@@ -624,6 +630,7 @@ class _StatusRow extends StatelessWidget {
           ),
         ),
         SessionStatusStrip(state: state),
+        const AiActivityButton(), // the AI's activity panel, while an AI works (ai_activity_panel.dart)
         UpdateChip(state: state), // a running update, away from its card
         _BpmButton(state: state),
         const SizedBox(width: 8),
@@ -736,6 +743,7 @@ class _TransportBar extends StatelessWidget {
         Widget name(Widget c) =>
             narrow ? ConstrainedBox(constraints: const BoxConstraints(maxWidth: 120), child: c) : Expanded(child: c);
         final tail = <Widget>[
+          const AiActivityButton(),
           UpdateChip(state: state),
           Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
             _BpmButton(state: state),

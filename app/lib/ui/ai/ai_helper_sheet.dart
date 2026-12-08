@@ -6,6 +6,8 @@ import 'package:caw_collab/mcp.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../model/ai/ai_activity.dart';
+import '../../model/ai/ai_app.dart';
 import '../../model/ai/ai_connector.dart';
 import '../../model/ai/ai_tunnel.dart';
 import '../../model/settings.dart';
@@ -21,14 +23,15 @@ import 'ai_words.dart';
 
 /// Opens the AI helper sheet for [connector].
 /// [settings] keeps that the "Let an AI in" warning was seen; without it the warning shows every time.
-Future<void> showAiHelperSheet(BuildContext context, AiConnector connector, {Settings? settings}) =>
+/// [activity] is the activity panel's model ([AiApp.activity] when null), for Show activity.
+Future<void> showAiHelperSheet(BuildContext context, AiConnector connector, {Settings? settings, AiActivity? activity}) =>
     showGlassSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (c) => ConstrainedBox(
         constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * 0.88),
-        child: AiHelperSheet(connector: connector, settings: settings),
+        child: AiHelperSheet(connector: connector, settings: settings, activity: activity),
       ),
     );
 
@@ -54,9 +57,12 @@ const String aiLinkWarning =
 const int _recentClients = 5;
 
 class AiHelperSheet extends StatefulWidget {
-  const AiHelperSheet({super.key, required this.connector, this.settings});
+  const AiHelperSheet({super.key, required this.connector, this.settings, this.activity});
   final AiConnector connector;
   final Settings? settings;
+
+  /// The activity panel's model ([AiApp.activity] when null).
+  final AiActivity? activity;
 
   @override
   State<AiHelperSheet> createState() => _AiHelperSheetState();
@@ -116,6 +122,7 @@ class _AiHelperSheetState extends State<AiHelperSheet> {
             ),
           ),
           _letIn(),
+          _showActivity(),
           AnimatedSize(
             duration: Motion.move(Motion.panel, level),
             curve: Curves.easeOutCubic,
@@ -150,6 +157,28 @@ class _AiHelperSheetState extends State<AiHelperSheet> {
           ),
         ),
         if (c.problem != null) KitNote(c.problem!, color: Neon.pink),
+      ],
+    );
+  }
+
+  /// The live activity (the AI's plan, changes and questions) is the panel over the song; this sheet keeps the setup.
+  Widget _showActivity() {
+    final a = widget.activity ?? AiApp.activity.value;
+    if (a == null || a.connector != c || !c.settings.enabled) return const SizedBox.shrink();
+    return KitCard(
+      children: [
+        KitRow(
+          key: const ValueKey('ai-show-activity'),
+          icon: Icons.auto_awesome,
+          iconColor: Neon.green,
+          title: 'Show activity',
+          subtitle: 'Your AI\'s plan, each change it makes and its questions, beside the song',
+          trailing: const Icon(Icons.chevron_right, color: Neon.dim),
+          onTap: () {
+            a.show();
+            Navigator.of(context).maybePop();
+          },
+        ),
       ],
     );
   }

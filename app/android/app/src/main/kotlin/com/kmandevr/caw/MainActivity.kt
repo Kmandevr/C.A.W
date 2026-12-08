@@ -34,6 +34,7 @@ class MainActivity : FlutterActivity() {
     private var companion: CompanionClient? = null
     private var sessionHost: SessionHostChannel? = null
     private var lanDiscovery: LanDiscovery? = null
+    private var aiNotification: AiNotification? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -200,6 +201,11 @@ class MainActivity : FlutterActivity() {
                 result.notImplemented()
             }
         }
+
+        // The AI helper's "needs you" notification while in the background (AiNotification.kt).
+        val ai = AiNotification(this)
+        aiNotification = ai
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "caw/ai_attention").setMethodCallHandler(ai)
 
         // Background playback: the foreground service and its notification's buttons (PlaybackService.kt).
         val playbackChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PLAYBACK_METHOD_CHANNEL)
@@ -382,6 +388,7 @@ class MainActivity : FlutterActivity() {
         if (micPermission?.onPermissionResult(requestCode) == true) return
         if (playback?.onPermissionResult(requestCode) == true) return
         if (updateInstaller?.notification?.onPermissionResult(requestCode) == true) return
+        if (aiNotification?.onPermissionResult(requestCode) == true) return
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
