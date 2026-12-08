@@ -496,8 +496,8 @@ std::string bits(double h) {
 
 void scanSections(const ByteReader& r, const Parsed& p, Findings& f) {
     for (const std::string& name : p.writableExecutable)
-        f.add(C::Packed, FindingKind::Section, "writable and executable: " + (name.empty() ? "(unnamed)" : name), S,
-              Severity::Warning);
+        f.add(C::Packed, FindingKind::Section,
+              std::string(kWritableExecutableEvidence) + (name.empty() ? "(unnamed)" : name), S, Severity::Warning);
     if (p.textRelocations)
         f.add(C::Packed, FindingKind::Section, "text relocations (the loader writes into its code)", Strength::Hint,
               Severity::Warning);

@@ -312,7 +312,8 @@ target_sources(caw_core PRIVATE src/builtin_flock.cpp src/builtin_flock_presets.
 target_sources(caw_core PRIVATE src/meters.cpp)  # live loudness, true peak and correlation meters (roadmap 2.6)
 # The pre-load scan (1.0.7): ELF64/PE32+ reader, findings, capability declarations, policy, SHA-256, verdict cache.
 target_sources(caw_core PRIVATE src/scan/analyze.cpp src/scan/parse_elf.cpp src/scan/parse_pe.cpp
-  src/scan/declarations.cpp src/scan/policy.cpp src/scan/sha256.cpp src/scan/scan_file.cpp src/scan/syscall_sites.cpp)
+  src/scan/declarations.cpp src/scan/policy.cpp src/scan/sha256.cpp src/scan/scan_file.cpp src/scan/syscall_sites.cpp
+  src/scan/plugin_scan.cpp)
 # fx-dynamics begin: the Dynamics and Drive effects
 # Audio assets, clips, the sampler and audio input (WP-J); miniaudio's decoders compiled privately (static).
 target_sources(caw_core PRIVATE src/asset_store.cpp src/time_stretch.cpp src/audio_clips.cpp src/audio_input.cpp
@@ -530,7 +531,8 @@ target_include_directories(caw_cli PRIVATE src)
     "CAW_TEST_STARTER_PATH=\"$<TARGET_FILE:caw_test_starter_bass>\""
     "CAW_TEST_DECLARED_PATH=\"$<TARGET_FILE:caw_test_declared>\""
     "CAW_TEST_LIBCAW_PATH=\"$<TARGET_FILE:caw_engine>\"")
-  target_sources(caw_tests PRIVATE tests/scan_test.cpp tests/scan_load_test.cpp tests/scan_bypass_test.cpp tests/scan_syscall_test.cpp)  # the pre-load scan (1.0.7)
+  target_sources(caw_tests PRIVATE tests/scan_test.cpp tests/scan_load_test.cpp tests/scan_bypass_test.cpp tests/scan_syscall_test.cpp
+    tests/scan_plugin_test.cpp)  # the pre-load scan (1.0.7; third-party plug-ins 1.1.5)
   # The isolation ring (1.1.5): two-process tests relaunch caw_tests as its own child (--child, child_process.h).
   target_sources(caw_tests PRIVATE tests/isolation_test.cpp tests/child_process.cpp)
   if(CAW_ISOLATED_HOST)  # the host process's two-process tests (round trip, crash, hang, give-up, parent death)

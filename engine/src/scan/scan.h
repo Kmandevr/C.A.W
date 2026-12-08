@@ -109,6 +109,9 @@ struct Limits {
 // Scans one file's bytes. Never throws for bad input (std::bad_alloc only); never reads outside `bytes`.
 Report scanBinary(std::span<const uint8_t> bytes, const Limits& limits = {});
 
+// The evidence of a writable and executable section or segment starts with this (the policy reads it).
+inline constexpr std::string_view kWritableExecutableEvidence = "writable and executable: ";
+
 // The embedded declaration section's name: "caw_caps" on ELF, ".cawcap" on PE.
 inline constexpr std::string_view kElfDeclarationSection = "caw_caps";
 inline constexpr std::string_view kPeDeclarationSection = ".cawcap";

@@ -16,6 +16,7 @@
 #include "project.h"
 #include "render.h"
 #include "sample_pack.h"
+#include "scan/plugin_scan.h"
 #include "scan/scan_file.h"
 #include "wav.h"
 
@@ -57,7 +58,11 @@ const char* kUsage =
     "      --name NAME --pattern '{name}_{note}_{vel}_{param}'  --hold S --max S --tail-db DB\n"
     "      --rate R --bits 16|24|32 --mono --trim-db DB --no-trim --fade-in MS --fade-out MS\n"
     "      --normalize peak|rms [--target DB] [--group]  --loop  --loop-xfade MS  --rr N  --dither tpdf\n"
-    "      --sfz  --max-files N  --overwrite\n";
+    "      --sfz  --max-files N  --overwrite\n"
+    "  caw scan PATH [options]  the pre-load scan and its verdict, nothing loaded (exit 2 when blocked)\n"
+    "      --kind component|clap|vst3 (default component; --plugin is --kind clap): a plug-in's PATH is its .clap\n"
+    "      file or .vst3 bundle  --id ID (a component's id: checks a caw-component.json beside it)\n"
+    "      --legacy-grace  --json\n";
 
 bool readFile(const std::string& path, std::string& out) {
     std::ifstream f(path, std::ios::binary);
@@ -712,11 +717,13 @@ int scanCommand(int argc, char** argv) {
     using namespace caw::scan;
     bool json = false;
     PolicyInput input;
+    Kind kind = Kind::Component;
     std::string id;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--json") json = true;
-        else if (a == "--plugin") input.host = Host::Plugin;
+        else if (a == "--plugin") kind = Kind::Clap;
+        else if (a == "--kind" && i + 1 < argc && kindFromId(argv[i + 1], kind)) ++i;
         else if (a == "--legacy-grace") input.legacyGrace = true;
         else if (a == "--id" && i + 1 < argc) id = argv[++i];
         else {
@@ -724,12 +731,30 @@ int scanCommand(int argc, char** argv) {
             return 1;
         }
     }
-    const FileScan scanned = scanFile(argv[2], id);
+    PluginScan plugin;
+    if (kind != Kind::Component) {
+        if (!id.empty() || input.legacyGrace) {
+            std::fprintf(stderr, "caw scan: --id and --legacy-grace are for components only\n");
+            return 1;
+        }
+        plugin = scanPlugin(argv[2], kind);
+        if (!plugin.ok()) {
+            std::fprintf(stderr, "caw scan: %s: %s\n", argv[2], plugin.error().c_str());
+            return 1;
+        }
+        if (json) {
+            std::printf("%s\n", pluginScanJson(plugin).c_str());
+            return plugin.decision.verdict == Verdict::Blocked ? 2 : 0;
+        }
+        if (plugin.resolved.bundle) std::printf("binary %s\n", plugin.resolved.binary.c_str());
+    }
+    const FileScan scanned = kind != Kind::Component ? plugin.scan : scanFile(argv[2], id);
     if (!scanned.ok) {
         std::fprintf(stderr, "caw scan: %s: %s\n", argv[2], scanned.error.c_str());
         return 1;
     }
-    const Decision decision = decide(*scanned.report, input);
+    if (kind != Kind::Component) input = plugin.input;
+    const Decision decision = kind != Kind::Component ? plugin.decision : decide(*scanned.report, input);
     if (json) {
         std::printf("%s\n", scanJson(scanned, decision, input).c_str());
     } else {

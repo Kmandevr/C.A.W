@@ -24,6 +24,7 @@
 #include "pattern.h"
 #include "render.h"
 #include "render_stems.h"
+#include "scan/plugin_scan.h"
 #include "scan/scan_file.h"
 #include "wav.h"
 
@@ -138,12 +139,20 @@ char* caw_engine_scan_component(CawEngine*, const char* library_path, const char
                                 uint32_t flags) try {
     using namespace caw::scan;
     if (!library_path) return dup(scanErrorJson("missing library path"));
-    if (flags & ~(static_cast<uint32_t>(CAW_LOAD_LEGACY_GRACE) | static_cast<uint32_t>(CAW_SCAN_PLUGIN)))
-        return dup(scanErrorJson("unknown scan flags"));
+    const uint32_t clap = static_cast<uint32_t>(CAW_SCAN_CLAP), vst3 = static_cast<uint32_t>(CAW_SCAN_VST3),
+                   grace = static_cast<uint32_t>(CAW_LOAD_LEGACY_GRACE);
+    if (flags & ~(grace | clap | vst3)) return dup(scanErrorJson("unknown scan flags"));
+    if ((flags & clap) && (flags & vst3)) return dup(scanErrorJson("a plug-in is CLAP or VST3, not both"));
+    if (flags & (clap | vst3)) {
+        // A third-party plug-in: its .clap file or .vst3 bundle, held to the third-party profile.
+        if ((flags & grace) || (expected_component_id && *expected_component_id))
+            return dup(scanErrorJson("the legacy grace and a component id are for C.A.W components only"));
+        return dup(pluginScanJson(scanPlugin(library_path, (flags & clap) ? Kind::Clap : Kind::Vst3)));
+    }
     const FileScan scanned = scanFile(library_path, expected_component_id ? expected_component_id : "");
     if (!scanned.ok) return dup(scanErrorJson(scanned.error));
-    const PolicyInput input{(flags & static_cast<uint32_t>(CAW_SCAN_PLUGIN)) ? Host::Plugin : Host::Component,
-                            (flags & static_cast<uint32_t>(CAW_LOAD_LEGACY_GRACE)) != 0};
+    PolicyInput input;
+    input.legacyGrace = (flags & grace) != 0;
     return dup(scanJson(scanned, decide(*scanned.report, input), input));
 } catch (const std::bad_alloc&) {
     return dup(caw::scan::scanErrorJson(kOutOfMemory));

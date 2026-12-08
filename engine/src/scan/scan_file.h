@@ -38,10 +38,10 @@ FileScan scanBytes(const std::string& path, std::vector<uint8_t> bytes, bool too
 void clearScanCache();
 uint64_t scansRun();
 
-// {"ok","sha256","size","format","arch","host","verdict","reason","grace_applied","cached","manifest_checked",
+// {"ok","sha256","size","format","arch","host","kind","verdict","reason","grace_applied","cached","manifest_checked",
 //  "declarations":"absent"|"valid"|"invalid","declared":[{"id","title","reason","sites"}],"blocked_by":[ids],
 //  "summary":{"imports","constructors","tls_callbacks","component_entry"},
-//  "findings":[{"capability","title","kind","evidence","strength","severity","declared","blocks"}]}
+//  "findings":[{"id","capability","title","kind","evidence","strength","severity","declared","blocks"}]}
 std::string scanJson(const FileScan& scan, const Decision& decision, const PolicyInput& input);
 // {"ok":false,"error":...} for a file that could not be read.
 std::string scanErrorJson(const std::string& error);

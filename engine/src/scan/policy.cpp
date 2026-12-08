@@ -15,6 +15,89 @@ const char* verdictId(Verdict v) noexcept {
     return "blocked";
 }
 
+const char* kindId(Kind k) noexcept {
+    switch (k) {
+        case Kind::Component: return "component";
+        case Kind::Clap: return "clap";
+        case Kind::Vst3: return "vst3";
+    }
+    return "component";
+}
+
+bool kindFromId(std::string_view id, Kind& out) noexcept {
+    for (Kind k : {Kind::Component, Kind::Clap, Kind::Vst3})
+        if (id == kindId(k)) {
+            out = k;
+            return true;
+        }
+    return false;
+}
+
+Platform runningPlatform() {
+    Platform p;
+#if defined(_WIN32)
+    p.format = Format::Pe32Plus;
+#elif defined(__APPLE__)
+    p.format = Format::Unknown;  // Mach-O: the scan does not read it, and macOS/iOS host built-ins only
+#else
+    p.format = Format::Elf64;    // Linux and Android
+#endif
+#if defined(__x86_64__) || defined(_M_X64)
+    p.arch = "x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    p.arch = "aarch64";
+#else
+    p.arch = "other";
+#endif
+    return p;
+}
+
+PolicyInput inputFor(Kind kind) {
+    PolicyInput in;
+    in.kind = kind;
+    if (kind == Kind::Component) return in;
+    in.host = Host::Plugin;
+    const Platform p = runningPlatform();
+    in.requireFormat = p.format;
+    in.requireArch = p.arch;
+    return in;
+}
+
+namespace {
+
+const char* formatName(Format f) noexcept {
+    return f == Format::Elf64 ? "ELF64" : f == Format::Pe32Plus ? "PE32+" : "unknown";
+}
+
+bool writableCode(const Finding& f) {
+    return f.kind == FindingKind::Section && f.evidence.compare(0, kWritableExecutableEvidence.size(),
+                                                                kWritableExecutableEvidence) == 0;
+}
+
+}  // namespace
+
+std::string findingId(const Finding& f) {
+    switch (f.kind) {
+        case FindingKind::Malformed: return "malformed";
+        case FindingKind::Unsupported: return "unsupported_format";
+        case FindingKind::Declarations: return "tampered_declarations";
+        case FindingKind::Syscall: return "raw_syscall";
+        case FindingKind::Entropy: return "high_entropy";
+        case FindingKind::LoadTime: return "load_time_code";
+        case FindingKind::Dependency:
+            return f.evidence.rfind("library search path", 0) == 0 ? "library_search_path" : "non_system_dependency";
+        case FindingKind::Section:
+            if (writableCode(f)) return "writable_code";
+            if (f.evidence.rfind("packer section", 0) == 0) return "packer_section";
+            return "text_relocations";
+        case FindingKind::Import:
+        case FindingKind::Library:
+        case FindingKind::Export:
+        case FindingKind::String: return capabilityId(f.capability);
+    }
+    return capabilityId(f.capability);
+}
+
 Decision decide(const Report& report, const PolicyInput& input) {
     Decision d;
     uint32_t declared = 0;
@@ -24,8 +107,16 @@ Decision decide(const Report& report, const PolicyInput& input) {
     std::string structural;                                  // the first malformed/unsupported/declarations reason
     std::map<Capability, std::string> undeclared;            // capability -> first evidence
     for (const Finding& f : report.findings) {
-        Weighed w{f, f.severity, (declared & capabilityBit(f.capability)) != 0, false};
-        if (input.host == Host::Component) {
+        Weighed w{f, f.severity, (declared & capabilityBit(f.capability)) != 0, false, findingId(f)};
+        if (input.host == Host::Plugin) {
+            // The third-party profile: only a structurally unsafe file blocks.
+            if (f.kind == FindingKind::Malformed || f.kind == FindingKind::Unsupported ||
+                f.kind == FindingKind::Declarations || writableCode(f)) {
+                w.severity = Severity::Warning;
+                w.blocks = true;
+                if (structural.empty()) structural = f.evidence;
+            }
+        } else {
             const bool fatal = f.kind == FindingKind::Malformed || f.kind == FindingKind::Unsupported ||
                                f.kind == FindingKind::Declarations || f.kind == FindingKind::Dependency;
             if (fatal) {
@@ -54,7 +145,23 @@ Decision decide(const Report& report, const PolicyInput& input) {
         else if (d.verdict == Verdict::Clean) d.verdict = Verdict::Notice;
         d.findings.push_back(std::move(w));
     }
-    if (d.verdict == Verdict::Blocked) {
+    // A plug-in built for another platform could not load here: name it rather than let the loader fail.
+    if (input.host == Host::Plugin && input.requireFormat != Format::Unknown && report.format != Format::Unknown &&
+        (report.format != input.requireFormat || report.arch != input.requireArch)) {
+        Weighed w{{Capability::Packed, FindingKind::Unsupported,
+                   "a " + report.arch + " " + formatName(report.format) + " file; this build of C.A.W loads " +
+                       input.requireArch + " " + formatName(input.requireFormat),
+                   Strength::Certain, Severity::Warning},
+                  Severity::Warning, false, true, "wrong_platform"};
+        if (structural.empty()) structural = w.finding.evidence;
+        d.verdict = Verdict::Blocked;
+        d.findings.push_back(std::move(w));
+    }
+    if (d.verdict == Verdict::Blocked && input.host == Host::Plugin) {
+        d.reason = "The pre-load scan blocked this plug-in: " + structural +
+                   ". A plug-in file that is malformed, of another format or platform, tampered or has writable and "
+                   "executable code is never loaded.";
+    } else if (d.verdict == Verdict::Blocked) {
         d.reason = "The pre-load scan blocked this component: ";
         if (!structural.empty()) {
             d.reason += structural;
