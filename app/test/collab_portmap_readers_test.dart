@@ -245,6 +245,13 @@ void main() {
       expect(resolveControlUrl(loc, null, 'http://203.0.113.5/ctl', gw), isNull);
       expect(resolveControlUrl(loc, 'http://evil.example/', '/ctl', gw), isNull);
       expect(resolveControlUrl(loc, null, 'file:///etc/passwd', gw), isNull);
+      expect(resolveControlUrl(loc, null, 'http://192.168.1.1/ctl', gw), isNull); // port 80
+      expect(resolveControlUrl(loc, null, 'http://192.168.1.1:1024/ctl', gw), isNull);
+      expect(resolveControlUrl(loc, null, 'http://192.168.1.1:1025/ctl', gw), isNotNull);
+      expect(parseSsdpLocation(Uint8List.fromList(b('HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.1:22/d.xml\r\n\r\n'))),
+          isNull);
+      expect([80, 443, 1024, 1025, 1900, 5000, 49152, 65535, 65536].map(isAllowedUpnpPort),
+          [false, false, false, true, true, true, true, true, false]);
       expect(resolveControlUrl(loc, null, '//192.168.1.2/ctl', gw), isNull);
     });
   });

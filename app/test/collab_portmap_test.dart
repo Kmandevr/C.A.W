@@ -1,6 +1,7 @@
 // caw_collab's PortMapper against fake routers on loopback: PCP first, then NAT-PMP, then UPnP IGD; renewal with the
-// same nonce and port, loss and recovery, removal on stop; refusals, conflicts and permanent leases; malformed,
-// misdirected and oversized answers; CGNAT and double-NAT detection; and the IPv6 pinhole request.
+// same nonce and port, loss and recovery, removal on stop; refusals (permanent-only leases among them) and
+// conflicts; malformed, misdirected and oversized answers and privileged UPnP ports; CGNAT and double-NAT
+// detection; a guessed gateway held for confirmation; the mapping store and leftover cleanup; the IPv6 request.
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -25,8 +26,10 @@ PortMapperSettings fast({FakePmpRouter? pmp, FakeUpnpRouter? upnp, List<MapMetho
       stopTimeout: const Duration(seconds: 1),
     );
 
-PortMapper mapper(PortMapperSettings s, {int port = 7420, GatewayFinder? gateways, MapProtocol protocol = MapProtocol.tcp}) =>
-    PortMapper(internalPort: port, protocol: protocol, settings: s, gateways: gateways ?? loopbackGateway);
+PortMapper mapper(PortMapperSettings s,
+        {int port = 7420, GatewayFinder? gateways, MapProtocol protocol = MapProtocol.tcp, MappingStore? store}) =>
+    PortMapper(
+        internalPort: port, protocol: protocol, settings: s, gateways: gateways ?? loopbackGateway, store: store);
 
 Future<T> within<T>(Future<T> f, [Duration d = const Duration(seconds: 10)]) => f.timeout(d);
 
@@ -234,12 +237,15 @@ void main() {
       expect(upnp.callsOf('AddPortMapping'), hasLength(3));
     });
 
-    test('a gateway with only permanent leases gets one, not renewed', () async {
+    test('a gateway with only permanent leases is refused, never asked for one', () async {
       upnp.addErrors.add(725);
       final r = await within(track(mapper(fast(upnp: upnp, methods: const [MapMethod.upnp]))).start());
-      expect(r.status, PortMapStatus.mapped);
-      expect(r.lifetime, Duration.zero);
-      expect(upnp.callsOf('AddPortMapping').last.args['NewLeaseDuration'], '0');
+      expect(r.status, PortMapStatus.refused);
+      expect(r.detail, 'the router only offers permanent mappings');
+      expect(r.attempts.single.$2.failure, MapFailureKind.permanentOnly);
+      final adds = upnp.callsOf('AddPortMapping');
+      expect(adds, hasLength(1));
+      expect(adds.single.args['NewLeaseDuration'], '7200');
     });
 
     test('"action not authorized" is a refusal', () async {
@@ -290,6 +296,22 @@ void main() {
       final r = await run();
       expect(r.status, PortMapStatus.failed);
       expect(r.detail, contains('control URL'));
+      expect(upnp.calls, isEmpty);
+    });
+
+    test('a LOCATION on a privileged port is not fetched', () async {
+      upnp.location = 'http://127.0.0.1:80/desc.xml';
+      await upnp.start();
+      final r = await run();
+      expect(r.status, PortMapStatus.unsupported);
+      expect(upnp.descriptionFetches, 0);
+    });
+
+    test('a control URL on a privileged port is not followed', () async {
+      upnp.controlUrl = 'http://127.0.0.1:443/ctl';
+      await upnp.start();
+      final r = await run();
+      expect(r.status, PortMapStatus.failed);
       expect(upnp.calls, isEmpty);
     });
 
@@ -463,6 +485,158 @@ void main() {
       final r = await within(m.start());
       expect(r.status, PortMapStatus.stopped);
       expect(pmp.requests, isEmpty);
+    });
+  });
+
+  group('a guessed gateway', () {
+    final guessed = FixedGateways([Gateway(address: loopback, local: loopback, guessed: true, localPrefixLength: 8)]);
+
+    test('is held for confirmation, with nothing sent to it', () async {
+      final m = track(mapper(fast(pmp: pmp), gateways: guessed));
+      final r = await within(m.start());
+      expect(r.status, PortMapStatus.needsConfirmation);
+      expect(r.gateway!.guessed, isTrue);
+      expect(r.gateway!.address.address, '127.0.0.1');
+      expect(pmp.requests, isEmpty);
+    });
+
+    test('maps once the user confirms it', () async {
+      final m = track(mapper(fast(pmp: pmp), gateways: guessed));
+      final first = await within(m.start());
+      final next = m.changes.first;
+      final r = await within(m.confirmGateway(first.gateway!));
+      expect(r.status, PortMapStatus.mapped);
+      expect((await within(next)).status, PortMapStatus.mapped);
+      expect(pmp.pcpRequests, hasLength(1));
+    });
+  });
+
+  group('mapping store', () {
+    MappingRecord leftover({
+      MapMethod method = MapMethod.pcp,
+      String gateway = '127.0.0.1',
+      String owner = 'dead0000beef0000',
+      Duration left = const Duration(hours: 1),
+      int externalPort = 7000,
+      MapProtocol protocol = MapProtocol.tcp,
+      int internalPort = 7420,
+    }) =>
+        MappingRecord(
+          owner: owner,
+          method: method,
+          protocol: protocol,
+          gateway: InternetAddress(gateway),
+          internalAddress: loopback,
+          internalPort: internalPort,
+          externalPort: externalPort,
+          expiresAt: DateTime.now().add(left),
+          nonce: method == MapMethod.pcp ? Uint8List.fromList(List.filled(12, 0xab)) : null,
+        );
+
+    test('records a mapping and forgets it once stop has removed it', () async {
+      final store = MemoryMappingStore();
+      final m = mapper(fast(pmp: pmp), store: store);
+      final r = await within(m.start());
+      final rec = store.records.single;
+      expect(rec.method, MapMethod.pcp);
+      expect(rec.gateway.address, '127.0.0.1');
+      expect(rec.internalAddress.address, '127.0.0.1');
+      expect(rec.internalPort, 7420);
+      expect(rec.externalPort, r.externalPort);
+      expect(rec.nonce, pmp.pcpRequests.first.nonce);
+      expect(rec.expiresAt.isAfter(DateTime.now().add(const Duration(minutes: 119))), isTrue);
+      await within(m.stop());
+      expect(store.records, isEmpty);
+    });
+
+    test('keeps the record when the gateway does not confirm the removal', () async {
+      final store = MemoryMappingStore();
+      final m = mapper(fast(pmp: pmp), store: store);
+      await within(m.start());
+      pmp.silent = true;
+      await within(m.stop());
+      expect(store.records, hasLength(1));
+    });
+
+    test('a start deletes a PCP leftover with its own nonce, then maps', () async {
+      final store = MemoryMappingStore()..records = [leftover()];
+      final r = await within(track(mapper(fast(pmp: pmp), store: store)).start());
+      expect(r.status, PortMapStatus.mapped);
+      final reqs = pmp.pcpRequests;
+      expect(reqs.first.lifetime, 0);
+      expect(reqs.first.nonce, List.filled(12, 0xab));
+      expect(reqs[1].lifetime, 7200);
+      expect(store.records.single.owner, isNot('dead0000beef0000'));
+    });
+
+    test('a start deletes a NAT-PMP leftover', () async {
+      pmp.pcp = false;
+      final store = MemoryMappingStore()..records = [leftover(method: MapMethod.natPmp)];
+      await within(track(mapper(fast(pmp: pmp), store: store)).start());
+      final first = pmp.natPmpRequests.first;
+      expect(first.natPmpOp, 2);
+      expect(first.lifetime, 0);
+    });
+
+    test('a start deletes a UPnP leftover by its external port and protocol', () async {
+      await upnp.start();
+      final store = MemoryMappingStore()
+        ..records = [leftover(method: MapMethod.upnp, externalPort: 7001, protocol: MapProtocol.udp)];
+      await within(track(mapper(fast(upnp: upnp, methods: const [MapMethod.upnp]), store: store)).start());
+      final del = upnp.callsOf('DeletePortMapping').single.args;
+      expect(del['NewExternalPort'], '7001');
+      expect(del['NewProtocol'], 'UDP');
+      expect(upnp.calls.indexWhere((c) => c.action == 'DeletePortMapping'),
+          lessThan(upnp.calls.indexWhere((c) => c.action == 'AddPortMapping')));
+      await upnp.close();
+    });
+
+    test('expired leftovers are dropped unasked; other networks\' and undeletable ones are kept', () async {
+      pmp.silent = true;
+      final store = MemoryMappingStore()
+        ..records = [
+          leftover(left: const Duration(seconds: -1), owner: 'expired', internalPort: 7501),
+          leftover(gateway: '192.0.2.1', owner: 'othernet', internalPort: 7502),
+          leftover(owner: 'quiet', internalPort: 7503),
+        ];
+      await within(track(mapper(fast(pmp: pmp, methods: const [MapMethod.pcp]), store: store)).start());
+      expect(store.records.map((r) => r.owner), unorderedEquals(['othernet', 'quiet']));
+      // Only 'quiet' was tried (perhaps retransmitted): the others never reach this gateway.
+      expect(pmp.pcpRequests.where((q) => q.lifetime == 0).map((q) => q.internalPort).toSet(), {7503});
+    });
+
+    test('a live mapper\'s mapping is not taken for a leftover', () async {
+      final store = MemoryMappingStore();
+      final a = track(mapper(fast(pmp: pmp), store: store));
+      await within(a.start());
+      final b = track(mapper(fast(pmp: pmp), port: 7421, store: store));
+      await within(b.start());
+      expect(pmp.pcpRequests.where((q) => q.lifetime == 0), isEmpty);
+      expect(store.records, hasLength(2));
+    });
+
+    test('the file store round-trips and reads bad files as empty', () async {
+      final dir = await Directory.systemTemp.createTemp('portmap');
+      addTearDown(() => dir.delete(recursive: true));
+      final store = FileMappingStore('${dir.path}/sub/mappings.json');
+      expect(await store.read(), isEmpty);
+      await store.write([leftover(), leftover(method: MapMethod.upnp, owner: 'b')]);
+      final back = await store.read();
+      expect(back.map((r) => r.owner), ['dead0000beef0000', 'b']);
+      expect(back.first.nonce, List.filled(12, 0xab));
+      expect(back.first.sameMapping(leftover()), isTrue);
+      final f = File(store.path);
+      for (final bad in ['not json', '{"v":2,"mappings":[]}', '[1,2]']) {
+        await f.writeAsString(bad);
+        expect(await store.read(), isEmpty);
+      }
+      await f.writeAsString('{"v":1,"mappings":[{"owner":"x","method":"pcp","protocol":"tcp","gateway":"1.2.3.4",'
+          '"internal":"10.0.0.2","internalPort":7420,"externalPort":70000,"expiresAt":1,"nonce":"00"},'
+          '{"owner":"y","method":"upnp","protocol":"udp","gateway":"1.2.3.4","internal":"10.0.0.2",'
+          '"internalPort":7420,"externalPort":7420,"expiresAt":1}]}');
+      expect((await store.read()).map((r) => r.owner), ['y']);
+      await f.writeAsString('{"v":1,"mappings":[${List.filled(2000, '"${'x' * 10}"').join(',')}]}');
+      expect(await store.read(), isEmpty); // over 16 KiB
     });
   });
 }

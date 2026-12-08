@@ -21,8 +21,7 @@ enum MapProtocol {
 enum MapMethod { pcp, natPmp, upnp }
 
 /// What a gateway granted: [externalAddress]:[externalPort] forwards to [internalAddress]:[internalPort] until
-/// [lifetime] after [grantedAt]. A [lifetime] of zero is a mapping the gateway keeps until it is deleted (UPnP's
-/// permanent lease).
+/// [lifetime] after [grantedAt]. A delete's answer has a zero [lifetime]; a granted mapping never has.
 class Mapping {
   const Mapping({
     required this.method,
@@ -44,8 +43,8 @@ class Mapping {
   final Duration lifetime;
   final DateTime grantedAt;
 
-  /// When the gateway drops it unless renewed; null for a permanent lease.
-  DateTime? get expiresAt => lifetime == Duration.zero ? null : grantedAt.add(lifetime);
+  /// When the gateway drops it unless renewed.
+  DateTime get expiresAt => grantedAt.add(lifetime);
 
   @override
   String toString() => 'Mapping(${method.name} ${protocol.name} ${externalAddress.address}:$externalPort -> '
@@ -65,6 +64,9 @@ enum MapFailureKind {
 
   /// The gateway is out of mappings or the user's quota is spent.
   noResources,
+
+  /// The gateway offers only permanent mappings (UPnP error 725), which this package refuses to make.
+  permanentOnly,
 
   /// The gateway has no external address (no uplink yet).
   noExternalAddress,

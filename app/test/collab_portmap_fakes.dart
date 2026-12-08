@@ -33,6 +33,7 @@ class PmpRequest {
   Uint8List get nonce => bytes.sublist(24, 36);
   int get suggestedPort => isPcp ? (bytes[42] << 8 | bytes[43]) : (bytes[6] << 8 | bytes[7]);
   int get natPmpOp => bytes[1];
+  int get internalPort => isPcp ? (bytes[40] << 8 | bytes[41]) : (bytes[4] << 8 | bytes[5]);
 }
 
 /// A UDP server answering PCP (version 2) and NAT-PMP (version 0).

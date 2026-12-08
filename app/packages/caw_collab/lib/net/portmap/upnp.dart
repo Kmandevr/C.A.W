@@ -202,7 +202,9 @@ class UpnpClient {
 
   /// Adds a mapping of [internalPort] on [externalPort]: AddAnyPortMapping on a v2 service (the gateway may pick
   /// another port), else AddPortMapping, trying up to [attempts] ports on a conflict (718), the internal port
-  /// when the gateway needs both the same (724), and a permanent lease when it supports only those (725).
+  /// when the gateway needs both the same (724). A gateway that offers only permanent leases (725) is refused: a
+  /// permanent mapping outlives an app killed without stop() and would forward the port to whichever device gets
+  /// this address next.
   Future<MapAttempt> add(
     UpnpService s, {
     required MapProtocol protocol,
@@ -217,7 +219,7 @@ class UpnpClient {
   }) async {
     final rnd = random ?? Random.secure();
     var port = externalPort;
-    var seconds = lease.inSeconds.clamp(1, 604800);
+    final seconds = lease.inSeconds.clamp(1, 604800);
     var useAny = s.isV2;
     var triedSame = false;
     MapAttempt last = const MapAttempt.fail(MapFailureKind.conflict, 'UPnP: port mapping conflict');
@@ -263,8 +265,8 @@ class UpnpClient {
         case 724 when !triedSame:
           triedSame = true;
           port = internalPort;
-        case 725 when seconds != 0:
-          seconds = 0;
+        case 725:
+          return const MapAttempt.fail(MapFailureKind.permanentOnly, 'the router only offers permanent mappings');
         default:
           return last;
       }
@@ -356,7 +358,7 @@ Uri? parseSsdpLocation(Uint8List data) {
     if (colon <= 0 || line.substring(0, colon).trim().toLowerCase() != 'location') continue;
     final uri = Uri.tryParse(line.substring(colon + 1).trim());
     if (uri == null || uri.scheme != 'http' || uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
-    return _safePath(uri) ? uri : null;
+    return _safePath(uri) && isAllowedUpnpPort(uri.port) ? uri : null;
   }
   return null;
 }
@@ -369,12 +371,18 @@ Uri? resolveControlUrl(Uri location, String? urlBase, String control, InternetAd
     final url = base.resolve(control);
     final host = InternetAddress.tryParse(url.host);
     if (url.scheme != 'http' || host == null || !sameAddress(host, device) || url.userInfo.isNotEmpty) return null;
-    if (url.port < 1 || url.port > 65535 || !_safePath(url)) return null;
+    if (!isAllowedUpnpPort(url.port) || !_safePath(url)) return null;
     return url;
   } on FormatException {
     return null;
   }
 }
+
+/// Whether a gateway's description or control URL may use [port]: only unprivileged ports (1025 to 65535), so a
+/// forged SSDP answer can't aim this client's requests at the gateway's well-known services (its web admin on 80
+/// or 443, telnet, SSH). Assumption (not surveyed): IGDs serve UPnP on such ports (1900, 5000, 49152 and up are
+/// the values usually seen); one on port 80 is not used.
+bool isAllowedUpnpPort(int port) => port > 1024 && port <= 65535;
 
 /// Whether [u]'s request target is printable ASCII without spaces, so it can't break the request line.
 bool _safePath(Uri u) => _pathOf(u).length <= 1024 && !_pathOf(u).codeUnits.any((c) => c <= 0x20 || c >= 0x7f);

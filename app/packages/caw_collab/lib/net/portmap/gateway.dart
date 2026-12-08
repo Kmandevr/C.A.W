@@ -24,8 +24,8 @@ class Gateway {
   final InternetAddress local;
   final String? interfaceName;
 
-  /// True when [address] is only the subnet's first host, guessed for want of a routing table. UPnP then accepts a
-  /// responder on the same subnet in its place.
+  /// True when [address] is only the subnet's first host, guessed for want of a routing table. A PortMapper sends
+  /// nothing to it until the user confirms it; UPnP then accepts a responder on the same subnet in its place.
   final bool guessed;
 
   /// The prefix length of [local]'s network when known (the guessed case's subnet check uses it).
