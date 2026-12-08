@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 
 import '../app_state.dart';
 import 'ai_history_store.dart';
+import 'ai_render.dart';
 import 'ai_settings_store.dart';
 import 'ai_tunnel.dart';
 import 'ai_workspace.dart';
@@ -65,13 +66,16 @@ class AiConnector extends ChangeNotifier {
   }
 
   /// The connector for the running app: settings and history next to settings.json, the open project as its workspace.
-  static Future<AiConnector> forApp(AppState state, {required String appVersion}) => open(
+  static Future<AiConnector> forApp(AppState state, {required String appVersion}) {
+    final host = AppStateAgentHost(state);
+    return open(
         store: AiSettingsStore.inDirectory(state.settings.dir),
         history: AiHistoryStore.inDirectory(state.settings.dir),
-        workspace: AppAgentWorkspace(AppStateAgentHost(state)),
+        workspace: AppAgentWorkspace(host, renderer: AppAgentRenderer(host)),
         tunnel: AiTunnel(home: state.settings.dir == null ? null : Directory('${state.settings.dir!.path}${Platform.pathSeparator}ai-tunnel')),
         appVersion: appVersion,
       );
+  }
 
   final AiSettingsStore store;
   final AiHistoryStore history;

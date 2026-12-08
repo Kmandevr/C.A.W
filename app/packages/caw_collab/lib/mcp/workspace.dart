@@ -51,7 +51,12 @@ abstract interface class AgentWorkspace {
   /// Components a device can be: each `{id, name, role, parameters: [{id, name, min, max, default}]}`.
   List<Map<String, Object?>> components();
 
-  /// Rendering and analysis; [UnavailableRenderer] until the headless engine path exists.
+  /// Where the user is, for plain requests ("put a kick here"): the playhead (bar, beat, seconds), the selected
+  /// tracks, clips and notes (node ids), the loop range and time selection, the tempo and the time signature. Null
+  /// when no project is open.
+  Map<String, Object?>? context();
+
+  /// Rendering and analysis ([UnavailableRenderer] where there is no engine).
   AgentRenderer get renderer;
 }
 
@@ -104,6 +109,78 @@ class AddDeviceAction extends AgentAction {
   final String? track;
   final String component;
   final bool instrument;
+}
+
+/// A place in the song an AI names: the playhead, a bar and beat (both from 1; the beat in the bar's own signature
+/// units, fractions allowed), or sixteenth steps from the start.
+class AgentPosition {
+  const AgentPosition.playhead()
+      : bar = null,
+        beat = null,
+        steps = null;
+  const AgentPosition.barBeat(int this.bar, [double this.beat = 1]) : steps = null;
+  const AgentPosition.steps(double this.steps)
+      : bar = null,
+        beat = null;
+
+  final int? bar;
+  final double? beat, steps;
+  bool get isPlayhead => bar == null && steps == null;
+
+  /// Reads `"playhead"`, `{"bar", "beat"?}` or `{"steps"}`; throws [ArgumentError] for anything else.
+  static AgentPosition parse(Object? v) {
+    if (v == null || v == 'playhead') return const AgentPosition.playhead();
+    if (v is Map) {
+      final bar = v['bar'], beat = v['beat'], steps = v['steps'];
+      if (steps is num && steps.isFinite && steps >= 0 && bar == null) return AgentPosition.steps(steps.toDouble());
+      if (bar is int && bar >= 1 && (beat == null || (beat is num && beat.isFinite && beat >= 1))) {
+        return AgentPosition.barBeat(bar, (beat as num?)?.toDouble() ?? 1);
+      }
+    }
+    throw ArgumentError('a position is "playhead", {"bar": 1.., "beat": 1..} or {"steps": 0..}');
+  }
+}
+
+/// A note an AI places: [pitch] as a MIDI note number (60 is middle C), [startBeats] after the position and
+/// [lengthBeats] long (quarter notes), [velocity] 0-1.
+class AgentNote {
+  const AgentNote({required this.pitch, this.startBeats = 0, this.lengthBeats = 1, this.velocity = 0.8});
+  final double pitch, startBeats, lengthBeats, velocity;
+
+  /// The most notes one call places.
+  static const maxPerCall = 1000;
+
+  /// Reads one note's JSON; throws [ArgumentError] with what is wrong.
+  static AgentNote parse(Object? v) {
+    if (v is! Map) throw ArgumentError('each note is an object {pitch, start_beats?, length_beats?, velocity?}');
+    double number(String k, double fallback, double lo, double hi, {bool open = false}) {
+      final x = v[k];
+      if (x == null) return fallback;
+      if (x is! num || !x.isFinite || x < lo || x > hi || (open && x <= lo)) {
+        throw ArgumentError('$k must be a number from $lo to $hi');
+      }
+      return x.toDouble();
+    }
+    if (v['pitch'] == null) throw ArgumentError('each note needs a pitch (a MIDI note number, 60 is middle C)');
+    return AgentNote(
+      pitch: number('pitch', 60, 0, 127),
+      startBeats: number('start_beats', 0, 0, 1048576),
+      lengthBeats: number('length_beats', 1, 0, 1048576, open: true),
+      velocity: number('velocity', 0.8, 0, 1),
+    );
+  }
+}
+
+/// Places [notes] (or a clip of pattern [pattern]) on [track] at [at]: into the pattern of the clip that plays
+/// there, or a new pattern clip when none does. [lengthBeats] is a new clip's length (default: whole bars).
+class PlaceAction extends AgentAction {
+  const PlaceAction({required this.track, this.at = const AgentPosition.playhead(), this.notes = const [], this.pattern,
+      this.lengthBeats});
+  final String track;
+  final AgentPosition at;
+  final List<AgentNote> notes;
+  final String? pattern;
+  final double? lengthBeats;
 }
 
 /// What a render or an analysis gives back.

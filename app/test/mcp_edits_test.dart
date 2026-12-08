@@ -18,7 +18,8 @@ void main() {
 
   setUp(() {
     ws = FakeWorkspace();
-    settings = ConnectorSettings(approvalWaitSeconds: 0);
+    // Most tests start from "reads only", where every edit asks; the default ("edits") has its own tests.
+    settings = ConnectorSettings(approvalWaitSeconds: 0, autoAllow: AutoAllow.reads);
     now = DateTime(2026, 12, 8, 12);
     book = AgentEditBook(workspace: ws, settings: () => settings, clock: () => now);
     tools = CawAgentTools(workspace: ws, book: book, settings: () => settings);
@@ -35,7 +36,27 @@ void main() {
   ];
 
   group('levels and answers', () {
-    test('the default lets reads run and asks for every edit', () async {
+    test('the default lets plain edits land at once with a note of what changed, and asks for new tracks and deletes',
+        () async {
+      settings = ConnectorSettings(approvalWaitSeconds: 0);
+      expect(settings.autoAllow, AutoAllow.edits);
+      final edit = await call('caw_apply_edit', {'ops': setVolume, 'label': 'Quieter drums'});
+      expect(edit.structured!['status'], 'applied');
+      expect(edit.structured!['summary'], contains('volume'));
+      expect(edit.structured!['aiText'], contains('summary'));
+      expect(volume('tdrums001'), 0.5);
+      final track = await call('caw_apply_edit', {'ops': addTrack, 'label': 'Keys'});
+      expect(track.structured!['category'], 'structure');
+      expect(track.structured!['status'], 'pending');
+      expect(ws.tree.node('tkeys0001'), isNull);
+      const del = [{'op': 'delete', 'node': 'tbass0001'}];
+      expect((await call('caw_apply_edit', {'ops': del, 'label': 'x'})).structured!['status'], 'pending');
+      // Native code and renders ask too.
+      expect(settings.allows(AgentCategory.render, 'caw_render', AgentIdentity.local), false);
+      expect(settings.allows(AgentCategory.native, 'caw_apply_edit', AgentIdentity.local), false);
+    });
+
+    test('"reads only" lets reads run and asks for every edit', () async {
       expect(settings.autoAllow, AutoAllow.reads);
       expect((await call('caw_list_tracks', const {})).isError, false);
       final r = await call('caw_apply_edit', {'ops': setVolume, 'label': 'Quieter drums'});
@@ -53,7 +74,7 @@ void main() {
       expect(AgentCategory.values.where((c) => ok(AutoAllow.reads, c)), [AgentCategory.read]);
       expect(AgentCategory.values.where((c) => ok(AutoAllow.edits, c)), [AgentCategory.read, AgentCategory.edit]);
       expect(AgentCategory.values.where((c) => ok(AutoAllow.editsAndDeletes, c)),
-          [AgentCategory.read, AgentCategory.edit, AgentCategory.destructive]);
+          [AgentCategory.read, AgentCategory.edit, AgentCategory.structure, AgentCategory.destructive]);
       expect(ok(AutoAllow.allButNative, AgentCategory.render), true);
       expect(ok(AutoAllow.allButNative, AgentCategory.native), false);
       expect(ok(AutoAllow.everything, AgentCategory.native), true);
@@ -169,6 +190,45 @@ void main() {
   });
 
   group('categories', () {
+    test('a new track is a structure change: it asks at "edits", lands from "edits and deletes"', () async {
+      settings.autoAllow = AutoAllow.edits;
+      final p = await call('caw_propose_edit', {'ops': addTrack});
+      expect(p.structured!['category'], 'structure');
+      expect(p.structured!['wouldApply'], 'after the user allows it');
+      final r = await call('caw_apply_edit', {'ops': addTrack, 'label': 'Keys'});
+      expect(r.structured!['status'], 'pending');
+      // Allow always through the general tool covers the whole category for this agent.
+      book.allowAlways(r.structured!['id'] as String);
+      expect(ws.tree.node('tkeys0001'), isNotNull);
+      expect(settings.allows(AgentCategory.structure, 'caw_add_track', AgentIdentity.local), true);
+      expect(settings.allows(AgentCategory.destructive, 'caw_apply_edit', AgentIdentity.local), false);
+      settings.rules.clear();
+      // Bringing a deleted track back adds one too; a clip insert is a plain edit.
+      const clip = [{'op': 'insert', 'parent': 'tbass0001', 'list': 'clips', 'kind': 'clip', 'fields': {'start_steps': 4}}];
+      expect((await call('caw_propose_edit', {'ops': clip})).structured!['category'], 'edit');
+      settings.autoAllow = AutoAllow.editsAndDeletes;
+      expect((await call('caw_apply_edit', {'ops': [{'op': 'delete', 'node': 'tkeys0001'}], 'label': 'x'}))
+          .structured!['status'], 'applied');
+      settings.autoAllow = AutoAllow.edits;
+      expect((await call('caw_propose_edit', {'ops': [{'op': 'revive', 'node': 'tkeys0001'}]})).structured!['category'],
+          'structure');
+    });
+
+    test('each edit carries a short summary of what changed, kept across restarts', () async {
+      settings.autoAllow = AutoAllow.everything;
+      final one = await call('caw_apply_edit', {'ops': setVolume, 'label': 'x'});
+      expect(one.structured!['summary'], 'set track tdrums001 "Drums" .volume: 0.8 -> 0.5');
+      final many = await call('caw_apply_edit', {'ops': [
+        ...addTrack,
+        {'op': 'set', 'node': 'tbass0001', 'field': 'volume', 'value': 0.2},
+        {'op': 'set', 'node': 'tbass0001', 'field': 'pan', 'value': 0.1},
+        {'op': 'delete', 'node': 'cclip0001'},
+      ], 'label': 'x'});
+      expect(many.structured!['summary'], 'added 1 track; deleted 1 clip; changed 2 values on 1 track');
+      final again = AgentEditBook(workspace: ws, settings: () => settings)..restore(book.toStorage());
+      expect(again.byId(many.structured!['id'] as String)!.toJson()['summary'], many.structured!['summary']);
+    });
+
     test('a delete is destructive: allowed only from "edits and deletes"', () async {
       const del = [{'op': 'delete', 'node': 'tbass0001'}];
       settings.autoAllow = AutoAllow.edits;
@@ -214,7 +274,7 @@ void main() {
       expect(n['after'], evil);  // never cut short
       expect(n['hiddenCharacters'], true);
       expect((n['diff'] as List).where((l) => (l as String).startsWith('+')), hasLength(61));
-      expect(req.toJson()['aiText'], ['label', 'changes']);
+      expect(req.toJson()['aiText'], ['label', 'summary', 'changes']);
     });
   });
 
@@ -231,7 +291,8 @@ void main() {
       expect(book.byId(r.structured!['id'] as String)!.status, RequestStatus.undone);
 
       final add = await call('caw_apply_edit', {'ops': addTrack, 'label': 'Keys'});
-      expect(add.structured!['status'], 'applied');
+      expect(add.structured!['status'], 'pending');  // a new track asks at "edits"
+      expect(book.allowOnce(add.structured!['id'] as String)!.status, RequestStatus.applied);
       final undo = await call('caw_undo_edit', {'id': add.structured!['id']});
       expect(undo.structured!['category'], 'destructive');
       expect(undo.structured!['status'], 'pending');  // "edits" doesn't allow deletes
@@ -363,7 +424,7 @@ void main() {
     });
 
     test('inserts get an id and a key when left out, and later ops can use them', () async {
-      settings.autoAllow = AutoAllow.edits;
+      settings.autoAllow = AutoAllow.editsAndDeletes;  // new tracks land at once
       final r = await call('caw_apply_edit', {
         'ops': [
           {'op': 'insert', 'parent': 'root', 'list': 'tracks', 'kind': 'track', 'fields': {'name': 'Keys'}},

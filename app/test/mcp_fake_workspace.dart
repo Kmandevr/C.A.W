@@ -87,6 +87,15 @@ class FakeWorkspace implements AgentWorkspace {
   @override
   List<Map<String, Object?>> components() => const [];
 
+  /// What caw_context answers.
+  Map<String, Object?> contextData = const {'playhead': {'bar': 1, 'beat': 1.0}};
+
   @override
-  AgentRenderer get renderer => const UnavailableRenderer();
+  Map<String, Object?>? context() => contextData;
+
+  /// The renderer the tools see.
+  AgentRenderer render = const UnavailableRenderer();
+
+  @override
+  AgentRenderer get renderer => render;
 }

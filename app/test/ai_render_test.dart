@@ -1,0 +1,266 @@
+// Rendering and analysis for AI clients (lib/model/ai/ai_render.dart): the WAV measurements on known signals (a sine's
+// peak and RMS, its octave band, a burst's onset), renders through a fake song render into the library and onto the
+// timeline as the AI's change, the limits (ten minutes, one at a time), and with CAW_LIB the engine's integrated
+// loudness of a 1 kHz sine against the BS.1770 figure and the Dart RMS.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:caw/model/ai/ai_actions.dart';
+import 'package:caw/model/ai/ai_render.dart';
+import 'package:caw/model/ai/ai_workspace.dart';
+import 'package:caw/model/collab/project_ops.dart';
+import 'package:caw/model/project.dart';
+import 'package:caw/model/song_export.dart';
+import 'package:caw_collab/mcp.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+/// A stereo 32-bit float WAV of [samples] (the same on both sides) at [rate].
+void writeFloatWav(String path, List<double> samples, {int rate = 48000}) {
+  final data = ByteData(samples.length * 8);
+  for (var i = 0; i < samples.length; i++) {
+    data.setFloat32(i * 8, samples[i], Endian.little);
+    data.setFloat32(i * 8 + 4, samples[i], Endian.little);
+  }
+  final h = ByteData(44);
+  void tag(int at, String s) {
+    for (var i = 0; i < 4; i++) {
+      h.setUint8(at + i, s.codeUnitAt(i));
+    }
+  }
+  tag(0, 'RIFF');
+  h.setUint32(4, 36 + data.lengthInBytes, Endian.little);
+  tag(8, 'WAVE');
+  tag(12, 'fmt ');
+  h.setUint32(16, 16, Endian.little);
+  h.setUint16(20, 3, Endian.little);
+  h.setUint16(22, 2, Endian.little);
+  h.setUint32(24, rate, Endian.little);
+  h.setUint32(28, rate * 8, Endian.little);
+  h.setUint16(32, 8, Endian.little);
+  h.setUint16(34, 32, Endian.little);
+  tag(36, 'data');
+  h.setUint32(40, data.lengthInBytes, Endian.little);
+  File(path).writeAsBytesSync([...h.buffer.asUint8List(), ...data.buffer.asUint8List()]);
+}
+
+List<double> sine(double hz, double amp, int frames, {int rate = 48000}) =>
+    [for (var i = 0; i < frames; i++) amp * math.sin(2 * math.pi * hz * i / rate)];
+
+class _Handle implements SongRenderHandle {
+  _Handle(this.result);
+  @override
+  final Future<String?> result;
+  @override
+  double get progress => 0;
+  @override
+  void cancel() {}
+}
+
+class _Host implements AgentRenderHost {
+  _Host(this.project, this.dir);
+  @override
+  ProjectDoc project;
+  final Directory dir;
+  @override
+  AgentView view = const AgentView();
+  @override
+  String engineJson(ProjectDoc p) => p.toEngineJson();
+  @override
+  int get sampleRate => 48000;
+  @override
+  Directory get audioDirectory => Directory('${dir.path}/audio');
+  @override
+  Directory? get libraryRoot => Directory('${dir.path}/packs');
+  @override
+  String? renderBlocked;
+  @override
+  bool liveSession = false;
+  List<ProjectOp> touched = [];
+  final hashed = <String>[];
+  @override
+  void applyAgentProject(ProjectDoc next, Iterable<ProjectOp> touched, AgentIdentity agent) {
+    project = next;
+    this.touched = touched.toList();
+  }
+  @override
+  void assetAdded(asset) => hashed.add(asset.id);
+}
+
+ProjectDoc _project() => ProjectDoc(id: 'song', name: 'Song', bpm: 120, layers: [
+      LayerDoc(id: 'drums', name: 'Drums', color: 0),
+    ]);
+
+void main() {
+  late Directory dir;
+  setUp(() async => dir = await Directory.systemTemp.createTemp('caw_ai_render'));
+  tearDown(() => dir.delete(recursive: true));
+
+  group('measuring', () {
+    test('a 1 kHz sine at half scale: peak -6.02 dBFS, RMS -9.03 dBFS, the 1 kHz band loudest, no onsets', () {
+      final path = '${dir.path}/sine.wav';
+      writeFloatWav(path, sine(1000, 0.5, 48000));
+      final m = analyseWavFile(path);
+      expect(m['peakDb'] as double, closeTo(-6.02, 0.02));
+      expect(m['rmsDb'] as double, closeTo(-9.03, 0.02));
+      final bands = (m['octaveBandsDb'] as Map).cast<String, double>();
+      final loudest = bands.entries.reduce((a, b) => a.value >= b.value ? a : b);
+      expect(loudest.key, '1000.0');
+      expect(bands['1000.0']!, closeTo(-9.03, 1.0));
+      expect(bands['125.0']! < -30, true);
+      expect(m['onsetsSeconds'], isEmpty);
+    });
+
+    test('a burst after silence is an onset at its start', () {
+      final path = '${dir.path}/burst.wav';
+      writeFloatWav(path, [...List.filled(24000, 0.0), ...sine(200, 0.8, 4800), ...List.filled(19200, 0.0),
+        ...sine(200, 0.8, 4800), ...List.filled(4800, 0.0)]);
+      final onsets = analyseWavFile(path)['onsetsSeconds'] as List;
+      expect(onsets, hasLength(2));
+      expect(onsets[0] as double, closeTo(0.5, 0.011));
+      expect(onsets[1] as double, closeTo(1.0, 0.011));
+    });
+
+    test('a file that is not a WAV is refused', () {
+      File('${dir.path}/x.wav').writeAsStringSync('not audio at all');
+      expect(() => analyseWavFile('${dir.path}/x.wav'), throwsFormatException);
+    });
+  });
+
+  group('rendering (fake song render)', () {
+    late _Host host;
+    late List<Map<String, dynamic>> requests;
+    Completer<void>? gate;
+    SongRenderHandle fake(String projectJson, String requestJson) {
+      final r = jsonDecode(requestJson) as Map<String, dynamic>;
+      requests.add(r);
+      Future<String?> run() async {
+        await gate?.future;
+        final path = '${r['out_dir']}/${r['pattern']}.wav';
+        writeFloatWav(path, sine(1000, 0.5, 24000));
+        return jsonEncode({'ok': true, 'files': [{'path': path, 'frames': 24000, 'peak_db': -6.02, 'lufs': -6.0}]});
+      }
+      return _Handle(run());
+    }
+
+    setUp(() {
+      host = _Host(_project(), dir);
+      requests = [];
+      gate = null;
+    });
+
+    test('into a library folder: the WAV, its length, peak, RMS and the engine\'s loudness', () async {
+      final r = AppAgentRenderer(host, starter: fake);
+      final out = await r.render({'start': {'bar': 2}, 'length_beats': 4, 'destination': 'library', 'folder': 'Kicks/../x', 'name': 'kick 1'});
+      expect(out.available, true, reason: out.reason);
+      final path = out.data['path'] as String;
+      expect(path, '${dir.path}/packs/Kicks_.._x/kick 1.wav');
+      expect(File(path).existsSync(), true);
+      expect(out.data['seconds'], 0.5);
+      expect(out.data['peakDb'] as double, closeTo(-6.02, 0.02));
+      expect(out.data['rmsDb'] as double, closeTo(-9.03, 0.02));
+      expect(out.data['integratedLufs'], -6.0);
+      final req = requests.single;
+      expect((req['start_steps'], req['end_steps'], req['mix'], req['bit_depth']), (16, 32, true, 32));
+      expect(host.project.assets, isEmpty);  // the library is not the project
+    });
+
+    test('into the project and onto a track: an asset and an audio clip as the AI\'s change', () async {
+      final r = AppAgentRenderer(host, starter: fake);
+      final tree = AppAgentWorkspace(_RenderOnlyHost(host)).readTree()!;
+      final track = nodeOfProjectId(tree, 'track', 'drums')!;
+      final out = await r.render({'length_seconds': 2, 'track': track, 'place_track': track, 'place_at': {'bar': 3}});
+      expect(out.available, true, reason: out.reason);
+      expect(requests.single['layers'], ['drums']);
+      final asset = host.project.assets.single;
+      expect(asset.path, out.data['path']);
+      final clip = host.project.layers.single.audioClips.single;
+      expect((clip.assetId, clip.startSteps, clip.lengthSeconds), (asset.id, 32.0, 0.5));
+      expect(host.hashed, [asset.id]);
+      expect(host.touched.single, isA<ProjectDelete>());
+      // Placing needs an existing track, and never in a live session.
+      host.liveSession = true;
+      expect((await r.render({'length_beats': 1, 'place_track': track})).reason, contains('live session'));
+    });
+
+    test('analysis renders without keeping the file and gives the spectrum and onsets', () async {
+      final r = AppAgentRenderer(host, starter: fake);
+      final out = await r.analyse({'length_beats': 1});
+      expect(out.available, true, reason: out.reason);
+      expect(out.data.containsKey('path'), false);
+      expect(out.data['octaveBandsDb'], isA<Map>());
+      expect(Directory(requests.single['out_dir'] as String).existsSync(), false);
+    });
+
+    test('limits: ten minutes, one render at a time, and a session-only copy is never rendered', () async {
+      final r = AppAgentRenderer(host, starter: fake);
+      expect((await r.render({'length_seconds': 601})).reason, contains('10 minutes'));
+      gate = Completer();
+      final first = r.render({'length_beats': 1});
+      final second = await r.render({'length_beats': 1});
+      expect(second.reason, contains('one at a time'));
+      gate!.complete();
+      expect((await first).available, true);
+      host.renderBlocked = 'session only';
+      expect((await r.render({'length_beats': 1})).reason, 'session only');
+    });
+
+    test('the tools report rendering available and run it under the render category', () async {
+      final ws = AppAgentWorkspace(_RenderOnlyHost(host), renderer: AppAgentRenderer(host, starter: fake));
+      final settings = ConnectorSettings(approvalWaitSeconds: 0);
+      final tools = CawAgentTools(workspace: ws, book: AgentEditBook(workspace: ws, settings: () => settings), settings: () => settings);
+      const caller = McpCaller(clientName: 'Test', protocolVersion: '2026-07-28');
+      expect((await tools.call('caw_status', const {}, caller)).structured!['rendering'], 'available');
+      final asked = await tools.call('caw_analyse', {'length_beats': 1}, caller);
+      expect(asked.structured!['status'], 'pending');  // renders ask at the default level
+      settings.autoAllow = AutoAllow.allButNative;
+      final done = await tools.call('caw_analyse', {'length_beats': 1}, caller);
+      expect(done.isError, false);
+      expect(done.structured!['rmsDb'] as double, closeTo(-9.03, 0.02));
+    });
+  });
+
+  test('with the engine: a 1 kHz sine\'s integrated loudness is its peak level, its RMS 3 dB under (needs CAW_LIB)', () async {
+    final p = ProjectDoc(id: 'song', name: 'Song', bpm: 120, layers: [
+      LayerDoc(id: 'tone', name: 'Tone', color: 0,
+          instrument: ComponentUseDoc('org.caw.test.osc', {'shape': 0, 'mode': 0, 'freq': 1000, 'level': 0.1})),
+    ]);
+    final host = _Host(p, dir);
+    final out = await AppAgentRenderer(host).render({'length_seconds': 4, 'destination': 'library', 'folder': 'test'});
+    expect(out.available, true, reason: out.reason);
+    printOnFailure('${out.data}');
+    // BS.1770: a stereo in-phase 1 kHz sine reads its peak level in LUFS (K-weighting is about +0.69 dB at 1 kHz,
+    // the -0.691 offset takes it back; EBU Tech 3341's calibration signal). The track's fader and pan set the level
+    // (2026-12-08, this build: peak -28.0 dBFS, -28.04 LUFS).
+    final peak = out.data['peakDb'] as double;
+    expect(peak, lessThan(-15));
+    expect(out.data['integratedLufs'] as double, closeTo(peak, 0.1));
+    expect(out.data['rmsDb'] as double, closeTo(peak - 3.01, 0.05));
+  }, skip: Platform.environment['CAW_LIB']?.isNotEmpty != true);
+}
+
+/// The workspace's host over the render test's project (reads and the AI's changes only).
+class _RenderOnlyHost implements AgentProjectHost {
+  _RenderOnlyHost(this.h);
+  final _Host h;
+  @override
+  ProjectDoc get project => h.project;
+  @override
+  String? get editBlocked => null;
+  @override
+  bool get liveSession => h.liveSession;
+  @override
+  AgentView get view => h.view;
+  @override
+  void applyAgentProject(ProjectDoc next, Iterable<ProjectOp> touched, AgentIdentity agent) => h.applyAgentProject(next, touched, agent);
+  @override
+  trustFor(String componentId, String fingerprint) => null;
+  @override
+  Map<String, Object?> status() => const {};
+  @override
+  get trackTemplates => const [];
+  @override
+  get components => const [];
+}
