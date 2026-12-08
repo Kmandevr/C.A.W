@@ -321,6 +321,25 @@ void main() {
     }
   });
 
+  test('an earlier client keeps the name its initialize declared, cleaned and cut', () async {
+    final log = ActivityLog();
+    final ws2 = FakeWorkspace();
+    final core = McpServer(
+        tools: CawAgentTools(workspace: ws2, book: AgentEditBook(workspace: ws2, settings: () => settings), settings: () => settings),
+        serverName: 'C.A.W', serverVersion: 'test', instructions: cawAgentInstructions, log: log);
+    const v = McpRequestMeta(protocolVersion: '2025-06-18');
+    await core.handle(jsonEncode({
+      'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+      'params': {'protocolVersion': '2025-06-18', 'clientInfo': {'name': 'Claude\u202e${'x' * 80}', 'version': '1'}},
+    }), const McpRequestMeta());
+    await core.handle(jsonEncode({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'caw_status', 'arguments': {}}}), v);
+    final client = log.entries.last.client;
+    expect(client, startsWith('Claude'));
+    expect(client, isNot(contains('AI client')));
+    expect(client.contains('\u202e'), false);
+    expect(client.length, lessThanOrEqualTo(41 + 2), reason: 'name cut to 40 and an ellipsis, then the version');
+  });
+
   group('tool annotations and the guide', () {
     test('every tool that only reads says readOnlyHint; tools that delete or overwrite say destructiveHint', () async {
       final (_, _, body) = await modern('tools/list');
