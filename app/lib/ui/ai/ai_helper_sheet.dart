@@ -1,47 +1,62 @@
-// The AI helper sheet (owner, 2026-12-08; the project menu's "AI helper…"): the connector on or off, the address and
-// the token to copy (the token hidden until shown), the ready-made prompt and, on the local network, the certificate's
-// fingerprint; who is connected, the requests waiting, and the AI's applied edits, each with its own Undo, apart
-// from the user's own undo.
+// The AI helper sheet (owner, 2026-12-08; the project menu's "AI helper…"): one flow for every AI, "Let an AI in" and
+// the one link to copy into any AI app; the requests waiting, who is connected and the AI's applied edits, each with
+// its own Undo apart from the user's own; and, under Advanced, the local connector's address, token, prompt and
+// certificate fingerprint for AI apps on this device or the local network.
 import 'package:caw_collab/mcp.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../model/ai/ai_connector.dart';
 import '../../model/ai/ai_tunnel.dart';
+import '../../model/settings.dart';
 import '../crow.dart';
 import '../glass.dart';
 import '../motion.dart';
 import '../theme.dart';
 import '../tokens.dart';
 import '../kit/controls.dart';
+import 'ai_let_in.dart';
 import 'ai_permission_sheet.dart';
 import 'ai_words.dart';
 
 /// Opens the AI helper sheet for [connector].
-Future<void> showAiHelperSheet(BuildContext context, AiConnector connector) => showGlassSheet<void>(
-  context: context,
-  isScrollControlled: true,
-  showDragHandle: true,
-  builder: (c) => ConstrainedBox(
-    constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * 0.88),
-    child: AiHelperSheet(connector: connector),
-  ),
-);
+/// [settings] keeps that the "Let an AI in" warning was seen; without it the warning shows every time.
+Future<void> showAiHelperSheet(BuildContext context, AiConnector connector, {Settings? settings}) =>
+    showGlassSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (c) => ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * 0.88),
+        child: AiHelperSheet(connector: connector, settings: settings),
+      ),
+    );
 
 /// The project menu's line under "AI helper…".
 String aiHelperSummary(AiConnector? c) => switch (c) {
-  null => 'Let an AI client you already use read and edit this song',
-  final c when !c.settings.enabled => 'Off: let an AI client you already use read and edit this song',
+  null => 'Let an AI app you already use work on this song',
+  final c when !c.settings.enabled => 'Off: let an AI app you already use work on this song',
   final c when c.pending.isNotEmpty => 'On: ${c.pending.length} waiting for you',
+  final c when c.settings.publicTunnel => 'On: the link to give your AI app, and its edits',
   _ => 'On: the address, the prompt and the AI\'s edits',
 };
+
+/// The one line of help under the link (owner's words, 2026-12-08).
+const String aiLinkHelp =
+    'Paste this link into your AI app\'s connectors (custom connector / MCP server). Choose no authentication.';
+
+/// What the link lets in, under it.
+const String aiLinkWarning =
+    'Anyone with this link can ask to edit your song: share it only with your AI app. Every '
+    'request still goes through your permission prompts. The link changes each time it restarts.';
 
 /// How many of the newest clients the sheet lists as connected.
 const int _recentClients = 5;
 
 class AiHelperSheet extends StatefulWidget {
-  const AiHelperSheet({super.key, required this.connector});
+  const AiHelperSheet({super.key, required this.connector, this.settings});
   final AiConnector connector;
+  final Settings? settings;
 
   @override
   State<AiHelperSheet> createState() => _AiHelperSheetState();
@@ -51,6 +66,7 @@ class _AiHelperSheetState extends State<AiHelperSheet> {
   Future<List<String>>? _urls;
   Object? _urlsFor;
   String? _undoProblem;
+  bool _advanced = false;
 
   AiConnector get c => widget.connector;
 
@@ -86,6 +102,7 @@ class _AiHelperSheetState extends State<AiHelperSheet> {
     builder: (context, _) {
       final level = Motion.of(context);
       final on = c.settings.enabled;
+      final letIn = on && c.settings.publicTunnel;
       return ListView(
         key: const ValueKey('ai-helper-sheet'),
         shrinkWrap: true,
@@ -98,45 +115,93 @@ class _AiHelperSheetState extends State<AiHelperSheet> {
               style: TextStyle(fontSize: TypeScale.title, fontWeight: FontWeight.w700),
             ),
           ),
-          // The public link first while it is on: on mobile data it is the way in (owner, 2026-12-08).
-          if (on && c.settings.publicTunnel) _tunnel(),
-          KitCard(
-            children: [
-              KitRow(
-                title: 'AI connector',
-                subtitle: !on
-                    ? 'Off. C.A.W has no AI of its own: this lets one you already use work on the open song.'
-                    : c.running
-                    ? 'On: listening ${c.settings.bind == ConnectorBind.lan ? 'on the local network' : 'on this device only'}'
-                    : 'On, but not listening',
-                trailing: KitSwitch(
-                  key: const ValueKey('ai-helper-enabled'),
-                  value: on,
-                  label: 'AI connector',
-                  onChanged: (v) => c.update((s) => s.enabled = v),
-                ),
-              ),
-              if (c.problem != null) KitNote(c.problem!, color: Neon.pink),
-            ],
-          ),
+          _letIn(),
           AnimatedSize(
             duration: Motion.move(Motion.panel, level),
             curve: Curves.easeOutCubic,
             alignment: Alignment.topCenter,
-            child: on && c.running ? _connect() : const SizedBox(width: double.infinity),
+            child: letIn ? _tunnel() : const SizedBox(width: double.infinity),
           ),
           _waiting(),
           _connected(),
           _edits(level),
+          _advancedCard(level, on),
         ],
       );
     },
   );
 
-  Widget _connect() => KitCard(
-    key: const ValueKey('ai-helper-connect'),
-    heading: 'Connect your AI client',
+  /// The one switch of the one flow: the connector and its public link together.
+  Widget _letIn() {
+    final letIn = c.settings.enabled && c.settings.publicTunnel;
+    return KitCard(
+      children: [
+        KitRow(
+          title: 'Let an AI in',
+          subtitle: letIn
+              ? 'On: give your AI app the link below'
+              : 'Off. C.A.W has no AI of its own: this gives an AI app you already use (Claude, ChatGPT or any MCP '
+                    'app) one link to work on the open song.',
+          trailing: KitSwitch(
+            key: const ValueKey('ai-let-in'),
+            value: letIn,
+            label: 'Let an AI in',
+            onChanged: (v) => letAiIn(context, c, widget.settings, v),
+          ),
+        ),
+        if (c.problem != null) KitNote(c.problem!, color: Neon.pink),
+      ],
+    );
+  }
+
+  /// For AI apps on this device or the local network: the connector on its own, with its address, token and prompt.
+  Widget _advancedCard(MotionLevel level, bool on) => KitCard(
+    key: const ValueKey('ai-helper-advanced'),
     children: [
+      KitRow(
+        key: const ValueKey('ai-advanced'),
+        title: 'Advanced',
+        subtitle: 'For AI apps on this device or your local network, with a token',
+        icon: _advanced ? Icons.expand_less : Icons.expand_more,
+        onTap: () => setState(() => _advanced = !_advanced),
+      ),
+      AnimatedSize(
+        duration: Motion.move(Motion.panel, level),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.topCenter,
+        child: !_advanced
+            ? const SizedBox(width: double.infinity)
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  KitRow(
+                    title: 'AI connector',
+                    subtitle: !on
+                        ? 'Off'
+                        : c.running
+                        ? 'On: listening ${c.settings.bind == ConnectorBind.lan ? 'on the local network' : 'on this device only'}'
+                        : 'On, but not listening',
+                    trailing: KitSwitch(
+                      key: const ValueKey('ai-helper-enabled'),
+                      value: on,
+                      label: 'AI connector',
+                      onChanged: (v) => c.update((s) => s.enabled = v),
+                    ),
+                  ),
+                  if (on && c.running) _connect(),
+                ],
+              ),
+      ),
+    ],
+  );
+
+  Widget _connect() => Column(
+    key: const ValueKey('ai-helper-connect'),
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const SizedBox(height: Space.s),
+      const KitHeading('Connect a local AI client'),
+      const SizedBox(height: Space.xs),
       FutureBuilder<List<String>>(
         future: _addresses(),
         builder: (context, snap) => KitCopyField(label: 'Address', value: snap.data?.first ?? '…'),
@@ -156,50 +221,55 @@ class _AiHelperSheetState extends State<AiHelperSheet> {
     ],
   );
 
-  /// The public link: starting, ready with the URL and the header to paste into claude.ai, or failed with Retry.
+  /// The one link, the same for every AI app: the tunnel's address with the secret path, pasted with no
+  /// authentication (owner, 2026-12-08).
+  Widget _linkReady() {
+    final link = c.publicLink();
+    return Column(
+      key: const ValueKey('ai-tunnel-ready'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (link == null)
+          KitNote(c.setupProblem(AiClientKind.chatgpt) ?? 'The link is not ready', color: Neon.pink)
+        else ...[
+          Text(
+            link,
+            key: const ValueKey('ai-link'),
+            style: TypeScale.number(size: TypeScale.body, color: Neon.green),
+          ),
+          const SizedBox(height: Space.s),
+          KitButton(
+            key: const ValueKey('ai-copy-link'),
+            label: 'Copy the link',
+            icon: Icons.copy,
+            tone: KitTone.primary,
+            onPressed: () => _copy(link, 'Link copied: paste it into your AI app'),
+          ),
+          const SizedBox(height: Space.xs),
+          const Text(aiLinkHelp, style: TextStyle(fontSize: TypeScale.body)),
+          const SizedBox(height: Space.xs),
+          const KitNote(aiLinkWarning),
+        ],
+      ],
+    );
+  }
+
+  /// The link: starting, ready with the URL and the header to paste into claude.ai, or failed with Retry.
   Widget _tunnel() {
     final t = c.tunnel.status.value;
     return KitCard(
       key: const ValueKey('ai-helper-tunnel'),
-      heading: 'Public link for cloud AIs',
+      heading: 'Your AI\'s link',
       children: [
         AnimatedSwitcher(
           duration: Motion.fade(Motion.standard, Motion.of(context)),
           child: switch (t.phase) {
-            TunnelPhase.ready => Column(
-              key: const ValueKey('ai-tunnel-ready'),
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  t.endpoint!,
-                  style: TypeScale.number(size: TypeScale.body, color: Neon.green),
-                ),
-                const SizedBox(height: Space.s),
-                KitButton(
-                  key: const ValueKey('ai-tunnel-copy-url'),
-                  label: 'Copy the URL',
-                  icon: Icons.copy,
-                  tone: KitTone.primary,
-                  onPressed: () => _copy(t.endpoint!, 'URL copied'),
-                ),
-                const SizedBox(height: Space.xs),
-                KitCopyField(
-                  label: 'Header',
-                  value: 'Authorization: Bearer ${c.settings.token}',
-                  secret: true,
-                  copied: 'Header copied',
-                ),
-                const KitNote(
-                  'On claude.ai: Settings → Connectors → Add custom connector → paste the URL, then add the '
-                  'header. The link changes each time, so re-add it after restarting.',
-                ),
-              ],
-            ),
+            TunnelPhase.ready => _linkReady(),
             TunnelPhase.failed => Column(
               key: const ValueKey('ai-tunnel-failed'),
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                KitNote('The public link failed: ${t.reason}', color: Neon.pink),
+                KitNote('The link failed: ${t.reason}', color: Neon.pink),
                 const SizedBox(height: Space.xs),
                 KitButton(
                   key: const ValueKey('ai-tunnel-retry'),
@@ -217,7 +287,7 @@ class _AiHelperSheetState extends State<AiHelperSheet> {
                   SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
                   SizedBox(width: Space.m),
                   Expanded(
-                    child: Text('Starting the public link…', style: TextStyle(fontSize: TypeScale.body)),
+                    child: Text('Making the link…', style: TextStyle(fontSize: TypeScale.body)),
                   ),
                 ],
               ),

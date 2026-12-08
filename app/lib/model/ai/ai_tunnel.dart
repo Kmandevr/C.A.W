@@ -10,11 +10,11 @@ import 'package:flutter/foundation.dart';
 import '../../platform/tunnel_binary.dart';
 
 /// What the screen that turns the tunnel on shows once, before the first start.
-const String tunnelWarning = 'The public tunnel puts the AI connector on the internet through Cloudflare. Anyone '
-    'with its address and the token can use the connector as the AI would. Cloudflare carries the traffic and can '
-    'see it. The tunnel is meant for testing: it has no uptime promise, and its address changes every time it '
-    'starts, so the AI client has to be given the new address (in claude.ai or ChatGPT, remove the connector and add '
-    'it again). Each start and stop makes a new token and a new secret link.';
+const String tunnelWarning = 'Letting an AI in puts the AI connector on the internet through Cloudflare, at a '
+    'secret link. Anyone with the link can ask to edit your song, so share it with no one but your AI app; every '
+    'request still goes through your permission prompts. Cloudflare carries the traffic and can see it. It is meant '
+    'for testing, with no uptime promise. The link changes every time it restarts: paste the new one into your AI '
+    'app (remove the old connector and add it again).';
 
 /// What the screen shows once before the secret link (for ChatGPT) is turned on.
 const String linkAccessWarning = 'The secret link is for AI clients that can\'t send a token, such as ChatGPT. The '

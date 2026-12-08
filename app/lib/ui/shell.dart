@@ -1060,7 +1060,7 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
             onTap: () {
               Navigator.pop(context);
               final ai = AiApp.current.value;
-              if (outer.mounted && ai != null) showAiHelperSheet(outer, ai);
+              if (outer.mounted && ai != null) showAiHelperSheet(outer, ai, settings: s.settings);
             },
           ),
           if (!keep)

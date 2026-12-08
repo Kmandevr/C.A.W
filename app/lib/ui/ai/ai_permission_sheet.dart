@@ -83,50 +83,68 @@ class _AiPermissionSheetState extends State<AiPermissionSheet> {
       shrinkWrap: true,
       padding: const EdgeInsets.fromLTRB(Space.l, 0, Space.l, Space.l),
       children: [
-        Row(children: [
-          const Expanded(child: KitHeading('AI request')),
-          if (waiting > 1)
-            Text('1 of $waiting waiting', key: const ValueKey('ai-queue-count'),
-                style: const TextStyle(fontSize: TypeScale.label, color: Neon.dim)),
-        ]),
+        Row(
+          children: [
+            const Expanded(child: KitHeading('AI request')),
+            if (waiting > 1)
+              Text(
+                '1 of $waiting waiting',
+                key: const ValueKey('ai-queue-count'),
+                style: const TextStyle(fontSize: TypeScale.label, color: Neon.dim),
+              ),
+          ],
+        ),
         const SizedBox(height: Space.s),
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Icon(categoryIcon(r.category), color: color, size: 22),
-          const SizedBox(width: Space.m),
-          Expanded(
-            child: Text.rich(
-              TextSpan(children: [
-                TextSpan(text: aiName(r), style: const TextStyle(fontWeight: FontWeight.w700)),
-                const TextSpan(text: ' wants to '),
-                TextSpan(text: categoryAction(r.category), style: TextStyle(fontWeight: FontWeight.w700, color: color)),
-              ]),
-              key: const ValueKey('ai-permission-ask'),
-              style: const TextStyle(fontSize: TypeScale.title),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(categoryIcon(r.category), color: color, size: 22),
+            const SizedBox(width: Space.m),
+            Expanded(
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: aiName(r),
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    const TextSpan(text: ' wants to '),
+                    TextSpan(
+                      text: categoryAction(r.category),
+                      style: TextStyle(fontWeight: FontWeight.w700, color: color),
+                    ),
+                  ],
+                ),
+                key: const ValueKey('ai-permission-ask'),
+                style: const TextStyle(fontSize: TypeScale.title),
+              ),
             ),
-          ),
-        ]),
+          ],
+        ),
         const SizedBox(height: Space.m),
         _AiWords(label: r.label, lines: r.lines),
         for (final n in native) _NativeChangeView(change: n),
         const SizedBox(height: Space.m),
-        Row(children: [
-          Expanded(
-            child: KitButton(
-              key: const ValueKey('ai-deny'),
-              label: 'Deny',
-              tone: KitTone.danger,
-              onPressed: () => _answer(c.deny),
+        Row(
+          children: [
+            Expanded(
+              child: KitButton(
+                key: const ValueKey('ai-deny'),
+                label: 'Deny',
+                tone: KitTone.danger,
+                onPressed: () => _answer(c.deny),
+              ),
             ),
-          ),
-          const SizedBox(width: Space.s),
-          Expanded(
-            child: KitButton(
-              key: const ValueKey('ai-allow-once'),
-              label: 'Allow once',
-              onPressed: () => _answer(c.allowOnce),
+            const SizedBox(width: Space.s),
+            Expanded(
+              child: KitButton(
+                key: const ValueKey('ai-allow-once'),
+                label: 'Allow once',
+                onPressed: () => _answer(c.allowOnce),
+              ),
             ),
-          ),
-        ]),
+          ],
+        ),
         const SizedBox(height: Space.s),
         KitButton(
           key: const ValueKey('ai-allow-always'),
@@ -147,33 +165,48 @@ class _AiWords extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        key: const ValueKey('ai-words'),
-        padding: const EdgeInsets.all(Space.m),
-        decoration: BoxDecoration(
-          color: Neon.bg.withValues(alpha: 0.4),
-          border: Border(left: BorderSide(color: Neon.blue.withValues(alpha: 0.7), width: 2)),
+    key: const ValueKey('ai-words'),
+    padding: const EdgeInsets.all(Space.m),
+    decoration: BoxDecoration(
+      color: Neon.bg.withValues(alpha: 0.4),
+      border: Border(left: BorderSide(color: Neon.blue.withValues(alpha: 0.7), width: 2)),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'In the AI\'s words',
+          style: TextStyle(fontSize: TypeScale.caption, color: Neon.dim),
         ),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('In the AI\'s words', style: TextStyle(fontSize: TypeScale.caption, color: Neon.dim)),
-          const SizedBox(height: 2),
-          Text('“$label”', style: const TextStyle(fontSize: TypeScale.body, fontStyle: FontStyle.italic)),
-          if (lines.isNotEmpty) ...[
-            const SizedBox(height: Space.s),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 180),
-              child: SingleChildScrollView(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const SizedBox(height: 2),
+        Text(
+          '“$label”',
+          style: const TextStyle(fontSize: TypeScale.body, fontStyle: FontStyle.italic),
+        ),
+        if (lines.isNotEmpty) ...[
+          const SizedBox(height: Space.s),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 180),
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   for (final l in lines)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 2),
-                      child: Text(l, style: TypeScale.number(size: TypeScale.caption, color: Neon.text)),
+                      child: Text(
+                        l,
+                        style: TypeScale.number(size: TypeScale.caption, color: Neon.text),
+                      ),
                     ),
-                ]),
+                ],
               ),
             ),
-          ],
-        ]),
-      );
+          ),
+        ],
+      ],
+    ),
+  );
 }
 
 /// A native source change: the component and file, a warning when it holds characters that hide what code does,
@@ -188,32 +221,50 @@ class _NativeChangeView extends StatelessWidget {
     final hidden = change['hiddenCharacters'] == true;
     return Padding(
       padding: const EdgeInsets.only(top: Space.m),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text('${change['component']} · ${change['file']}',
-            style: TypeScale.number(size: TypeScale.label, color: Neon.pink)),
-        if (hidden)
-          KitNote('This code holds hidden characters that can make it read differently from what it does.',
-              key: const ValueKey('ai-hidden-characters'), color: Neon.pink),
-        const SizedBox(height: Space.xs),
-        Container(
-          key: const ValueKey('ai-native-diff'),
-          constraints: const BoxConstraints(maxHeight: 260),
-          color: Neon.bg.withValues(alpha: 0.5),
-          padding: const EdgeInsets.all(Space.s),
-          child: SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '${change['component']} · ${change['file']}',
+            style: TypeScale.number(size: TypeScale.label, color: Neon.pink),
+          ),
+          if (hidden)
+            KitNote(
+              'This code holds hidden characters that can make it read differently from what it does.',
+              key: const ValueKey('ai-hidden-characters'),
+              color: Neon.pink,
+            ),
+          const SizedBox(height: Space.xs),
+          Container(
+            key: const ValueKey('ai-native-diff'),
+            constraints: const BoxConstraints(maxHeight: 260),
+            color: Neon.bg.withValues(alpha: 0.5),
+            padding: const EdgeInsets.all(Space.s),
             child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                for (final l in diff)
-                  Text(l,
-                      style: TypeScale.number(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final l in diff)
+                      Text(
+                        l,
+                        style: TypeScale.number(
                           size: TypeScale.caption,
-                          color: l.startsWith('+ ') ? Neon.green : l.startsWith('- ') ? Neon.pink : Neon.dim)),
-              ]),
+                          color: l.startsWith('+ ')
+                              ? Neon.green
+                              : l.startsWith('- ')
+                              ? Neon.pink
+                              : Neon.dim,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ),
-        ),
-      ]),
+        ],
+      ),
     );
   }
 }
