@@ -303,10 +303,13 @@ class AiTunnel {
 
   /// cloudflared's command line (flags checked against the pinned release's source): a Quick Tunnel to the
   /// connector, the Host header rewritten to 127.0.0.1 so the connector's DNS-rebinding check passes, no
-  /// self-update, metrics on loopback only, and a short drain on stop.
+  /// self-update, metrics on loopback only, and a short drain on stop. `--protocol http2` keeps the edge connection on
+  /// TCP 443: mobile networks often block or throttle QUIC's UDP 7844, which leaves a link that answers Cloudflare
+  /// error 1033 (owner's S22+ on mobile data, 2026-12-08).
   static List<String> cloudflaredArguments(int port) => [
         'tunnel',
         '--no-autoupdate',
+        '--protocol', 'http2',
         '--metrics', '127.0.0.1:0',
         '--grace-period', '2s',
         '--loglevel', 'info',

@@ -179,7 +179,7 @@ void main() {
       final (exe, args, env) = spawns.calls.single;
       expect(exe, '/apk/lib/arm64/libcloudflared.so');
       expect(args, [
-        'tunnel', '--no-autoupdate', '--metrics', '127.0.0.1:0', '--grace-period', '2s', '--loglevel', 'info',
+        'tunnel', '--no-autoupdate', '--protocol', 'http2', '--metrics', '127.0.0.1:0', '--grace-period', '2s', '--loglevel', 'info',
         '--url', 'http://127.0.0.1:47615', '--http-host-header', '127.0.0.1',
       ]);
       expect(env['HOME'], '${home.path}/h');
