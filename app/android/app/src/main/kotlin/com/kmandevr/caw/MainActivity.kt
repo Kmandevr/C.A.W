@@ -381,6 +381,7 @@ class MainActivity : FlutterActivity() {
         if (bluetoothMidi?.onPermissionResult(requestCode) == true) return
         if (micPermission?.onPermissionResult(requestCode) == true) return
         if (playback?.onPermissionResult(requestCode) == true) return
+        if (updateInstaller?.notification?.onPermissionResult(requestCode) == true) return
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 

@@ -33,6 +33,7 @@ import java.security.SecureRandom
  *   PendingIntent carrying a random token; it is reported on the channel as `status` {status, message}.
  *   STATUS_PENDING_USER_ACTION opens the system's confirmation, and only when that intent resolves to a system app
  *   holding INSTALL_PACKAGES (the platform's package installer); anything else is refused.
+ * `notify`, `notifyHide`, `requestNotifications`: the update's notification ([UpdateNotification]).
  *
  * Android itself refuses a package signed with another key, or with a lower versionCode than the installed one,
  * whatever this code asks. A successful update replaces the running app: Android stops it; it is not restarted.
@@ -50,6 +51,9 @@ class UpdateInstaller(private val activity: Activity, private val channel: () ->
         current = this
     }
 
+    /** The update's notification (progress and result in the drawer). */
+    val notification = UpdateNotification(activity)
+
     fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "canInstall" -> result.success(activity.packageManager.canRequestPackageInstalls())
@@ -66,6 +70,7 @@ class UpdateInstaller(private val activity: Activity, private val channel: () ->
             }
             "installedApk" -> result.success(installedApk())
             "install" -> install(call.argument<String>("path"), call.argument<Boolean>("silent") == true, result)
+            "notify", "notifyHide", "requestNotifications" -> notification.handle(call, result)
             else -> result.notImplemented()
         }
     }

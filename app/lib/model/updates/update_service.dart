@@ -1,6 +1,7 @@
 // The update check (owner, 2026-11-12): where releases come from (a pluggable source, GitHub Releases now), the
 // user's choices (automatic checks, the channel, prompts), at most one automatic check a day, the update found,
-// and downloading and handing a release to the platform's installer. Never forced, never at startup.
+// and downloading and handing a release to the platform's installer, as one update task at a time ([progress]: the
+// state every screen, the top bar's chip and the system notification read). Never forced, never at startup.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -9,6 +10,7 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 
 import '../../platform/update_installer.dart';
+import '../../platform/update_notification.dart';
 import '../../version.dart';
 import '../atomic_file.dart';
 import 'package:caw_services/sha256.dart';
@@ -16,6 +18,9 @@ import 'package:caw_services/updates/delta_update.dart';
 import 'package:caw_services/updates/release_version.dart';
 import 'package:caw_services/updates/releases.dart';
 import 'package:caw_services/updates/update_fetch.dart';
+import 'update_task.dart';
+
+export 'update_task.dart';
 
 /// Where releases are listed. GitHub Releases now; a later AutoStacc distribution is another implementation.
 abstract class UpdateSource {
@@ -80,12 +85,15 @@ class UpdateService extends ChangeNotifier {
     required this.source,
     required this.fetcher,
     required this.installer,
+    this.notifier = const NoUpdateNotifier(),
     this.store,
     DateTime Function()? clock,
     String version = appVersion,
     this.build = appCommit,
   })  : _clock = clock ?? DateTime.now,
-        current = ReleaseVersion.tryParse(version) ?? const ReleaseVersion(0, 0, 0);
+        current = ReleaseVersion.tryParse(version) ?? const ReleaseVersion(0, 0, 0) {
+    _statusSub = installer.installStatus.listen(_onInstallStatus);
+  }
 
   /// The service the app runs (null in tests and before main sets it).
   static UpdateService? running;
@@ -97,6 +105,21 @@ class UpdateService extends ChangeNotifier {
   final UpdateSource source;
   final UpdateFetcher fetcher;
   final UpdateInstaller installer;
+
+  /// The system notification that mirrors [progress] (Android's; none elsewhere).
+  final UpdateNotifier notifier;
+
+  final ValueNotifier<UpdateTask> _task = ValueNotifier(UpdateTask.idle);
+
+  /// The one update task: what the progress card, the top bar's chip and the notification show.
+  ValueListenable<UpdateTask> get progress => _task;
+  UpdateTask get task => _task.value;
+
+  StreamSubscription<InstallStatus>? _statusSub;
+  DownloadCancel? _cancel;
+  bool _askedNotifications = false;
+  final Stopwatch _sinceNotify = Stopwatch();
+  UpdatePhase? _notifiedPhase;
 
   /// Small updates (a patch from the installed build instead of the whole download).
   late final DeltaUpdater delta = DeltaUpdater(fetcher);
@@ -199,6 +222,9 @@ class UpdateService extends ChangeNotifier {
       prompts = j['prompts'] != false;
       lastCheck = DateTime.tryParse('${j['last_check'] ?? ''}');
       lastNotified = j['last_notified'] is String ? j['last_notified'] as String : null;
+      // The first start of another build: the download that updated it is done with (it stayed in the cache).
+      final ran = j['ran'];
+      if (ran is String && ran != _runKey) unawaited(clearDownloads());
       final offerVersion = ReleaseVersion.tryParse('${j['offer_version'] ?? ''}');
       final offerBuild = j['offer_build'] is String ? j['offer_build'] as String : '';
       final label = j['offer_label'];
@@ -225,6 +251,7 @@ class UpdateService extends ChangeNotifier {
             if (downloadedNote != null) 'downloaded_note': downloadedNote,
             'channel': channel.name,
             'prompts': prompts,
+            'ran': _runKey,
             if (lastCheck != null) 'last_check': lastCheck!.toUtc().toIso8601String(),
             if (lastNotified != null) 'last_notified': lastNotified,
             if (o != null) 'offer_label': o.label,
@@ -246,8 +273,9 @@ class UpdateService extends ChangeNotifier {
   /// Checks now. False when the check failed (offline, rate-limited, an odd answer): [lastError] says why and the
   /// last result stays.
   Future<bool> check() async {
-    if (checking) return false;
+    if (checking || task.busy) return false;
     checking = true;
+    if (task.phase == UpdatePhase.idle) _set(const UpdateTask(UpdatePhase.checking));
     notifyListeners();
     try {
       releases = await source.releases();
@@ -261,6 +289,7 @@ class UpdateService extends ChangeNotifier {
       return false;
     } finally {
       checking = false;
+      if (task.phase == UpdatePhase.checking) _set(UpdateTask.idle);
       unawaited(_save());
       notifyListeners();
     }
@@ -317,18 +346,31 @@ class UpdateService extends ChangeNotifier {
   /// rebuilds and verifies the APK, Windows stages the changed files for the next start), else, or on any problem
   /// with it, the whole download, checked against its published SHA-256.
   Future<_Fetched> _fetch(ReleaseInfo r, ReleaseAsset asset, AssetKind kind,
-      {void Function(int got, int total)? progress, DownloadCancel? cancel}) async {
+      {void Function(int got, int total)? progress, DownloadCancel? cancel, void Function()? verifying}) async {
     final dir = await installer.downloadDir();
     final target = File('${dir.path}${Platform.pathSeparator}${_safeName(asset.name)}');
     await deleteStaleDownloads(dir, keep: target);
+    // This run's own earlier download of it (an install cancelled or refused, then Retry or Install now): used
+    // again, checked against the published SHA-256 once more where there is one; a mismatch is deleted and
+    // downloaded again. A file left by another run is never trusted.
+    if (_ready?.path == target.path && _readyLabel == r.label && await target.exists()) {
+      verifying?.call();
+      if (asset.sha256 == null) return _Fetched(target, DownloadCheck.unverified);
+      if (await verifyDownload(target, asset) == DownloadCheck.verified) return _Fetched(target, DownloadCheck.verified);
+    }
     final plan = await planFor(r);
     if (plan != null) {
+      // The patch downloads, then the package is rebuilt and checked: shown as verifying once the bytes are in.
+      void patchProgress(int got, int total) {
+        progress?.call(got, total);
+        if (total > 0 && got >= total) verifying?.call();
+      }
       try {
         if (kind == AssetKind.apk) {
-          final file = await delta.rebuildApk(plan, installer, dir, target, progress: progress, cancel: cancel);
+          final file = await delta.rebuildApk(plan, installer, dir, target, progress: patchProgress, cancel: cancel);
           return _Fetched(file, DownloadCheck.verified, patchBytes: plan.downloadBytes);
         }
-        await delta.stageWindows(plan, installer, dir, progress: progress, cancel: cancel);
+        await delta.stageWindows(plan, installer, dir, progress: patchProgress, cancel: cancel);
         return _Fetched(null, DownloadCheck.verified, patchBytes: plan.downloadBytes, staged: true);
       } on DownloadCancelled {
         rethrow;
@@ -338,6 +380,7 @@ class UpdateService extends ChangeNotifier {
       }
     }
     final file = await fetcher.download(asset.url, target, progress: progress, cancel: cancel);
+    verifying?.call();
     final check = await verifyDownload(file, asset);
     return _Fetched(check == DownloadCheck.mismatch ? null : file, check);
   }
@@ -370,53 +413,226 @@ class UpdateService extends ChangeNotifier {
   }
 
   /// One step of automatic updating, called when the app may be idle: never with automatic updates off, never for
-  /// an older version, and never while [busy] (playing, recording, a render or export). It downloads the update
-  /// first; on Android it then installs, silently where Android allows it and only while [background] (the app
-  /// would close under the user otherwise), else with the system's prompt once per version; on Windows it leaves
-  /// the download with a note for the next start; elsewhere it does nothing (the prompt tells the user).
-  /// [saveFirst] saves the project before anything installs. Null when nothing happened.
+  /// an older version, never while [busy] (playing, recording, a render or export), and never while the user's own
+  /// update runs. It downloads the update first (on Android only once installing is allowed); on Android it then
+  /// installs, silently where Android allows it and only while [background] (the app would close under the user
+  /// otherwise), else with the system's prompt once per version; on Windows it leaves the download with a note for
+  /// the next start; elsewhere it does nothing (the prompt tells the user). [progress] shows each step; a failed
+  /// automatic download goes quietly back to idle and is tried again later. [saveFirst] saves the project before
+  /// anything installs. Null when nothing was handed to an installer.
   Future<UpdateOutcome?> autoStep({required bool busy, bool background = false, Future<void> Function()? saveFirst}) async {
     final r = autoTarget;
     if (r == null || busy) return null;
+    final t = task;
+    // Not over a check, a download, or the user's own install; an earlier automatic install may be asked again.
+    if (t.phase == UpdatePhase.checking || t.phase == UpdatePhase.downloading || t.phase == UpdatePhase.verifying ||
+        (t.phase == UpdatePhase.installing && !t.auto)) {
+      return null;
+    }
     final pick = assetFor(r, installer.platform);
     if (pick == null) return null;
     final (asset, kind) = pick;
+    final android = installer.platform == UpdatePlatform.android;
+    // Android without "Install unknown apps": nothing could install, so nothing is downloaded (it used to fetch the
+    // whole APK at every launch and drop it).
+    if (android && !await installer.canInstall()) return null;
     if (_readyLabel != r.label || (_ready == null && !_staged) || (_ready != null && !await _ready!.exists())) {
       if (asset.size > UpdateFetcher.maxDownloadBytes) return null;
       final dir = await installer.downloadDir();
       DownloadCheck check;
+      final cancel = DownloadCancel();
+      _cancel = cancel;
+      _set(UpdateTask(UpdatePhase.downloading, release: r, total: asset.size > 0 ? asset.size : -1, auto: true));
       try {
-        final got = await _fetch(r, asset, kind);
+        final got = await _fetch(r, asset, kind,
+            cancel: cancel,
+            progress: (g, total) => _set(UpdateTask(UpdatePhase.downloading, release: r, got: g, total: total, auto: true)),
+            verifying: () => _set(UpdateTask(UpdatePhase.verifying, release: r, auto: true)));
         if (got.staged) {
           // Windows: swapped in when C.A.W next starts, which then says so.
           _ready = null;
           _staged = true;
           _readyLabel = r.label;
-          return UpdateOutcome('${r.label} is ready: it is put in place the next time C.A.W starts.');
+          final m = '${r.label} is ready: it is put in place the next time C.A.W starts.';
+          _set(UpdateTask(UpdatePhase.ready, release: r, auto: true, message: m));
+          return UpdateOutcome(m);
         }
         check = got.check;
-        if (got.file == null) return null; // deleted; tried again later
+        if (got.file == null) {
+          _set(UpdateTask.idle);
+          return null; // deleted; tried again later
+        }
         _ready = got.file;
         _staged = false;
         _readyLabel = r.label;
       } catch (_) {
-        return null; // offline or refused: tried again at the next idle moment
+        _set(UpdateTask.idle);
+        return null; // offline, refused or cancelled: tried again at the next idle moment
+      } finally {
+        _cancel = null;
       }
       if (installer.platform == UpdatePlatform.windows) {
         downloadedNote = '${check == DownloadCheck.unverified ? 'Unverified (no published checksum): ' : ''}'
             '${r.label} downloaded to ${dir.path}: close C.A.W, unzip it into a folder and run caw.exe.';
         unawaited(_save());
+        _set(UpdateTask(UpdatePhase.ready, release: r, auto: true, message: downloadedNote));
         return UpdateOutcome(downloadedNote!, file: _ready);
       }
     }
-    if (installer.platform != UpdatePlatform.android || _ready == null) return null;
-    if (!await installer.canInstall()) return null;
+    if (!android || _ready == null) {
+      if (task.phase != UpdatePhase.ready) _set(UpdateTask.idle);
+      return null;
+    }
+    UpdateTask waiting(String m) => UpdateTask(UpdatePhase.ready, release: r, auto: true, canInstall: true, message: m);
     final silent = await installer.silentPossible();
-    if (silent && !background) return null; // waits for the app to be in the background
-    if (!silent && _autoPrompted.contains(r.label)) return null;
+    if (silent && !background) {
+      // Waits for the app to be in the background; Install now does it at once.
+      _set(waiting('${r.label} is downloaded: it installs when C.A.W is in the background, or now with Install now.'));
+      return null;
+    }
+    if (!silent && _autoPrompted.contains(r.label)) {
+      if (task.phase != UpdatePhase.installing) _set(waiting('${r.label} is downloaded: press Install now.'));
+      return null;
+    }
     if (!silent) _autoPrompted.add(r.label);
     await saveFirst?.call();
-    return installer.install(_ready!, kind, silent: silent);
+    _set(UpdateTask(UpdatePhase.installing, release: r, auto: true,
+        message: silent ? 'Installing in the background.' : 'Confirm the update in Android\'s installer.'));
+    final outcome = await installer.install(_ready!, kind, silent: silent);
+    _afterInstall(r, outcome, auto: true);
+    return outcome;
+  }
+
+  /// Puts the result of handing a package to the installer into [progress].
+  void _afterInstall(ReleaseInfo r, UpdateOutcome outcome, {required bool auto}) {
+    if (outcome.needsPermission) {
+      _set(UpdateTask(UpdatePhase.failed, release: r, auto: auto, needsPermission: true, message: outcome.message));
+    } else if (installer.platform == UpdatePlatform.android) {
+      // Started: Android's installer now has it, and reports back (installStatus). Not started: why not.
+      _set(outcome.started
+          ? UpdateTask(UpdatePhase.installing, release: r, auto: auto, message: outcome.message)
+          : UpdateTask(UpdatePhase.failed, release: r, auto: auto, message: outcome.message));
+    } else {
+      // Windows (the zip shown to unzip) and the rest: nothing more C.A.W can do here.
+      _set(UpdateTask(UpdatePhase.ready, release: r, auto: auto, message: outcome.message));
+    }
+  }
+
+  /// What Android's installer did. Success replaces the running app (Android stops it), so it is rarely seen; a
+  /// failure, or the user cancelling the system's prompt, ends the task with the reason and Retry. An automatic
+  /// update whose prompt the user cancelled goes back to ready (Install now), not to a failure.
+  void _onInstallStatus(InstallStatus s) {
+    final t = task;
+    final r = t.release;
+    if (t.phase != UpdatePhase.installing || r == null || s.pending) return;
+    if (s.ok) {
+      _set(UpdateTask(UpdatePhase.ready, release: r, auto: t.auto, message: '${r.label} is installed: open C.A.W again.'));
+    } else if (t.auto && s.code == InstallStatus.aborted && _ready != null) {
+      _set(UpdateTask(UpdatePhase.ready, release: r, auto: true, canInstall: true,
+          message: '${r.label} is downloaded: press Install now.'));
+    } else {
+      _set(UpdateTask(UpdatePhase.failed, release: r, auto: t.auto, message: s.reason));
+    }
+  }
+
+  /// Sets the task and mirrors it in the notification.
+  void _set(UpdateTask t) {
+    if (t == _task.value) return;
+    _task.value = t;
+    _notify(t);
+  }
+
+  /// The system notification: every change of phase, and the download's progress at most twice a second (Android
+  /// drops a notification updated faster than that).
+  void _notify(UpdateTask t) {
+    final changed = t.phase != _notifiedPhase;
+    if (!changed && _sinceNotify.isRunning && _sinceNotify.elapsedMilliseconds < 500) return;
+    _notifiedPhase = t.phase;
+    _sinceNotify
+      ..reset()
+      ..start();
+    final label = t.release?.label ?? '';
+    final Future<void> sent = switch (t.phase) {
+      UpdatePhase.downloading => notifier.show(
+          title: 'Downloading C.A.W $label',
+          text: '${t.bytesLine}${t.percent == null ? '' : ' · ${t.percent}%'}',
+          got: t.got,
+          total: t.total,
+          ongoing: true),
+      UpdatePhase.verifying =>
+        notifier.show(title: 'Checking C.A.W $label', text: 'Checking the download', got: 0, total: -1, ongoing: true),
+      UpdatePhase.ready => notifier.show(title: 'C.A.W $label', text: t.message ?? t.shortLabel),
+      UpdatePhase.failed => notifier.show(title: 'C.A.W update failed', text: t.message ?? 'The update failed.'),
+      // Android's own installer shows itself; idle and checking show nothing.
+      _ => notifier.hide(),
+    };
+    unawaited(sent.catchError((Object _) {}));
+  }
+
+  /// The user's Update (the prompt, Settings, Install another version): the update for [r] as the one task. Null
+  /// when another update is already running (refused) or it was cancelled; otherwise what it led to, which
+  /// [progress] shows too. Never throws. The notification permission is asked here, once per run (Android 13+).
+  Future<UpdateOutcome?> start(ReleaseInfo r) async {
+    if (!task.canStart) return null;
+    if (!_askedNotifications && assetFor(r, installer.platform) != null) {
+      _askedNotifications = true;
+      unawaited(notifier.requestPermission().catchError((Object _) => false));
+    }
+    try {
+      final o = await downloadAndInstall(r);
+      return o.refused ? null : o;
+    } catch (_) {
+      return null; // cancelled (back to idle) or failed ([progress] says why)
+    }
+  }
+
+  /// Retry after a failure: the same release again (a verified download already here is not fetched again).
+  Future<UpdateOutcome?> retry() async {
+    final r = task.release;
+    if (task.phase != UpdatePhase.failed || r == null) return null;
+    return start(r);
+  }
+
+  /// Install now: hands a downloaded package (an automatic download waiting for the background, or one whose
+  /// install was cancelled) to the installer with its prompt.
+  Future<UpdateOutcome?> installNow({Future<void> Function()? saveFirst}) async {
+    final t = task;
+    final r = t.release;
+    final file = _ready;
+    if (t.phase != UpdatePhase.ready || !t.canInstall || r == null || file == null) return null;
+    final pick = assetFor(r, installer.platform);
+    if (pick == null) return null;
+    await saveFirst?.call();
+    _set(UpdateTask(UpdatePhase.installing, release: r, message: 'Confirm the update in Android\'s installer.'));
+    final outcome = await installer.install(file, pick.$2);
+    _afterInstall(r, outcome, auto: false);
+    return outcome;
+  }
+
+  /// Cancels a running download (back to idle; the partial file is deleted).
+  void cancel() => _cancel?.cancel();
+
+  /// Closes a finished, failed or waiting task (and an install Android never answered).
+  void dismiss() {
+    final p = task.phase;
+    if (p == UpdatePhase.downloading || p == UpdatePhase.verifying || p == UpdatePhase.checking) return;
+    _set(UpdateTask.idle);
+  }
+
+  /// Deletes what is in the update folder (an update that is done with).
+  Future<void> clearDownloads() async {
+    try {
+      await deleteStaleDownloads(await installer.downloadDir());
+    } catch (_) {}
+  }
+
+  String get _runKey => '$current+$build';
+
+  @override
+  void dispose() {
+    unawaited(_statusSub?.cancel());
+    _task.dispose();
+    super.dispose();
   }
 
   static String _safeName(String name) => name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
@@ -469,39 +685,75 @@ class UpdateService extends ChangeNotifier {
   }
 
   /// Downloads [r]'s file for this platform into the update folder (stale downloads deleted first) and hands it to
-  /// the installer. Only ever called from the user's Update press.
+  /// the installer, as the one update task ([progress]); a second call while one runs is refused. Only ever called
+  /// from the user's Update press ([start]). Throws [DownloadCancelled] when cancelled and the download's error when
+  /// it fails, after [progress] says so.
   Future<UpdateOutcome> downloadAndInstall(ReleaseInfo r,
       {void Function(int got, int total)? progress, DownloadCancel? cancel}) async {
+    if (!task.canStart) return const UpdateOutcome('Another update is already running.', refused: true);
     final pick = assetFor(r, installer.platform);
     if (pick == null) {
       return const UpdateOutcome('This release has no file for this device: copy the download link instead.');
     }
     final (asset, kind) = pick;
+    UpdateOutcome fail(UpdateOutcome o) {
+      _set(UpdateTask(UpdatePhase.failed, release: r, message: o.message, needsPermission: o.needsPermission));
+      return o;
+    }
     if (asset.size > UpdateFetcher.maxDownloadBytes) {
-      return const UpdateOutcome('The download is larger than allowed (300 MB).');
+      return fail(const UpdateOutcome('The download is larger than allowed (300 MB).'));
     }
-    // The companion fetches, checks and installs an APK itself: nothing is downloaded twice.
-    final handed = await installer.handOff(kind);
-    if (handed != null) return handed;
-    if (kind == AssetKind.apk && !await installer.canInstall()) {
-      return const UpdateOutcome('Allow C.A.W to install apps in Android\'s settings, then press Update again.',
-          needsPermission: true);
+    final c = cancel ?? DownloadCancel();
+    _cancel = c;
+    _set(UpdateTask(UpdatePhase.downloading, release: r, total: asset.size > 0 ? asset.size : -1));
+    try {
+      // The companion fetches, checks and installs an APK itself: nothing is downloaded twice.
+      final handed = await installer.handOff(kind);
+      if (handed != null) {
+        _set(UpdateTask(UpdatePhase.ready, release: r, message: handed.message));
+        return handed;
+      }
+      if (kind == AssetKind.apk && !await installer.canInstall()) {
+        return fail(const UpdateOutcome('Allow C.A.W to install apps in Android\'s settings, then press Retry.',
+            needsPermission: true));
+      }
+      final got = await _fetch(r, asset, kind,
+          cancel: c,
+          progress: (g, total) {
+            _set(UpdateTask(UpdatePhase.downloading, release: r, got: g, total: total));
+            progress?.call(g, total);
+          },
+          verifying: () => _set(UpdateTask(UpdatePhase.verifying, release: r)));
+      final saved = got.patchBytes == null ? '' : ' (${megabytes(got.patchBytes!)} instead of ${megabytes(asset.size)})';
+      if (got.staged) {
+        final o = UpdateOutcome('${r.label} is ready$saved. Restart to finish: close C.A.W and open it again.');
+        _set(UpdateTask(UpdatePhase.ready, release: r, message: o.message));
+        return o;
+      }
+      final file = got.file;
+      if (file == null) {
+        return fail(const UpdateOutcome('The download did not match its published checksum, so it was deleted.'));
+      }
+      _ready = file;
+      _readyLabel = r.label;
+      _staged = false;
+      _set(UpdateTask(UpdatePhase.installing, release: r, message: 'Opening the installer…'));
+      var outcome = await installer.install(file, kind);
+      if (got.check == DownloadCheck.unverified && kind == AssetKind.zip) {
+        outcome = UpdateOutcome('Unverified: this release publishes no checksum. ${outcome.message}', file: outcome.file);
+      }
+      _afterInstall(r, outcome, auto: false);
+      return outcome;
+    } on DownloadCancelled {
+      _set(UpdateTask.idle);
+      rethrow;
+    } catch (e) {
+      _set(UpdateTask(UpdatePhase.failed,
+          release: r, message: e is UpdateFetchError ? e.message : 'The update did not download.'));
+      rethrow;
+    } finally {
+      if (identical(_cancel, c)) _cancel = null;
     }
-    final got = await _fetch(r, asset, kind, progress: progress, cancel: cancel);
-    final saved = got.patchBytes == null ? '' : ' (${megabytes(got.patchBytes!)} instead of ${megabytes(asset.size)})';
-    if (got.staged) {
-      return UpdateOutcome('${r.label} is ready$saved: close C.A.W and open it again to finish updating.');
-    }
-    final file = got.file;
-    final check = got.check;
-    if (file == null) {
-      return const UpdateOutcome('The download did not match its published checksum, so it was deleted.');
-    }
-    final outcome = await installer.install(file, kind);
-    if (check == DownloadCheck.unverified && kind == AssetKind.zip) {
-      return UpdateOutcome('Unverified: this release publishes no checksum. ${outcome.message}', file: outcome.file);
-    }
-    return outcome;
   }
 
   /// Checks [file] against [asset]'s published SHA-256 (hashed off the UI isolate). A mismatch, or a digest and a
