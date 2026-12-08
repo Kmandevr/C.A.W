@@ -124,11 +124,26 @@ void main() {
       expect(back.tokenReplaced, false);
     });
 
-    test('defaults are safe: off, localhost, reads only, no rules, no tunnel, a fresh 256-bit token', () {
+    test('a file saved before the default became "edits" keeps its level; one that names none gets the default', () {
+      final token = ConnectorSettings().token;
+      // As version 2 wrote it with the old default.
+      final old = {'version': 2, 'enabled': true, 'port': 47615, 'bind': 'localhost', 'autoAllow': 'reads', 'rules': [],
+        'token': token};
+      expect(ConnectorSettings.fromJson(old).autoAllow, AutoAllow.reads);
+      expect(ConnectorSettings.fromJson({...old, 'autoAllow': 'edits_deletes'}).autoAllow, AutoAllow.editsAndDeletes);
+      expect(ConnectorSettings.fromJson({...old}..remove('autoAllow')).autoAllow, AutoAllow.edits);
+      // A rule saved for destructive still reads and still covers only deletes.
+      final rule = {'id': 'r12345678', 'category': 'destructive', 'agent': 'agent', 'created': '2026-12-08T00:00:00Z'};
+      final s = ConnectorSettings.fromJson({...old, 'rules': [rule]});
+      expect(s.allows(AgentCategory.destructive, 'caw_apply_edit', AgentIdentity.local), true);
+      expect(s.allows(AgentCategory.structure, 'caw_apply_edit', AgentIdentity.local), false);
+    });
+
+    test('defaults are safe: off, localhost, plain edits only, no rules, no tunnel, a fresh 256-bit token', () {
       final s = ConnectorSettings.fromJson(null);
       expect(s.enabled, false);
       expect(s.bind, ConnectorBind.localhost);
-      expect(s.autoAllow, AutoAllow.reads);
+      expect(s.autoAllow, AutoAllow.edits);
       expect(s.rules, isEmpty);
       expect(s.publicTunnel, false);
       expect(s.tlsIdentity, isNull);
@@ -155,7 +170,7 @@ void main() {
       expect(s.enabled, false);
       expect(s.port, ConnectorLimits.minPort);
       expect(s.bind, ConnectorBind.localhost);
-      expect(s.autoAllow, AutoAllow.reads);
+      expect(s.autoAllow, AutoAllow.edits);
       expect(s.requestsPerMinute, ConnectorLimits.maxRequestsPerMinute);
       expect(ConnectorLimits.maxRequestsPerMinute, 600);
       expect(s.maxOpsPerEdit, 1);
@@ -301,7 +316,10 @@ void main() {
       expect(() => book.previewAction(SetParameterAction(device: device, param: 'nope', value: 1), AgentIdentity.local),
           throwsA(isA<EditRefused>()));
 
-      expect(run(const AddTrackAction(name: 'Keys')).status, RequestStatus.applied);
+      final asked = run(const AddTrackAction(name: 'Keys'));
+      expect(asked.category, AgentCategory.structure);  // a new track asks at "edits"
+      expect(asked.status, RequestStatus.pending);
+      expect(book.allowOnce(asked.id)!.status, RequestStatus.applied);
       expect(host.project.layers.map((l) => l.name), ['Beats', 'Keys']);
       final keys = ws.readTree()!.children(rootId, 'tracks').last;
       expect(run(AddDeviceAction(track: keys, component: 'caw.gain')).status, RequestStatus.applied);
@@ -316,7 +334,9 @@ void main() {
         }),
       ];
       expect(ws.trackTemplates().single['id'], 'tpl');
-      expect(run(const AddTrackAction(templateId: 'tpl', name: 'Low')).status, RequestStatus.applied);
+      final fromTemplate = run(const AddTrackAction(templateId: 'tpl', name: 'Low'));
+      expect(fromTemplate.category, AgentCategory.structure);
+      expect(book.allowOnce(fromTemplate.id)!.status, RequestStatus.applied);
       expect(host.project.layers.last.name, 'Low');
       expect(ws.components().single['id'], 'caw.gain');
       expect(host.agent, AgentIdentity.local);
@@ -384,7 +404,9 @@ void main() {
       final ws = FakeWorkspace();
       final c = await AiConnector.open(store: AiSettingsStore.inDirectory(dir), workspace: ws, appVersion: 'test');
       addTearDown(c.dispose);
-      await c.update((s) => s.approvalWaitSeconds = 0);
+      await c.update((s) => s
+        ..approvalWaitSeconds = 0
+        ..autoAllow = AutoAllow.reads);
       const caller = McpCaller(clientName: 'Test', protocolVersion: '2026-07-28');
       final r = await c.tools.call('caw_set_track', {'track': 'tbass0001', 'name': 'Sub'}, caller);
       expect(c.pending.single.id, r.structured!['id']);
@@ -430,7 +452,7 @@ void main() {
       final p = await c.prompt();
       expect(p, contains('http://127.0.0.1:${c.settings.port}/mcp'));
       expect(p, contains('Authorization: Bearer ${c.settings.token}'));
-      expect(p, contains('What runs without asking me: ${AutoAllow.reads.label.toLowerCase()}'));
+      expect(p, contains('What runs without asking me: ${AutoAllow.edits.label.toLowerCase()}'));
       expect(p, contains('caw_apply_edit'));
       expect(p, isNot(contains('fingerprint')));
       final safe = await c.prompt(withToken: false);

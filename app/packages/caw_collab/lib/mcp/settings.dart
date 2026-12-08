@@ -38,7 +38,7 @@ class ConnectorSettings {
     this.enabled = false,
     this.port = ConnectorLimits.defaultPort,
     this.bind = ConnectorBind.localhost,
-    this.autoAllow = AutoAllow.reads,
+    this.autoAllow = AutoAllow.edits,
     List<AllowRule> rules = const [],
     String? token,
     this.requestsPerMinute = 120,
@@ -63,7 +63,8 @@ class ConnectorSettings {
 
   ConnectorBind bind;
 
-  /// What runs without asking (owner's default, 2026-12-08: reads; everything else asks).
+  /// What runs without asking (owner's default, 2026-12-08: edits; new tracks, deletes, renders and native code
+  /// ask). Only the default changed from reads: a saved file keeps the level it names.
   AutoAllow autoAllow;
 
   /// The user's "Allow always" rules, oldest first; the settings screen lists and revokes them.
