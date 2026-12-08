@@ -9,7 +9,7 @@ set -euo pipefail
 ndk="$1" out="$2"
 : "${CLOUDFLARED_VERSION:?}" "${CLOUDFLARED_COMMIT:?}" "${CLOUDFLARED_SRC_SHA256:?}" "${GO_VERSION:?}" "${GO_SHA256:?}"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT # Go's module cache is read-only
 
 # Go, exactly the version cloudflared's go.mod names (its Makefile builds with that toolchain), from go.dev by hash.
 curl --fail --location --retry 3 --silent --show-error "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" \

@@ -129,7 +129,9 @@ class CrossNetworkSettings {
         maxUnjoinedOffNetwork: maxUnjoinedOffNetwork,
         offNetworkIPv6GroupBits: base.offNetworkIPv6GroupBits,
         offNetworkFirstByteTimeout: base.offNetworkFirstByteTimeout,
-        forwarders: forwarders,
+        // The user's forwarders and any the caller's base already lists: dropping either would let a forwarder's
+        // peers count as this network's.
+        forwarders: {...base.forwarders, ...forwarders}.toList(),
         maxKnocks: base.maxKnocks,
         maxKnocksPerInvite: base.maxKnocksPerInvite,
         maxKnocksPerAddress: base.maxKnocksPerAddress,

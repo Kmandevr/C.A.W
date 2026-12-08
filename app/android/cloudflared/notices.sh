@@ -7,7 +7,7 @@
 set -euo pipefail
 goroot="$1"; shift
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT # Go's module cache is read-only
 cd "$work"  # module downloads need no go.mod; this keeps them away from any project's
 # "dep <path> <version> [sum]", then for a replaced module "=> <path> <version> <sum>": the code linked is the latter's.
 for bin in "$@"; do go version -m "$bin"; done | awk -F'\t' '
