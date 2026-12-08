@@ -158,6 +158,15 @@ void main() {
       expect(PatternDoc.parse(second.source).doc!.name, 'Keys 2', reason: 'the header follows the name');
     });
 
+    test('a new pattern\'s node id comes back with the edit, and caw_read_node gives only the fields asked', () async {
+      settings.autoAllow = AutoAllow.editsAndDeletes;
+      final r = await ok('caw_write_pattern', {'source': text});
+      final made = (r['created'] as List).cast<Map>().single;
+      expect(made['kind'], 'pattern');
+      final n = await ok('caw_read_node', {'id': made['id'], 'fields': ['name', 'nope']});
+      expect(n['fields'], {'name': 'Keys'});
+    });
+
     test('a rewrite with a new header name renames the pattern', () async {
       await ok('caw_write_pattern', {'id': node('pattern', 'mbass'), 'source': _bass.replaceFirst('name: Bass', 'name: Sub')});
       expect(host.project.module('mbass')!.name, 'Sub');

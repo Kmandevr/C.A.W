@@ -8,6 +8,7 @@ import 'dart:math' as math;
 
 import '../ids.dart' show rootId;
 import '../tree.dart';
+import '../ops.dart' show InsertOp;
 import 'agent_guide.dart';
 import 'edits.dart';
 import 'more_tools.dart';
@@ -118,7 +119,8 @@ class CawAgentTools implements McpToolHost {
           AgentCategory.read),
       (McpTool(name: 'caw_read_node', title: 'Read a node', description: 'One node of the project tree ("root" for the '
           'project): kind, fields and children, to depth 0-3. Large field values are left out; pass "field" to read one '
-          'whole.', inputSchema: _obj({'id': _str, 'depth': {'type': 'integer', 'minimum': 0, 'maximum': 3}, 'field': _str}, ['id']),
+          'whole.', inputSchema: _obj({'id': _str, 'depth': {'type': 'integer', 'minimum': 0, 'maximum': 3}, 'field': _str,
+            'fields': {'type': 'array', 'items': _str, 'maxItems': 64, 'description': 'only these fields, whole'}}, ['id']),
           readOnly: true, idempotent: true), AgentCategory.read),
       (McpTool(name: 'caw_read_code', title: 'Read pattern text', description: 'A pattern\'s text by node id: the '
           'piano roll\'s Text view (header, then "at note(s) len vel extras" lines; at and len in sixteenth steps), '
@@ -365,11 +367,15 @@ class CawAgentTools implements McpToolHost {
         final depth = _int(a, 'depth') ?? 1;
         if (depth < 0 || depth > 3) throw ArgumentError('depth must be 0 to 3');
         final field = _text(a, 'field', required: false);
+        final only = _strings(a, 'fields', 64);
         return _withTree((t) {
           if (t.node(id) == null || !t.isVisible(id)) return null;
           if (field != null) return {'id': id, 'field': field, 'value': t.node(id)!.fields[field]};
           final times = const {'clip', 'audio_clip'}.contains(t.node(id)!.kind) ? workspace.clipTimes(id) : null;
-          return {..._node(t, id, depth), 'time': ?times};
+          final out = {..._node(t, id, depth), 'time': ?times};
+          // Only the fields asked, whole (no cut), for this node.
+          if (only != null) out['fields'] = {for (final f in only) if (t.node(id)!.fields.containsKey(f)) f: t.node(id)!.fields[f]};
+          return out;
         }, missing: 'No node $id');
       case 'caw_read_code':
         final id = _text(a, 'id', required: false);
@@ -546,9 +552,18 @@ class CawAgentTools implements McpToolHost {
       _submit(book.previewAction(action, agent), (Zone.current[#cawLabel] as String?) ?? label, tool, caller);
 
   Future<ToolResult> _submit(EditPreview p, String label, String tool, McpCaller caller) async {
+    // The new nodes' ids before the ops are released (an applied edit drops them).
+    const named = {'track', 'pattern', 'clip', 'audio_clip', 'device', 'send', 'lane'};
+    final made = [
+      for (final op in p.ops)
+        if (op is InsertOp && named.contains(op.kind)) {'id': op.node, 'kind': op.kind},
+    ];
     final r = book.submit(p, label: label, tool: tool, agent: agent, client: caller.label);
     await book.waitFor(r, Duration(seconds: settings().approvalWaitSeconds));
-    return _request(r, created: p.created);
+    final res = _request(r, created: p.created);
+    if (made.isEmpty || res.structured == null) return res;
+    final data = {...res.structured!, 'created': made};
+    return ToolResult(jsonEncode(data), structured: data, isError: res.isError);
   }
 
   // ---------------------------------------------------------------------------------------------------------------
