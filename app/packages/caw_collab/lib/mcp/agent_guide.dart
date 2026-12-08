@@ -90,11 +90,15 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_list_templates': ToolHelp('Track templates for caw_add_track: starters, the user\'s own, and one per built-in '
       'instrument (Starling\'s piano, strings, winds, organ, mallets, drums, synths) with its presets.', '{}',
       'For "add a piano" pick the Piano template, not Keys (a synth pad).'),
-  'caw_list_components': ToolHelp('The instruments and effects a device can be; with ids, their parameters: range, unit, '
-      'a choice parameter\'s values ({"0": "Off", "1": "Soft"...}) and inert_when (a switch that turns it off).',
-      '{"ids": ["org.caw.drums"], "search": "kit_drive"}',
-      'A device can have hundreds of parameters: 64 a page, so search or page with offset. A knob whose inert_when '
-      'holds does nothing until that switch is changed (Rook\'s kit_drive while kit_drive_type is 0, Off).'),
+  'caw_list_components': ToolHelp('Which instruments and effects there are: a compact catalogue.', '{"role": "effect"}'),
+  'caw_component_params': ToolHelp('Look up a component\'s parameters before setting one: range, unit, scale, a '
+      'choice parameter\'s labels ({"0": "Off", "1": "Soft"...}) and inert_when (a switch that turns it off).',
+      '{"component": "org.caw.drums", "prefix": "a1_click"}',
+      'A knob whose inert_when holds does nothing until that switch changes (Rook\'s kit_drive while kit_drive_type '
+      'is 0, Off). Rook\'s pads come once as a template: ask for one pad\'s with a prefix.'),
+  'caw_device_params': ToolHelp('What a device on a track is set to now, before changing its sound.',
+      '{"device": "d0k3x9q2a", "prefix": "a1_"}',
+      'A device stores only what differs from its preset; this gives the values it plays.'),
   'caw_propose_edit': ToolHelp('Check raw tree ops without changing anything.',
       '{"ops": [{"op": "set", "node": "l0k3x9q2a", "field": "volume", "value": 0.7}]}'),
   'caw_apply_edit': ToolHelp('Raw tree ops as one undoable edit, when no higher-level tool fits.',

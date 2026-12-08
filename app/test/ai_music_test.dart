@@ -399,25 +399,73 @@ void main() {
     });
   });
 
-  group('parameter detail', () {
+  group('parameters as a lookup', () {
     final builtin = NativeComponentInfo.listFromJson(
         jsonDecode(File('test/fixtures/builtin_components.json').readAsStringSync()) as Map<String, dynamic>);
-    test('choice values are labelled, a switch\'s inert parameters say so, and search finds one past the first page', () async {
+    Future<Map> params(Map<String, Object?> a) => ok('caw_component_params', a);
+    Map<Object?, Map> byId(Map r) => {for (final p in (r['parameters'] as List).cast<Map>()) p['id']: p};
+
+    test('caw_component_params: labels, groups, scale, inert switches, filters, and no 64 cap', () async {
       host.components = builtin;
-      final drums = ((await ok('caw_list_components', {'ids': ['org.caw.drums'], 'search': 'kit_drive'}))['components'] as List)
-          .single as Map;
-      final params = {for (final p in (drums['parameters'] as List).cast<Map>()) p['id']: p};
-      expect((params['kit_drive_type'] as Map)['values'], containsPair('0', 'Off'));
-      expect((params['kit_drive'] as Map)['inert_when'], 'kit_drive_type is 0 (Off)');
-      expect((params['kit_drive_type'] as Map).containsKey('inert_when'), false);
-      final eq = ((await ok('caw_list_components', {'ids': ['org.caw.eq'], 'search': 'b8_'}))['components'] as List).single as Map;
-      final eqp = {for (final p in (eq['parameters'] as List).cast<Map>()) p['id']: p};
-      expect(((eqp['b8_type'] as Map)['values'] as Map)['1'], 'Low shelf');
-      expect((eqp['b8_freq'] as Map)['inert_when'], 'b8_on is 0 (Off)');
-      expect((eqp['b8_freq'] as Map)['unit'], 'Hz');
-      final page = ((await ok('caw_list_components', {'ids': ['org.caw.eq'], 'offset': 64}))['components'] as List).single as Map;
-      expect((page['page'] as Map)['from'], 64);
-      expect((page['parameters'] as List).length, (page['page'] as Map)['shown']);
+      final drive = byId(await params({'component': 'org.caw.drums', 'prefix': 'kit_drive'}));
+      expect(drive['kit_drive_type']!['values'], containsPair('0', 'Off'));
+      expect(drive['kit_drive_type']!['group'], 'kit/drive');
+      expect(drive['kit_drive']!['inert_when'], 'kit_drive_type is 0 (Off)');
+      expect(drive['kit_drive_type']!.containsKey('inert_when'), false);
+      // The EQ's 107 parameters at once; band 1's default type is 4, the descriptor's "Low cut 24".
+      final eq = await params({'component': 'org.caw.eq', 'search': 'b'});
+      expect((eq['parameters'] as List).length, greaterThan(64));
+      final eqp = byId(eq);
+      expect((eqp['b1_type']!['values'] as Map)['4'], 'Low cut 24');
+      expect(eqp['b1_type']!['default'], 4);
+      expect((eqp['b8_type']!['values'] as Map)['1'], 'Low shelf');
+      expect(eqp['b8_freq']!['inert_when'], 'b8_on is 0 (Off)');
+      expect(eqp['b8_freq']!['unit'], 'Hz');
+      expect(eqp['b8_freq']!['scale'], 'exp');
+      // Rook's 14,280 parameters: the 40 kit-wide ones, and each pad's 217 once as a template, with the pad-note rule.
+      final rook = await params({'component': 'org.caw.drums'});
+      expect(rook['parameterCount'], 14280);
+      expect((rook['parameters'] as List).length, 40);
+      final repeated = (rook['repeated'] as List).cast<Map>();
+      final pads = repeated.firstWhere((f) => f['count'] == 64);
+      expect(pads['slots'], 'a1-a16, b1-b16, c1-c16, d1-d16');
+      expect(pads['per_slot'], 217);
+      expect((pads['names_by_group'] as Map)['click'], contains('click_type'));
+      expect(repeated.firstWhere((f) => f['count'] == 16)['slots'], 'pc1-pc16');
+      expect(rook['note'], contains('base_note + n - 1'));
+      expect(jsonEncode(rook).length, lessThan(16000));
+      final pad = await params({'component': 'org.caw.drums', 'prefix': 'a1_'});
+      expect((pad['parameters'] as List).length, 217);
+      final click = byId(await params({'component': 'org.caw.drums', 'group': 'a1/click'}));
+      expect(click.keys, containsAll(['a1_click_on', 'a1_click_type', 'a1_click_level']));
+      expect(click['a1_click_type']!['values'], isA<Map>());
+      expect(click['a1_click_level']!['inert_when'], 'a1_click_on is 0 (Off)');
+      final note = byId(await params({'component': 'org.caw.drums', 'ids': ['a1_note']}))['a1_note']!;
+      expect((note['values'] as Map)['0'], 'Auto');
+      expect(note['values_cut'], contains('131'));
+      final missing = await tools.call('caw_component_params', {'component': 'nope'}, caller);
+      expect(missing.isError, true);
+    });
+
+    test('caw_device_params: the preset under the device\'s own values, with labels', () async {
+      host.components = builtin;
+      final kit = host.project.layers.firstWhere((l) => l.id == 'ldrums').instrument!;
+      final rook = builtin.firstWhere((c) => c.id == 'org.caw.drums');
+      final preset = rook.presets.firstWhere((p) => p.params.containsKey('kit_drive_type') || p.params.length > 20);
+      kit
+        ..preset = preset.name
+        ..params['a1_level'] = -3;
+      final r = await ok('caw_device_params', {'device': kit.uid, 'prefix': 'a1_'});
+      final values = {for (final v in (r['values'] as List).cast<Map>()) v['id']: v};
+      expect(values['a1_level']!['value'], -3);
+      expect(values['a1_level']!['from'], 'set');
+      final fromPreset = values.values.where((v) => v['from'] == 'preset');
+      expect(fromPreset, isNotEmpty, reason: 'the preset\'s values show where the device leaves them');
+      expect(values['a1_type']!['label'], isA<String>());
+      expect(values.length, 217);
+      final whole = await ok('caw_device_params', {'device': kit.uid});
+      expect(whole['left_out'], contains('defaults'));
+      expect(r['preset'], preset.name);
     });
   });
 
@@ -433,7 +481,7 @@ void main() {
       expect(jsonEncode(await ok('caw_context', const {})), isNot(contains('p299')));
     });
 
-    test('caw_list_components is compact by default, filters by role, and gives parameters only for ids asked', () async {
+    test('caw_list_components is a compact catalogue, filtered by role or ids', () async {
       host.components = [...host.components, _starling];
       final all = (await ok('caw_list_components', const {}))['components'] as List;
       expect(all.cast<Map>().every((c) => !c.containsKey('parameters')), true);
@@ -444,7 +492,8 @@ void main() {
       final inst = (await ok('caw_list_components', {'role': 'instrument'}))['components'] as List;
       expect(inst.map((c) => (c as Map)['id']), ['org.caw.starling']);
       final one = (await ok('caw_list_components', {'ids': ['org.caw.starling']}))['components'] as List;
-      expect(((one.single as Map)['parameters'] as List).length, 2);
+      expect((one.single as Map)['parameterCount'], 2);
+      expect((one.single as Map).containsKey('parameters'), false);
     });
 
     test('caw_schema names the fields this project\'s nodes hold and a real id per kind', () async {

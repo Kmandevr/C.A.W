@@ -149,17 +149,38 @@ class CawAgentTools implements McpToolHost {
           'caw_add_track can start from: the starters, the user\'s own, and one per built-in instrument (Piano and the '
           'other Starling, Nightingale, Curlew and Woodpecker models, the organ, drums, synths) with its presets.',
           inputSchema: _empty, readOnly: true, idempotent: true), AgentCategory.read),
-      (const McpTool(name: 'caw_list_components', title: 'Components', description: 'The instruments and effects a '
-          'device can be: id, name, role, a one-line description, models and presets. Parameters (range, unit, choice '
-          'labels, what leaves one inert) only for the ids asked.', inputSchema: {
+      (const McpTool(name: 'caw_list_components', title: 'Components', description: 'The catalogue of instruments and '
+          'effects a device can be: id, name, role, a one-line description, models, presets and how many parameters '
+          '(caw_component_params gives them).', inputSchema: {
             'type': 'object',
             'properties': {
               'role': {'type': 'string', 'description': 'only this role: instrument, effect, event_processor, utility...'},
-              'ids': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 16,
-                'description': 'these components, with their parameters (64 a page)'},
-              'search': {'type': 'string', 'description': 'with ids: only parameters whose id, name or group holds this'},
-              'offset': {'type': 'integer', 'minimum': 0, 'description': 'with ids: skip this many parameters'},
+              'ids': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 64, 'description': 'only these'},
             },
+            'additionalProperties': false,
+          }, readOnly: true, idempotent: true), AgentCategory.read),
+      (const McpTool(name: 'caw_component_params', title: 'Component parameters', description: 'A component\'s '
+          'parameters in full: name, group, unit, range, default, scale, choice labels and what leaves one inert. '
+          'Filter by prefix, group, ids or search; a drum kit\'s pads come once as a template.', inputSchema: {
+            'type': 'object',
+            'properties': {
+              'component': {'type': 'string'},
+              'prefix': {'type': 'string', 'description': 'ids starting with this ("a1_" for Rook\'s pad A1)'},
+              'group': {'type': 'string', 'description': 'a group ("kit/drive", "a1/click", or "click" for every pad\'s)'},
+              'ids': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 256},
+              'search': {'type': 'string', 'description': 'held in the id, name or group'},
+            },
+            'required': ['component'],
+            'additionalProperties': false,
+          }, readOnly: true, idempotent: true), AgentCategory.read),
+      (const McpTool(name: 'caw_device_params', title: 'Device values', description: 'A device\'s values as they play '
+          '(its own, else its preset\'s, else the defaults) with choice labels; prefix narrows them.', inputSchema: {
+            'type': 'object',
+            'properties': {
+              'device': {'type': 'string', 'description': 'the device\'s node id'},
+              'prefix': {'type': 'string'},
+            },
+            'required': ['device'],
             'additionalProperties': false,
           }, readOnly: true, idempotent: true), AgentCategory.read),
       (McpTool(name: 'caw_propose_edit', title: 'Propose an edit', description: 'Checks tree ops on a copy of the '
@@ -353,16 +374,18 @@ class CawAgentTools implements McpToolHost {
       case 'caw_list_templates':
         return _data({'templates': workspace.trackTemplates()});
       case 'caw_list_components':
-        final role = _text(a, 'role', required: false);
-        final ids = a['ids'];
-        if (ids != null && (ids is! List || ids.isEmpty || ids.length > 16 || ids.any((x) => x is! String))) {
-          throw ArgumentError('ids is a list of 1-16 component ids');
-        }
-        return _data({
-          'components': workspace.components(role: role, ids: (ids as List?)?.cast<String>(),
-              search: _text(a, 'search', required: false), offset: math.max(0, _int(a, 'offset') ?? 0)),
-          if (ids == null) 'next': 'Pass ids (up to 16) for their parameters and ranges.',
-        });
+        final ids = _strings(a, 'ids', 64);
+        return _data({'components': workspace.components(role: _text(a, 'role', required: false), ids: ids)});
+      case 'caw_component_params':
+        final component = _text(a, 'component')!;
+        final r = workspace.componentParams(component, prefix: _text(a, 'prefix', required: false),
+            group: _text(a, 'group', required: false), ids: _strings(a, 'ids', 256),
+            search: _text(a, 'search', required: false));
+        return r == null ? ToolResult.error('No component $component (caw_list_components)') : _data(r);
+      case 'caw_device_params':
+        final device = _text(a, 'device')!;
+        final r = workspace.deviceParams(device, prefix: _text(a, 'prefix', required: false));
+        return r == null ? ToolResult.error('No device $device (caw_context lists them)') : _data(r);
       case 'caw_propose_edit':
         final p = book.preview(_ops(a), agent: agent);
         return _data({
@@ -594,6 +617,15 @@ class CawAgentTools implements McpToolHost {
     if (id is! String) return false;
     final c = workspace.components(ids: [id]).where((c) => c['id'] == id).firstOrNull;
     return c?['source'] != 'built-in';
+  }
+
+  static List<String>? _strings(Map<String, Object?> a, String k, int most) {
+    final v = a[k];
+    if (v == null) return null;
+    if (v is! List || v.isEmpty || v.length > most || v.any((x) => x is! String)) {
+      throw ArgumentError('$k is a list of 1-$most strings');
+    }
+    return v.cast<String>();
   }
 
   static bool? _flag(Map<String, Object?> a, String k) {

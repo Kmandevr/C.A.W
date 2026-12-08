@@ -85,7 +85,14 @@ class FakeWorkspace implements AgentWorkspace {
   List<Map<String, Object?>> trackTemplates() => const [{'id': 'tpl1', 'name': 'Kick', 'summary': 'A kick'}];
 
   @override
-  List<Map<String, Object?>> components({String? role, List<String>? ids, String? search, int offset = 0}) => const [];
+  List<Map<String, Object?>> components({String? role, List<String>? ids}) => const [];
+
+  @override
+  Map<String, Object?>? componentParams(String component, {String? prefix, String? group, List<String>? ids, String? search}) =>
+      null;
+
+  @override
+  Map<String, Object?>? deviceParams(String device, {String? prefix}) => null;
 
   @override
   List<Map<String, Object?>> presets({String? component, String? kind}) => const [{'preset': 'Init', 'name': 'Init', 'kind': 'device', 'source': 'built-in', 'component': 'org.caw.flagship'}];

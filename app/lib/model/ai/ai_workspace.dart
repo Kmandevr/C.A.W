@@ -10,7 +10,7 @@ import 'dart:io';
 import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_collab/mcp.dart';
 
-import '../../engine/component_info.dart' show NativeComponentInfo;
+import '../../engine/component_info.dart' show ComponentParameterInfo, NativeComponentInfo;
 import '../../engine/engine.dart' show NativeComponentTrust;
 import '../app_state.dart';
 import '../collab/project_ops.dart' show ProjectDelete, ProjectOp;
@@ -66,6 +66,63 @@ abstract interface class AgentProjectHost {
 
   /// The playhead and what the user has selected ([AgentWorkspace.context], and "playhead" positions).
   AgentView get view;
+}
+
+/// Parameters that repeat per slot (`a1_body_decay` ... `d16_body_decay`): the slots, the names after the slot,
+/// grouped by the descriptor's group under the slot ("a1/body" gives "body"), and every id they cover.
+class SlotFamily {
+  SlotFamily(this.slots, this.suffixes, this.byGroup, this.ids);
+  final List<String> slots, suffixes;
+  final Map<String, List<String>> byGroup;
+  final Set<String> ids;
+
+  /// "a1-a16, b1-b16..." for the slots.
+  String get slotsText {
+    final runs = <String>[];
+    var i = 0;
+    final re = RegExp(r'^([a-z]+)(\d+)$');
+    while (i < slots.length) {
+      final m = re.firstMatch(slots[i])!;
+      var j = i;
+      while (j + 1 < slots.length) {
+        final n = re.firstMatch(slots[j + 1])!;
+        if (n.group(1) != m.group(1) || int.parse(n.group(2)!) != int.parse(re.firstMatch(slots[j])!.group(2)!) + 1) break;
+        j++;
+      }
+      runs.add(i == j ? slots[i] : '${slots[i]}-${slots[j]}');
+      i = j + 1;
+    }
+    return runs.join(', ');
+  }
+}
+
+/// [c]'s slot families: ids `<letters><number>_<name>` whose slots (at least 4) share one set of names.
+List<SlotFamily> slotFamilies(NativeComponentInfo c) {
+  final re = RegExp(r'^([a-z]+\d+)_(.+)$');
+  final bySlot = <String, List<ComponentParameterInfo>>{};
+  for (final p in c.parameters) {
+    final m = re.firstMatch(p.id);
+    if (m != null) (bySlot[m.group(1)!] ??= []).add(p);
+  }
+  final byShape = <String, List<String>>{};
+  for (final e in bySlot.entries) {
+    final key = e.value.map((p) => p.id.substring(e.key.length)).join(',');
+    (byShape[key] ??= []).add(e.key);
+  }
+  return [
+    for (final slots in byShape.values)
+      if (slots.length >= 4)
+        () {
+          final first = bySlot[slots.first]!;
+          final byGroup = <String, List<String>>{};
+          for (final p in first) {
+            final g = p.group.contains('/') ? p.group.substring(p.group.indexOf('/') + 1) : (p.group.isEmpty ? 'other' : p.group);
+            (byGroup[g] ??= []).add(p.id.substring(slots.first.length + 1));
+          }
+          return SlotFamily(slots, [for (final p in first) p.id.substring(slots.first.length + 1)], byGroup,
+              {for (final s in slots) for (final p in bySlot[s]!) p.id});
+        }(),
+  ];
 }
 
 /// The workspace over an [AgentProjectHost].
@@ -369,9 +426,8 @@ class AppAgentWorkspace implements AgentWorkspace {
   }
 
   @override
-  List<Map<String, Object?>> components({String? role, List<String>? ids, String? search, int offset = 0}) {
+  List<Map<String, Object?>> components({String? role, List<String>? ids}) {
     bool wanted(String id, String r) => (ids == null || ids.contains(id)) && (role == null || role == r);
-    final q = search?.toLowerCase();
     return [
       for (final c in host.components)
         if (wanted(c.id, c.role))
@@ -383,10 +439,9 @@ class AppAgentWorkspace implements AgentWorkspace {
             'description': ?(fieldGuides[c.id]?.what ?? DeviceNames.of(c.id)?.plain),
             if (c.variants.isNotEmpty || c.parameters.any((p) => p.id == 'variant' && p.choices.isNotEmpty))
               'models': c.parameters.firstWhere((p) => p.id == 'variant').choices,
-            if (c.presets.isNotEmpty) 'presets': [for (final p in c.presets.take(ids == null ? 12 : 64)) p.name],
+            if (c.presets.isNotEmpty) 'presets': [for (final p in c.presets.take(ids == null ? 12 : 200)) p.name],
             if (c.presets.length > 12 && ids == null) 'presetCount': c.presets.length,
             'parameterCount': c.parameters.length,
-            if (ids != null) ...parameterPage(c, search: q, offset: offset),
           },
       for (final c in host.project.cppComponents)
         if (wanted(c.componentId, 'project C++ component'))
@@ -394,33 +449,130 @@ class AppAgentWorkspace implements AgentWorkspace {
     ];
   }
 
-  /// One page of [c]'s parameters for `caw_list_components` with ids: each with its range, unit, a choice
-  /// parameter's value labels (`values`, value: label, from the descriptor's choices as the device pages show them),
-  /// and what leaves it inert ([inertWhen]).
-  static Map<String, Object?> parameterPage(NativeComponentInfo c, {String? search, int offset = 0}) {
-    final matching = [
-      for (final p in c.parameters)
-        if (search == null || '${p.id} ${p.name} ${p.group}'.toLowerCase().contains(search)) p,
-    ];
-    final page = matching.skip(offset).take(maxListedParams).toList();
+  @override
+  Map<String, Object?>? componentParams(String component,
+      {String? prefix, String? group, List<String>? ids, String? search}) {
+    final c = host.components.where((c) => c.id == component).firstOrNull;
+    if (c == null) return null;
+    final q = search?.toLowerCase();
+    final filtered = prefix != null || group != null || ids != null || q != null;
+    bool keep(ComponentParameterInfo p) =>
+        (prefix == null || p.id.startsWith(prefix)) &&
+        (group == null || p.group == group || p.group.startsWith('$group/') || p.group.endsWith('/$group')) &&
+        (ids == null || ids.contains(p.id)) &&
+        (q == null || '${p.id} ${p.name} ${p.group}'.toLowerCase().contains(q));
+    // Repeated sets (Rook's 64 pads of 217 parameters each) are given once as a template unless a filter asks.
+    final families = filtered ? const <SlotFamily>[] : slotFamilies(c);
+    final inFamily = {for (final f in families) ...f.ids};
     final gates = inertWhen(c);
-    String num(double v) => v == v.roundToDouble() ? v.toInt().toString() : '$v';
+    final list = [for (final p in c.parameters) if (!inFamily.contains(p.id) && keep(p)) parameterJson(p, gates)];
     return {
-      'parameters': [
-        for (final p in page)
-          {
-            'id': p.id, 'name': p.name, 'min': p.min, 'max': p.max, 'default': p.defaultValue,
-            if (p.unit.isNotEmpty) 'unit': p.unit,
-            if (p.choices.isNotEmpty) 'values': {for (final (i, l) in p.choices.indexed) num(p.min + i): l},
-            'inert_when': ?gates[p.id],
-          },
-      ],
-      if (search != null || offset > 0 || matching.length > page.length)
-        'page': {'from': offset, 'shown': page.length, 'of': matching.length,
-          if (offset + page.length < matching.length) 'next_offset': offset + page.length,
-          'hint': 'search narrows by id, name or group ("kit_drive", "b3_")'},
+      'component': c.id,
+      'name': DeviceNames.title(c.id, c.name),
+      'parameterCount': c.parameters.length,
+      'note': ?componentNotes[c.id],
+      'parameters': list,
+      if (filtered) 'matched': list.length,
+      if (families.isNotEmpty)
+        'repeated': [
+          for (final f in families)
+            {
+              'slots': f.slotsText,
+              'count': f.slots.length,
+              'per_slot': f.suffixes.length,
+              'ids': '<slot>_<name>: ${f.slots.first}_${f.suffixes.first} ... ${f.slots.last}_${f.suffixes.last}',
+              'names_by_group': f.byGroup,
+              'detail': 'prefix "${f.slots.first}_" gives one slot\'s parameters with ranges and labels (group '
+                  '"${f.slots.first}/${f.byGroup.keys.firstOrNull ?? ''}" one group of it); every slot has the same set',
+            },
+        ],
     };
   }
+
+  @override
+  Map<String, Object?>? deviceParams(String device, {String? prefix}) {
+    final use = _devices(host.project).where((d) => d.uid == device).firstOrNull;
+    if (use == null) return null;
+    final info = host.components.where((c) => c.id == use.id).firstOrNull;
+    final preset = use.preset == null ? null : info?.presets.where((p) => p.name == use.preset).firstOrNull;
+    final values = <Map<String, Object?>>[];
+    var unchanged = 0;
+    final all = info?.parameters ?? const <ComponentParameterInfo>[];
+    final many = prefix == null && all.length > 200;
+    for (final p in all) {
+      if (prefix != null && !p.id.startsWith(prefix)) continue;
+      final own = use.params[p.id], fromPreset = preset?.params[p.id];
+      final v = own ?? fromPreset ?? p.defaultValue;
+      final from = own != null ? 'set' : fromPreset != null ? 'preset' : 'default';
+      if (many && v == p.defaultValue) {
+        unchanged++;
+        continue;
+      }
+      values.add({
+        'id': p.id,
+        'value': v,
+        if (p.choices.isNotEmpty) 'label': p.choices[(v - p.min).round().clamp(0, p.choices.length - 1)],
+        if (p.unit.isNotEmpty) 'unit': p.unit,
+        'from': from,
+      });
+    }
+    // Values the project holds for parameters the component doesn't list (an unknown or C++ component).
+    for (final e in use.params.entries) {
+      if (all.any((p) => p.id == e.key) || (prefix != null && !e.key.startsWith(prefix))) continue;
+      values.add({'id': e.key, 'value': e.value, 'from': 'set'});
+    }
+    return {
+      'device': device,
+      'component': use.id,
+      'name': DeviceNames.title(use.id, info?.name ?? use.id),
+      if (use.preset != null) 'preset': use.preset,
+      'bypass': use.bypass,
+      'values': values,
+      if (many) 'left_out': '$unchanged parameters at their defaults (pass a prefix, e.g. "a1_", for every value of one '
+          'part)',
+      'how': 'each value is the project\'s own (from: set), else the preset\'s (from: preset), else the default: what '
+          'the engine plays',
+    };
+  }
+
+  static String _num(double v) => v == v.roundToDouble() ? v.toInt().toString() : '$v';
+
+  /// One parameter as `caw_list_components` gives it. A long choice list (a pad's 131 note values) is cut to its
+  /// first and last labels with the count.
+  static Map<String, Object?> parameterJson(ComponentParameterInfo p, Map<String, String> gates) => {
+        'id': p.id, 'name': p.name,
+        if (p.group.isNotEmpty) 'group': p.group,
+        'min': p.min, 'max': p.max, 'default': p.defaultValue,
+        if (p.step > 0) 'step': p.step,
+        'scale': p.exponential ? 'exp' : 'linear',
+        if (p.unit.isNotEmpty) 'unit': p.unit,
+        if (p.choices.isNotEmpty && p.choices.length <= 32)
+          'values': {for (final (i, l) in p.choices.indexed) _num(p.min + i): l},
+        if (p.choices.length > 32) ...{
+          'values': {
+            for (final (i, l) in p.choices.indexed)
+              if (i < 8 || i >= p.choices.length - 2) _num(p.min + i): l,
+          },
+          'values_cut': '${p.choices.length} values: value min + i is label i; the middle ones follow the same pattern',
+        },
+        'inert_when': ?gates[p.id],
+      };
+
+  /// What a component's parameters alone don't say, by component id, from the app's own code (cited per entry).
+  static const componentNotes = {
+    // lib/model/drums.dart: padId, padNote, drumPadCount; the descriptor's mode, base_note and <pad>_note choices.
+    'org.caw.drums': 'Rook has 64 pads, A1-A16, B1-B16, C1-C16 and D1-D16, whose parameters are slots a1...d16 '
+        '(A1 is a1). In Kit mode (mode 0) a pad whose <pad>_note is Auto (0) plays on MIDI note base_note + n - 1 for '
+        'the n-th pad (base_note 36: A1 is C2, A2 C#2, A3 D2...); 1 is Off, 2 any note no other pad takes, 3 + k '
+        'note k. Single mode (1) plays A1 pitched by the note. <pad>_type names the drum (Kick, Snare, Closed hat...); '
+        'its sound is the layers switched on (<pad>_body_on, _sub_on, _click_on, _noise_on, _metal_on, _res_on, '
+        '_fm_on, _phys_on, _tex_on, _smp_on) through drive, filter, eq and dynamics. pc1-pc16 are the Acoustic kit '
+        'kind\'s pieces (kit_kind 3).',
+    // engine/src/eq_bands.h: kEqTypes and eqTypeHasGain.
+    'org.caw.eq': 'Eight bands, b1...b8, each on/off (<band>_on), a type, frequency, gain, Q and channel. Types: 0 Bell, '
+        '1 Low shelf, 2 High shelf, 3/4/5/12 Low cut 12/24/48/96 dB per octave (a high-pass), 6/7/8/13 High cut (a '
+        'low-pass), 9 Notch, 10 Band-pass, 11 Tilt. A band\'s gain acts only for Bell, the shelves and Tilt.',
+  };
 
   /// Parameters a switch leaves inert, with when: a choice parameter whose first value is "Off" turns off the others
   /// of its group (Rook's kit_drive_type over kit_drive and kit_drive_mix) when its id ends in _type, _mode or _on or

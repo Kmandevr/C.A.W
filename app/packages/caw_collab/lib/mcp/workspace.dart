@@ -49,10 +49,17 @@ abstract interface class AgentWorkspace {
   List<Map<String, Object?>> trackTemplates();
 
   /// Components a device can be, compact: each `{id, name, role, source (built-in, third-party, project C++),
-  /// description, presets}`, only those of [role] when
-  /// given. With [ids], only those, each with its `parameters: [{id, name, min, max, default}]`.
-  /// [search] keeps the parameters whose id, name or group holds it; [offset] skips that many (a page is 64).
-  List<Map<String, Object?>> components({String? role, List<String>? ids, String? search, int offset = 0});
+  /// description, models, presets, parameterCount}`, only those of [role] or [ids] when given.
+  List<Map<String, Object?>> components({String? role, List<String>? ids});
+
+  /// [component]'s parameters in full (name, group, unit, range, default, scale, choice labels, what leaves one
+  /// inert), only those matching [prefix], [group], [ids] and [search] when given; repeated per-slot sets (a drum
+  /// kit's pads) once, as a template, when none is. Null for an unknown component.
+  Map<String, Object?>? componentParams(String component, {String? prefix, String? group, List<String>? ids, String? search});
+
+  /// Device [device]'s values as the engine plays them: its own, else its preset's, else the defaults, with choice
+  /// labels; only ids starting with [prefix] when given. Null for an unknown device.
+  Map<String, Object?>? deviceParams(String device, {String? prefix});
 
   /// Presets an AI can apply, built-in and the user's own: each `{preset, name, kind, source, component}` (a track
   /// preset's `template` for caw_add_track), only those of [component] or [kind] (`device` or `track`) when given.
