@@ -3,6 +3,16 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.4-alpha.4 (2026-12-08)
+
+Live sessions on your local network, switched on.
+
+### New
+- **Live sessions:** make music together on the same song over your local network, from the project menu's **Live session…**.
+  - Host a session or join one from an invite; the host lets each person in, sets their role and chooses the contribution rights.
+  - Everyone sees who is there, what each person has selected and which tracks are locked; sounds arrive as they are needed.
+  - Only the host, and the people the host gives a copy to, keep the song afterwards.
+
 ## 1.1.4-alpha.2 (2026-12-04)
 
 Swiping C.A.W away closes it; notification sounds no longer pause playback, with an option to silence them; C.A.W's sound plays as music on Android; plus collaboration groundwork (project history log with crash recovery, content-identified samples).
