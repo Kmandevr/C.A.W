@@ -123,7 +123,7 @@ class FileMappingStore implements MappingStore {
       if (j is! Map || j['v'] != 1 || j['mappings'] is! List) return [];
       return [
         for (final r in (j['mappings'] as List).take(maxMappingRecords))
-          if (MappingRecord.fromJson(r) case final rec?) rec
+          ?MappingRecord.fromJson(r),
       ];
     } catch (_) {
       return [];
