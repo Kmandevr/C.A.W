@@ -1,7 +1,8 @@
 // The host's side of AI agents as members and of undo by author (protocol 1.1): an owner registers an agent with
 // its signed attestation, the agent acts through its owner's connection within its owner's grants (and the host's
-// cap), its presence and notices reach only 1.1 members, and an undo request turns chosen ops of one author into
-// their inverses when the sender may undo them and nothing later depends on them.
+// cap, which holds for every agent of that owner), its presence and notices reach only 1.1 members, and an undo
+// request turns chosen ops of one author into their inverses when the sender may undo them and nothing later depends
+// on them: all of them go in, or none (checked on the tree, then rolled back, before any is ordered).
 part of 'host_core.dart';
 
 /// The most agent joins and undo requests one member may send a minute (**[Assumption]** this package's number).
@@ -45,9 +46,16 @@ extension _HostAgents on HostCore {
     if (problem != null) return _agentAnswer(connection, a, accepted: false, reason: AgentAnswer.invalid, message: problem);
     final id = a.agent;
     final had = agents.ownerOf(id);
-    if (had != null && had != member) return _agentAnswer(connection, a, accepted: false, reason: AgentAnswer.taken, message: 'That agent id is taken.');
-    if (permissions.isKnown(id) && !permissions.canView(id)) {
+    if ((had != null && had != member) || _tokens.containsKey(id)) {
+      return _agentAnswer(connection, a, accepted: false, reason: AgentAnswer.taken, message: 'That agent id is taken.');
+    }
+    // A removal (a cap without `view`) on any of this member's AIs holds for all of them, new local ids included.
+    if (agents.removed(permissions, id, owner: member)) {
       return _agentAnswer(connection, a, accepted: false, reason: AgentAnswer.removed, message: 'The host removed this AI from the session.');
+    }
+    if (had == null && agents.idsOf(member).length >= maxAgentIdsPerOwner) {
+      return _agentAnswer(connection, a, accepted: false, reason: AgentAnswer.tooMany,
+          message: 'At most $maxAgentIdsPerOwner different AIs per member in one session.');
     }
     final mine = agents.agentsOf(member).where((r) => r.id != id).length;
     if (mine >= maxAgentsPerOwner || (agents[id] == null && agents.records.length >= maxAgentsPerSession)) {
@@ -90,11 +98,12 @@ extension _HostAgents on HostCore {
     }
   }
 
-  /// An `access` op set the host's cap on [agent]: without `view` it is removed, else everyone hears its grants.
+  /// An `access` op set the host's cap on [agent] (or another agent of its owner): without `view` it is removed,
+  /// else everyone hears its grants.
   void _agentCapped(String agent) {
     final r = agents[agent];
     if (r == null) return;
-    if (!permissions.canView(agent)) {
+    if (agents.removed(permissions, agent)) {
       _agentGone(r);
       for (final e in _conns.entries) {
         if (e.value.member == r.owner) {
@@ -123,15 +132,26 @@ extension _HostAgents on HostCore {
 
     final actor = m.as == null ? member : _ownAgent(member, m.as!);
     if (actor == null) return answer(done: false, reason: UndoAnswer.invalid, message: 'That AI is not yours here.');
-    // A repeated request (a lost answer) is answered from what the host did then.
+    // A repeated request (a lost answer) is answered from what the host did then: an undo is recorded only once all
+    // of it went in, so a record means it was done.
     final seen = _seenOf(actor);
     if (m.clientSeq <= seen.floor) return answer(done: false, reason: UndoAnswer.invalid, message: 'Already handled long ago.');
-    final first = seen.recent[m.clientSeq];
-    if (first != null) {
+    if (seen.recent[m.clientSeq] != null) {
       final outs = [for (var i = 0; i < m.seqs.length; i++) seen.recent[m.clientSeq + i]];
       final done = outs.every((o) => o?.seq != null);
       return answer(done: done, seqs: [for (final o in outs) if (o?.seq != null) o!.seq!],
-          reason: done ? null : UndoAnswer.refused, message: done ? null : (first.message ?? 'Not all of it was taken.'));
+          reason: done ? null : UndoAnswer.refused, message: done ? null : 'Those op ids were used for something else.');
+    }
+    if (m.seqs.length > maxUndoSeqs) {
+      return answer(done: false, reason: UndoAnswer.invalid, message: 'At most $maxUndoSeqs changes in one undo.');
+    }
+    if (m.epoch < _epoch) {
+      return answer(done: false, reason: UndoAnswer.refused, message: 'Sent to an older host (epoch ${m.epoch}); this is epoch $_epoch.');
+    }
+    for (var i = 1; i < m.seqs.length; i++) {
+      if (seen.recent.containsKey(m.clientSeq + i)) {
+        return answer(done: false, reason: UndoAnswer.invalid, message: 'Those op ids were used for something else.');
+      }
     }
     if (!_mayAsk(member)) return answer(done: false, reason: UndoAnswer.invalid, message: 'Too many undo requests: wait a minute and try again.');
     final target = m.author;
@@ -140,28 +160,67 @@ extension _HostAgents on HostCore {
       return answer(done: false, reason: UndoAnswer.notAllowed,
           message: 'Only its author, the owner of an AI, the session\'s owner or a member who manages access can undo that.');
     }
-    final plan = undoLog.plan(target, m.seqs, tree);
-    if (plan.problem != null) return answer(done: false, reason: UndoAnswer.conflict, message: plan.problem);
+    final found = undoLog.targets(target, m.seqs);
+    if (found.problem != null) return answer(done: false, reason: UndoAnswer.conflict, message: found.problem);
     final ops = [
-      for (var i = 0; i < plan.inverses.length; i++)
-        plan.inverses[i].withHeader(author: actor, clientSeq: m.clientSeq + i, baseSeq: _seq),
+      for (var i = 0; i < found.targets.length; i++)
+        found.targets[i].inverse!.withHeader(author: actor, clientSeq: m.clientSeq + i, baseSeq: _seq),
     ];
-    // All or nothing: each inverse must be the sender's to make and apply in turn before any goes in.
-    final trial = CollabTree.fromSnapshot(schema, jsonDecode(jsonEncode(tree.snapshot())), opLimits: settings.limits);
+    // Permission first, on the tree as it is (cheap), before any planning.
     for (final op in ops) {
       final denied = _permissionProblem(actor, op);
       if (denied != null) return answer(done: false, reason: UndoAnswer.refused, message: denied);
-      try {
-        trial.apply(op);
-      } on OpRejected catch (e) {
-        return answer(done: false, reason: UndoAnswer.conflict, message: e.message);
-      }
     }
-    final accepted = _submit(connection, member, Submit(epoch: m.epoch, ops: ops));
+    final problem = undoLog.dependents(found.targets, tree);
+    if (problem != null) return answer(done: false, reason: UndoAnswer.conflict, message: problem);
+    if (ops.length > settings.limits.maxBatchOps) {
+      return answer(done: false, reason: UndoAnswer.invalid, message: 'Over ${settings.limits.maxBatchOps} ops in one batch.');
+    }
+    // All or nothing: the rate tokens for the whole batch, then every check the pipeline makes, on the tree in turn
+    // (rolled back after), before any goes in.
+    if (!_takeToken(member, ops.length)) {
+      return answer(done: false, reason: UndoAnswer.refused, message: 'Too many changes at once: resend shortly.');
+    }
+    final refused = _undoTrial(actor, ops);
+    if (refused != null) {
+      final r = refused.reason;
+      return answer(done: false, reason: r == HostReject.permission || r == HostReject.locked || r == HostReject.limit ? UndoAnswer.refused : UndoAnswer.conflict,
+          message: refused.message);
+    }
+    final accepted = _submit(connection, member, Submit(epoch: _epoch, ops: ops), prepaid: true);
     // The sender made none of these itself: it hears of them as confirmed ops, as everyone else does.
     if (accepted.isNotEmpty && _conns.containsKey(connection)) outbox.send(connection, Ops(epoch: _epoch, ops: accepted));
     if (accepted.length == ops.length) return answer(done: true, seqs: [for (final o in accepted) o.seq!]);
+    // The trial passed, so this is a fault in the host, not something the sender did.
     answer(done: false, seqs: [for (final o in accepted) o.seq!], reason: UndoAnswer.refused,
         message: 'Only ${accepted.length} of ${ops.length} inverses were taken.');
+  }
+
+  /// Why the pipeline would refuse one of [ops] (each [actor]'s, in turn), or null when it would take them all:
+  /// size, form, permission, the text lock and the tree's size, checked on the tree as each op leaves it, which
+  /// is then put back exactly as it was.
+  OpRejected? _undoTrial(String actor, List<Op> ops) {
+    var bytes = _treeBytes;
+    try {
+      tree.trial(ops, check: (op) {
+        if (encodeOpBinary(op).length > settings.limits.maxOpBytes) {
+          throw OpRejected(HostReject.limit, 'Over ${settings.limits.maxOpBytes} bytes.');
+        }
+        final problem = opProblem(op, settings.limits);
+        if (problem != null) throw OpRejected(OpRejected.invalid, problem);
+        final denied = _permissionProblem(actor, op);
+        if (denied != null) throw OpRejected(HostReject.permission, denied);
+        if (op is TextOp) {
+          final locked = presence.textProblem(op, _now);
+          if (locked != null) throw OpRejected(HostReject.locked, locked);
+        }
+        // A move's key may grow by the host's tie-break: counted at its longest.
+        bytes += _bytesDelta(op) + (op is MoveOp ? settings.limits.maxKeyLength : 0);
+        if (bytes > settings.maxTreeBytes) throw OpRejected(HostReject.limit, 'The project would pass ${settings.maxTreeBytes} bytes.');
+      });
+    } on OpRejected catch (e) {
+      return e;
+    }
+    return null;
   }
 }

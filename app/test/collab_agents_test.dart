@@ -398,6 +398,251 @@ void main() {
     });
   });
 
+  group('bounds and all or nothing', () {
+    test('the undo log drops its oldest entries past its byte cap, as well as its entry cap', () {
+      expect(maxUndoLogBytes, 64 * 1024 * 1024);
+      expect(UndoLog().maxBytes, maxUndoLogBytes);
+      expect(newRig().host.undoLog.maxBytes, maxUndoLogBytes, reason: 'the host\'s log has the cap');
+      final log = UndoLog(maxBytes: 50000);
+      for (var i = 1; i <= 10; i++) {
+        log.record(SetOp(node: nid(1), field: 'name', value: 'x' * 10000, author: 'a', clientSeq: i, baseSeq: 0, seq: i, time: 0),
+            SetOp(node: nid(1), field: 'name', value: 'y' * 10000, author: 'a', clientSeq: 0, baseSeq: 0));
+      }
+      expect(log.bytes, lessThanOrEqualTo(50000));
+      expect(log.length, lessThan(10));
+      expect(log[10], isNotNull, reason: 'the newest stays');
+      expect(log[1], isNull, reason: 'the oldest went first');
+      expect(log.oldest, 10 - log.length + 1);
+    });
+
+    test('a trial puts the tree back exactly, whether every op goes in or one is refused', () {
+      final t = CollabTree(hostSchema);
+      t.apply(track(nid(1), name: 'a'));
+      t.apply(track(nid(2), name: 'b'));
+      t.apply(TextOp(node: nid(1), field: 'source', value: 'code', lockEpoch: 1, author: 'x', clientSeq: 0, baseSeq: 0));
+      t.apply(DeleteOp(node: nid(2), author: 'x', clientSeq: 0, baseSeq: 0));
+      final before = canonicalJson(t.snapshot());
+      final ops = <Op>[
+        rename(nid(1), 'c'),
+        SetOp(node: nid(1), field: 'source', value: null, author: 'x', clientSeq: 0, baseSeq: 0),
+        ReviveOp(node: nid(2), author: 'x', clientSeq: 0, baseSeq: 0),
+        MoveOp(node: nid(2), parent: nid(1), list: 'items', key: 'V7', author: 'x', clientSeq: 0, baseSeq: 0),
+        InsertOp(parent: nid(2), list: 'items', node: nid(3), key: 'V3', kind: 'clip', fields: const {}, author: 'x', clientSeq: 0, baseSeq: 0),
+        DeleteOp(node: nid(1), author: 'x', clientSeq: 0, baseSeq: 0),
+      ];
+      t.trial(ops);
+      expect(canonicalJson(t.snapshot()), before);
+      expect(() => t.trial([...ops.take(5), rename(nid(9), 'none')]), throwsA(isA<OpRejected>()));
+      expect(canonicalJson(t.snapshot()), before);
+      expect(() => t.trial(ops, check: (op) {
+        if (op is DeleteOp) throw const OpRejected(HostReject.permission, 'no');
+      }), throwsA(isA<OpRejected>().having((e) => e.reason, 'reason', HostReject.permission)));
+      expect(canonicalJson(t.snapshot()), before);
+    });
+
+    test('planning reads the later ops on the nodes involved: a later change elsewhere doesn\'t block an undo', () {
+      final log = UndoLog();
+      final tree = CollabTree(hostSchema);
+      var seq = 0;
+      void add(Op op, String author) {
+        final s = op.withHeader(author: author, seq: ++seq, time: 0);
+        log.record(s, tree.apply(s));
+      }
+
+      add(track(nid(1)), 'ai');
+      add(rename(nid(1), 'ai name'), 'ai');
+      add(track(nid(2)), 'lee');
+      add(rename(nid(2), 'lee'), 'lee');
+      add(InsertOp(parent: nid(2), list: 'items', node: nid(3), key: 'V3', kind: 'clip', fields: const {}, author: 'x', clientSeq: 0, baseSeq: 0), 'lee');
+      expect(log.plan('ai', [1, 2], tree).problem, isNull);
+      expect(log.plan('ai', [2], tree).problem, isNull);
+      add(InsertOp(parent: nid(1), list: 'items', node: nid(4), key: 'V4', kind: 'clip', fields: const {}, author: 'x', clientSeq: 0, baseSeq: 0), 'lee');
+      expect(log.plan('ai', [1, 2], tree).problem, contains('change 6'), reason: 'Lee put a clip inside the AI\'s track');
+      expect(log.plan('ai', [2], tree).problem, isNull, reason: 'the rename is not what the clip depends on');
+      add(rename(nid(1), 'lee name'), 'lee');
+      expect(log.plan('ai', [2], tree).problem, contains('change 7'));
+      expect(log.plan('ai', List.generate(maxUndoSeqs + 1, (i) => i + 1), tree).problem, contains('$maxUndoSeqs'));
+    });
+
+    test('an undo names at most $maxUndoSeqs changes, and permission is checked before any planning', () async {
+      final rig = newRig();
+      final host = await join(rig, hostKey);
+      final kim = await join(rig, kimKey);
+      final lee = await join(rig, leeKey);
+      final ai = await kim.agents.bring('agent', 'Claude');
+      await pump(rig);
+      kim.client.edit(track(nid(1)), as: ai.id);
+      await pump(rig);
+      final many = List.generate(maxUndoSeqs + 1, (i) => i + 1);
+      expect((await kim.agents.undo(author: ai.id, seqs: many)).reason, UndoAnswer.invalid, reason: 'the client never sends it');
+      final cs = kim.client.reserveClientSeqs(many.length);
+      kim.client.sendSide((e) => UndoRequest(epoch: e, author: ai.id, seqs: many, clientSeq: cs));
+      await pump(rig);
+      final a = kim.notices.whereType<UndoAnswer>().last;
+      expect([a.done, a.reason], [false, UndoAnswer.invalid]);
+      expect(a.message, contains('$maxUndoSeqs'));
+      // Lee renames the AI's track (a later change depends on its insert), and Kim becomes a viewer: the undo is
+      // refused for want of permission, before the host plans it.
+      lee.client.edit(rename(nid(1), 'Lee'));
+      host.client.edit(AccessOp(member: kimKey.memberId, grants: Role.viewer.grants, author: 'x', clientSeq: 0, baseSeq: 0));
+      await pump(rig);
+      final r = await () async {
+        final out = kim.agents.undo(author: ai.id, seqs: [rig.host.tail.firstWhere((o) => o.author == ai.id).seq!]);
+        await pump(rig);
+        return out;
+      }();
+      expect([r.done, r.reason], [false, UndoAnswer.refused], reason: r.message);
+    });
+
+    test('an undo goes in whole or not at all: the rate tokens for all of it are taken first, and a refusal pins nothing', () async {
+      useTestFloor();
+      final rig = HostRig(
+          cfg: SessionConfig(sessionId: 'sess1', owner: hostKey.memberId, hostApp: appVersion, fileVersion: 7),
+          settings: const HostSettings(opBurst: 4, opsPerSecond: 1));
+      await join(rig, hostKey);
+      final kim = await join(rig, kimKey);
+      final ai = await kim.agents.bring('agent', 'Claude');
+      await pump(rig);
+      kim.client.edit(track(nid(1), name: 'Drums'), as: ai.id);
+      kim.client.edit(rename(nid(1), 'one'), as: ai.id);
+      kim.client.edit(rename(nid(1), 'two'), as: ai.id);
+      await pump(rig);
+      expect(rig.host.tree.node(nid(1))!.fields['name'], 'two');
+      final seqs = kim.client.recentBy(ai.id).skip(1).toList();
+      final cs = kim.client.reserveClientSeqs(seqs.length);
+      final req = UndoRequest(epoch: kim.client.epoch, author: ai.id, seqs: seqs, clientSeq: cs);
+      // One token left, two inverses: none goes in.
+      final seq = rig.host.seq;
+      kim.client.sendSide((_) => req);
+      await pump(rig);
+      var a = kim.notices.whereType<UndoAnswer>().last;
+      expect([a.done, a.seqs], [false, isEmpty], reason: a.message);
+      expect(rig.host.seq, seq);
+      expect(rig.host.tree.node(nid(1))!.fields['name'], 'two', reason: 'not half undone');
+      // The same request once the bucket holds two tokens: it was not pinned as refused, and goes in whole (on those
+      // two: the pipeline doesn't take them again).
+      rig.clock.now += 1000;
+      kim.client.sendSide((e) => UndoRequest(epoch: e, author: ai.id, seqs: seqs, clientSeq: cs));
+      await pump(rig);
+      a = kim.notices.whereType<UndoAnswer>().last;
+      expect(a.done, isTrue, reason: a.message);
+      expect(a.seqs.length, 2);
+      expect(rig.host.tree.node(nid(1))!.fields['name'], 'Drums');
+    });
+
+    test('an owner may register at most $maxAgentIdsPerOwner agent ids in a session, ever', () async {
+      final rig = newRig();
+      await join(rig, hostKey);
+      final kim = await join(rig, kimKey);
+      for (var i = 0; i < maxAgentIdsPerOwner; i++) {
+        final a = await kim.agents.bring('a$i', 'AI $i');
+        await pump(rig);
+        expect(a.status, AgentStatus.joined, reason: 'agent $i');
+        kim.agents.leave('a$i');
+        await pump(rig);
+      }
+      expect(rig.host.agents.idsOf(kimKey.memberId).length, maxAgentIdsPerOwner);
+      final over = await kim.agents.bring('more', 'One more');
+      await pump(rig);
+      expect(over.status, AgentStatus.refused);
+      expect(over.reason, AgentAnswer.tooMany);
+      expect(rig.host.agents.owners.length, maxAgentIdsPerOwner, reason: 'the host remembers no more');
+      // One it had before may come back.
+      final again = await kim.agents.bring('a0', 'AI 0');
+      await pump(rig);
+      expect(again.status, AgentStatus.joined);
+    });
+
+    test('an agent can\'t join under an id a member already holds', () async {
+      final rig = newRig();
+      final squatter = agentIdOf(kimKey.memberId, 'agent');
+      final state = SessionState(
+          config: SessionConfig(sessionId: 'sess1', owner: hostKey.memberId, hostApp: appVersion, fileVersion: 7),
+          grants: {hostKey.memberId: Role.owner.grants, squatter: Role.viewer.grants},
+          tokens: {squatter: 'a' * 64},
+          epoch: 1,
+          seq: 0);
+      rig.host = HostCore.continueSession(
+          state: state, schema: hostSchema, replica: CollabTree(hostSchema), seq: 0, storage: MemoryHostStorage(), outbox: rig.net,
+          hostApp: appVersion, clock: rig.clock.call, passwordCheck: inlineCheck);
+      rig.net.attach(rig.host);
+      final kim = await join(rig, kimKey);
+      expect(kim.client.joined, isTrue);
+      final ai = await kim.agents.bring('agent', 'Claude');
+      await pump(rig);
+      expect(ai.status, AgentStatus.refused);
+      expect(ai.reason, AgentAnswer.taken);
+      expect(rig.host.agents.ownerOf(squatter), isNull);
+    });
+
+    test('the host\'s cap and removal hold for every agent of the owner, new local ids included', () async {
+      final rig = newRig();
+      final host = await join(rig, hostKey);
+      final kim = await join(rig, kimKey);
+      host.client.edit(track(nid(1)));
+      await pump(rig);
+      final ai = await kim.agents.bring('agent', 'Claude');
+      await pump(rig);
+      host.client.edit(AccessOp(
+          member: ai.id, grants: const [Grant(Capability.view, rootId), Grant(Capability.editContent, rootId)], author: 'x', clientSeq: 0, baseSeq: 0));
+      await pump(rig);
+      // A new local id is capped as well.
+      final other = await kim.agents.bring('other', 'Other');
+      await pump(rig);
+      expect(other.status, AgentStatus.joined);
+      expect(other.effective.map((g) => g.capability).toSet(), {Capability.view, Capability.editContent});
+      final add = kim.client.edit(track(nid(2)), as: other.id);
+      await pump(rig);
+      expect(kim.client.change(add.id)!.reason, HostReject.permission);
+      kim.client.discardDrafts();
+      // Removing one removes them all, and a new local id can't come back.
+      host.client.edit(AccessOp(member: ai.id, grants: const [], author: 'x', clientSeq: 0, baseSeq: 0));
+      await pump(rig);
+      expect([ai.status, other.status], [AgentStatus.refused, AgentStatus.refused]);
+      expect(other.reason, AgentAnswer.removed);
+      final third = await kim.agents.bring('third', 'Third');
+      await pump(rig);
+      expect(third.status, AgentStatus.refused);
+      expect(third.reason, AgentAnswer.removed);
+      expect(host.agents.roster, isEmpty);
+    });
+
+    test('an agent breaks another member\'s lock only within its owner\'s grants, whatever its cap says', () async {
+      final rig = newRig();
+      final host = await join(rig, hostKey);
+      final kim = await join(rig, kimKey);
+      final ai = await kim.agents.bring('agent', 'Claude');
+      await pump(rig);
+      // The host's cap names manage access (the host has it to give); Kim, a collaborator, doesn't.
+      host.client.edit(AccessOp(
+          member: ai.id, grants: [...Role.collaborator.grants, const Grant(Capability.manageAccess, rootId)],
+          author: 'x', clientSeq: 0, baseSeq: 0));
+      await pump(rig);
+      expect(rig.host.permissions.holds(ai.id, Capability.manageAccess, rootId), isTrue);
+      expect(rig.host.mayBreakLocks(kimKey.memberId), isFalse);
+      expect(rig.host.mayBreakLocks(ai.id), isFalse, reason: 'never more than its owner');
+      expect(rig.host.mayBreakLocks(hostKey.memberId), isTrue);
+    });
+
+    test('an approved edit whose re-check finds native code in a live session waits again as native code', () {
+      final ws = FakeWorkspace()..trustNative = true;
+      final settings = ConnectorSettings(approvalWaitSeconds: 0, autoAllow: AutoAllow.nothing);
+      final book = AgentEditBook(workspace: ws, settings: () => settings);
+      const cpp = [{'op': 'set', 'node': 'root', 'field': 'cpp_components', 'value': <Object?>[]}];
+      final r = book.submit(book.preview(cpp), label: 'x', tool: 'caw_apply_edit', agent: AgentIdentity.local, client: 'T');
+      expect(r.status, RequestStatus.pending);
+      expect(r.category, isNot(AgentCategory.native), reason: 'trusted native code outside a session');
+      // A live session began before the user answered.
+      ws.live = true;
+      book.allowOnce(r.id);
+      expect(r.status, RequestStatus.pending, reason: 'the approval was not for native code');
+      expect(r.category, AgentCategory.native);
+      expect(r.nativeChanges, isNotEmpty, reason: 'the prompt shows the native code now');
+      book.allowOnce(r.id);
+      expect(r.status, RequestStatus.applied);
+    });
+  });
+
   test('in a live session native code still asks, whatever the level, rules or trust say', () async {
     final ws = FakeWorkspace()
       ..live = true

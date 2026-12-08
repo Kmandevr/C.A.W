@@ -29,6 +29,10 @@ bool isValidAgentLocalId(String id) => _localId.hasMatch(id);
 /// The most agents one member may bring, and the most a session holds.
 const int maxAgentsPerOwner = 4, maxAgentsPerSession = 64;
 
+/// The most agent ids one member may ever register in a session (each local id is another): the host remembers
+/// every agent id that joined, with the session, so this keeps that record bounded.
+const int maxAgentIdsPerOwner = 16;
+
 /// What the owner's device key signs to vouch for an agent: the session, the owner, the agent's local id and name,
 /// and the grants the owner gives it (null: as many as the owner has). Every member can check it, so the host
 /// can't make up an agent for someone.
@@ -138,10 +142,13 @@ class AgentRecord {
 }
 
 /// The host's agents: live registrations (in memory: an owner registers its agents again after a reconnect) and
-/// which member owns each agent id that ever acted (kept with the session, so dedupe and undo survive a restart).
+/// which member owns each agent id that ever joined (kept with the session, so dedupe and undo survive a restart;
+/// at most [maxAgentIdsPerOwner] per owner). The host's cap on an agent, and its removal, hold for every agent of
+/// that owner: the cap is set on one agent id ([capOf]), so a new local id doesn't get round it.
 class AgentRegistry {
   final _records = <String, AgentRecord>{};
   final _owners = <String, String>{};
+  final _byOwner = <String, Set<String>>{};
 
   /// Which member owns each agent id the session has seen.
   Map<String, String> get owners => Map.unmodifiable(_owners);
@@ -158,14 +165,48 @@ class AgentRegistry {
   List<AgentRecord> agentsOf(String owner) => [for (final r in _records.values) if (r.owner == owner) r];
 
   /// Every agent id [owner] ever had.
-  Iterable<String> idsOf(String owner) => [for (final e in _owners.entries) if (e.value == owner) e.key];
+  Iterable<String> idsOf(String owner) => List.unmodifiable(_byOwner[owner] ?? const <String>{});
 
   /// Records that [agent] belongs to [owner]; false when it already belongs to someone else.
   bool remember(String agent, String owner) {
     final had = _owners[agent];
     if (had != null) return had == owner;
     _owners[agent] = owner;
+    (_byOwner[owner] ??= {}).add(agent);
     return true;
+  }
+
+  /// Forgets every agent id of [owner] (the host forgot the member); returns them.
+  List<String> forgetOwner(String owner) {
+    final ids = (_byOwner.remove(owner) ?? const <String>{}).toList();
+    for (final id in ids) {
+      _owners.remove(id);
+      _records.remove(id);
+    }
+    return ids;
+  }
+
+  /// The id whose grants are [agent]'s cap from the host: its own when it has one, else that of another agent of
+  /// its owner ([owner] when [agent] isn't remembered yet), as a cap or removal holds for every agent of an owner;
+  /// null when none is capped.
+  String? capOf(Permissions permissions, String agent, {String? owner}) {
+    if (permissions.isKnown(agent)) return agent;
+    final o = owner ?? ownerOf(agent);
+    return o == null ? null : ownerCap(permissions, o);
+  }
+
+  /// The agent id of [owner]'s that holds the host's cap on its agents, or null when none is capped.
+  String? ownerCap(Permissions permissions, String owner) {
+    for (final id in _byOwner[owner] ?? const <String>{}) {
+      if (permissions.isKnown(id)) return id;
+    }
+    return null;
+  }
+
+  /// Whether the host removed [agent] (or another agent of its owner): its cap has no `view`.
+  bool removed(Permissions permissions, String agent, {String? owner}) {
+    final cap = capOf(permissions, agent, owner: owner);
+    return cap != null && !permissions.canView(cap);
   }
 
   void put(AgentRecord r) => _records[r.id] = r;
@@ -177,7 +218,7 @@ class AgentRegistry {
   }
 
   /// Whether [agent] may use [capability] at [node]: its owner may, the owner's own limits for it allow it, and the
-  /// host's cap (grants set on the agent id by an `access` op, when there is one) allows it.
+  /// host's cap (grants set by an `access` op on it or on another agent of its owner, [capOf]) allows it.
   bool allows(Permissions permissions, CollabTree tree, String agent, Capability capability, String? node) {
     final r = _records[agent];
     final owner = ownerOf(agent);
@@ -185,7 +226,8 @@ class AgentRegistry {
     if (!permissions.allows(tree, owner, capability, node)) return false;
     final req = r?.requested;
     if (req != null && !req.allows(tree, agent, capability, node)) return false;
-    if (permissions.isKnown(agent) && !permissions.allows(tree, agent, capability, node)) return false;
+    final cap = capOf(permissions, agent);
+    if (cap != null && !permissions.allows(tree, cap, capability, node)) return false;
     return true;
   }
 

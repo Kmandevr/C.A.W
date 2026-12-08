@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import '../host/agents.dart';
+import '../host/author_undo.dart' show maxUndoSeqs;
 import '../host/messages.dart';
 import '../net/device_key.dart';
 import '../ops.dart';
@@ -222,8 +223,12 @@ class AgentMembers {
   /// Undoes confirmed ops [seqs] by [author]: as this member, or as its agent [asAgent] (which may undo only its
   /// own). The host refuses it when this member may not undo that author's ops (only its own, its agents', or
   /// anyone's as the session's owner or a member who manages access) or a later change depends on one of them.
+  /// All of it goes in or none; at most [maxUndoSeqs] changes at once.
   Future<UndoOutcome> undo({required String author, required List<int> seqs, String? asAgent}) {
     if (seqs.isEmpty) return Future.value(const UndoOutcome(done: false, reason: UndoAnswer.invalid, message: 'Nothing to undo.'));
+    if (seqs.length > maxUndoSeqs) {
+      return Future.value(const UndoOutcome(done: false, reason: UndoAnswer.invalid, message: 'At most $maxUndoSeqs changes in one undo.'));
+    }
     if (!client.joined) return Future.value(const UndoOutcome(done: false, reason: UndoAnswer.invalid, message: 'Not connected to the session.'));
     if (!client.hostSupportsAgents) {
       return Future.value(const UndoOutcome(

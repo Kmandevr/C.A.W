@@ -128,12 +128,13 @@ class _Bucket {
   double tokens;
   int at;
 
-  /// Takes one token from a bucket of [burst] that refills [perSecond]; false when empty.
-  bool take(int now, int burst, num perSecond) {
+  /// Takes [n] tokens at once from a bucket of [burst] that refills [perSecond]; false (taking none) when it
+  /// holds fewer.
+  bool take(int now, int burst, num perSecond, [int n = 1]) {
     tokens = min(burst.toDouble(), tokens + (now - at) * perSecond / 1000);
     at = now;
-    if (tokens < 1) return false;
-    tokens -= 1;
+    if (tokens < n) return false;
+    tokens -= n;
     return true;
   }
 }
@@ -240,7 +241,7 @@ class HostCore {
   final agents = AgentRegistry();
   final undoLog = UndoLog();
 
-  late final _rules = PresenceRules(exists: _exists, mayEdit: _mayEdit, mayBreak: _manages);
+  late final _rules = PresenceRules(exists: _exists, mayEdit: _mayEdit, mayBreak: mayBreakLocks);
 
   HostState _state = HostState.running;
   int _epoch = 1, _epochStartSeq = 0, _seq = 0, _lsn = 0;
@@ -374,7 +375,8 @@ class HostCore {
         clock: clock ?? _wallClock, passwordCheck: passwordCheck, random: random ?? Random.secure(), faults: faults);
     h.tree = CollabTree.fromSnapshot(schema, jsonDecode(jsonEncode(replica.snapshot())), opLimits: settings.limits);
     h._treeBytes = h._measureTree();
-    if (state.grants.length > settings.maxKnownMembers) throw ArgumentError('over ${settings.maxKnownMembers} members');
+    // Members, and at most one host's cap per member's agents (host_agents.dart).
+    if (state.grants.length > 2 * settings.maxKnownMembers) throw ArgumentError('over ${settings.maxKnownMembers} members');
     for (final e in state.grants.entries) {
       h.permissions.set(e.key, e.value);
     }
@@ -911,10 +913,11 @@ class HostCore {
     return most;
   }
 
-  bool _takeToken(String member) {
+  /// Takes [n] of [member]'s op tokens, all or none.
+  bool _takeToken(String member, [int n = 1]) {
     final now = _now;
     final b = _buckets[member] ??= _Bucket(settings.opBurst.toDouble(), now);
-    return b.take(now, settings.opBurst, settings.opsPerSecond);
+    return b.take(now, settings.opBurst, settings.opsPerSecond, n);
   }
 
   void _step(PipelineStep s) {
@@ -957,8 +960,9 @@ class HostCore {
 
   int _measureTree() => utf8Length(jsonEncode(tree.snapshot()));
 
-  /// Orders [msg]'s ops from [member] (or its agents) and returns those accepted.
-  List<Op> _submit(String connection, String member, Submit msg) {
+  /// Orders [msg]'s ops from [member] (or its agents) and returns those accepted. [prepaid]: the caller took the
+  /// rate tokens for the whole batch (an undo, all or nothing).
+  List<Op> _submit(String connection, String member, Submit msg, {bool prepaid = false}) {
     _step(PipelineStep.received);
     final replies = <HostMessage>[];
     void reject(int cs, String reason, String message, {bool record = true}) {
@@ -1011,7 +1015,7 @@ class HostCore {
         reject(op.clientSeq, HostReject.limit, 'Over ${settings.limits.maxOpBytes} bytes.');
         continue;
       }
-      if (!_takeToken(member)) {
+      if (!prepaid && !_takeToken(member)) {
         reject(op.clientSeq, HostReject.rateLimited, 'Too many changes at once: resend shortly.', record: false);
         continue;
       }
@@ -1064,7 +1068,7 @@ class HostCore {
         continue;
       }
       _seq++;
-      undoLog.record(stamped, inverse);
+      undoLog.record(stamped, inverse, opBytes: size);
       _treeBytes += delta + (newKey == null ? 0 : newKey.length);
       if (stamped is AccessOp) {
         if (_applyAccess(stamped)) kicked.add(stamped.member);
@@ -1118,9 +1122,16 @@ class HostCore {
   /// the invites that member made are revoked too.
   bool _applyAccess(AccessOp op) {
     permissions.set(op.member, op.grants);
-    if (agents.ownerOf(op.member) != null) {
-      // The host's cap on an agent: it never kicks a connection (the agent has none of its own).
-      _agentCapped(op.member);
+    final owner = agents.ownerOf(op.member);
+    if (owner != null) {
+      // The host's cap on an agent holds for every agent of its owner: it is kept on this id alone ([capOf]), so
+      // a new local id can't get round a cap or a removal. It never kicks a connection (an agent has none).
+      for (final id in agents.idsOf(owner)) {
+        if (id != op.member) permissions.remove(id);
+      }
+      for (final r in agents.agentsOf(owner)) {
+        _agentCapped(r.id);
+      }
       return false;
     }
     _granted.add(op.member);
@@ -1196,12 +1207,14 @@ class HostCore {
   }
 
   /// Forgets ids that were never active: not the owner, not connected, never given access by an access change,
-  /// no confirmed op, and unseen for [HostSettings.idleIdPruneMs]. Returns how many it forgot.
+  /// no confirmed op, no AI the host capped or removed, and unseen for [HostSettings.idleIdPruneMs]. Their agent
+  /// ids go with them. Returns how many it forgot.
   int _pruneIdle() {
     final now = _now, online = connectedMembers;
     final gone = [
       for (final m in _tokens.keys)
         if (m != config.owner && !online.contains(m) && !_granted.contains(m) && !_active.contains(m) &&
+            agents.ownerCap(permissions, m) == null &&
             now - (_lastSeen[m] ?? 0) >= settings.idleIdPruneMs)
           m,
     ];
@@ -1214,6 +1227,11 @@ class HostCore {
 
   void _forget(Iterable<String> ids) {
     for (final m in ids) {
+      // Its agents go with it (an owner forgotten never acted, so neither did they).
+      for (final a in agents.forgetOwner(m)) {
+        permissions.remove(a);
+        _seen.remove(a);
+      }
       _tokens.remove(m);
       permissions.remove(m);
       _lastSeen.remove(m);
@@ -1224,6 +1242,12 @@ class HostCore {
   }
 
   bool _manages(String member) => member == config.owner || permissions.holds(member, Capability.manageAccess, rootId);
+
+  /// Whether [member] may break another member's lock: the owner or a member who manages access; an agent only
+  /// within its owner's grants and the host's cap ([AgentRegistry.allows]), never by its cap alone.
+  bool mayBreakLocks(String member) => agents.ownerOf(member) != null
+      ? agents.allows(permissions, tree, member, Capability.manageAccess, rootId)
+      : _manages(member);
 
   // Role first, so a self-reported score never lifts a member over the owner or a manager.
   int _tier(String member) => member == config.owner
@@ -1460,7 +1484,7 @@ class HostCore {
       _state = HostState.values.byName(s['state'] as String);
       _endedAt = s['endedAt'] as int?;
       final grants = grantsFromJson(s['grants'] as Map);
-      if (grants.length > settings.maxKnownMembers) throw const FormatException('too many members');
+      if (grants.length > 2 * settings.maxKnownMembers) throw const FormatException('too many members');
       for (final e in grants.entries) {
         permissions.set(e.key, e.value);
       }

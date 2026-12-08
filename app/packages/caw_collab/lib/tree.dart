@@ -131,7 +131,28 @@ class CollabTree {
   ///
   /// Assumption: `access`, `checkpoint` and `restore` change no tree state (permissions, history and the host's
   /// expansion of a restore are later steps); they are checked for form and return no inverse.
-  Op? apply(Op op) {
+  Op? apply(Op op) => _apply(op, null);
+
+  /// Applies [ops] in order to see whether every one would go in, then puts the tree back exactly as it was: only
+  /// what the ops touched is restored, so it costs what the ops cost, not a copy of the tree. [check] runs before
+  /// each op on the tree as it stands then (after the ops before it) and may throw [OpRejected] to refuse it.
+  /// Throws the first [OpRejected]; the tree is unchanged either way.
+  void trial(List<Op> ops, {void Function(Op op)? check}) {
+    final undo = <void Function()>[];
+    try {
+      for (final op in ops) {
+        check?.call(op);
+        _apply(op, undo);
+      }
+    } finally {
+      for (final u in undo.reversed) {
+        u();
+      }
+    }
+  }
+
+  // [undo], when given, gets what puts back exactly what the op changed (a trial's roll-back).
+  Op? _apply(Op op, List<void Function()>? undo) {
     final problem = opProblem(op, opLimits);
     if (problem != null) throw OpRejected(OpRejected.invalid, problem);
     Op inv(Op o) => o.withHeader(author: op.author, clientSeq: 0, baseSeq: 0);
@@ -144,12 +165,14 @@ class CollabTree {
         }
         _fieldCheck(n.kind, op.field, op.value);
         final old = n.fields[op.field];
+        _journalField(undo, n, op.field);
         _write(n, op.field, op.value);
         return inv(SetOp(node: n.id, field: op.field, value: old, author: op.author, clientSeq: 0, baseSeq: 0));
       case TextOp():
         final n = _visible(op.node);
         if (!schema.isText(n.kind, op.field)) throw OpRejected(OpRejected.schema, '${n.kind}.${op.field} is not a text field');
         final old = n.fields[op.field];
+        _journalField(undo, n, op.field);
         _write(n, op.field, op.value);
         return old is String
             ? inv(TextOp(node: n.id, field: op.field, value: old, lockEpoch: op.lockEpoch, author: op.author, clientSeq: 0, baseSeq: 0))
@@ -171,6 +194,10 @@ class CollabTree {
         });
         _nodes[n.id] = n;
         _link(n);
+        undo?.add(() {
+          _unlink(n);
+          _nodes.remove(n.id);
+        });
         return inv(DeleteOp(node: n.id, author: op.author, clientSeq: 0, baseSeq: 0));
       case MoveOp():
         if (op.node == rootId) throw const OpRejected(OpRejected.root, 'the root cannot move');
@@ -184,17 +211,27 @@ class CollabTree {
         }
         if (_depth(p) + 1 + _height(n, 0) > limits.maxDepth) throw OpRejected(OpRejected.limit, 'deeper than ${limits.maxDepth}');
         final back = MoveOp(node: n.id, parent: n.parent, list: n.list, key: n.key, author: op.author, clientSeq: 0, baseSeq: 0);
+        final (wasParent, wasList, wasKey) = (n._parent, n._list, n._key);
         _unlink(n);
         n
           .._parent = p.id
           .._list = op.list
           .._key = op.key;
         _link(n);
+        undo?.add(() {
+          _unlink(n);
+          n
+            .._parent = wasParent
+            .._list = wasList
+            .._key = wasKey;
+          _link(n);
+        });
         return inv(back);
       case DeleteOp():
         if (op.node == rootId) throw const OpRejected(OpRejected.root, 'the root cannot be deleted');
         final n = _visible(op.node);
         n._deleted = true;
+        undo?.add(() => n._deleted = false);
         return inv(ReviveOp(node: n.id, author: op.author, clientSeq: 0, baseSeq: 0));
       case ReviveOp():
         final n = _nodes[op.node];
@@ -205,12 +242,14 @@ class CollabTree {
         if (!isVisible(n.parent)) throw OpRejected(OpRejected.targetDeleted, 'the parent of ${op.node} is deleted');
         _singleCheck(_nodes[n.parent]!, n.list, n.id);
         n._deleted = false;
+        undo?.add(() => n._deleted = true);
         return inv(DeleteOp(node: n.id, author: op.author, clientSeq: 0, baseSeq: 0));
       case BlobOp():
         // Assets are immutable by hash: the same declaration again changes nothing; a different one is refused.
         final had = _blobs[op.hash];
         if (had == null) {
           _blobs[op.hash] = op;
+          undo?.add(() => _blobs.remove(op.hash));
         } else if (canonicalJson(had.bodyJson()) != canonicalJson(op.bodyJson())) {
           throw OpRejected(OpRejected.blobConflict, '${op.hash} was declared with other metadata');
         }
@@ -352,6 +391,19 @@ class CollabTree {
   void _fieldCheck(String kind, String field, Object? value) {
     final p = schema.fieldProblem(kind, field, value);
     if (p != null) throw OpRejected(OpRejected.schema, p);
+  }
+
+  // What puts [n]'s [field] back as it is now, for a trial's roll-back.
+  static void _journalField(List<void Function()>? undo, TreeNode n, String field) {
+    if (undo == null) return;
+    final had = n._fields.containsKey(field), old = n._fields[field];
+    undo.add(() {
+      if (had) {
+        n._fields[field] = old;
+      } else {
+        n._fields.remove(field);
+      }
+    });
   }
 
   void _write(TreeNode n, String field, Object? value) {

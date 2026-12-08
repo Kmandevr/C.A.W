@@ -124,7 +124,10 @@ class AgentRequest {
   /// as the AI's words.
   final String label;
   final String tool;
-  final AgentCategory category;
+
+  /// What it is; an edit approved as another category whose re-check finds native code becomes [AgentCategory.native]
+  /// and waits again.
+  AgentCategory category;
   final AgentIdentity agent;
 
   /// The client's self-reported name (display only).
@@ -486,7 +489,8 @@ class AgentEditBook {
   }
 
   /// The user's "Allow once": an edit applies to the project as it is now (re-checked: if it no longer applies, or
-  /// an undo's target changed since, it fails and nothing changes); another call goes ahead, or, if the AI's call
+  /// an undo's target changed since, it fails and nothing changes; if it now changes native code it wasn't asked as,
+  /// it stays pending as native code); another call goes ahead, or, if the AI's call
   /// already answered "pending", its next call of that tool does. Null when no pending request has that id.
   AgentRequest? allowOnce(String id) {
     final r = byId(id);
@@ -539,6 +543,14 @@ class AgentEditBook {
         if (refused != null) throw EditRefused(refused);
         final ops = p.ops;
         final again = _check(tree, [for (final op in ops) (_) => op], atLeast: p.category);
+        if (again.category == AgentCategory.native && r.category != AgentCategory.native) {
+          // The project changed since it was asked (a live session began, a component's trust went): the approval
+          // was not for native code, so it waits again, shown as native code, for an answer that is.
+          r.category = AgentCategory.native;
+          p.native = again.native;
+          _changes.add(r);
+          return;
+        }
         p = EditPreview(again.ops, again.inverses, again.next, again.touched, again.after, again.hidden, p.changes,
             p.category, p.created, const []);
       }

@@ -1,7 +1,8 @@
 // The live session's song in the editor (behind the collaboration flag): hosting from an open project seeds the
 // session's tree with it, its sounds declared by content id and sent to the host; joining opens the session's song as
 // a session-only copy (its id the session's, so the copy rule holds save and export back). Every edit of the open
-// song goes up as tree ops (the edited project as a tree, against the session's view: tree_diff.dart); other
+// song goes up as tree ops (the edited project as a tree, against the session's tree as the project last stood for
+// it, so a change that came down meanwhile stays: tree_diff.dart); other
 // members' changes come down as one edit of the open project through the usual project update, no step of this
 // user's undo (simple sets as ops in place, anything else as the whole project). A refused edit rolls back: the
 // session's view drops it and the project follows. Paths are each device's own: a sound is named on this device by
@@ -62,6 +63,11 @@ class SongBridge extends ChangeNotifier implements AgentSessionSink {
   String? _sessionId;
   bool _opening = false, _dirty = false, _applying = false, _paused = false, _attached = false;
   Timer? _pushTimer, _pullTimer;
+
+  // The session's tree as the open project last stood for it (after a pull or a push; null: the view). A push sends
+  // what the project has beyond it, never the difference from the view, so a change that came down meanwhile (not
+  // pulled yet) is never undone by this device's edit.
+  CollabTree? _base;
 
   // This device's path of each sound by the session's, and back (only those that differ).
   Map<String, String> _toShared = {};
@@ -167,6 +173,7 @@ class SongBridge extends ChangeNotifier implements AgentSessionSink {
     _uploads.clear();
     refusal = null;
     _paused = false;
+    _base = null;
     if (session.isHosting) {
       // The open project seeds the session: everything it holds goes up as ops, its sounds declared.
       _client = c;
@@ -227,6 +234,7 @@ class SongBridge extends ChangeNotifier implements AgentSessionSink {
     _client = null;
     _dirty = false;
     _paused = false;
+    _base = null;
     _agentEdits.clear();
     state.foreignSongId = null;
     notifyListeners();
@@ -265,10 +273,18 @@ class SongBridge extends ChangeNotifier implements AgentSessionSink {
       _schedulePull();
       return;
     }
-    for (final op in treeDiff(c.view, want, author: c.member)) {
+    final from = _base ?? c.view;
+    _base = want;
+    for (final op in treeDiff(from, want, author: c.member)) {
       try {
         c.edit(op);
-      } on OpRejected {
+      } on OpRejected catch (e) {
+        // A change that came down meanwhile took its node (deleted it, filled its place): it wins, and the pull
+        // that follows rolls this one back in the project.
+        if (_conflicts.contains(e.reason)) {
+          _schedulePull();
+          continue;
+        }
         _refused('This change is over the session\'s limits.');
         _schedulePull();
         break;
@@ -280,6 +296,12 @@ class SongBridge extends ChangeNotifier implements AgentSessionSink {
     }
     _declareSounds(c);
   }
+
+  /// Why the view refuses an op when a change that came down meanwhile got there first.
+  static const _conflicts = {
+    OpRejected.unknownNode, OpRejected.targetDeleted, OpRejected.duplicateNode, OpRejected.notDeleted, OpRejected.occupied,
+    OpRejected.cycle,
+  };
 
   /// [p] as the session's tree: its sounds named by the session's paths, its own fields as the session has them.
   CollabTree _shared(ProjectDoc p, CollabTree view) {
@@ -369,14 +391,24 @@ class SongBridge extends ChangeNotifier implements AgentSessionSink {
     }
     // This user's own edits go up first, as theirs, so none of them rides in the AI's.
     if (_dirty || _pushTimer != null) _push();
-    final CollabTree want;
+    // The AI's edit is what [next] has beyond the open project it was made on, not beyond the view: a change that
+    // came down and isn't in the project yet stays.
+    final CollabTree base, want;
     try {
+      base = _shared(state.project, c.view);
       want = _shared(next, c.view);
     } on Object {
       throw StateError('This change is over the session\'s limits');
     }
+    final ops = treeDiff(base, want, author: me.id);
+    // All of it or none: a change that came down meanwhile may have taken a node it edits.
+    try {
+      c.view.trial(ops);
+    } on OpRejected catch (e) {
+      throw StateError('The session changed what the edit touches: ${e.message}');
+    }
     final made = <int>[];
-    for (final op in treeDiff(c.view, want, author: me.id)) {
+    for (final op in ops) {
       try {
         made.add(c.edit(op, as: me.id).id);
       } on OpRejected catch (e) {
@@ -437,6 +469,7 @@ class SongBridge extends ChangeNotifier implements AgentSessionSink {
     try {
       final local = _shared(state.project, view);
       final remote = treeDiff(local, view, author: 'session');
+      _base = local;
       if (remote.isNotEmpty) {
         _applying = true;
         try {
@@ -451,6 +484,7 @@ class SongBridge extends ChangeNotifier implements AgentSessionSink {
         } finally {
           _applying = false;
         }
+        _base = _shared(state.project, view);
       }
     } on Object catch (e) {
       // The session's tree as a project was refused by the project reader: the open project stays as it is.

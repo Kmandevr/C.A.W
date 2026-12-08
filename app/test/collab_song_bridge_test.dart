@@ -404,6 +404,24 @@ void main() {
     expect(kim.link.client.drafts, isEmpty);
   });
 
+  String bassNode(SyncClient c) => c.view.children(rootId, 'tracks').firstWhere((id) => c.view.node(id)!.fields['id'] == 'tbass0001');
+
+  test('an edit that goes up after another member\'s change came down, before it was pulled, keeps that change', () async {
+    await start();
+    await converged('the seed');
+    final bass = bassNode(host.link.client);
+    // Kim turns the drums down; her push waits for its timer while the host's rename of the bass reaches her view.
+    kim.state.mixLayer(kim.layer('tdrums001'), volume: 0.4);
+    host.link.client.edit(SetOp(node: bass, field: 'name', value: 'Host bass', author: hostId, clientSeq: 0, baseSeq: 0));
+    await net.settle();
+    expect(kim.link.client.view.node(bass)!.fields['name'], 'Host bass', reason: 'it reached Kim\'s view');
+    expect(kim.layer('tbass0001').name, 'Bass', reason: 'not in her project yet');
+    await converged('both changes');
+    expect(host.layer('tdrums001').volume, 0.4);
+    expect(host.layer('tbass0001').name, 'Host bass', reason: 'Kim\'s push did not undo it');
+    expect(kim.layer('tbass0001').name, 'Host bass');
+  });
+
   test('leaving without a copy drops the session-only copy', () async {
     await start();
     await converged('the seed');
@@ -665,6 +683,38 @@ void main() {
       // Outside a session the connector applies to the project as before.
       await lee.session.leave();
       expect(ws.liveSession, isFalse);
+    } finally {
+      lee.dispose();
+    }
+  });
+  test('an AI\'s edit made while another member\'s change hasn\'t reached the project keeps that change', () async {
+    await start();
+    final key = await DeviceKey.fromSeed(Uint8List.fromList(List.filled(32, 7)));
+    final lee = Device(MemoryLink(net, key.memberId, Directory('${root.path}/lee')..createSync()));
+    lee.link.agents = AgentMembers(client: lee.link.client, key: key);
+    try {
+      await lee.session.join(InviteLink.create(addresses: ['10.0.0.1'], port: 1, sessionId: sessionId, fingerprint: 'ab' * 32), name: 'Lee');
+      await until(() => lee.state.project.id == lee.session.sessionProjectId, 'lee opened the session copy');
+      cleanup.add(lee.state.audioDirectory);
+      final ws = AppAgentWorkspace(AppStateAgentHost(lee.state));
+      final settings = ConnectorSettings(approvalWaitSeconds: 0, autoAllow: AutoAllow.everything);
+      final book = AgentEditBook(workspace: ws, settings: () => settings);
+      const claude = AgentIdentity(id: 'agent', name: 'Claude');
+      AgentRequest rename() => book.submit(book.previewAction(const SetTrackAction(track: 'tdrums001', name: 'AI drums'), claude),
+          label: 'rename', tool: 'caw_set_track', agent: claude, client: 'T');
+      rename();
+      await until(() => lee.link.agents!.mine['agent']?.status == AgentStatus.joined && lee.bridge.inSync, 'the AI joined through Lee');
+      // The host renames the bass; it reaches Lee's view, not yet her project, when the AI edits.
+      final bass = bassNode(host.link.client);
+      host.link.client.edit(SetOp(node: bass, field: 'name', value: 'Host bass', author: hostId, clientSeq: 0, baseSeq: 0));
+      await net.settle();
+      expect(lee.link.client.view.node(bass)!.fields['name'], 'Host bass');
+      expect(lee.layer('tbass0001').name, 'Bass', reason: 'not in her project yet');
+      expect(rename().status, RequestStatus.applied);
+      await until(() => host.layer('tdrums001').name == 'AI drums' && lee.link.client.settled && lee.bridge.inSync, 'the AI\'s rename');
+      expect(host.layer('tbass0001').name, 'Host bass', reason: 'the AI\'s edit did not undo it');
+      expect(lee.layer('tbass0001').name, 'Host bass');
+      expect(net.host!.tree.node(bass)!.fields['name'], 'Host bass');
     } finally {
       lee.dispose();
     }
