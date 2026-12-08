@@ -1,7 +1,8 @@
 // The connector's tools for plain requests and the user's own edits (owner, 2026-12-08: "put a kick here", and "pretty
 // much anything that a user can do"): where the user is (caw_context), and the higher-level edits beyond the first
-// five, each read from the AI's arguments into an AgentAction the app turns into ops with its own model. Kept apart
-// from agent_tools.dart, which lists them and sends their calls here.
+// five (caw_place, caw_edit_notes, caw_set_clip, caw_set_tempo, caw_set_automation), each read from the AI's arguments
+// into an AgentAction the app turns into ops with its own model. Kept apart from agent_tools.dart, which lists them
+// and sends their calls here.
 import 'permissions.dart';
 import 'tools.dart';
 import 'workspace.dart';

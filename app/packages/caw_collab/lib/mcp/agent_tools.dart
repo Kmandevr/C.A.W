@@ -25,7 +25,10 @@ You cannot answer requests yourself. Your edits can be undone with caw_undo_edit
 Prefer the higher-level tools: caw_add_track (from caw_list_templates), caw_write_pattern, caw_set_parameter (devices'
 parameters from caw_list_components), caw_set_track and caw_add_device. For anything else, send tree ops to
 caw_propose_edit to see the diff, then to caw_apply_edit; caw_schema explains the tree. Undo your own edits with
-caw_undo_edit. For plain requests ("put a kick here") read caw_context first and place with caw_place. Listen with
+caw_undo_edit. For plain requests ("put a kick here") read caw_context first and place with caw_place. Change
+what is there with caw_edit_notes (move, resize, delete, velocity, quantize), caw_set_clip (move, trim, loop, fades,
+gain, mute), caw_set_tempo (tempo, tempo changes, time signature), caw_set_automation (lanes) and caw_set_track (mix,
+output, sends). Listen with
 caw_analyse (levels, loudness, spectrum, onsets) and save audio with caw_render; renders may ask the user first, and
 when something needs their ears, say so.''';
 
