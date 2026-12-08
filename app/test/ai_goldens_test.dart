@@ -73,6 +73,8 @@ void main() {
       ..publicTunnel = true));
     expect(c.running, true, reason: c.problem);
     made.single.ready();
+    // A fixed secret, so the shown link is the same every run (each tunnel start makes a random one).
+    await tester.runAsync(() => c.update((s) => s.linkSecret = 'caw_link_GoldenGoldenGoldenGoldenGoldenGoldenGo'));
     await pumpGolden(tester, _OpenHelper(c), goldenSizes['phone']!);
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
     await tester.pumpAndSettle();
