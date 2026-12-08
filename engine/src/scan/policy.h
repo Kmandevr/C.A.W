@@ -50,6 +50,7 @@ struct Weighed {
     bool declared = false;                 // the component declares its capability
     bool blocks = false;
     std::string id{};                      // a plain finding id (findingId), e.g. "internet", "raw_syscall"
+    std::string file{};                    // a plug-in's: the file in it the finding is about (bundle-relative)
 };
 
 // A plain id for a finding, the same for every host: "malformed", "unsupported_format", "tampered_declarations",
@@ -72,7 +73,11 @@ struct Decision {
 // declarations. A declared use is a notice; hints keep their own weight and never block; load-time code is a
 // notice. For a plug-in (the third-party profile) a structurally unsafe file blocks: malformed or truncated,
 // not ELF64 LE or PE32+, built for another platform (requireFormat/requireArch), invalid or tampered
-// declarations, or writable and executable code; every other finding keeps its own weight and never blocks.
+// declarations, writable and executable code, or an executable stack; every other finding keeps its own weight
+// and never blocks.
 Decision decide(const Report& report, const PolicyInput& input);
+
+// A blocked plug-in's reason, naming what blocked it (the evidence, with its file when there is one).
+std::string pluginBlockedReason(const std::string& what);
 
 }  // namespace caw::scan

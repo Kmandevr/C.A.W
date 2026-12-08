@@ -708,6 +708,37 @@ int samplePack(int argc, char** argv) {
     return caw::parseJson(result, parsed, err) && parsed.boolean("ok", false) ? 0 : 1;
 }
 
+// Text for the terminal from a file's bytes or a name in it: control characters (C0, DEL, and C1 as UTF-8, which
+// some terminals act on) and bytes that are not UTF-8 print as \xNN, so a crafted name or string can't move the
+// cursor, retitle the window or hide a line.
+std::string printable(std::string_view s) {
+    std::string out;
+    auto hex = [&out](unsigned char c) {
+        char buf[8];
+        std::snprintf(buf, sizeof buf, "\\x%02X", c);
+        out += buf;
+    };
+    for (size_t i = 0; i < s.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x20 || c == 0x7F) {
+            hex(c);
+        } else if (c < 0x80) {
+            out += static_cast<char>(c);
+        } else {
+            const size_t len = caw::utf8SequenceLength(s, i);
+            const bool c1 = len == 2 && c == 0xC2 && static_cast<unsigned char>(s[i + 1]) < 0xA0;
+            if (len == 0 || c1) {
+                for (size_t k = 0; k < (len ? len : 1); ++k) hex(static_cast<unsigned char>(s[i + k]));
+                i += (len ? len : 1) - 1;
+            } else {
+                out.append(s.substr(i, len));
+                i += len - 1;
+            }
+        }
+    }
+    return out;
+}
+
 // caw scan: the same scan and verdict the loader uses, as JSON or a few lines.
 int scanCommand(int argc, char** argv) {
     if (argc < 3) {
@@ -727,7 +758,7 @@ int scanCommand(int argc, char** argv) {
         else if (a == "--legacy-grace") input.legacyGrace = true;
         else if (a == "--id" && i + 1 < argc) id = argv[++i];
         else {
-            std::fprintf(stderr, "unknown option %s\n%s", a.c_str(), kUsage);
+            std::fprintf(stderr, "unknown option %s\n%s", printable(a).c_str(), kUsage);
             return 1;
         }
     }
@@ -739,18 +770,18 @@ int scanCommand(int argc, char** argv) {
         }
         plugin = scanPlugin(argv[2], kind);
         if (!plugin.ok()) {
-            std::fprintf(stderr, "caw scan: %s: %s\n", argv[2], plugin.error().c_str());
+            std::fprintf(stderr, "caw scan: %s: %s\n", printable(argv[2]).c_str(), printable(plugin.error()).c_str());
             return 1;
         }
         if (json) {
             std::printf("%s\n", pluginScanJson(plugin).c_str());
             return plugin.decision.verdict == Verdict::Blocked ? 2 : 0;
         }
-        if (plugin.resolved.bundle) std::printf("binary %s\n", plugin.resolved.binary.c_str());
+        if (plugin.resolved.bundle) std::printf("binary %s\n", printable(plugin.resolved.binary).c_str());
     }
     const FileScan scanned = kind != Kind::Component ? plugin.scan : scanFile(argv[2], id);
     if (!scanned.ok) {
-        std::fprintf(stderr, "caw scan: %s: %s\n", argv[2], scanned.error.c_str());
+        std::fprintf(stderr, "caw scan: %s: %s\n", printable(argv[2]).c_str(), printable(scanned.error).c_str());
         return 1;
     }
     if (kind != Kind::Component) input = plugin.input;
@@ -758,14 +789,16 @@ int scanCommand(int argc, char** argv) {
     if (json) {
         std::printf("%s\n", scanJson(scanned, decision, input).c_str());
     } else {
-        std::printf("%s: %s\nsha256 %s\n", argv[2], verdictId(decision.verdict), scanned.sha256.c_str());
-        if (!decision.reason.empty()) std::printf("%s\n", decision.reason.c_str());
+        std::printf("%s: %s\nsha256 %s\n", printable(argv[2]).c_str(), verdictId(decision.verdict), scanned.sha256.c_str());
+        if (!decision.reason.empty()) std::printf("%s\n", printable(decision.reason).c_str());
         for (const Declaration& d : scanned.report->declarations)
-            std::printf("  declares %s: %s\n", capabilityId(d.capability), d.reason.c_str());
+            std::printf("  declares %s: %s\n", capabilityId(d.capability), printable(d.reason).c_str());
         for (const Weighed& w : decision.findings)
             std::printf("  %-7s %-7s %-18s %-12s %s%s\n", w.blocks ? "BLOCKS" : w.severity == Severity::Warning ? "warning" : "notice",
                         w.finding.strength == Strength::Certain ? "certain" : "hint", capabilityId(w.finding.capability),
-                        findingKindId(w.finding.kind), w.finding.evidence.c_str(), w.declared ? " (declared)" : "");
+                        findingKindId(w.finding.kind),
+                        printable((w.file.empty() ? std::string() : w.file + ": ") + w.finding.evidence).c_str(),
+                        w.declared ? " (declared)" : "");
     }
     return decision.verdict == Verdict::Blocked ? 2 : 0;
 }

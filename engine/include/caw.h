@@ -373,18 +373,21 @@ CAW_API char* caw_engine_load_component_ex(CawEngine* e, const char* library_pat
    (a preview: the grace as if the hash matched; compare "sha256" with the recorded one); or, for a third-party
    plug-in, CAW_SCAN_CLAP (library_path is its .clap file) or CAW_SCAN_VST3 (its .vst3 bundle folder, or the
    legacy single .vst3 file on Windows), with no component id and no grace: the binary the bundle holds for
-   this platform is found (Contents/<arch>/, never through a symbolic link) and weighed by the third-party
-   profile, where only a malformed file, another format or platform, invalid declarations or writable and
-   executable code block and every other finding warns at most. CAW_SCAN_PLUGIN is CAW_SCAN_CLAP's old name.
-   Returns JSON (free with caw_free): {"ok","sha256","size","format" ("elf64","pe32+","unknown"),"arch",
-   "host" ("component","plugin"),"kind" ("component","clap","vst3"),"binary" (plug-ins only: the file scanned),
-   "verdict" ("clean","notice","warning","blocked"),"reason","grace_applied","cached","manifest_checked",
-   "declarations" ("absent","valid","invalid"),"declared":[{"id","title","reason","sites"}],"blocked_by":[ids],
-   "summary":{"imports","constructors","tls_callbacks","component_entry"},"findings":[{"id" (a plain finding id:
-   "internet","raw_syscall","writable_code","wrong_platform",...),"capability","title","kind","evidence",
+   this platform is found (Contents/<arch>/, never through a symbolic link), scanned with the bundle's other
+   libraries there and weighed by the third-party profile, where only a malformed file, another format or
+   platform, invalid declarations, writable and executable code, an executable stack or a library loaded from
+   the plug-in's own folder that was not scanned block, and every other finding warns at most.
+   CAW_SCAN_PLUGIN is CAW_SCAN_CLAP's old name. Returns JSON (free with caw_free; always valid UTF-8):
+   {"ok","sha256","size","format" ("elf64","pe32+","unknown"),"arch","host" ("component","plugin"),
+   "kind" ("component","clap","vst3"),"binary" (plug-ins only: the file scanned),"files" (plug-ins only: every
+   file scanned, [{"file","ok","sha256","size","format","arch"}]),"verdict" ("clean","notice","warning",
+   "blocked"),"reason","grace_applied","cached","manifest_checked","declarations" ("absent","valid","invalid"),
+   "declared":[{"id","title","reason","sites"}],"blocked_by":[ids],"summary":{"imports","constructors",
+   "tls_callbacks","component_entry"},"findings":[{"id" (a plain finding id: "internet","raw_syscall",
+   "writable_code","wrong_platform",...),"file" (plug-ins only),"capability","title","kind","evidence",
    "strength" ("hint","certain"),"severity" ("notice","warning"),"declared","blocks"}]},
    or {"ok":false,"error"} (a plug-in path that names no single binary for this platform says why).
-   Reads the whole file: call it off the audio thread. */
+   Reads every file it scans in full: call it off the audio thread. */
 enum { CAW_SCAN_CLAP = 2u, CAW_SCAN_PLUGIN = CAW_SCAN_CLAP, CAW_SCAN_VST3 = 4u };
 CAW_API char* caw_engine_scan_component(CawEngine* e, const char* library_path, const char* expected_component_id,
                                         uint32_t flags);

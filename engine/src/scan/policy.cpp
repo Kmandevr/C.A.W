@@ -69,10 +69,11 @@ const char* formatName(Format f) noexcept {
     return f == Format::Elf64 ? "ELF64" : f == Format::Pe32Plus ? "PE32+" : "unknown";
 }
 
-bool writableCode(const Finding& f) {
-    return f.kind == FindingKind::Section && f.evidence.compare(0, kWritableExecutableEvidence.size(),
-                                                                kWritableExecutableEvidence) == 0;
+bool sectionStartsWith(const Finding& f, std::string_view prefix) {
+    return f.kind == FindingKind::Section && f.evidence.compare(0, prefix.size(), prefix) == 0;
 }
+bool writableCode(const Finding& f) { return sectionStartsWith(f, kWritableExecutableEvidence); }
+bool execStack(const Finding& f) { return sectionStartsWith(f, kExecStackEvidence); }
 
 }  // namespace
 
@@ -88,6 +89,7 @@ std::string findingId(const Finding& f) {
             return f.evidence.rfind("library search path", 0) == 0 ? "library_search_path" : "non_system_dependency";
         case FindingKind::Section:
             if (writableCode(f)) return "writable_code";
+            if (execStack(f)) return "exec_stack";
             if (f.evidence.rfind("packer section", 0) == 0) return "packer_section";
             return "text_relocations";
         case FindingKind::Import:
@@ -96,6 +98,13 @@ std::string findingId(const Finding& f) {
         case FindingKind::String: return capabilityId(f.capability);
     }
     return capabilityId(f.capability);
+}
+
+std::string pluginBlockedReason(const std::string& what) {
+    return "The pre-load scan blocked this plug-in: " + what +
+           ". A plug-in file that is malformed, of another format or platform, tampered, or has writable and "
+           "executable code or an executable stack, or a library it loads from its own folder that was not "
+           "scanned, is never loaded.";
 }
 
 Decision decide(const Report& report, const PolicyInput& input) {
@@ -111,7 +120,7 @@ Decision decide(const Report& report, const PolicyInput& input) {
         if (input.host == Host::Plugin) {
             // The third-party profile: only a structurally unsafe file blocks.
             if (f.kind == FindingKind::Malformed || f.kind == FindingKind::Unsupported ||
-                f.kind == FindingKind::Declarations || writableCode(f)) {
+                f.kind == FindingKind::Declarations || writableCode(f) || execStack(f)) {
                 w.severity = Severity::Warning;
                 w.blocks = true;
                 if (structural.empty()) structural = f.evidence;
@@ -158,9 +167,7 @@ Decision decide(const Report& report, const PolicyInput& input) {
         d.findings.push_back(std::move(w));
     }
     if (d.verdict == Verdict::Blocked && input.host == Host::Plugin) {
-        d.reason = "The pre-load scan blocked this plug-in: " + structural +
-                   ". A plug-in file that is malformed, of another format or platform, tampered or has writable and "
-                   "executable code is never loaded.";
+        d.reason = pluginBlockedReason(structural);
     } else if (d.verdict == Verdict::Blocked) {
         d.reason = "The pre-load scan blocked this component: ";
         if (!structural.empty()) {

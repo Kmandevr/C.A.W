@@ -78,6 +78,8 @@ struct Report {
     uint64_t constructors = 0;  // DT_INIT_ARRAY entries (+ DT_INIT, DT_PREINIT_ARRAY)
     uint64_t tlsCallbacks = 0;  // PE TLS callbacks
     bool componentEntry = false;  // exports caw_get_component_v3 (ELF only; PE exports are not read)
+    std::vector<std::string> libraries;    // the libraries it needs: DT_NEEDED names, PE import DLLs (lowercase)
+    std::vector<std::string> searchPaths;  // ELF DT_RPATH / DT_RUNPATH, as written (at most 16)
     // The embedded declarations: absent (no section: a component built before 1.0.7), valid, or invalid
     // (a Declarations finding says why).
     enum class DeclarationState : uint8_t { Absent, Valid, Invalid } declarationState = DeclarationState::Absent;
@@ -111,6 +113,8 @@ Report scanBinary(std::span<const uint8_t> bytes, const Limits& limits = {});
 
 // The evidence of a writable and executable section or segment starts with this (the policy reads it).
 inline constexpr std::string_view kWritableExecutableEvidence = "writable and executable: ";
+// The evidence of an ELF executable stack starts with this.
+inline constexpr std::string_view kExecStackEvidence = "executable stack";
 
 // The embedded declaration section's name: "caw_caps" on ELF, ".cawcap" on PE.
 inline constexpr std::string_view kElfDeclarationSection = "caw_caps";

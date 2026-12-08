@@ -13,6 +13,7 @@
 #include "scan/plugin_scan.h"
 #include "scan/policy.h"
 #include "scan/scan.h"
+#include "scan/scan_file.h"
 #include "scan_fixtures.h"
 #include "test.h"
 #include "utf8_path.h"
@@ -121,15 +122,23 @@ TEST(plugin_scan_vst3_bundle_refuses_a_missing_misnamed_or_doubled_binary) {
     const fs::path other = dir / "Other.vst3";
     writeFile(other / "Contents" / "x86_64-win" / "Other.vst3", buildPe({}));
     CHECK(says(resolvePluginBinary(path(other), Kind::Vst3, kLinuxX64), "no Contents/x86_64-linux"));
-    // Two candidates.
+    // Two plug-in binaries (Windows: two .vst3 files in the folder).
     const fs::path two = dir / "Two.vst3";
+    writeFile(two / "Contents" / "x86_64-win" / "Two.vst3", buildPe({}));
+    writeFile(two / "Contents" / "x86_64-win" / "Other.vst3", buildPe({}));
+    CHECK(says(resolvePluginBinary(path(two), Kind::Vst3, kWinX64), "holds 2 binaries"));
+    // On Linux a second .so is a library beside the binary: a sibling, scanned with it.
     writeFile(two / "Contents" / "x86_64-linux" / "Two.so", buildElf({}));
     writeFile(two / "Contents" / "x86_64-linux" / "Helper.so", buildElf({}));
-    CHECK(says(resolvePluginBinary(path(two), Kind::Vst3, kLinuxX64), "holds 2 binaries"));
+    const ResolvedBinary withSibling = resolvePluginBinary(path(two), Kind::Vst3, kLinuxX64);
+    CHECK(withSibling.ok && withSibling.siblings.size() == 1);
+    CHECK(withSibling.ok && withSibling.siblings[0].second == "Contents/x86_64-linux/Helper.so");
     // One binary, not named after the bundle.
     const fs::path named = dir / "Named.vst3";
     writeFile(named / "Contents" / "x86_64-linux" / "Something.so", buildElf({}));
-    CHECK(says(resolvePluginBinary(path(named), Kind::Vst3, kLinuxX64), "not named after the bundle"));
+    CHECK(says(resolvePluginBinary(path(named), Kind::Vst3, kLinuxX64), "no Named.so in Contents/x86_64-linux"));
+    writeFile(named / "Contents" / "x86_64-win" / "Something.vst3", buildPe({}));
+    CHECK(says(resolvePluginBinary(path(named), Kind::Vst3, kWinX64), "not named after the bundle"));
     // A folder where the binary should be.
     const fs::path folder = dir / "Folder.vst3";
     fs::create_directories(folder / "Contents" / "x86_64-linux" / "Folder.so");
@@ -138,7 +147,18 @@ TEST(plugin_scan_vst3_bundle_refuses_a_missing_misnamed_or_doubled_binary) {
     const fs::path extra = dir / "Extra.vst3";
     writeFile(extra / "Contents" / "x86_64-linux" / "Extra.so", buildElf({}));
     writeFile(extra / "Contents" / "x86_64-linux" / "notes.txt", Bytes{'x'});
-    CHECK(resolvePluginBinary(path(extra), Kind::Vst3, kLinuxX64).ok);
+    fs::create_directories(extra / "Contents" / "x86_64-linux" / "presets");
+    const ResolvedBinary plain = resolvePluginBinary(path(extra), Kind::Vst3, kLinuxX64);
+    CHECK(plain.ok && plain.siblings.empty());
+    // A library under another name (ELF bytes, no .so) and a versioned one are siblings; text is not.
+    writeFile(extra / "Contents" / "x86_64-linux" / "payload.bin", buildElf({}));
+    writeFile(extra / "Contents" / "x86_64-linux" / "libz.so.1", Bytes{'x'});
+    const ResolvedBinary more = resolvePluginBinary(path(extra), Kind::Vst3, kLinuxX64);
+    CHECK(more.ok && more.siblings.size() == 2);
+    // A library past the folder's byte limit.
+    BundleLimits small;
+    small.maxLibraryBytes = 64;
+    CHECK(says(resolvePluginBinary(path(extra), Kind::Vst3, kLinuxX64, small), "MiB of libraries"));
     removeAll(dir);
 }
 
@@ -414,4 +434,184 @@ TEST(plugin_scan_a_real_library_in_a_vst3_bundle) {
     CHECK_EQ(fs::path(caw::utf8Path(j.string("binary"))), binary);
     CHECK(j.string("verdict") != "blocked");
     removeAll(dir);
+}
+
+TEST(plugin_scan_a_link_in_the_architecture_folder_is_refused) {
+    const fs::path dir = tempDir("sibling_link");
+    const fs::path bundle = dir / "Linked.vst3";
+    writeFile(bundle / "Contents" / "x86_64-linux" / "Linked.so", buildElf({}));
+    writeFile(dir / "elsewhere.so", buildElf({}));
+    if (!link(dir / "elsewhere.so", bundle / "Contents" / "x86_64-linux" / "libhelper.so")) {
+        std::printf("  (skipped: this system makes no symbolic links)\n");
+        removeAll(dir);
+        return;
+    }
+    CHECK(says(resolvePluginBinary(path(bundle), Kind::Vst3, kLinuxX64), "holds a symbolic link (libhelper.so)"));
+    removeAll(dir);
+}
+
+TEST(plugin_scan_an_executable_stack_blocks_a_plugin_and_an_undeclared_component) {
+    ElfSpec s;
+    s.stackFlags = 7;  // RWX
+    s.extraSections = {{"caw_caps", declarationBytes(R"({"format":"caw.capabilities","version":1,"capabilities":[]})")}};
+    const Report r = scanBinary(buildElf(s));
+    CHECK(!r.malformed);
+    const Decision p = decide(r, thirdParty());
+    CHECK(p.verdict == Verdict::Blocked);
+    const Weighed* w = weighed(p, "exec_stack");
+    CHECK(w && w->blocks);
+    CHECK(p.reason.find("executable stack") != std::string::npos);
+    // The component profile blocks it too: a certain packed finding the component does not declare.
+    const Decision c = decide(r, {Host::Component, false});
+    CHECK(c.verdict == Verdict::Blocked);
+    CHECK((c.blockedBy & capabilityBit(Capability::Packed)) != 0);
+    // A non-executable stack (RW), the usual note, is no finding.
+    s.stackFlags = 6;
+    const Report ok = scanBinary(buildElf(s));
+    CHECK(!weighed(decide(ok, thirdParty()), "exec_stack"));
+    CHECK(decide(ok, {Host::Component, false}).verdict == Verdict::Clean ||
+          decide(ok, {Host::Component, false}).verdict == Verdict::Notice);
+}
+
+namespace {
+
+// An ELF for this machine, or 0 where plug-ins here are not ELF (Windows) or the machine is another.
+uint16_t nativeElfMachine() {
+    const Platform p = runningPlatform();
+    if (p.format != Format::Elf64) return 0;
+    return p.arch == "x86_64" ? 62 : p.arch == "aarch64" ? 183 : 0;
+}
+
+ElfSpec native(std::vector<std::string> needed, std::string runpath = {}) {
+    ElfSpec s;
+    s.machine = nativeElfMachine();
+    s.needed = std::move(needed);
+    s.runpath = std::move(runpath);
+    return s;
+}
+
+bool anyFinding(const PluginScan& s, const std::string& id, const std::string& file = {}) {
+    for (const Weighed& w : s.decision.findings)
+        if (w.id == id && (file.empty() || w.file == file)) return true;
+    return false;
+}
+
+}  // namespace
+
+TEST(plugin_scan_a_library_in_the_plugins_own_folder_must_be_scanned) {
+    if (!nativeElfMachine()) {
+        std::printf("  (skipped: plug-ins here are not ELF)\n");
+        return;
+    }
+    const fs::path dir = tempDir("bundled_dep");
+    // A .clap needing a library that lies beside it: never scanned, so it blocks.
+    writeFile(dir / "fx.clap", buildElf(native({"libc.so.6", "libhelper.so"})));
+    PluginScan s = scanPlugin(path(dir / "fx.clap"), Kind::Clap);
+    CHECK(s.ok());
+    CHECK(s.decision.verdict != Verdict::Blocked);  // no libhelper.so there yet: a warning only
+    CHECK(anyFinding(s, "non_system_dependency", "fx.clap"));
+    CHECK(!anyFinding(s, "bundled_dependency_unscanned"));
+    writeFile(dir / "libhelper.so", buildElf(native({"libc.so.6"})));
+    s = scanPlugin(path(dir / "fx.clap"), Kind::Clap);
+    CHECK(s.decision.verdict == Verdict::Blocked);
+    CHECK(anyFinding(s, "bundled_dependency_unscanned", "fx.clap"));
+    CHECK(s.decision.reason.find("libhelper.so") != std::string::npos);
+    // A system library's name shadowed by a file beside it blocks too.
+    writeFile(dir / "plain.clap", buildElf(native({"libc.so.6"})));
+    CHECK(scanPlugin(path(dir / "plain.clap"), Kind::Clap).decision.verdict != Verdict::Blocked);
+    writeFile(dir / "libc.so.6", buildElf(native({})));
+    CHECK(anyFinding(scanPlugin(path(dir / "plain.clap"), Kind::Clap), "bundled_dependency_unscanned"));
+    // Through an $ORIGIN search path into a subfolder.
+    const fs::path sub = dir / "sub";
+    writeFile(sub / "deep.clap", buildElf(native({"libc.so.6", "libdeep.so"}, "$ORIGIN/lib")));
+    CHECK(!anyFinding(scanPlugin(path(sub / "deep.clap"), Kind::Clap), "bundled_dependency_unscanned"));
+    writeFile(sub / "lib" / "libdeep.so", buildElf(native({"libc.so.6"})));
+    CHECK(anyFinding(scanPlugin(path(sub / "deep.clap"), Kind::Clap), "bundled_dependency_unscanned"));
+    removeAll(dir);
+}
+
+TEST(plugin_scan_a_vst3_bundles_libraries_are_scanned_and_marked_per_file) {
+    if (!nativeElfMachine()) {
+        std::printf("  (skipped: plug-ins here are not ELF)\n");
+        return;
+    }
+    const std::string arch = vst3ArchFolder(runningPlatform());
+    const fs::path dir = tempDir("siblings");
+    const fs::path bundle = dir / "Synth.vst3";
+    const fs::path archDir = bundle / "Contents" / arch;
+    const std::string main = "Contents/" + arch + "/Synth.so", helper = "Contents/" + arch + "/libhelper.so";
+    writeFile(archDir / "Synth.so", buildElf(native({"libc.so.6", "libhelper.so"}, "$ORIGIN")));
+    ElfSpec h = native({"libc.so.6"});
+    h.imports = {"connect"};
+    writeFile(archDir / "libhelper.so", buildElf(h));
+    PluginScan s = scanPlugin(path(bundle), Kind::Vst3);
+    CHECK(s.ok());
+    CHECK_EQ(s.siblings.size(), size_t(1));
+    CHECK(s.decision.verdict == Verdict::Warning);  // the helper was scanned: its network use warns
+    CHECK(!anyFinding(s, "bundled_dependency_unscanned"));
+    CHECK(anyFinding(s, "internet", helper));
+    CHECK(anyFinding(s, "library_search_path", main));
+    caw::Json j;
+    std::string error;
+    CHECK(caw::parseJson(pluginScanJson(s), j, error));
+    const caw::Json* files = j.get("files");
+    CHECK(files && files->arr.size() == 2);
+    CHECK(files && files->arr.size() == 2 && files->arr[1].string("file") == helper);
+    bool marked = false;
+    for (const caw::Json& f : j.get("findings") ? j.get("findings")->arr : std::vector<caw::Json>{})
+        marked |= f.string("id") == "internet" && f.string("file") == helper;
+    CHECK(marked);
+    // A library elsewhere in the bundle, on the search path but not scanned, blocks.
+    writeFile(archDir / "Synth.so",
+              buildElf(native({"libc.so.6", "libhelper.so", "libextra.so"}, "$ORIGIN:$ORIGIN/../Resources")));
+    writeFile(bundle / "Contents" / "Resources" / "libextra.so", buildElf(native({"libc.so.6"})));
+    s = scanPlugin(path(bundle), Kind::Vst3);
+    CHECK(s.decision.verdict == Verdict::Blocked);
+    CHECK(anyFinding(s, "bundled_dependency_unscanned", main));
+    // A structural problem in a sibling blocks the plug-in and the reason names the file.
+    std::error_code ec;
+    fs::remove(bundle / "Contents" / "Resources" / "libextra.so", ec);
+    ElfSpec bad = native({"libc.so.6"});
+    bad.writableCode = true;
+    writeFile(archDir / "libhelper.so", buildElf(bad));
+    s = scanPlugin(path(bundle), Kind::Vst3);
+    CHECK(s.decision.verdict == Verdict::Blocked);
+    CHECK(anyFinding(s, "writable_code", helper));
+    CHECK(s.decision.reason.find("libhelper.so") != std::string::npos);
+    removeAll(dir);
+}
+
+TEST(plugin_scan_json_is_valid_utf8_whatever_the_names) {
+    // Invalid UTF-8 becomes U+FFFD, one per maximal subpart; valid UTF-8 and ASCII are unchanged.
+    CHECK_EQ(caw::jsonEscape("plain \"q\" \\ \n"), std::string("plain \\\"q\\\" \\\\ \\n"));
+    const std::string valid = "caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x8E\xB5";
+    CHECK_EQ(caw::jsonEscape(valid), valid);
+    const std::string fffd = "\xEF\xBF\xBD";
+    CHECK_EQ(caw::jsonEscape("Q\xFE\x1B.so"), "Q" + fffd + "\\u001b.so");
+    CHECK_EQ(caw::jsonEscape("\xC0\xAF"), fffd + fffd);               // overlong
+    CHECK_EQ(caw::jsonEscape("\xED\xA0\x80"), fffd + fffd + fffd);   // a surrogate
+    CHECK_EQ(caw::jsonEscape("\xE2\x82"), fffd);                      // cut short: one maximal subpart
+    CHECK_EQ(caw::jsonEscape("\xF4\x90\x80\x80"), fffd + fffd + fffd + fffd);  // past U+10FFFF
+    CHECK_EQ(caw::jsonEscape("\xE2\x82x"), fffd + "x");
+    CHECK_EQ(caw::utf8SequenceLength("a\xC3\xA9", 1), size_t(2));
+    CHECK_EQ(caw::utf8SequenceLength("\x80", 0), size_t(0));
+#if !defined(_WIN32)  // Windows names are UTF-16: no such bytes
+    // A file named with such bytes reaches the JSON as valid text.
+    const fs::path dir = tempDir("utf8");
+    const std::string odd = "Q\xFE\x1B.clap";
+    std::error_code ec;
+    writeFile(dir / caw::utf8Path(odd), buildElf({}));
+    if (fs::exists(dir / caw::utf8Path(odd), ec)) {
+        char* raw = caw_engine_scan_component(nullptr, (path(dir) + "/" + odd).c_str(), nullptr, CAW_SCAN_CLAP);
+        const std::string out = raw ? raw : "";
+        caw_free(raw);
+        caw::Json j;
+        std::string error;
+        CHECK(caw::parseJson(out, j, error));
+        CHECK(out.find('\x1B') == std::string::npos && out.find('\xFE') == std::string::npos);
+        for (size_t i = 0; i < out.size(); i += std::max<size_t>(1, caw::utf8SequenceLength(out, i)))
+            CHECK(caw::utf8SequenceLength(out, i) != 0);
+    }
+    removeAll(dir);
+#endif
 }

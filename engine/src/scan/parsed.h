@@ -50,6 +50,7 @@ struct Parsed {
     std::vector<std::string> sectionNames;
     std::vector<std::string> writableExecutable;  // names of W+X sections or segments
     bool textRelocations = false;
+    bool execStack = false;                       // ELF PT_GNU_STACK with PF_X
     uint64_t constructors = 0;
     uint64_t tlsCallbacks = 0;
     std::vector<FileRange> declarationSections;  // caw_caps / .cawcap

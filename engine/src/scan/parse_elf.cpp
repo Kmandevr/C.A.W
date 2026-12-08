@@ -11,7 +11,7 @@
 namespace caw::scan {
 namespace {
 
-constexpr uint32_t PT_LOAD = 1, PT_DYNAMIC = 2;
+constexpr uint32_t PT_LOAD = 1, PT_DYNAMIC = 2, PT_GNU_STACK = 0x6474e551;
 constexpr uint32_t PF_X = 1, PF_W = 2;
 constexpr uint32_t SHT_NOBITS = 8, SHT_DYNSYM = 11;
 constexpr uint64_t SHF_WRITE = 1, SHF_ALLOC = 2, SHF_EXECINSTR = 4;
@@ -107,6 +107,7 @@ private:
                 out_.execSegments.push_back({start, end - start, name});
             }
             if (s.type == PT_LOAD && (s.flags & PF_X) && (s.flags & PF_W)) out_.writableExecutable.push_back(name);
+            if (s.type == PT_GNU_STACK && (s.flags & PF_X)) out_.execStack = true;  // the loader maps the stack executable
             if (s.type == PT_DYNAMIC) {
                 if (hasDynamic_) return bad("more than one dynamic segment");
                 hasDynamic_ = true;

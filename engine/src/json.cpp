@@ -247,11 +247,63 @@ bool parseJson(std::string_view text, Json& out, std::string& error) {
     return Parser(text).parse(out, error);
 }
 
+namespace {
+
+// The length of the well-formed UTF-8 sequence at s[i] (RFC 3629: no overlong forms, no surrogates, nothing past
+// U+10FFFF), or 0 when it is not one; `bad` is then how many bytes to replace with one U+FFFD (the maximal
+// subpart, as Unicode's "U+FFFD substitution of maximal subparts" practice does: at least 1).
+size_t utf8Sequence(std::string_view s, size_t i, size_t& bad) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    bad = 1;
+    size_t len = 0;
+    unsigned char lo = 0x80, hi = 0xBF;  // the second byte's range
+    if (c >= 0xC2 && c <= 0xDF) len = 2;
+    else if (c == 0xE0) len = 3, lo = 0xA0;
+    else if (c >= 0xE1 && c <= 0xEC) len = 3;
+    else if (c == 0xED) len = 3, hi = 0x9F;
+    else if (c >= 0xEE && c <= 0xEF) len = 3;
+    else if (c == 0xF0) len = 4, lo = 0x90;
+    else if (c >= 0xF1 && c <= 0xF3) len = 4;
+    else if (c == 0xF4) len = 4, hi = 0x8F;
+    else return 0;
+    for (size_t k = 1; k < len; ++k) {
+        if (i + k >= s.size()) return 0;
+        const unsigned char d = static_cast<unsigned char>(s[i + k]);
+        if (k == 1 ? (d < lo || d > hi) : (d < 0x80 || d > 0xBF)) return 0;
+        bad = k + 1;
+    }
+    return len;
+}
+
+}  // namespace
+
+size_t utf8SequenceLength(std::string_view s, size_t i) {
+    if (i >= s.size()) return 0;
+    if (static_cast<unsigned char>(s[i]) < 0x80) return 1;
+    size_t bad = 1;
+    return utf8Sequence(s, i, bad);
+}
+
 std::string jsonEscape(std::string_view s) {
     std::string o;
     o.reserve(s.size() + 8);
-    for (const char ch : s) {
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char ch = s[i];
         const unsigned char c = static_cast<unsigned char>(ch);
+        if (c >= 0x80) {
+            // Well-formed UTF-8 passes through unchanged; anything else becomes U+FFFD, so the output is always
+            // valid JSON text (RFC 8259 requires UTF-8) whatever bytes a file name or a binary held.
+            size_t bad = 1;
+            const size_t len = utf8Sequence(s, i, bad);
+            if (len) {
+                o.append(s.substr(i, len));
+                i += len - 1;
+            } else {
+                o += "\xEF\xBF\xBD";
+                i += bad - 1;
+            }
+            continue;
+        }
         switch (c) {
             case '"': o += "\\\""; break;
             case '\\': o += "\\\\"; break;

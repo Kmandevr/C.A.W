@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
+#include <set>
 #include <system_error>
 #include <vector>
 
@@ -50,18 +52,38 @@ Entry entryType(const fs::path& p) {
     }
 }
 
-// `inner` resolves (symbolic links in its parents included) to a path inside `outer`.
-bool resolvesInside(const fs::path& inner, const fs::path& outer) {
-    std::error_code ec1, ec2;
-    const fs::path a = fs::weakly_canonical(inner, ec1);
-    const fs::path b = fs::weakly_canonical(outer, ec2);
-    if (ec1 || ec2 || a.empty() || b.empty()) return false;
+fs::path resolvedPath(const fs::path& p) {
+    std::error_code ec;
+    fs::path c = fs::weakly_canonical(p, ec);
+    return ec ? fs::path() : c;
+}
+
+// `inner` resolves (symbolic links in its parents included) to a path inside `outer` (or to `outer` itself).
+bool resolvesInside(const fs::path& inner, const fs::path& outer, bool allowEqual = false) {
+    const fs::path a = resolvedPath(inner), b = resolvedPath(outer);
+    if (a.empty() || b.empty()) return false;
     auto ai = a.begin();
     for (auto bi = b.begin(); bi != b.end(); ++bi, ++ai) {
         if (bi->empty() && std::next(bi) == b.end()) break;  // a trailing separator
         if (ai == a.end() || *ai != *bi) return false;
     }
-    return ai != a.end();  // strictly inside
+    return allowEqual || ai != a.end();
+}
+
+// A library by its name: .so or .so.N on Linux, .dll on Windows.
+bool libraryName(const std::string& name, bool windows) {
+    if (windows) return endsWith(name, ".dll", true);
+    return endsWith(name, ".so", false) || name.find(".so.") != std::string::npos;
+}
+
+// The file starts as an ELF or PE (MZ) file does (the first four bytes only).
+bool binaryStart(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    char b[4] = {};
+    f.read(b, 4);
+    const std::streamsize n = f.gcount();
+    return (n >= 4 && b[0] == 0x7F && b[1] == 'E' && b[2] == 'L' && b[3] == 'F') ||
+           (n >= 2 && b[0] == 'M' && b[1] == 'Z');
 }
 
 }  // namespace
@@ -106,16 +128,22 @@ ResolvedBinary resolvePluginBinary(const std::string& path, Kind kind, const Pla
     if (top == Entry::Other) return refuse("the path is not a file or folder");
     const bool windows = platform.format == Format::Pe32Plus;
 
+    auto single = [&] {
+        ResolvedBinary r;
+        r.ok = true;
+        r.binary = path;
+        r.name = name;
+        fs::path parent = given.parent_path();
+        r.root = pathText(parent.empty() ? fs::path(".") : parent);
+        return r;
+    };
     if (kind == Kind::Clap) {
         // CLAP: a library file on Linux and Windows, a bundle folder on macOS (the CLAP headers' entry.h: "files
         // and/or bundles as appropriate in your OS"; C.A.W's own CLAP export builds the single-file form).
         if (top == Entry::Folder)
             return refuse("a .clap folder is a macOS bundle; C.A.W hosts CLAP plug-ins on Linux, Android and Windows, "
                           "where a .clap is a single library file");
-        ResolvedBinary r;
-        r.ok = true;
-        r.binary = path;
-        return r;
+        return single();
     }
 
     // VST3.
@@ -125,10 +153,7 @@ ResolvedBinary resolvePluginBinary(const std::string& path, Kind kind, const Pla
         // defined as a single dll file with the .vst3 extension"; deprecated since VST 3.6.10).
         if (!windows)
             return refuse("a single .vst3 file is the legacy Windows form; here a VST3 plug-in is a bundle folder");
-        ResolvedBinary r;
-        r.ok = true;
-        r.binary = path;
-        return r;
+        return single();
     }
     const std::string stem = name.substr(0, name.size() - 5);
     if (stem.empty()) return refuse("the bundle has no name before .vst3");
@@ -144,9 +169,13 @@ ResolvedBinary resolvePluginBinary(const std::string& path, Kind kind, const Pla
     if (ae != Entry::Folder)
         return refuse("the bundle has no binary for this platform (no Contents/" + arch + " folder)");
 
-    // The architecture folder's binaries, listed with bounds. Steinberg: the binary has the bundle's name.
+    // The architecture folder, listed with bounds. Steinberg: the binary has the bundle's name. Every other
+    // library there (by name, or by an ELF or MZ start) is a sibling the binary may load: scanned with it.
     const std::string ext = windows ? ".vst3" : ".so";
-    std::vector<std::string> candidates;
+    const std::string binaryName = stem + ext;
+    std::string found;
+    std::vector<std::string> plugins, libraries;
+    uint64_t libraryBytes = 0;
     std::error_code ec;
     fs::directory_iterator it(archDir, ec), end;
     uint32_t seen = 0;
@@ -158,20 +187,35 @@ ResolvedBinary resolvePluginBinary(const std::string& path, Kind kind, const Pla
         if (entry.size() > limits.maxNameBytes)
             return refuse("a name in the bundle's " + arch + " folder is longer than " +
                           std::to_string(limits.maxNameBytes) + " bytes");
-        if (endsWith(entry, ext, windows)) candidates.push_back(entry);
+        const Entry type = entryType(it->path());
+        if (type == Entry::Link) return refuse("the bundle's " + arch + " folder holds a symbolic link (" + entry + ")");
+        if (type != Entry::File) {
+            if (equalNames(entry, binaryName, windows)) return refuse("the bundle's binary is not a file");
+            continue;  // a subfolder: not loaded from here
+        }
+        const bool named = equalNames(entry, binaryName, windows);
+        if (named) found = entry;
+        if (windows && endsWith(entry, ".vst3", true)) plugins.push_back(entry);
+        if (!named && (libraryName(entry, windows) || binaryStart(it->path()))) libraries.push_back(entry);
+        if (named || (!libraries.empty() && libraries.back() == entry)) {
+            std::error_code sizeError;
+            const uint64_t size = fs::file_size(it->path(), sizeError);
+            libraryBytes += sizeError ? 0 : size;
+            if (libraryBytes > limits.maxLibraryBytes)
+                return refuse("the bundle's " + arch + " folder holds more than " +
+                              std::to_string(limits.maxLibraryBytes >> 20) + " MiB of libraries");
+        }
     }
     if (ec) return refuse("the bundle's " + arch + " folder could not be listed");
-    if (candidates.empty())
-        return refuse("the bundle has no binary for this platform (no " + stem + ext + " in Contents/" + arch + ")");
-    if (candidates.size() > 1)
-        return refuse("the bundle's Contents/" + arch + " holds " + std::to_string(candidates.size()) +
+    if (plugins.size() > 1)
+        return refuse("the bundle's Contents/" + arch + " holds " + std::to_string(plugins.size()) +
                       " binaries; a VST3 bundle holds one per platform");
-    if (!equalNames(candidates[0], stem + ext, windows))
-        return refuse("the bundle's binary " + candidates[0] + " is not named after the bundle (" + stem + ext + ")");
-    const fs::path binary = archDir / utf8Path(candidates[0]);
-    const Entry be = entryType(binary);
-    if (be == Entry::Link) return refuse("the bundle's binary is a symbolic link");
-    if (be != Entry::File) return refuse("the bundle's binary is not a file");
+    if (found.empty()) {
+        if (!plugins.empty())
+            return refuse("the bundle's binary " + plugins[0] + " is not named after the bundle (" + binaryName + ")");
+        return refuse("the bundle has no binary for this platform (no " + binaryName + " in Contents/" + arch + ")");
+    }
+    const fs::path binary = archDir / utf8Path(found);
     const std::string binaryText = pathText(binary);
     if (binaryText.size() > limits.maxPathBytes)
         return refuse("the binary's path is longer than " + std::to_string(limits.maxPathBytes) + " bytes");
@@ -179,28 +223,168 @@ ResolvedBinary resolvePluginBinary(const std::string& path, Kind kind, const Pla
     ResolvedBinary r;
     r.ok = true;
     r.binary = binaryText;
+    r.name = "Contents/" + arch + "/" + found;
+    r.root = path;
     r.bundle = true;
     r.archFolder = arch;
+    std::sort(libraries.begin(), libraries.end());
+    for (const std::string& library : libraries) {
+        const fs::path p = archDir / utf8Path(library);
+        if (!resolvesInside(p, given)) return refuse("the bundle's library " + library + " resolves outside the bundle");
+        r.siblings.push_back({pathText(p), "Contents/" + arch + "/" + library});
+    }
     return r;
 }
 
-PluginScan scanPlugin(const std::string& path, Kind kind) {
+namespace {
+
+struct DependencyCheck {
+    const fs::path root;
+    const std::set<fs::path>& scanned;  // canonical paths of every file scanned in this call
+    uint32_t budget;
+    bool overBudget = false;
+};
+
+// The folders a binary's loader may take a needed library from that lie in the plug-in's own folder or bundle:
+// the binary's own folder (a Windows DLL beside it; any system with $ORIGIN) and each search path that is
+// $ORIGIN-relative or absolute and resolves there.
+std::vector<fs::path> bundledFolders(const fs::path& binary, const Report& report, const fs::path& root) {
+    std::vector<fs::path> out;
+    const fs::path origin = binary.parent_path();
+    auto add = [&](const fs::path& dir) {
+        if (!resolvesInside(dir, root, true)) return;
+        const fs::path c = resolvedPath(dir);
+        if (!c.empty() && std::find(out.begin(), out.end(), c) == out.end()) out.push_back(c);
+    };
+    add(origin);
+    for (const std::string& list : report.searchPaths) {
+        size_t start = 0;
+        while (start <= list.size()) {
+            const size_t colon = std::min(list.find(':', start), list.size());
+            const std::string entry = list.substr(start, colon - start);
+            start = colon + 1;
+            std::string rest;
+            if (entry.rfind("$ORIGIN", 0) == 0) rest = entry.substr(7);
+            else if (entry.rfind("${ORIGIN}", 0) == 0) rest = entry.substr(9);
+            else if (!entry.empty() && entry[0] == '/') {
+                add(utf8Path(entry));
+                continue;
+            } else {
+                continue;  // relative to the host's working folder, or another token: not the plug-in's folder
+            }
+            add(rest.empty() ? origin : fs::path(origin.native() + utf8Path(rest).native()));
+        }
+    }
+    return out;
+}
+
+void checkBundledDependencies(const std::string& binary, const std::string& file, const Report& report,
+                              DependencyCheck& check, Decision& d) {
+    const std::vector<fs::path> folders = bundledFolders(utf8Path(binary), report, check.root);
+    std::set<std::string> named;
+    for (const std::string& library : report.libraries) {
+        if (library.empty() || library.find('/') != std::string::npos || library.find('\\') != std::string::npos ||
+            !named.insert(library).second)
+            continue;  // a path is loaded as written, not from a search folder (a non-system dependency already)
+        for (const fs::path& folder : folders) {
+            if (check.budget == 0) {
+                check.overBudget = true;
+                return;
+            }
+            --check.budget;
+            const fs::path candidate = folder / utf8Path(library);
+            if (entryType(candidate) == Entry::Missing) continue;
+            const fs::path c = resolvedPath(candidate);
+            if (!c.empty() && check.scanned.count(c)) continue;  // scanned in this call
+            const fs::path rel = c.empty() ? candidate.filename() : c.lexically_relative(resolvedPath(check.root));
+            Weighed w{{Capability::LoadCode, FindingKind::Dependency,
+                       "needs " + library + ", which lies in the plug-in's own folder (" +
+                           rel.generic_string() + ") and was not scanned",
+                       Strength::Certain, Severity::Warning},
+                      Severity::Warning, false, true, "bundled_dependency_unscanned", file};
+            d.findings.push_back(std::move(w));
+            d.verdict = Verdict::Blocked;
+        }
+    }
+}
+
+void merge(Decision& into, Decision from, const std::string& file) {
+    for (Weighed& w : from.findings) {
+        w.file = file;
+        into.findings.push_back(std::move(w));
+    }
+    into.blockedBy |= from.blockedBy;
+    if (static_cast<int>(from.verdict) > static_cast<int>(into.verdict)) into.verdict = from.verdict;
+}
+
+}  // namespace
+
+PluginScan scanPlugin(const std::string& path, Kind kind, const BundleLimits& limits) {
     PluginScan s;
     s.input = inputFor(kind);
-    s.resolved = resolvePluginBinary(path, kind);
+    s.resolved = resolvePluginBinary(path, kind, runningPlatform(), limits);
     if (!s.resolved.ok) return s;
     s.scan = scanFile(s.resolved.binary);
-    if (s.scan.ok && s.scan.report) s.decision = decide(*s.scan.report, s.input);
+    if (!s.scan.ok || !s.scan.report) return s;
+    std::set<fs::path> scanned;
+    scanned.insert(resolvedPath(utf8Path(s.resolved.binary)));
+    merge(s.decision, decide(*s.scan.report, s.input), s.resolved.name);
+    for (const auto& [siblingPath, siblingName] : s.resolved.siblings) {
+        ScannedFile f{siblingPath, siblingName, scanFile(siblingPath)};
+        if (f.scan.ok && f.scan.report) {
+            scanned.insert(resolvedPath(utf8Path(siblingPath)));
+            merge(s.decision, decide(*f.scan.report, s.input), siblingName);
+        } else {
+            Weighed w{{Capability::Packed, FindingKind::Malformed, "could not be read: " + f.scan.error,
+                       Strength::Certain, Severity::Warning},
+                      Severity::Warning, false, true, "malformed", siblingName};
+            s.decision.findings.push_back(std::move(w));
+            s.decision.verdict = Verdict::Blocked;
+        }
+        s.siblings.push_back(std::move(f));
+    }
+    DependencyCheck check{utf8Path(s.resolved.root), scanned, limits.maxDependencyChecks};
+    checkBundledDependencies(s.resolved.binary, s.resolved.name, *s.scan.report, check, s.decision);
+    for (const ScannedFile& f : s.siblings)
+        if (f.scan.ok && f.scan.report) checkBundledDependencies(f.path, f.name, *f.scan.report, check, s.decision);
+    if (check.overBudget) {
+        Weighed w{{Capability::LoadCode, FindingKind::Dependency,
+                   "needs more libraries than the scan looks for in the plug-in's own folder (" +
+                       std::to_string(limits.maxDependencyChecks) + " lookups)",
+                   Strength::Certain, Severity::Warning},
+                  Severity::Warning, false, true, "bundled_dependency_unscanned", s.resolved.name};
+        s.decision.findings.push_back(std::move(w));
+        s.decision.verdict = Verdict::Blocked;
+    }
+    if (s.decision.verdict == Verdict::Blocked)
+        for (const Weighed& w : s.decision.findings)
+            if (w.blocks) {
+                s.decision.reason = pluginBlockedReason(w.file + ": " + w.finding.evidence);
+                break;
+            }
     return s;
 }
 
 std::string pluginScanJson(const PluginScan& s) {
     if (!s.ok()) return scanErrorJson(s.error().empty() ? "no scan" : s.error());
     std::string j = scanJson(s.scan, s.decision, s.input);
-    // scanJson's object always starts {"ok":true,: add the resolved binary after it.
+    // scanJson's object always starts {"ok":true,: add the resolved binary and the files after it.
     const std::string head = "{\"ok\":true,";
     if (j.compare(0, head.size(), head) != 0) return j;
-    return head + "\"binary\":\"" + jsonEscape(s.resolved.binary) + "\"," + j.substr(head.size());
+    auto q = [](std::string_view v) { return "\"" + jsonEscape(v) + "\""; };
+    auto file = [&](const std::string& name, const FileScan& f) {
+        const char* format = !f.report ? "unknown"
+                             : f.report->format == Format::Elf64 ? "elf64"
+                             : f.report->format == Format::Pe32Plus ? "pe32+"
+                                                                    : "unknown";
+        return "{\"file\":" + q(name) + ",\"ok\":" + (f.ok ? "true" : "false") + ",\"sha256\":" + q(f.sha256) +
+               ",\"size\":" + std::to_string(f.size) + ",\"format\":" + q(format) +
+               ",\"arch\":" + q(f.report ? f.report->arch : std::string("other")) + "}";
+    };
+    std::string files = "[" + file(s.resolved.name, s.scan);
+    for (const ScannedFile& f : s.siblings) files += "," + file(f.name, f.scan);
+    files += "]";
+    return head + "\"binary\":" + q(s.resolved.binary) + ",\"files\":" + files + "," + j.substr(head.size());
 }
 
 }  // namespace caw::scan

@@ -498,6 +498,9 @@ void scanSections(const ByteReader& r, const Parsed& p, Findings& f) {
     for (const std::string& name : p.writableExecutable)
         f.add(C::Packed, FindingKind::Section,
               std::string(kWritableExecutableEvidence) + (name.empty() ? "(unnamed)" : name), S, Severity::Warning);
+    if (p.execStack)
+        f.add(C::Packed, FindingKind::Section, std::string(kExecStackEvidence) + " (PT_GNU_STACK with PF_X)", S,
+              Severity::Warning);
     if (p.textRelocations)
         f.add(C::Packed, FindingKind::Section, "text relocations (the loader writes into its code)", Strength::Hint,
               Severity::Warning);
@@ -719,6 +722,8 @@ Report scanBinary(std::span<const uint8_t> bytes, const Limits& limits) {
     report.constructors = p.constructors;
     report.tlsCallbacks = p.tlsCallbacks;
     report.componentEntry = p.componentEntry;
+    report.libraries = p.libraries;
+    report.searchPaths = p.searchPaths;
     // A malformed file still gets the byte-level checks on what parsed: they only read checked ranges.
     SyscallUse syscallUse;
     const bool importsSyscall = p.format == Format::Elf64 &&
