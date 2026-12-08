@@ -22,8 +22,9 @@ their answer in C.A.W, and the result then says "pending" with a request id; cal
 Prefer the higher-level tools: caw_add_track (from caw_list_templates), caw_write_pattern, caw_set_parameter (devices'
 parameters from caw_list_components), caw_set_track and caw_add_device. For anything else, send tree ops to
 caw_propose_edit to see the diff, then to caw_apply_edit; caw_schema explains the tree. Undo your own edits with
-caw_undo_edit. Rendering and analysis are not available in this version: build and render in your own tools where you
-can, and tell the user when something needs their ears.''';
+caw_undo_edit. For plain requests ("put a kick here") read caw_context first and place with caw_place. Listen with
+caw_analyse (levels, loudness, spectrum, onsets) and save audio with caw_render; renders may ask the user first, and
+when something needs their ears, say so.''';
 
 /// The connector's tool host, for one AI identity.
 class CawAgentTools implements McpToolHost {
@@ -57,12 +58,27 @@ class CawAgentTools implements McpToolHost {
     },
   };
 
-  static const _span = {
+  static const _spanProps = {
+    'start': positionSchema,
+    'end': positionSchema,
+    'length_beats': {'type': 'number', 'exclusiveMinimum': 0},
+    'length_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 600},
+    'track': {'type': 'string', 'description': 'a track node id: that track alone; left out, the mix'},
+    'tail_seconds': {'type': 'number', 'minimum': 0, 'maximum': 10},
+  };
+
+  static const _analyseSchema = {'type': 'object', 'properties': _spanProps, 'additionalProperties': false};
+
+  static const _renderSchema = {
     'type': 'object',
     'properties': {
-      'start_beats': {'type': 'number'},
-      'length_beats': {'type': 'number'},
-      'track': {'type': 'string'},
+      ..._spanProps,
+      'destination': {'type': 'string', 'enum': ['project', 'library'], 'description': 'project: the project\'s audio '
+          'files (default); library: a folder of the file library (sample packs)'},
+      'folder': {'type': 'string', 'description': 'the library folder (a sample pack) to save into'},
+      'name': {'type': 'string', 'maxLength': 64},
+      'place_track': {'type': 'string', 'description': 'put the file on this track as an audio clip'},
+      'place_at': positionSchema,
     },
     'additionalProperties': false,
   };
@@ -131,11 +147,14 @@ class CawAgentTools implements McpToolHost {
       (McpTool(name: 'caw_undo_edit', title: 'Undo an edit', description: 'Undoes one of your applied edits, unless '
           'something changed it or was put inside what it added since. Checked like any edit.',
           inputSchema: _obj({'id': _str}, ['id']), destructive: true), null),
-      (const McpTool(name: 'caw_render', title: 'Render audio', description: 'Renders part of the project to audio. Not '
-          'available in this version: the result says so.', inputSchema: _span, readOnly: true), AgentCategory.render),
-      (const McpTool(name: 'caw_analyse', title: 'Analyse audio', description: 'Measures part of the project (loudness, '
-          'spectrum). Not available in this version: the result says so.', inputSchema: _span, readOnly: true),
-          AgentCategory.render),
+      (const McpTool(name: 'caw_render', title: 'Render audio', description: 'Renders a span (start and end, or a length '
+          'in beats or seconds; default the loop range, else the song; at most 10 minutes) of the mix or one track to a '
+          'WAV, into the project\'s audio files (optionally onto a track as an audio clip) or a folder of the file '
+          'library. Returns the path, duration, peak, RMS and integrated loudness. One render at a time.',
+          inputSchema: _renderSchema), AgentCategory.render),
+      (const McpTool(name: 'caw_analyse', title: 'Analyse audio', description: 'Renders a span of the mix or one track '
+          'without keeping it and measures it: peak, RMS, integrated loudness (LUFS), octave-band levels and onset '
+          'times.', inputSchema: _analyseSchema, readOnly: true, idempotent: true), AgentCategory.render),
       ...moreToolDefs,
     ])
       d.$1.name: d,

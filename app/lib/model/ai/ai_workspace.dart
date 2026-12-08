@@ -5,6 +5,7 @@
 // Higher-level actions are made with the app's own model on a copy of the project and turned into tree ops. In a
 // live session the edit goes to the session as the AI's own member's ops (collab/agent_sink.dart).
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_collab/mcp.dart';
@@ -18,7 +19,12 @@ import '../collab/tree_diff.dart';
 import '../cpp_component.dart';
 import '../files_catalog.dart';
 import '../native_trust.dart';
+import '../audio_clips.dart' show AudioAssetDoc;
+import '../audio_edit.dart';
+import '../sample_packs.dart';
+import '../collab/rights.dart' show sessionOnlyReason;
 import 'ai_actions.dart';
+import 'ai_render.dart';
 import '../project.dart';
 import '../templates.dart';
 
@@ -322,7 +328,7 @@ class AppAgentWorkspace implements AgentWorkspace {
 }
 
 /// [AgentProjectHost] over the running app.
-class AppStateAgentHost implements AgentProjectHost {
+class AppStateAgentHost implements AgentProjectHost, AgentRenderHost {
   AppStateAgentHost(this.state);
   final AppState state;
 
@@ -368,6 +374,24 @@ class AppStateAgentHost implements AgentProjectHost {
 
   @override
   List<NativeComponentInfo> get components => state.nativeCatalog;
+
+  @override
+  String engineJson(ProjectDoc p) => state.engineJsonOf(p);
+
+  @override
+  int get sampleRate => state.settings.sampleRate;
+
+  @override
+  Directory get audioDirectory => state.audioDirectory;
+
+  @override
+  Directory? get libraryRoot => state.samplePacksRoot;
+
+  @override
+  String? get renderBlocked => state.mayKeepProject ? null : sessionOnlyReason;
+
+  @override
+  void assetAdded(AudioAssetDoc asset) => state.hashAsset(asset).ignore();
 
   @override
   AgentView get view => AgentView(
