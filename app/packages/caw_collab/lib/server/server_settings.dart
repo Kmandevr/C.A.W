@@ -101,6 +101,7 @@ const List<_Field> _fields = [
   _Field('mcp', 'requestsPerMinute', _Kind.integer, 120, min: 10, max: 600),
   _Field('mcp', 'legacyClients', _Kind.boolean, true),
   _Field('mcp', 'activityLog', _Kind.boolean, true),
+  _Field('mcp', 'linkAccess', _Kind.boolean, false),
   _Field('logs', 'stdout', _Kind.boolean, true),
   _Field('logs', 'file', _Kind.boolean, true),
   _Field('logs', 'fileMaxBytes', _Kind.integer, 4 * _mib, min: 64 * 1024, max: 256 * _mib),
@@ -168,6 +169,10 @@ class ServerSettings {
   int get mcpRequestsPerMinute => _int('mcp.requestsPerMinute');
   bool get mcpLegacyClients => _bool('mcp.legacyClients');
   bool get mcpActivityLog => _bool('mcp.activityLog');
+
+  /// Whether the AI connector also answers at its secret link, `/mcp/<link secret>`, with no header (for ChatGPT's
+  /// custom MCP servers); served only with `mcp.bind` localhost, behind the admin's own HTTPS proxy or tunnel.
+  bool get mcpLinkAccess => _bool('mcp.linkAccess');
   bool get logStdout => _bool('logs.stdout');
   bool get logFile => _bool('logs.file');
   int get logFileMaxBytes => _int('logs.fileMaxBytes');

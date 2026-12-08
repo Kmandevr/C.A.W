@@ -16,7 +16,9 @@ class McpTool {
   final String name, title, description;
   final Map<String, Object?> inputSchema;
 
-  /// The tool annotations' hints (untrusted for a client; for the AI's own planning).
+  /// The tool annotations' hints (MCP's ToolAnnotations, in every revision served; untrusted for a client, for the
+  /// AI's own planning). ChatGPT asks the user to confirm every call of a tool without `readOnlyHint: true` ([Fact]
+  /// OpenAI's docs, checked 2026-12-08). [destructive]: the tool can delete or overwrite what was there.
   final bool readOnly, destructive, idempotent;
 
   Map<String, Object?> toJson() => {
