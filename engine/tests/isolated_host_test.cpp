@@ -516,7 +516,9 @@ TEST(isolation_process_idle_host_backs_off) {
     std::printf("isolation idle host: %.0f loop passes/s polling, %.0f/s idle, first answer after a lull %.2f ms\n",
                 polling, idle, wakeMs);
     CHECK(idle < 1000.0);
-    CHECK(idle > 100.0);  // still beating: an idle host is not taken for a hung one
+    // Still beating: an idle host is not taken for a hung one. The bound follows the hang detector (at least 10 beats
+    // in each heartbeat timeout), not the timer: a 2 ms sleep lasts ~15.6 ms on Windows' default timer (~64 beats/s).
+    CHECK(idle * IsolatedConfig{}.heartbeatTimeoutMs / 1000.0 >= 10.0);
     CHECK(wakeMs < 50.0);
     for (int b = 0; b < 20; ++b) s.block();
     CHECK(s.blockIs(s.n - 1, 2.0f));
