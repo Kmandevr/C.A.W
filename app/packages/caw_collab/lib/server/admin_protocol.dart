@@ -155,7 +155,8 @@ abstract final class AdminOps {
   /// `{project, live}`: marks a project live (joinable while its owner is offline) or not.
   static const projectsSetLive = 'projects.setLive';
 
-  /// `{regenerateToken?}`: the AI connector's address, token and certificate fingerprint.
+  /// `{regenerateToken?, regenerateLink?}`: the AI connector's address, token, certificate fingerprint and, with
+  /// `mcp.linkAccess`, the secret link's path.
   static const mcpInfo = 'mcp.info';
 
   static const all = {

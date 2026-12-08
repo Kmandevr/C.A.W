@@ -1,6 +1,7 @@
 // The AI connector's MCP server over real HTTP (packages/caw_collab/lib/mcp/): MCP 2026-07-28 requests with their
-// headers, earlier clients' initialize, tools/list and tools/call, the protocol's errors, and the listener's guards
-// (token, Origin, Host, size, malformed JSON, methods, rate limit).
+// headers, earlier clients' initialize (2025-06-18 and 2025-11-25 as ChatGPT's docs cite them), tools/list and
+// tools/call, the tools' annotations and the guide's first 512 characters, the protocol's errors, the listener's guards
+// (token, Origin, Host, size, malformed JSON, methods, rate limit) and the opt-in secret link.
 import 'dart:convert';
 import 'dart:io';
 
@@ -23,6 +24,7 @@ void main() {
   late McpHttpServer http;
   late HttpClient client;
   late int port;
+  late bool reachable;
 
   setUp(() async {
     ws = FakeWorkspace();
@@ -32,7 +34,8 @@ void main() {
     final core = McpServer(
         tools: tools, serverName: 'C.A.W', serverVersion: 'test', instructions: cawAgentInstructions,
         allowLegacy: () => settings.legacyClients);
-    http = McpHttpServer(core: core, settings: () => settings);
+    reachable = true;
+    http = McpHttpServer(core: core, settings: () => settings, linkReachable: () => reachable);
     port = await http.start();
     client = HttpClient();
   });
@@ -44,10 +47,10 @@ void main() {
 
   /// Sends [body] (encoded as JSON unless a String) and returns the status, headers and decoded body.
   Future<(int, HttpHeaders, Object?)> post(Object? body,
-      {Map<String, String>? headers, String? token, String path = '/mcp', String method = 'POST'}) async {
+      {Map<String, String>? headers, String? token, String path = '/mcp', String method = 'POST', bool auth = true}) async {
     final req = await client.openUrl(method, Uri.parse('http://127.0.0.1:$port$path'));
+    if (auth) req.headers.set('Authorization', 'Bearer ${token ?? settings.token}');
     req.headers
-      ..set('Authorization', 'Bearer ${token ?? settings.token}')
       ..set('Accept', 'application/json, text/event-stream')
       ..contentType = ContentType.json;
     headers?.forEach(req.headers.set);
@@ -289,6 +292,256 @@ void main() {
       }
       expect(last, 429);
       expect(h!.value('retry-after'), isNotNull);
+    });
+  });
+
+  group('earlier clients ChatGPT may be (2025-06-18, 2025-11-25)', () {
+    for (final v in ['2025-06-18', '2025-11-25']) {
+      test('initialize with $v, then tools/list and a call with that version header', () async {
+        var (status, _, body) = await post({
+          'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+          'params': {'protocolVersion': v, 'capabilities': <String, Object?>{}, 'clientInfo': {'name': 'openai-mcp', 'version': '1.0.0'}},
+        });
+        expect(status, 200);
+        expect(result(body)['protocolVersion'], v);
+        expect(result(body)['instructions'], cawAgentInstructions);
+        expect(result(body)['capabilities'], {'tools': {'listChanged': false}});
+        (status, _, _) = await post({'jsonrpc': '2.0', 'method': 'notifications/initialized'}, headers: {'MCP-Protocol-Version': v});
+        expect(status, 202);
+        (status, _, body) = await post({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list', 'params': {'_meta': {'progressToken': 1}}},
+            headers: {'MCP-Protocol-Version': v});
+        expect(status, 200);
+        expect(result(body)['tools'], isNotEmpty);
+        (status, _, body) = await post({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'caw_status', 'arguments': {}}},
+            headers: {'MCP-Protocol-Version': v});
+        expect(status, 200);
+        expect(result(body)['isError'], false);
+      });
+    }
+  });
+
+  group('tool annotations and the guide', () {
+    test('every tool that only reads says readOnlyHint; tools that delete or overwrite say destructiveHint', () async {
+      final (_, _, body) = await modern('tools/list');
+      final tools = {for (final t in result(body)['tools'] as List) (t as Map)['name']: t['annotations'] as Map};
+      const reads = ['caw_status', 'caw_project_summary', 'caw_list_tracks', 'caw_read_node', 'caw_read_code', 'caw_schema',
+        'caw_list_templates', 'caw_list_components', 'caw_propose_edit', 'caw_edit_status', 'caw_list_edits', 'caw_render',
+        'caw_analyse'];
+      const destructive = ['caw_apply_edit', 'caw_write_pattern', 'caw_undo_edit'];
+      for (final MapEntry(:key, :value) in tools.entries) {
+        expect(value['readOnlyHint'], reads.contains(key), reason: '$key readOnlyHint');
+        if (!reads.contains(key)) expect(value['destructiveHint'], destructive.contains(key), reason: '$key destructiveHint');
+      }
+      expect(tools.keys, containsAll([...reads, ...destructive]));
+    });
+
+    test('the guide\'s first paragraph stands alone within 512 characters, on the server too', () {
+      for (final guide in [cawAgentInstructions, '$cawServerInstructionsLead $cawAgentInstructions']) {
+        final first = guide.split('\n\n').first;
+        expect(first.length, lessThanOrEqualTo(512), reason: first);
+        expect(first, endsWith('.'));
+        for (final must in ['C.A.W', 'caw_status', 'pending', 'caw_edit_status', 'caw_undo_edit']) {
+          expect(first, contains(must));
+        }
+      }
+    });
+  });
+
+  group('the secret link', () {
+    Map<String, Object?> init([Object id = 1]) => {
+          'jsonrpc': '2.0', 'id': id, 'method': 'initialize',
+          'params': {'protocolVersion': '2025-06-18', 'capabilities': <String, Object?>{}, 'clientInfo': {'name': 'openai-mcp'}},
+        };
+    String link() => mcpLinkPath(settings.linkSecret);
+
+    test('is off by default and its secret is apart from the token', () async {
+      final fresh = ConnectorSettings();
+      expect(fresh.linkAccess, false);
+      expect(isLinkSecret(fresh.linkSecret), true);
+      expect(isAgentToken(fresh.linkSecret), false);
+      expect(fresh.linkSecret.contains(fresh.token.substring(agentTokenPrefix.length)), false);
+      expect(ConnectorSettings.fromJson(const {}).linkAccess, false);
+      final (status, _, body) = await post(init(), path: link(), auth: false);
+      expect(status, 404);
+      expect(body, isNull);
+      expect(http.linkActive, false);
+    });
+
+    test('on, it answers with no Authorization header, and the bearer path still works', () async {
+      settings.linkAccess = true;
+      expect(http.linkActive, true);
+      var (status, _, body) = await post(init(), path: link(), auth: false);
+      expect(status, 200);
+      expect(result(body)['protocolVersion'], '2025-06-18');
+      (status, _, body) = await post({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
+          path: link(), auth: false, headers: {'MCP-Protocol-Version': '2025-06-18'});
+      expect(status, 200);
+      expect(result(body)['tools'], isNotEmpty);
+      (status, _, _) = await post(null, path: link(), auth: false, method: 'GET');
+      expect(status, 405);
+      (status, _, _) = await post(init(), auth: false);
+      expect(status, 401, reason: '/mcp itself still wants the token');
+      (status, _, _) = await post(init());
+      expect(status, 200);
+    });
+
+    test('a wrong secret is 404 and counts toward the lockout; the right link still passes it', () async {
+      settings.linkAccess = true;
+      final wrong = mcpLinkPath(newLinkSecret());
+      for (var i = 0; i < HttpLimits.failedAuthPerMinute; i++) {
+        final (status, _, body) = await post(init(), path: i.isEven ? wrong : '/mcp/x', auth: false);
+        expect(status, 404);
+        expect(body, isNull);
+      }
+      var (status, headers, _) = await post(init(), path: wrong, auth: false);
+      expect(status, 429);
+      expect(headers.value('retry-after'), '60');
+      (status, _, _) = await post(init(), token: 'caw_mcp_wrong');
+      expect(status, 429, reason: 'one lockout for tokens and paths');
+      (status, _, _) = await post(init(), path: link(), auth: false);
+      expect(status, 200);
+      (status, _, _) = await post(init());
+      expect(status, 200);
+    });
+
+    test('wrong paths count toward the lockout with the link off too', () async {
+      for (var i = 0; i < HttpLimits.failedAuthPerMinute; i++) {
+        expect((await post(init(), path: '/other', auth: false)).$1, 404);
+      }
+      expect((await post(init(), path: '/other', auth: false)).$1, 429);
+    });
+
+    test('is refused on the local network and while the host says it is not reachable', () async {
+      settings
+        ..linkAccess = true
+        ..bind = ConnectorBind.lan;
+      expect(http.linkActive, false);
+      expect((await post(init(), path: link(), auth: false)).$1, 404);
+      settings.bind = ConnectorBind.localhost;
+      reachable = false;
+      expect(http.linkActive, false);
+      expect((await post(init(), path: link(), auth: false)).$1, 404);
+      reachable = true;
+      expect((await post(init(), path: link(), auth: false)).$1, 200);
+    });
+
+    test('a new secret, or turning it off, kills the old link', () async {
+      settings.linkAccess = true;
+      final old = link();
+      settings.regenerateLinkSecret();
+      expect((await post(init(), path: old, auth: false)).$1, 404);
+      expect((await post(init(), path: link(), auth: false)).$1, 200);
+      final before = settings.linkSecret;
+      settings.linkAccess = false;
+      expect(settings.linkSecret, isNot(before));
+      settings.linkAccess = true;
+      expect((await post(init(), path: mcpLinkPath(before), auth: false)).$1, 404);
+      final token = settings.token;
+      settings.linkAccess = false;
+      expect(settings.token, token, reason: 'the bearer token is not touched');
+    });
+
+    test('the secret never reaches the activity log or a reply', () async {
+      final log = ActivityLog();
+      final ws2 = FakeWorkspace();
+      final book = AgentEditBook(workspace: ws2, settings: () => settings);
+      final core = McpServer(
+          tools: CawAgentTools(workspace: ws2, book: book, settings: () => settings),
+          serverName: 'C.A.W', serverVersion: 'test', instructions: cawAgentInstructions, log: log);
+      final logged = McpHttpServer(core: core, settings: () => settings, linkReachable: () => true);
+      final p = await logged.start();
+      settings.linkAccess = true;
+      final replies = StringBuffer();
+      try {
+        for (final (path, body) in [
+          (link(), init()),
+          (link(), {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'caw_status', 'arguments': {}}}),
+          (link(), {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'nope'}}),
+          (link(), {'jsonrpc': '2.0', 'id': 4, 'method': 'nope'}),
+          ('${link()}x', init()),
+        ]) {
+          final req = await client.post('127.0.0.1', p, path);
+          req.headers.contentType = ContentType.json;
+          req.write(jsonEncode(body));
+          final res = await req.close();
+          replies
+            ..write(res.headers)
+            ..write(await utf8.decodeStream(res));
+        }
+      } finally {
+        await logged.stop();
+      }
+      final secret = settings.linkSecret;
+      expect(log.entries, isNotEmpty);
+      expect(jsonEncode(log.toStorage()).contains(secret), false);
+      expect(replies.toString().contains(secret), false);
+      expect(jsonEncode(log.toStorage()).contains('/mcp/'), false);
+    });
+
+    test('round-trips through the settings file; a malformed secret is replaced', () {
+      settings.linkAccess = true;
+      final back = ConnectorSettings.fromJson(settings.toJson());
+      expect(back.linkAccess, true);
+      expect(back.linkSecret, settings.linkSecret);
+      expect(back.tokenReplaced, false);
+      final bad = ConnectorSettings.fromJson({...settings.toJson(), 'linkSecret': settings.token});
+      expect(bad.linkSecret, isNot(settings.token));
+      expect(isLinkSecret(bad.linkSecret), true);
+      expect(bad.tokenReplaced, true);
+      expect(bad.token, settings.token);
+    });
+  });
+
+  group('a cloud AI\'s Origin', () {
+    const foreign = {'Origin': 'https://chatgpt.com'};
+    final ping = {'jsonrpc': '2.0', 'id': 1, 'method': 'ping'};
+
+    test('with a valid secret link it passes, with no CORS headers', () async {
+      settings.linkAccess = true;
+      final (status, headers, _) = await post(ping, path: mcpLinkPath(settings.linkSecret), auth: false, headers: foreign);
+      expect(status, 200);
+      expect(headers.value('access-control-allow-origin'), isNull);
+    });
+
+    test('with a valid bearer token while the public tunnel is up it passes, with no CORS headers', () async {
+      settings.publicTunnel = true;
+      var (status, headers, _) = await post(ping, headers: foreign);
+      expect(status, 200);
+      expect(headers.value('access-control-allow-origin'), isNull);
+      (status, _, _) = await post(null, method: 'OPTIONS', headers: foreign, auth: false);
+      expect(status, 403, reason: 'a preflight carries no token');
+      reachable = false;
+      (status, _, _) = await post(ping, headers: foreign);
+      expect(status, 403, reason: 'tunnel not up');
+    });
+
+    test('with a valid bearer token on the local network, or with no tunnel, it is 403 as before', () async {
+      settings
+        ..publicTunnel = true
+        ..bind = ConnectorBind.lan;
+      expect((await post(ping, headers: foreign)).$1, 403);
+      settings
+        ..bind = ConnectorBind.localhost
+        ..publicTunnel = false;
+      expect((await post(ping, headers: foreign)).$1, 403);
+      settings.linkAccess = true;
+      expect((await post(ping, headers: foreign)).$1, 403, reason: 'the link alone does not excuse a bearer request');
+    });
+
+    test('with no or wrong credentials it is 403 as before, and a wrong link still counts', () async {
+      settings
+        ..publicTunnel = true
+        ..linkAccess = true;
+      expect((await post(ping, headers: foreign, auth: false)).$1, 403);
+      expect((await post(ping, headers: foreign, token: 'caw_mcp_wrong')).$1, 403);
+      for (var i = 0; i < HttpLimits.failedAuthPerMinute; i++) {
+        expect((await post(ping, path: mcpLinkPath(newLinkSecret()), auth: false, headers: foreign)).$1, 403);
+      }
+      expect((await post(ping, path: '/mcp/x', auth: false)).$1, 429, reason: 'wrong links with an Origin were counted');
+      settings
+        ..publicTunnel = false
+        ..linkAccess = false;
+      expect((await post(ping, headers: foreign)).$1, 403);
     });
   });
 }

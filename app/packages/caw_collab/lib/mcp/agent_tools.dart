@@ -12,17 +12,23 @@ import 'settings.dart';
 import 'tools.dart';
 import 'workspace.dart';
 
-/// The guide every client gets (`instructions` in `server/discover` and `initialize`): how the tools fit together.
+/// The guide every client gets (`instructions` in `server/discover` and `initialize`): how the tools fit together. Its
+/// first paragraph stands on its own within 512 characters, the part ChatGPT is advised to rely on ([Fact] OpenAI's
+/// "Add custom MCP server" guide, checked 2026-12-08); the rest is detail.
 const String cawAgentInstructions = '''
-C.A.W is a code-driven music workspace; this connector reads and edits the project open in the user's C.A.W app.
-Start with caw_status and caw_project_summary. The user decides what runs without asking: anything else waits for
-their answer in C.A.W, and the result then says "pending" with a request id; call the same tool again later
-(or caw_edit_status for an edit). You cannot answer requests yourself.
+C.A.W is a code-driven music workspace; these tools read and edit the music project open in the user's C.A.W app.
+Start with caw_status and caw_project_summary, and read before you change. An edit the user has not allowed in advance
+waits for their answer in C.A.W: the result says "pending" with a request id; check it later with caw_edit_status.
+You cannot answer requests yourself. Your edits can be undone with caw_undo_edit.
+
 Prefer the higher-level tools: caw_add_track (from caw_list_templates), caw_write_pattern, caw_set_parameter (devices'
 parameters from caw_list_components), caw_set_track and caw_add_device. For anything else, send tree ops to
-caw_propose_edit to see the diff, then to caw_apply_edit; caw_schema explains the tree. Undo your own edits with
-caw_undo_edit. Rendering and analysis are not available in this version: build and render in your own tools where you
+caw_propose_edit to see the diff, then to caw_apply_edit; caw_schema explains the tree. A pending call can also be
+repeated later. Rendering and analysis are not available in this version: build and render in your own tools where you
 can, and tell the user when something needs their ears.''';
+
+/// The first paragraph of caw-server's guide, put before [cawAgentInstructions].
+const String cawServerInstructionsLead = 'On caw-server these tools read one live session and cannot change it yet.';
 
 /// The connector's tool host, for one AI identity.
 class CawAgentTools implements McpToolHost {
@@ -109,8 +115,8 @@ class CawAgentTools implements McpToolHost {
       (McpTool(name: 'caw_add_track', title: 'Add a track', description: 'Adds a track, empty or from a track template '
           '(caw_list_templates), at the end.', inputSchema: _obj({'name': _str, 'template': _str})), null),
       (McpTool(name: 'caw_write_pattern', title: 'Write a pattern', description: 'Replaces a pattern\'s source (what '
-          'plays too), or adds a pattern when no id is given.', inputSchema: _obj({'id': _str, 'name': _str, 'source': _str}, ['source'])),
-          null),
+          'plays too), or adds a pattern when no id is given.', inputSchema: _obj({'id': _str, 'name': _str, 'source': _str}, ['source']),
+          destructive: true), null),
       (McpTool(name: 'caw_set_parameter', title: 'Set a parameter', description: 'Sets one parameter of a device '
           '(its node id) to a value in the parameter\'s range.',
           inputSchema: _obj({'device': _str, 'param': _str, 'value': {'type': 'number'}}, ['device', 'param', 'value']),

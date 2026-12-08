@@ -83,8 +83,9 @@ abstract interface class ServerControl {
   List<Map<String, Object?>> logs(int limit);
   LiveProjects get projects;
 
-  /// The AI connector's `{enabled, running, url, token, fingerprint}`, with a new token when [regenerateToken].
-  Map<String, Object?> mcpInfo({bool regenerateToken = false});
+  /// The AI connector's `{enabled, running, url, token, fingerprint, linkAccess, linkPath | linkProblem}`, with a
+  /// new token when [regenerateToken] and a new link secret when [regenerateLink].
+  Map<String, Object?> mcpInfo({bool regenerateToken = false, bool regenerateLink = false});
 
   /// The link that pairs a device with [code].
   PairLink pairLink(String code);
@@ -456,7 +457,8 @@ class _Conn {
         await c.projects.setLive(a.text('project', 128), a.boolean('live'));
         return const {};
       case AdminOps.mcpInfo:
-        return c.mcpInfo(regenerateToken: a.optBoolean('regenerateToken') ?? false);
+        return c.mcpInfo(
+            regenerateToken: a.optBoolean('regenerateToken') ?? false, regenerateLink: a.optBoolean('regenerateLink') ?? false);
       default:
         throw const AdminError(AdminErrors.unknownOp, 'Unknown operation.');
     }

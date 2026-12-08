@@ -114,7 +114,7 @@ class FakeControl implements ServerControl {
   @override
   LiveProjects get projects => const NoLiveProjects();
   @override
-  Map<String, Object?> mcpInfo({bool regenerateToken = false}) => {};
+  Map<String, Object?> mcpInfo({bool regenerateToken = false, bool regenerateLink = false}) => {};
   @override
   PairLink pairLink(String code) => PairLink(candidates: [InviteCandidate.inferred('127.0.0.1', 7420)], fingerprint: fp, code: code);
 }
