@@ -165,6 +165,10 @@ void main() {
       final s = await call('caw_status', const {});
       expect(s.structured!.containsKey('app'), true);
       expect(s.structured!['withoutAsking'], AutoAllow.nothing.label);
+      final perms = s.structured!['permissions'] as Map;
+      expect(perms['read'], 'without asking');
+      expect(perms[book.all.first.category.wire], startsWith('asks, except through caw_render'));
+      expect(perms['native'], 'asks');
     });
 
     test('the call waits for an answer that comes within the wait', () async {
@@ -369,6 +373,18 @@ void main() {
       expect(u.isError, true);
       expect(u.text, contains('another AI'));
       expect((await other.call('caw_list_edits', const {}, caller)).structured!['requests'], isEmpty);
+    });
+
+    test('caw_list_edits lists the open project\'s requests; all_projects lists every project', () async {
+      settings.autoAllow = AutoAllow.edits;
+      final r = await call('caw_apply_edit', {'ops': setVolume, 'label': 'x'});
+      final here = (await call('caw_list_edits', const {})).structured!;
+      expect(here['project'], ws.projectId);
+      expect([for (final e in here['requests'] as List) (e as Map)['id']], [r.structured!['id']]);
+      ws.project = 'p-other';
+      expect((await call('caw_list_edits', const {})).structured!['requests'], isEmpty);
+      final all = (await call('caw_list_edits', const {'all_projects': true})).structured!['requests'] as List;
+      expect(all.single['projectId'], isNot('p-other'));
     });
   });
 

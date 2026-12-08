@@ -255,8 +255,9 @@ class CawAgentTools implements McpToolHost {
       (McpTool(name: 'caw_edit_status', title: 'Request status', description: 'Where one of your requests stands: '
           'pending, allowed, applied, denied, expired, failed or undone.', inputSchema: _obj({'id': _str}, ['id']),
           readOnly: true, idempotent: true), null),
-      (const McpTool(name: 'caw_list_edits', title: 'List requests', description: 'Your recent edits and requests, '
-          'newest last, with their status and changes.', inputSchema: _empty, readOnly: true, idempotent: true), null),
+      (McpTool(name: 'caw_list_edits', title: 'List requests', description: 'Your recent edits and requests on '
+          'the open project, newest last, with their status and changes; all_projects: true lists every project.',
+          inputSchema: _obj({'all_projects': {'type': 'boolean'}}), readOnly: true, idempotent: true), null),
       (McpTool(name: 'caw_undo_edit', title: 'Undo an edit', description: 'Undoes one of your applied edits, unless '
           'something changed it or was put inside what it added since. Checked like any edit.',
           inputSchema: _obj({'id': _str}, ['id']), destructive: true), null),
@@ -558,7 +559,11 @@ class CawAgentTools implements McpToolHost {
         final r = book.byId(_text(a, 'id')!);
         return r == null || r.agent != agent ? ToolResult.error('No request ${a['id']}') : _request(r);
       case 'caw_list_edits':
-        return _data({'requests': [for (final r in book.all) if (r.agent == agent) r.toJson()]});
+        final all = a['all_projects'] == true;
+        return _data({
+          'project': workspace.projectId,
+          'requests': [for (final r in book.all) if (r.agent == agent && (all || r.projectId == workspace.projectId)) r.toJson()],
+        });
       case 'caw_undo_edit':
         final u = book.undo(_text(a, 'id')!, byUser: false, agent: agent, client: caller.label);
         await book.waitFor(u, Duration(seconds: settings().approvalWaitSeconds));
@@ -608,13 +613,28 @@ class CawAgentTools implements McpToolHost {
       'connector': 'C.A.W',
       'agent': agent.toJson(),
       'withoutAsking': s.autoAllow.label,
-      'allowAlways': [for (final r in s.rules) if (r.agent == agent.id) r.description],
+      'permissions': _permissions(s),
       'limits': {'maxOpsPerEdit': s.maxOpsPerEdit, 'maxRequestBytes': s.maxRequestBytes, 'requestsPerMinute': s.requestsPerMinute},
       'projectOpen': workspace.projectId != null,
       if (workspace.editBlocked != null) 'editsBlocked': workspace.editBlocked,
       'waitingForUser': book.pending.where((r) => r.agent == agent).length,
       'rendering': workspace.renderer is UnavailableRenderer ? 'unavailable' : 'available',
       if (reads) 'app': workspace.status(),
+    };
+  }
+
+  /// What happens to each kind of call for this AI, with the app's level and its "Allow always" rules folded into
+  /// one statement per category: "without asking", "asks", or "asks, except through" the tools allowed always.
+  Map<String, String> _permissions(ConnectorSettings s) {
+    final mine = [for (final r in s.rules) if (r.agent == agent.id) r];
+    return {
+      for (final c in AgentCategory.values)
+        c.wire: s.autoAllow.allows(c) || mine.any((r) => r.category == c && r.tool == null)
+            ? 'without asking'
+            : switch ([for (final r in mine) if (r.category == c && r.tool != null) r.tool!]) {
+                [] => 'asks',
+                final tools => 'asks, except through ${tools.join(', ')} (allowed always)',
+              },
     };
   }
 

@@ -68,7 +68,8 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
       inputSchema: _obj({
         'action': {'type': 'string', 'enum': [for (final k in NoteEditKind.values) k.wire]},
         'track': _str,
-        'pattern': {..._str, 'description': 'a pattern node id instead of track and at'},
+        'pattern': {..._str, 'description': 'a pattern node id instead of track and at (not with at; note times '
+            'are from the pattern start)'},
         'at': positionSchema,
         'notes': {'type': 'array', 'items': _noteSchema, 'maxItems': AgentNote.maxPerCall, 'description': 'add: the '
             'notes; otherwise the notes to change, each by pitch (left out: any) and start_beats after the position'},
