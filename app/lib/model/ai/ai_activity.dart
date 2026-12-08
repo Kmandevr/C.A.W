@@ -29,7 +29,7 @@ class AiChip {
 
   AiChipState get state => switch (request.status) {
     RequestStatus.pending => AiChipState.waiting,
-    RequestStatus.applied || RequestStatus.allowed => AiChipState.applied,
+    RequestStatus.applied || RequestStatus.allowed || RequestStatus.done => AiChipState.applied,
     RequestStatus.undone => AiChipState.undone,
     RequestStatus.denied || RequestStatus.expired || RequestStatus.failed => AiChipState.refused,
   };
