@@ -114,8 +114,12 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_list_edits': ToolHelp('Your recent requests and edits.', '{}'),
   'caw_undo_edit': ToolHelp('Undo one of your applied edits.', '{"id": "r1"}',
       'Refused when the user changed it since; undoing an insert asks like a delete.'),
-  'caw_render': ToolHelp('Render a span to a WAV in the project (optionally onto a track) or the file library.',
-      '{"start": {"bar": 9}, "end": {"bar": 17}, "destination": "project"}', 'Asks the user; one render at a time.'),
+  'caw_render': ToolHelp('Render a span (start and end, or length_beats or length_seconds; default the loop range, '
+      'else the song; at most 10 minutes, tail_seconds up to 10) of the mix or one track to a 32-bit WAV: destination '
+      '"project" (its audio files; with place_track and place_at also onto a track as an audio clip) or "library" '
+      '(a folder of the file library). Returns the path, seconds, peak, RMS and integrated loudness.',
+      '{"start": {"bar": 9}, "end": {"bar": 17}, "destination": "project"}',
+      'Asks the user; one render at a time; place_track must be an existing track (add one first).'),
   'caw_analyse': ToolHelp('Listen without keeping a file: levels, loudness, octave bands, onsets, and the pitch '
       'classes per beat with the audio\'s root and key.', '{"start": {"bar": 9}, "length_beats": 16}',
       'Renders take time: keep spans short (default at most 20 s) so the reply comes back through the tunnel.'),

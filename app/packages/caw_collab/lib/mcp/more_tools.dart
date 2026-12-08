@@ -15,14 +15,12 @@ Map<String, Object?> _obj(Map<String, Object?> props, [List<String> required = c
 
 /// A position: "playhead", a bar and beat (from 1), or sixteenth steps from the start.
 const Map<String, Object?> positionSchema = {
-  'description': '"playhead", {"bar": 1.., "beat": 1..} (the beat in the bar\'s own signature units, fractions '
-      'allowed) or {"steps": sixteenths from the start}',
+  'description': '"playhead", {"bar": 9, "beat": 1} (1-based) or {"steps": n}',
   'anyOf': [
     {'type': 'string', 'enum': ['playhead']},
     {
       'type': 'object',
-      'properties': {'bar': {'type': 'integer', 'minimum': 1}, 'beat': {'type': 'number', 'minimum': 1}, 'steps': {'type': 'number', 'minimum': 0}},
-      'additionalProperties': false,
+      'properties': {'bar': {'type': 'integer'}, 'beat': {'type': 'number'}, 'steps': {'type': 'number'}},
     },
   ],
 };

@@ -85,7 +85,7 @@ class FakeWorkspace implements AgentWorkspace {
   List<Map<String, Object?>> trackTemplates() => const [{'id': 'tpl1', 'name': 'Kick', 'summary': 'A kick'}];
 
   @override
-  List<Map<String, Object?>> components() => const [];
+  List<Map<String, Object?>> components({String? role, List<String>? ids}) => const [];
 
   /// What caw_context answers.
   Map<String, Object?> contextData = const {'playhead': {'bar': 1, 'beat': 1.0}};

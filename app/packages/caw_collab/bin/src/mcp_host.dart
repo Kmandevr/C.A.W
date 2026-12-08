@@ -71,7 +71,7 @@ class ServerWorkspace implements AgentWorkspace {
   List<Map<String, Object?>> trackTemplates() => const [];
 
   @override
-  List<Map<String, Object?>> components() => const [];
+  List<Map<String, Object?>> components({String? role, List<String>? ids}) => const [];
 
   /// The server has no playhead or selection: only the session's tempo and meter.
   @override

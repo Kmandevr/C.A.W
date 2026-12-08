@@ -280,4 +280,39 @@ void main() {
       expect(bad.isError, true);
     });
   });
+
+  group('weight', () {
+    test('results are compact JSON; big parameter maps are cut to their first entries with a count', () async {
+      host.project.layers.firstWhere((l) => l.id == 'ldrums').instrument!.params
+          .addAll({for (var i = 0; i < 300; i++) 'p$i': i.toDouble()});
+      final r = await tools.call('caw_read_node', {'id': node('track', 'ldrums'), 'depth': 2}, caller);
+      expect(r.text, isNot(contains('\n ')));
+      final dev = (((r.structured!['children'] as Map)['instrument'] as List).single as Map)['fields'] as Map;
+      expect((dev['params'] as Map)['entries'], 300);
+      expect(((dev['params'] as Map)['first'] as Map).length, 24);
+      expect(jsonEncode(await ok('caw_context', const {})), isNot(contains('p299')));
+    });
+
+    test('caw_list_components is compact by default, filters by role, and gives parameters only for ids asked', () async {
+      host.components = [...host.components, _starling];
+      final all = (await ok('caw_list_components', const {}))['components'] as List;
+      expect(all.cast<Map>().every((c) => !c.containsKey('parameters')), true);
+      final starling = all.cast<Map>().firstWhere((c) => c['id'] == 'org.caw.starling');
+      expect(starling['description'], contains('grand piano'));
+      expect(starling['models'], ['Piano', 'Classical guitar', 'Harp']);
+      expect(starling['presets'], contains('Grand piano'));
+      final inst = (await ok('caw_list_components', {'role': 'instrument'}))['components'] as List;
+      expect(inst.map((c) => (c as Map)['id']), ['org.caw.starling']);
+      final one = (await ok('caw_list_components', {'ids': ['org.caw.starling']}))['components'] as List;
+      expect(((one.single as Map)['parameters'] as List).length, 2);
+    });
+
+    test('caw_schema names the fields this project\'s nodes hold and a real id per kind', () async {
+      final s = (await ok('caw_schema', const {}))['schema'] as Map;
+      final track = (s['kinds'] as Map)['track'] as Map;
+      expect(track['fields'], containsAll(['id', 'name', 'volume']));
+      expect(track['exampleId'], node('track', 'lbass'));
+      expect(((s['kinds'] as Map)['pattern'] as Map)['fields'], contains('midi'));
+    });
+  });
 }

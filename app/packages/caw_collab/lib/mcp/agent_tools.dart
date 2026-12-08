@@ -57,11 +57,11 @@ class CawAgentTools implements McpToolHost {
 
   static const _spanProps = {
     'start': positionSchema,
-    'end': positionSchema,
-    'length_beats': {'type': 'number', 'exclusiveMinimum': 0},
-    'length_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 600},
-    'track': {'type': 'string', 'description': 'a track node id: that track alone; left out, the mix'},
-    'tail_seconds': {'type': 'number', 'minimum': 0, 'maximum': 10},
+    'end': {'description': 'not included; or length_beats / length_seconds. Default: the loop range, else the song'},
+    'length_beats': {'type': 'number'},
+    'length_seconds': {'type': 'number', 'maximum': 600},
+    'track': {'type': 'string', 'description': 'that track alone; left out, the mix'},
+    'tail_seconds': {'type': 'number', 'maximum': 10},
   };
 
   static const _analyseSchema = {'type': 'object', 'properties': _spanProps, 'additionalProperties': false};
@@ -132,8 +132,16 @@ class CawAgentTools implements McpToolHost {
           'other Starling, Nightingale, Curlew and Woodpecker models, the organ, drums, synths) with its presets.',
           inputSchema: _empty, readOnly: true, idempotent: true), AgentCategory.read),
       (const McpTool(name: 'caw_list_components', title: 'Components', description: 'The instruments and effects a '
-          'device can be, with their parameters (id, range, default).', inputSchema: _empty, readOnly: true, idempotent: true),
-          AgentCategory.read),
+          'device can be: id, name, role, a one-line description, models and presets. Parameters (id, range, default) '
+          'only for the ids asked.', inputSchema: {
+            'type': 'object',
+            'properties': {
+              'role': {'type': 'string', 'description': 'only this role: instrument, effect, event_processor, utility...'},
+              'ids': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 16,
+                'description': 'these components, with their parameters'},
+            },
+            'additionalProperties': false,
+          }, readOnly: true, idempotent: true), AgentCategory.read),
       (McpTool(name: 'caw_propose_edit', title: 'Propose an edit', description: 'Checks tree ops on a copy of the '
           'project and returns the diff and whether it would apply at once or ask the user. Changes nothing.',
           inputSchema: _obj({'ops': _opsSchema}, ['ops']), readOnly: true, idempotent: true), AgentCategory.read),
@@ -178,10 +186,8 @@ class CawAgentTools implements McpToolHost {
       (McpTool(name: 'caw_undo_edit', title: 'Undo an edit', description: 'Undoes one of your applied edits, unless '
           'something changed it or was put inside what it added since. Checked like any edit.',
           inputSchema: _obj({'id': _str}, ['id']), destructive: true), null),
-      (const McpTool(name: 'caw_render', title: 'Render audio', description: 'Renders a span (start and end, or a length '
-          'in beats or seconds; default the loop range, else the song; at most 10 minutes) of the mix or one track to a '
-          'WAV, into the project\'s audio files (optionally onto a track as an audio clip) or a folder of the file '
-          'library. Returns the path, duration, peak, RMS and integrated loudness. One render at a time.',
+      (const McpTool(name: 'caw_render', title: 'Render audio', description: 'Renders a span of the mix or one track '
+          'to a WAV in the project (optionally onto a track) or the file library; asks the user. See caw_help.',
           inputSchema: _renderSchema), AgentCategory.render),
       (const McpTool(name: 'caw_analyse', title: 'Analyse audio', description: 'Renders a span of the mix or one track '
           'without keeping it and measures it: peak, RMS, integrated loudness (LUFS), octave-band levels, onset '
@@ -282,20 +288,40 @@ class CawAgentTools implements McpToolHost {
         final guide = cawGuide(toolNames, full: true);
         return ToolResult.data({'guide': guide}, guide);
       case 'caw_schema':
-        return _withTree((t) => {
-              'schema': jsonDecode(t.schema.describe()),
-              'nodeIds': 'A lowercase prefix of 1-4 letters and 8 base-36 characters, e.g. t0k3x9q2a. Prefixes: '
-                  '${kindPrefixes.entries.map((e) => '${e.key} ${e.value}').join(', ')}. Leave "node" out of an insert '
-                  'and the connector makes one. The project node is "root".',
-              'keys': 'Children are ordered by fractional keys (base-62 digits 0-9A-Za-z, never ending in 0); leave "key" '
-                  'out to append.',
-              'fields': 'A node\'s fields are its keys in the project file; tracks, clips, audio clips and patterns also '
-                  'keep their own id as field "id" (filled in when left out). Copy an existing node as a template.',
-            });
+        return _withTree((t) {
+          final seen = _fieldsByKind(t);
+          final schema = jsonDecode(t.schema.describe()) as Map<String, Object?>;
+          return {
+            'schema': {
+              ...schema,
+              'kinds': {
+                for (final e in (schema['kinds'] as Map).entries)
+                  e.key: {...e.value as Map, 'fields': seen[e.key]?.fields.toList() ?? const <String>[],
+                    if (seen[e.key]?.example != null) 'exampleId': seen[e.key]!.example},
+              },
+            },
+            'fieldsNote': 'fields lists the field names this project\'s nodes of each kind hold (any JSON value; the '
+                'project file\'s reader checks them). A track, clip, audio clip or pattern keeps its own id as field "id".',
+            'nodeIds': 'A node id is the project\'s own id for it (a lowercase prefix of 1-4 letters and 8 base-36 '
+                'characters): read ids from caw_context or caw_read_node (exampleId shows one per kind), never build '
+                'them. Leave "node" out of an insert and the connector makes one (prefixes for new ids: '
+                '${kindPrefixes.entries.map((e) => '${e.key} ${e.value}').join(', ')}). The project node is "root".',
+            'keys': 'Children are ordered by fractional keys (base-62 digits 0-9A-Za-z, never ending in 0); leave "key" '
+                'out to append.',
+          };
+        });
       case 'caw_list_templates':
         return _data({'templates': workspace.trackTemplates()});
       case 'caw_list_components':
-        return _data({'components': workspace.components()});
+        final role = _text(a, 'role', required: false);
+        final ids = a['ids'];
+        if (ids != null && (ids is! List || ids.isEmpty || ids.length > 16 || ids.any((x) => x is! String))) {
+          throw ArgumentError('ids is a list of 1-16 component ids');
+        }
+        return _data({
+          'components': workspace.components(role: role, ids: (ids as List?)?.cast<String>()),
+          if (ids == null) 'next': 'Pass ids (up to 16) for their parameters and ranges.',
+        });
       case 'caw_propose_edit':
         final p = book.preview(_ops(a), agent: agent);
         return _data({
@@ -453,16 +479,44 @@ class CawAgentTools implements McpToolHost {
     };
   }
 
-  /// [fields] with any value over [maxInlineValue] characters of JSON replaced by a note of its size.
+  /// The most entries of a map field (a device's parameters) a listing shows.
+  static const maxInlineEntries = 24;
+
+  /// [fields] with a map of more than [maxInlineEntries] entries (a drum kit's thousands of parameters) cut to its
+  /// first ones and a count, and any other value over [maxInlineValue] characters of JSON replaced by a note of its
+  /// size; caw_read_node with `field` reads one whole.
   static Map<String, Object?> _fields(Map<String, Object?> fields) => {
         for (final e in fields.entries)
           e.key: () {
-            final size = jsonEncode(e.value).length;
-            return size > maxInlineValue ? {'omitted': true, 'jsonLength': size} : e.value;
+            final v = e.value;
+            if (v is Map && v.length > maxInlineEntries) {
+              return {'entries': v.length, 'first': Map.fromEntries(v.entries.take(maxInlineEntries)),
+                'readWhole': 'caw_read_node with field "${e.key}"'};
+            }
+            final size = jsonEncode(v).length;
+            return size > maxInlineValue ? {'omitted': true, 'jsonLength': size} : v;
           }(),
       };
 
   static int _len(Object? v) => v is String ? v.length : 0;
+
+  /// The field names each kind's visible nodes hold in [t], with one node id per kind.
+  static Map<String, ({Set<String> fields, String? example})> _fieldsByKind(CollabTree t) {
+    final out = <String, ({Set<String> fields, String? example})>{};
+    void walk(String id, int depth) {
+      final n = t.node(id);
+      if (n == null || depth > 8) return;
+      final e = out[n.kind] ??= (fields: <String>{}, example: id == rootId ? null : id);
+      e.fields.addAll(n.fields.keys);
+      for (final list in t.schema.kinds[n.kind]?.lists.keys ?? const <String>[]) {
+        for (final c in t.children(id, list)) {
+          walk(c, depth + 1);
+        }
+      }
+    }
+    walk(rootId, 0);
+    return out;
+  }
 
   String? _textOrNull(CollabTree t, String id) {
     try {
@@ -486,7 +540,10 @@ class CawAgentTools implements McpToolHost {
   }
 
   static ToolResult _data(Map<String, Object?> data) {
-    final text = const JsonEncoder.withIndent(' ').convert(data);
+    // Compact JSON, in the text too: [Fact] MCP 2025-06-18 and later (server/tools, "Structured Content", checked
+    // 2026-12-08) say a tool returning structured content SHOULD also return it serialized in a TextContent block for
+    // backwards compatibility, and many clients show the model only the text, so both stay, without indentation.
+    final text = jsonEncode(data);
     if (text.length > maxResultChars) {
       return ToolResult.error('The result is ${text.length} characters, over $maxResultChars: read less at once '
           '(a smaller depth, or one field)');

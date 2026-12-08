@@ -24,6 +24,7 @@ import '../audio_edit.dart';
 import '../sample_packs.dart';
 import '../collab/rights.dart' show sessionOnlyReason;
 import '../device_names.dart';
+import '../field_guides.dart';
 import 'ai_actions.dart';
 import 'ai_edits.dart';
 import 'ai_music.dart' as music;
@@ -275,20 +276,35 @@ class AppAgentWorkspace implements AgentWorkspace {
   }
 
   @override
-  List<Map<String, Object?>> components() => [
-        for (final c in host.components)
+  List<Map<String, Object?>> components({String? role, List<String>? ids}) {
+    bool wanted(String id, String r) => (ids == null || ids.contains(id)) && (role == null || role == r);
+    return [
+      for (final c in host.components)
+        if (wanted(c.id, c.role))
           {
             'id': c.id,
-            'name': c.name,
+            'name': DeviceNames.title(c.id, c.name),
             'role': c.role,
+            'description': ?(fieldGuides[c.id]?.what ?? DeviceNames.of(c.id)?.plain),
+            if (c.variants.isNotEmpty || c.parameters.any((p) => p.id == 'variant' && p.choices.isNotEmpty))
+              'models': c.parameters.firstWhere((p) => p.id == 'variant').choices,
+            if (c.presets.isNotEmpty) 'presets': [for (final p in c.presets.take(ids == null ? 12 : 64)) p.name],
+            if (c.presets.length > 12 && ids == null) 'presetCount': c.presets.length,
             'parameterCount': c.parameters.length,
-            'parameters': [
-              for (final p in c.parameters.take(maxListedParams))
-                {'id': p.id, 'name': p.name, 'min': p.min, 'max': p.max, 'default': p.defaultValue},
-            ],
+            if (ids != null)
+              'parameters': [
+                for (final p in c.parameters.take(maxListedParams))
+                  {'id': p.id, 'name': p.name, 'min': p.min, 'max': p.max, 'default': p.defaultValue,
+                    if (p.choices.isNotEmpty) 'choices': p.choices},
+              ],
+            if (ids != null && c.parameters.length > maxListedParams)
+              'parametersCut': 'the first $maxListedParams of ${c.parameters.length}',
           },
-        for (final c in host.project.cppComponents) {'id': c.componentId, 'name': c.name, 'role': 'project C++ component'},
-      ];
+      for (final c in host.project.cppComponents)
+        if (wanted(c.componentId, 'project C++ component'))
+          {'id': c.componentId, 'name': c.name, 'role': 'project C++ component'},
+    ];
+  }
 
   @override
   List<Op> opsFor(AgentAction action, CollabTree current) {

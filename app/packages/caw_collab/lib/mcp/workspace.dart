@@ -48,8 +48,9 @@ abstract interface class AgentWorkspace {
   /// Track templates an AI may add from: each `{id, name, summary}`.
   List<Map<String, Object?>> trackTemplates();
 
-  /// Components a device can be: each `{id, name, role, parameters: [{id, name, min, max, default}]}`.
-  List<Map<String, Object?>> components();
+  /// Components a device can be, compact: each `{id, name, role, description, presets}`, only those of [role] when
+  /// given. With [ids], only those, each with its `parameters: [{id, name, min, max, default}]`.
+  List<Map<String, Object?>> components({String? role, List<String>? ids});
 
   /// Where the user is, for plain requests ("put a kick here"): the playhead (bar, beat, seconds), the selected
   /// tracks, clips and notes (node ids), the loop range and time selection, the tempo and the time signature. Null
