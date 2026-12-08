@@ -64,6 +64,22 @@ void main() {
     await tester.runAsync(() => c.update((s) => s.enabled = false));
   });
 
+  testWidgets('the AI helper sheet with the public link ready, phone', (tester) async {
+    final made = <FakeTunnelProcess>[];
+    final c = await openTestConnector(tester, FakeWorkspace(), tunnel: fakeTunnel(made));
+    await tester.runAsync(() => c.update((s) => s
+      ..port = _goldenPort
+      ..enabled = true
+      ..publicTunnel = true));
+    expect(c.running, true, reason: c.problem);
+    made.single.ready();
+    await pumpGolden(tester, _OpenHelper(c), goldenSizes['phone']!);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await tester.pumpAndSettle();
+    await expectLater(goldenScreen, matchesGoldenFile('goldens/ai_helper_tunnel_phone.png'));
+    await tester.runAsync(() => c.update((s) => s.enabled = false));
+  });
+
   testWidgets('the permission prompt for an edit, phone', (tester) async {
     final c = await openTestConnector(tester, FakeWorkspace());
     await aiCall(tester, c, 'caw_apply_edit', {'ops': deleteOps, 'label': 'Drop the first drum clip'});
