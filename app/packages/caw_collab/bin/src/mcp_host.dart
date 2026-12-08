@@ -73,6 +73,9 @@ class ServerWorkspace implements AgentWorkspace {
   @override
   List<Map<String, Object?>> components({String? role, List<String>? ids}) => const [];
 
+  @override
+  List<Map<String, Object?>> presets({String? component, String? kind}) => const [];
+
   /// The server has no playhead or selection: only the session's tempo and meter.
   @override
   Map<String, Object?>? context() {

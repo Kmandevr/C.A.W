@@ -48,9 +48,14 @@ abstract interface class AgentWorkspace {
   /// Track templates an AI may add from: each `{id, name, summary}`.
   List<Map<String, Object?>> trackTemplates();
 
-  /// Components a device can be, compact: each `{id, name, role, description, presets}`, only those of [role] when
+  /// Components a device can be, compact: each `{id, name, role, source (built-in, third-party, project C++),
+  /// description, presets}`, only those of [role] when
   /// given. With [ids], only those, each with its `parameters: [{id, name, min, max, default}]`.
   List<Map<String, Object?>> components({String? role, List<String>? ids});
+
+  /// Presets an AI can apply, built-in and the user's own: each `{preset, name, kind, source, component}` (a track
+  /// preset's `template` for caw_add_track), only those of [component] or [kind] (`device` or `track`) when given.
+  List<Map<String, Object?>> presets({String? component, String? kind});
 
   /// Where the user is, for plain requests ("put a kick here"): the playhead (bar, beat, seconds), the selected
   /// tracks, clips and notes (node ids), the loop range and time selection, the tempo and the time signature. Null
@@ -172,10 +177,32 @@ class AgentSend {
 
 /// Adds a device of component [component] to [track] (or the master when null), as its instrument or an effect.
 class AddDeviceAction extends AgentAction {
-  const AddDeviceAction({this.track, required this.component, this.instrument = false});
+  const AddDeviceAction({this.track, required this.component, this.instrument = false, this.replace = false, this.preset,
+      this.replacesThirdParty = false});
   final String? track;
   final String component;
-  final bool instrument;
+
+  /// As the track's instrument; with [replace], in place of the one it has (asks the user when that one is a
+  /// third-party or C++ component: its state goes).
+  final bool instrument, replace;
+
+  /// A preset of [component] to start from ([AgentWorkspace.presets]' `preset`).
+  final String? preset;
+
+  /// The instrument [replace] swaps out is not a built-in one (its saved state goes): checked as a delete.
+  final bool replacesThirdParty;
+
+  @override
+  AgentCategory get atLeast => replacesThirdParty ? AgentCategory.destructive : AgentCategory.edit;
+}
+
+/// Loads preset [preset] ([AgentWorkspace.presets]' `preset`) into device [device] (its node id), and/or sets its
+/// [bypass]: one undoable edit.
+class SetDeviceAction extends AgentAction {
+  const SetDeviceAction({required this.device, this.preset, this.bypass});
+  final String device;
+  final String? preset;
+  final bool? bypass;
 }
 
 /// A place in the song an AI names: the playhead, a bar and beat (both from 1; the beat in the bar's own signature

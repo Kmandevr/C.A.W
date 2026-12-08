@@ -4,6 +4,7 @@
 // status and guide, and render and analyse. Every call passes the user's permissions first.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import '../ids.dart' show rootId;
 import '../tree.dart';
@@ -179,7 +180,8 @@ class CawAgentTools implements McpToolHost {
           destructive: true), null),
       (McpTool(name: 'caw_set_parameter', title: 'Set a parameter', description: 'Sets one parameter of a device '
           '(its node id) to a value in the parameter\'s range.',
-          inputSchema: _obj({'device': _str, 'param': _str, 'value': {'type': 'number'}}, ['device', 'param', 'value']),
+          inputSchema: _obj({'device': _str, 'param': _str, 'parameter': {..._str, 'description': 'the same as param'},
+            'value': {'type': 'number'}}, ['device', 'value']),
           idempotent: true), null),
       (McpTool(name: 'caw_set_track', title: 'Set a track', description: 'Changes only the given parts of a track: name, '
           'volume and pan, mute, solo, colour, output (a bus folder\'s track id, "master" or "default") and sends. '
@@ -194,8 +196,24 @@ class CawAgentTools implements McpToolHost {
               'remove': {'type': 'boolean', 'description': 'Removes the send (a delete: asks the user).'}}, ['to'])}},
             ['track']), idempotent: true, destructive: true), null),
       (McpTool(name: 'caw_add_device', title: 'Add a device', description: 'Adds a device of a component '
-          '(caw_list_components) to a track as its instrument or an effect, or to the master without a track.',
-          inputSchema: _obj({'track': _str, 'component': _str, 'instrument': {'type': 'boolean'}}, ['component'])), null),
+          '(caw_list_components) to a track as its instrument or an effect, or to the master without a track, '
+          'optionally from a preset (caw_list_presets). replace swaps a track\'s instrument in one step.',
+          inputSchema: _obj({'track': _str, 'component': _str, 'instrument': {'type': 'boolean'},
+            'replace': {'type': 'boolean', 'description': 'with instrument: in place of the track\'s instrument (asks '
+                'when that one is a third-party or C++ component)'},
+            'preset': {..._str, 'description': 'a preset of the component: its "preset" from caw_list_presets'}},
+              ['component'])), null),
+      (McpTool(name: 'caw_set_device', title: 'Set a device', description: 'Loads a preset (built-in or the user\'s '
+          'own, caw_list_presets) into a device, every value at once, and/or bypasses it. One undoable edit.',
+          inputSchema: _obj({'device': {..._str, 'description': 'the device\'s node id'},
+            'preset': {..._str, 'description': 'its "preset" from caw_list_presets'}, 'bypass': {'type': 'boolean'}},
+              ['device']), idempotent: true), null),
+      (McpTool(name: 'caw_list_presets', title: 'Presets', description: 'Presets to apply: the built-in ones and the '
+          'user\'s own device and track presets ("My presets"), each with the "preset" value caw_add_device and '
+          'caw_set_device take, and a track preset\'s template for caw_add_track.',
+          inputSchema: _obj({'component': {..._str, 'description': 'only this component\'s'},
+            'kind': {'type': 'string', 'enum': ['device', 'track']}}), readOnly: true, idempotent: true),
+          AgentCategory.read),
       (McpTool(name: 'caw_edit_status', title: 'Request status', description: 'Where one of your requests stands: '
           'pending, allowed, applied, denied, expired, failed or undone.', inputSchema: _obj({'id': _str}, ['id']),
           readOnly: true, idempotent: true), null),
@@ -369,9 +387,13 @@ class CawAgentTools implements McpToolHost {
       case 'caw_set_parameter':
         final value = a['value'];
         if (value is! num || !value.isFinite) throw ArgumentError('value must be a finite number');
-        final device = _text(a, 'device')!, param = _text(a, 'param')!;
+        // "parameter" is taken for "param" (AIs write either); both must agree.
+        final p1 = _text(a, 'param', required: false), p2 = _text(a, 'parameter', required: false);
+        if (p1 != null && p2 != null && p1 != p2) throw ArgumentError('param and parameter differ: give one');
+        final param = p1 ?? p2 ?? (throw ArgumentError('param is required'));
+        final device = _text(a, 'device')!;
         return _action(SetParameterAction(device: device, param: param, value: value.toDouble()),
-            'Set $param of $device to $value', name, caller);
+            'Set ${_nameOf(device)} $param to ${_num(value)}', name, caller);
       case 'caw_set_track':
         double? num01(String k, double lo, double hi) {
           final v = a[k];
@@ -394,13 +416,28 @@ class CawAgentTools implements McpToolHost {
                 pan: num01('pan', -1, 1), mute: flag('mute'), solo: flag('solo'), color: color as int?,
                 output: _text(a, 'output', required: false),
                 sends: [for (final s in (sends as List?) ?? const []) AgentSend.parse(s)]),
-            'Change track $track', name, caller);
+            'Change ${_nameOf(track)}: ${_trackChanges(a)}', name, caller);
       case 'caw_add_device':
-        final inst = a['instrument'];
-        if (inst != null && inst is! bool) throw ArgumentError('instrument must be true or false');
+        final inst = _flag(a, 'instrument'), replace = _flag(a, 'replace');
+        if (replace == true && inst != true) throw ArgumentError('replace goes with instrument: true');
         final component = _text(a, 'component')!, track = _text(a, 'track', required: false);
-        return _action(AddDeviceAction(track: track, component: component, instrument: inst == true),
-            'Add $component to ${track ?? 'the master'}', name, caller);
+        final preset = _text(a, 'preset', required: false);
+        return _action(
+            AddDeviceAction(track: track, component: component, instrument: inst == true, replace: replace == true,
+                preset: preset, replacesThirdParty: replace == true && track != null && _thirdPartyInstrument(track)),
+            '${replace == true ? 'Swap the instrument of' : 'Add $component${preset == null ? '' : ' ($preset)'} to'} '
+                '${track == null ? 'the master' : _nameOf(track)}${replace == true ? ' for $component' : ''}',
+            name, caller);
+      case 'caw_set_device':
+        final device = _text(a, 'device')!, preset = _text(a, 'preset', required: false), bypass = _flag(a, 'bypass');
+        if (preset == null && bypass == null) throw ArgumentError('give preset, bypass or both');
+        return _action(SetDeviceAction(device: device, preset: preset, bypass: bypass),
+            [if (preset != null) 'Load preset $preset into ${_nameOf(device)}',
+              if (bypass != null) '${bypass ? 'Bypass' : 'Un-bypass'} ${_nameOf(device)}'].join('; '), name, caller);
+      case 'caw_list_presets':
+        final kind = _text(a, 'kind', required: false);
+        if (kind != null && kind != 'device' && kind != 'track') throw ArgumentError('kind is device or track');
+        return _data({'presets': workspace.presets(component: _text(a, 'component', required: false), kind: kind)});
       case 'caw_edit_status':
         final r = book.byId(_text(a, 'id')!);
         return r == null || r.agent != agent ? ToolResult.error('No request ${a['id']}') : _request(r);
@@ -527,6 +564,62 @@ class CawAgentTools implements McpToolHost {
   static int _len(Object? v) => v is String ? v.length : 0;
 
   /// The field names each kind's visible nodes hold in [t], with one node id per kind.
+  static String _num(num v) => v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(3).replaceFirst(RegExp(r'0+$'), '');
+
+  static String _db(num gain) => gain <= 0 ? '-inf dB' : '${(20 * math.log(gain) / math.ln10).toStringAsFixed(1)} dB';
+
+  /// What a caw_set_track call changes, value by value ("volume 0.5 (-6.0 dB), mute on").
+  String _trackChanges(Map<String, Object?> a) => [
+        if (a['name'] is String) 'name "${plainAiText(a['name'] as String, 40)}"',
+        if (a['volume'] is num) 'volume ${_num(a['volume'] as num)} (${_db(a['volume'] as num)})',
+        if (a['pan'] is num) 'pan ${_num(a['pan'] as num)}',
+        if (a['mute'] is bool) 'mute ${a['mute'] == true ? 'on' : 'off'}',
+        if (a['solo'] is bool) 'solo ${a['solo'] == true ? 'on' : 'off'}',
+        if (a['color'] is int) 'colour ${a['color']}',
+        if (a['output'] is String) 'output ${a['output'] == 'master' || a['output'] == 'default' ? a['output'] : _nameOf(a['output'] as String)}',
+        for (final x in (a['sends'] as List?) ?? const [])
+          if (x is Map && x['to'] is String)
+            x['remove'] == true ? 'remove send to ${_nameOf(x['to'] as String)}'
+                : 'send to ${_nameOf(x['to'] as String)}${x['level'] is num ? ' at ${_num(x['level'] as num)} (${_db(x['level'] as num)})' : ''}',
+      ].join(', ');
+
+  /// Whether [track]'s instrument is anything but a built-in component (unknown counts as third-party).
+  bool _thirdPartyInstrument(String track) {
+    final t = workspace.readTree();
+    final inst = t?.children(track, 'instrument').where(t.isVisible).firstOrNull;
+    final id = inst == null ? null : t!.node(inst)!.fields['id'];
+    if (id is! String) return false;
+    final c = workspace.components(ids: [id]).where((c) => c['id'] == id).firstOrNull;
+    return c?['source'] != 'built-in';
+  }
+
+  static bool? _flag(Map<String, Object?> a, String k) {
+    final v = a[k];
+    if (v != null && v is! bool) throw ArgumentError('$k must be true or false');
+    return v as bool?;
+  }
+
+  /// A node's name for a label the user reads ("Piano", "Drums: Compressor"), else its id.
+  String _nameOf(String id) {
+    final t = workspace.readTree();
+    final n = t?.node(id);
+    if (t == null || n == null) return id;
+    String? named(String node) {
+      final f = t.node(node)?.fields;
+      final v = f?['name'] ?? f?['title'];
+      return v is String && v.trim().isNotEmpty ? plainAiText(v, 40) : null;
+    }
+    final component = n.fields['id'];
+    final own = n.kind == 'device'
+        ? (component is String ? plainAiText(component, 60) : null)
+        : named(id);
+    if (n.kind == 'device') {
+      final track = named(n.parent);
+      if (track != null) return '$track: ${own ?? 'device'}';
+    }
+    return own ?? id;
+  }
+
   /// The `name:` line of pattern text's header, if it has one.
   static String? _headerName(String source) {
     final m = RegExp(r'^---\s*\n(?:[^\n]*\n)*?name:[ \t]*([^\n#]{1,64})', multiLine: false).firstMatch(source);

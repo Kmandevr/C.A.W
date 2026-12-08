@@ -87,6 +87,9 @@ class FakeWorkspace implements AgentWorkspace {
   @override
   List<Map<String, Object?>> components({String? role, List<String>? ids}) => const [];
 
+  @override
+  List<Map<String, Object?>> presets({String? component, String? kind}) => const [{'preset': 'Init', 'name': 'Init', 'kind': 'device', 'source': 'built-in', 'component': 'org.caw.flagship'}];
+
   /// What caw_context answers.
   Map<String, Object?> contextData = const {'playhead': {'bar': 1, 'beat': 1.0}};
 

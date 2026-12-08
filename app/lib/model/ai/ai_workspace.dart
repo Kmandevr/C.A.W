@@ -31,6 +31,7 @@ import 'ai_edits.dart';
 import 'ai_music.dart' as music;
 import 'ai_render.dart';
 import '../project.dart';
+import '../user_presets.dart';
 import '../templates.dart';
 
 /// What the workspace needs from the app, so it can be tested without an engine.
@@ -59,6 +60,9 @@ abstract interface class AgentProjectHost {
 
   /// The engine's built-in and loaded components.
   List<NativeComponentInfo> get components;
+
+  /// The user's own presets ("My presets"), device and track.
+  List<UserPreset> get userPresets;
 
   /// The playhead and what the user has selected ([AgentWorkspace.context], and "playhead" positions).
   AgentView get view;
@@ -251,7 +255,95 @@ class AppAgentWorkspace implements AgentWorkspace {
   List<Map<String, Object?>> trackTemplates() => [
         for (final t in host.trackTemplates) {'id': t.id, 'name': t.name, 'summary': t.summary},
         for (final i in instrumentTemplates()) i.toJson(),
+        for (final p in host.userPresets)
+          if (p.kind == UserPresetKind.track)
+            {'id': 'preset:${p.id}', 'name': p.name, 'summary': 'The user\'s track preset${_presetSummary(p)}'},
       ];
+
+  /// What a user preset holds, for a listing (", Starling with Compressor, Reverb").
+  String _presetSummary(UserPreset p) {
+    String name(PresetDevice d) => DeviceNames.title(d.componentId, d.componentId);
+    final inst = p.instrument ?? p.device;
+    return [
+      if (inst != null) ', ${name(inst)}',
+      if (p.effects.isNotEmpty) ' with ${p.effects.map(name).join(', ')}',
+      if (p.category.isNotEmpty) ' (${p.category})',
+    ].join();
+  }
+
+  @override
+  List<Map<String, Object?>> presets({String? component, String? kind}) {
+    final out = <Map<String, Object?>>[];
+    if (kind != 'track') {
+      for (final c in host.components) {
+        if (c.presets.isEmpty || (component != null && c.id != component)) continue;
+        if (component == null) {
+          out.add({'kind': 'device', 'source': 'built-in', 'component': c.id, 'name': DeviceNames.title(c.id, c.name),
+            'presets': [for (final p in c.presets) p.name]});
+        } else {
+          for (final p in c.presets) {
+            out.add({'preset': p.name, 'name': p.name, 'kind': 'device', 'source': 'built-in', 'component': c.id,
+              if (p.description.isNotEmpty) 'description': p.description});
+          }
+        }
+      }
+    }
+    for (final p in host.userPresets) {
+      if (kind != null && p.kind.name != kind) continue;
+      final comp = p.kind == UserPresetKind.device ? p.componentId : p.instrument?.componentId;
+      if (component != null && comp != component) continue;
+      out.add({
+        'preset': 'user:${p.id}',
+        'name': p.name,
+        'kind': p.kind.name,
+        'source': 'user',
+        'component': ?comp,
+        if (p.category.isNotEmpty) 'category': p.category,
+        if (p.kind == UserPresetKind.track) ...{
+          'template': 'preset:${p.id}',
+          'effects': [for (final e in p.effects) e.componentId],
+        },
+      });
+    }
+    return out;
+  }
+
+  /// A preset of [component] by its `preset` value: "user:ID" (the user's device preset) or a built-in one's name;
+  /// a user preset's name is taken too when no built-in has it. Its values and saved state, or an error naming
+  /// what there is.
+  ({Map<String, double> params, String? state, int stateVersion, String? name}) _devicePreset(String component, String preset) {
+    final info = host.components.where((c) => c.id == component).firstOrNull;
+    final users = [for (final p in host.userPresets) if (p.kind == UserPresetKind.device && p.componentId == component) p];
+    final user = preset.startsWith('user:')
+        ? users.where((p) => 'user:${p.id}' == preset).firstOrNull
+        : (info?.presets.any((p) => p.name == preset) ?? false)
+            ? null
+            : users.where((p) => p.name.toLowerCase() == preset.toLowerCase()).firstOrNull;
+    if (user != null) {
+      final d = user.device!;
+      return (params: Map.of(d.params), state: d.state, stateVersion: d.stateVersion, name: null);
+    }
+    if (preset == 'Init') return (params: <String, double>{}, state: null, stateVersion: 1, name: null);
+    final built = info?.presets.where((p) => p.name == preset).firstOrNull;
+    if (built == null) {
+      final names = [...?info?.presets.map((p) => p.name), for (final p in users) 'user:${p.id} (${p.name})'];
+      throw ArgumentError('$component has no preset "$preset"${names.isEmpty ? '' : ': ${names.take(30).join(', ')}'} '
+          '(caw_list_presets)');
+    }
+    return (params: Map.of(built.params), state: null, stateVersion: 1, name: built.name);
+  }
+
+  /// Device [use] set to [preset]'s values (the rest at their defaults) and saved state, as the preset browser loads
+  /// one (lib/ui/devices/kit/presets.dart: DevicePresets.apply).
+  void _loadPreset(ComponentUseDoc use, String preset) {
+    final p = _devicePreset(use.id, preset);
+    use.params
+      ..clear()
+      ..addAll(p.params);
+    use.state = p.state;
+    use.stateVersion = p.stateVersion;
+    use.preset = p.name;
+  }
 
   /// One track template per built-in instrument (a merged instrument's every model: Starling's piano, guitar and
   /// harp...), so "add a piano" finds a piano: `instrument:<component>` or `instrument:<component>:<variant>`.
@@ -286,6 +378,7 @@ class AppAgentWorkspace implements AgentWorkspace {
             'id': c.id,
             'name': DeviceNames.title(c.id, c.name),
             'role': c.role,
+            'source': c.builtin ? 'built-in' : 'third-party',
             'description': ?(fieldGuides[c.id]?.what ?? DeviceNames.of(c.id)?.plain),
             if (c.variants.isNotEmpty || c.parameters.any((p) => p.id == 'variant' && p.choices.isNotEmpty))
               'models': c.parameters.firstWhere((p) => p.id == 'variant').choices,
@@ -303,7 +396,7 @@ class AppAgentWorkspace implements AgentWorkspace {
           },
       for (final c in host.project.cppComponents)
         if (wanted(c.componentId, 'project C++ component'))
-          {'id': c.componentId, 'name': c.name, 'role': 'project C++ component'},
+          {'id': c.componentId, 'name': c.name, 'role': 'project C++ component', 'source': 'project C++'},
     ];
   }
 
@@ -323,6 +416,14 @@ class AppAgentWorkspace implements AgentWorkspace {
         copy.layers.add(LayerDoc(id: newId('l'), name: name ?? t.name, color: copy.layers.length % LayerDoc.trackColors,
             instrument: ComponentUseDoc(t.component, {...?p?.params, if (t.variant != null) 'variant': t.variant!.toDouble()},
                 false, null, 1, p?.name)));
+      case AddTrackAction(:final templateId, :final name) when templateId?.startsWith('preset:') ?? false:
+        final p = host.userPresets
+            .where((p) => p.kind == UserPresetKind.track && 'preset:${p.id}' == templateId).firstOrNull;
+        if (p == null) throw ArgumentError('No track preset $templateId (caw_list_presets)');
+        // As the preset browser loads one onto a new track (UserPresets.applyTrackPreset): its instrument and effects.
+        copy.layers.add(LayerDoc(id: newId('l'), name: name ?? p.name, color: copy.layers.length % LayerDoc.trackColors,
+            instrument: p.instrument?.toUse())
+          ..components.addAll([for (final e in p.effects) e.toUse()]));
       case AddTrackAction(:final preset) when preset != null:
         throw ArgumentError('preset goes with an instrument template (instrument:...)');
       case AddTrackAction(:final templateId, :final name):
@@ -384,23 +485,40 @@ class AppAgentWorkspace implements AgentWorkspace {
             ..ownColor = true;
         }
         applyRouting(copy, current, l, action);
-      case AddDeviceAction(:final track, :final component, :final instrument):
+      case AddDeviceAction(:final track, :final component, :final instrument, :final replace, :final preset):
         final known = host.components.any((c) => c.id == component) ||
             copy.cppComponents.any((c) => c.componentId == component);
         if (!known) throw ArgumentError('No component $component (caw_list_components)');
+        final use = ComponentUseDoc(component);
+        if (preset != null) _loadPreset(use, preset);
         if (track == null) {
           if (instrument) throw ArgumentError('The master has no instrument');
-          copy.masterComponents.add(ComponentUseDoc(component));
+          copy.masterComponents.add(use);
         } else {
           final l = copy.layers.where((l) => l.id == _projectIdOf(current, track, 'track')).firstOrNull;
           if (l == null) throw ArgumentError('No track $track');
+          if (l.isFolder) throw ArgumentError('Track $track is a folder: it plays no instrument');
           if (instrument) {
-            if (l.instrument != null) throw ArgumentError('Track $track has an instrument: delete it first');
-            l.instrument = ComponentUseDoc(component);
+            final old = l.instrument;
+            if (old != null && !replace) {
+              throw ArgumentError('Track $track has an instrument: pass replace: true to swap it');
+            }
+            if (old != null) {
+              // The same device node, its fields rewritten (a delete and an insert in one list would clash). Swapping
+              // out a third-party or C++ component asks the user: AddDeviceAction.atLeast.
+              use.uid = old.uid;
+              copy.automation.removeWhere((a) => a.targetType == 'instrument' && a.layerId == l.id);
+            }
+            l.instrument = use;
           } else {
-            l.components.add(ComponentUseDoc(component));
+            l.components.add(use);
           }
         }
+      case SetDeviceAction(:final device, :final preset, :final bypass):
+        final use = _devices(copy).where((d) => d.uid == device).firstOrNull;
+        if (use == null) throw ArgumentError('No device $device (caw_context lists them)');
+        if (preset != null) _loadPreset(use, preset);
+        if (bypass != null) use.bypass = bypass;
       case PlaceAction():
         applyPlace(copy, current, action, host.view);
       case EditNotesAction():
@@ -496,6 +614,9 @@ class AppStateAgentHost implements AgentProjectHost, AgentRenderHost {
 
   @override
   List<NativeComponentInfo> get components => state.nativeCatalog;
+
+  @override
+  List<UserPreset> get userPresets => state.userPresets.all;
 
   @override
   String engineJson(ProjectDoc p) => state.engineJsonOf(p);

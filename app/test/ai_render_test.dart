@@ -300,6 +300,9 @@ class _RenderOnlyHost implements AgentProjectHost {
   Map<String, Object?> status() => const {};
   @override
   get trackTemplates => const [];
+
+  @override
+  get userPresets => const [];
   @override
   get components => const [];
 }

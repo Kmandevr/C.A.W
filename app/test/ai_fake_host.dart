@@ -7,6 +7,7 @@ import 'package:caw/model/ai/ai_workspace.dart';
 import 'package:caw/model/collab/project_ops.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/templates.dart';
+import 'package:caw/model/user_presets.dart';
 import 'package:caw_collab/mcp.dart';
 
 class FakeAgentHost implements AgentProjectHost {
@@ -43,6 +44,9 @@ class FakeAgentHost implements AgentProjectHost {
 
   @override
   List<TemplateDoc> trackTemplates = [];
+
+  @override
+  List<UserPreset> userPresets = [];
 
   @override
   List<NativeComponentInfo> components = const [

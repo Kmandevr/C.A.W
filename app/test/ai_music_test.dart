@@ -14,6 +14,7 @@ import 'package:caw/model/clip_midi.dart';
 import 'package:caw/model/pattern_doc.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/tempo_map.dart';
+import 'package:caw/model/user_presets.dart';
 import 'package:caw_collab/mcp.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -306,6 +307,94 @@ void main() {
       expect(l.instrument!.params['variant'], 0);
       final bad = await tools.call('caw_add_track', {'template': piano['id'], 'preset': 'Classical guitar'}, caller);
       expect(bad.isError, true);
+    });
+  });
+
+  group('presets', () {
+    final kick = UserPreset(id: 'up_1_1_1', kind: UserPresetKind.device, name: 'kick', category: 'Drums',
+        device: const PresetDevice('org.caw.starling', {'variant': 0, 'room': 0.9}, state: 'c3RhdGU='), modified: DateTime.utc(2026));
+    final track = UserPreset(id: 'up_2_2_2', kind: UserPresetKind.track, name: 'track',
+        instrument: const PresetDevice('org.caw.starling', {'variant': 1}),
+        effects: const [PresetDevice('caw.gain', {'gain': 0.5})], modified: DateTime.utc(2026));
+    setUp(() {
+      host.components = [...host.components, _starling];
+      host.userPresets = [kick, track];
+      settings.autoAllow = AutoAllow.editsAndDeletes;
+      settings.addRule(AgentCategory.structure, AgentIdentity.local);
+    });
+
+    test('caw_list_presets lists built-in and the user\'s own, by component and kind', () async {
+      final all = (await ok('caw_list_presets', const {}))['presets'] as List;
+      expect(all.cast<Map>().firstWhere((p) => p['source'] == 'built-in')['presets'], contains('Grand piano'));
+      final starling = ((await ok('caw_list_presets', {'component': 'org.caw.starling'}))['presets'] as List).cast<Map>();
+      expect(starling.map((p) => p['preset']), containsAll(['Grand piano', 'Upright', 'user:up_1_1_1', 'user:up_2_2_2']));
+      final tracks = ((await ok('caw_list_presets', {'kind': 'track'}))['presets'] as List).cast<Map>();
+      expect(tracks.single['template'], 'preset:up_2_2_2');
+      expect(tracks.single['effects'], ['caw.gain']);
+      final templates = ((await ok('caw_list_templates', const {}))['templates'] as List).cast<Map>();
+      expect(templates.map((t) => t['id']), contains('preset:up_2_2_2'));
+    });
+
+    test('caw_add_track from the user\'s track preset loads its instrument and effects', () async {
+      final r = await ok('caw_add_track', {'template': 'preset:up_2_2_2'});
+      expect(r['status'], 'applied', reason: '$r');
+      final l = host.project.layers.last;
+      expect(l.name, 'track');
+      expect(l.instrument!.params['variant'], 1);
+      expect(l.components.single.id, 'caw.gain');
+      expect(l.components.single.params['gain'], 0.5);
+    });
+
+    test('caw_add_device with a preset, then caw_set_device loads another and bypasses; each undoes in one step', () async {
+      final keys = node('track', 'lkeys');
+      final r = await ok('caw_add_device', {'track': keys, 'component': 'org.caw.starling', 'instrument': true,
+        'preset': 'Grand piano'});
+      expect(r['status'], 'applied', reason: '$r');
+      var inst = host.project.layers.firstWhere((l) => l.id == 'lkeys').instrument!;
+      expect(inst.params['room'], 0.3);
+      expect(inst.preset, 'Grand piano');
+      final r2 = await ok('caw_set_device', {'device': inst.uid, 'preset': 'kick', 'bypass': true});
+      expect(r2['status'], 'applied', reason: '$r2');
+      inst = host.project.layers.firstWhere((l) => l.id == 'lkeys').instrument!;
+      expect(inst.params['room'], 0.9);
+      expect(inst.state, 'c3RhdGU=', reason: 'a user preset carries its saved state');
+      expect(inst.bypass, true);
+      expect(inst.preset, isNull);
+      final undo = await ok('caw_undo_edit', {'id': r2['id']});
+      expect(undo['status'], 'applied', reason: '$undo');
+      expect(undo['undoOf'], r2['id']);
+      inst = host.project.layers.firstWhere((l) => l.id == 'lkeys').instrument!;
+      expect(inst.params['room'], 0.3);
+      expect(inst.bypass, false);
+      final bad = await tools.call('caw_set_device', {'device': inst.uid, 'preset': 'Nope'}, caller);
+      expect(bad.isError, true);
+      expect(bad.text, contains('Grand piano'));
+    });
+
+    test('replace swaps a built-in instrument in one plain edit; a third-party one asks', () async {
+      final pad = node('track', 'lpad');
+      final taken = await tools.call('caw_add_device', {'track': pad, 'component': 'org.caw.starling', 'instrument': true}, caller);
+      expect(taken.isError, true);
+      expect(taken.text, contains('replace: true'));
+      host.components = [...host.components,
+        const NativeComponentInfo(id: 'org.caw.sampler', name: 'Sampler', role: 'instrument', builtin: true)];
+      settings.autoAllow = AutoAllow.edits;
+      final r = await ok('caw_add_device', {'track': pad, 'component': 'org.caw.starling', 'instrument': true,
+        'replace': true, 'preset': 'Upright'});
+      expect(r['status'], 'applied', reason: '$r');
+      expect(host.project.layers.firstWhere((l) => l.id == 'lpad').instrument!.id, 'org.caw.starling');
+      host.project.layers.firstWhere((l) => l.id == 'lkeys').instrument = ComponentUseDoc('com.vendor.synth');
+      host.components = [...host.components,
+        const NativeComponentInfo(id: 'com.vendor.synth', name: 'Synth', role: 'instrument')];
+      final asks = await ok('caw_add_device', {'track': node('track', 'lkeys'), 'component': 'org.caw.starling',
+        'instrument': true, 'replace': true});
+      expect(asks['status'], 'pending', reason: '$asks');
+    });
+
+    test('labels name tracks and devices, and say which values change', () async {
+      final r = await ok('caw_set_track', {'track': node('track', 'lbass'), 'volume': 0.5, 'mute': true});
+      final req = (await ok('caw_list_edits', const {}))['requests'] as List;
+      expect((req.last as Map)['label'], 'Change Bass: volume 0.5 (-6.0 dB), mute on', reason: '$r');
     });
   });
 
