@@ -309,6 +309,8 @@ class AppAgentWorkspace implements AgentWorkspace {
         applyEditNotes(copy, current, action, host.view);
       case SetClipAction():
         applySetClip(copy, current, action, host.view);
+      case SetTempoAction():
+        applySetTempo(copy, action, host.view);
     }
     final next = ProjectTree.toTree(copy, author: AgentIdentity.local.id);
     return treeDiff(current, next, author: AgentIdentity.local.id);

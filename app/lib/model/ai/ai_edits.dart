@@ -1,15 +1,17 @@
 // The AI connector's plain edits of what is already in the project, made with the app's own model on a copy of it
 // (the workspace diffs the copy into tree ops): notes in a pattern (caw_edit_notes) and a clip's place, length, loop,
-// fades, gain and mute (caw_set_clip).
+// fades, gain and mute (caw_set_clip), and the tempo map and time signatures (caw_set_tempo).
 import 'dart:math' as math;
 
 import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_collab/mcp.dart';
 
+import '../arrange_tempo.dart' show roundBpm;
 import '../audio_clips.dart';
 import '../comping.dart' show midiCompAt;
 import '../pattern_doc.dart';
 import '../project.dart';
+import '../tempo_map.dart';
 import 'ai_actions.dart';
 
 /// [EditNotesAction] on [copy] (the project the AI's edit is made on), [current] its tree.
@@ -202,6 +204,46 @@ void applySetClip(ProjectDoc copy, CollabTree current, SetClipAction a, AgentVie
   if (to != null && to != from) {
     from.audioClips.remove(c);
     to.audioClips.add(c);
+  }
+}
+
+/// [SetTempoAction] on [copy], as the arrangement's tempo lane and signature row change them.
+void applySetTempo(ProjectDoc copy, SetTempoAction a, AgentView view) {
+  if (a.removeTempoAt != null) {
+    final beat = resolvePosition(copy, a.removeTempoAt!, view) / 4;
+    final map = copy.tempoMap;
+    final i = map.indexWhere((t) => (t.beat - beat).abs() < 1e-6);
+    if (i <= 0) {
+      throw ArgumentError(i == 0 ? 'The song\'s own tempo can\'t be removed: set it with bpm'
+          : 'No tempo change there: caw_context lists the tempo map (beats from the start)');
+    }
+    copy.tempoMap = [...map]..removeAt(i);
+  }
+  if (a.bpm != null) {
+    final bpm = roundBpm(a.bpm!);
+    final beat = a.at == null ? 0.0 : resolvePosition(copy, a.at!, view) / 4;
+    if (beat < 0 || beat * 4 >= copy.maxArrangementSteps) throw ArgumentError('That position is outside the song');
+    if (beat == 0 && a.ramp == true) throw ArgumentError('The song\'s first tempo can\'t ramp: give at for a change later');
+    copy.tempoMap = beat == 0
+        ? [copy.tempoMap.first.copyWith(bpm: bpm), ...copy.tempoMap.skip(1)]
+        : [
+            ...copy.tempoMap.where((t) => (t.beat - beat).abs() >= 1e-6),
+            TempoPoint(beat, bpm, ramp: a.ramp ?? false),
+          ];
+  }
+  if (a.removeSignatureBar != null) {
+    final bar = a.removeSignatureBar! - 1;
+    if (!copy.timeSignatures.any((s) => s.bar == bar)) {
+      throw ArgumentError('No time signature change at bar ${a.removeSignatureBar}: caw_context lists them');
+    }
+    copy.timeSignatures = [for (final s in copy.timeSignatures) if (s.bar != bar) s];
+  }
+  if (a.signature case (final num, final den)) {
+    if (num < 1 || num > 32 || !kSignatureDens.contains(den)) {
+      throw ArgumentError('A time signature is 1-32 over ${kSignatureDens.join(', ')}');
+    }
+    final bar = a.bar - 1;
+    copy.timeSignatures = [for (final s in copy.timeSignatures) if (s.bar != bar) s, TimeSignature(bar, 0, num, den)];
   }
 }
 

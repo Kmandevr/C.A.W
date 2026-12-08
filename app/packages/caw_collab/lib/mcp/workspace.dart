@@ -250,6 +250,20 @@ class SetClipAction extends AgentAction {
   final bool? loop, mute, lock;
 }
 
+/// Changes the tempo and time signature: [bpm] at [at] (the song's start when null: the project's tempo; elsewhere a
+/// tempo change, [ramp] gliding to it from the one before), [removeTempoAt] removes the change there; [signature]
+/// (numerator, denominator) from bar [bar] (from 1), [removeSignatureBar] removes the change at that bar.
+class SetTempoAction extends AgentAction {
+  const SetTempoAction({this.bpm, this.at, this.ramp, this.removeTempoAt, this.signature, this.bar = 1,
+      this.removeSignatureBar});
+  final double? bpm;
+  final AgentPosition? at, removeTempoAt;
+  final bool? ramp;
+  final (int, int)? signature;
+  final int bar;
+  final int? removeSignatureBar;
+}
+
 /// What a render or an analysis gives back.
 class RenderOutcome {
   const RenderOutcome.unavailable(this.reason)

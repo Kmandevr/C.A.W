@@ -1,6 +1,7 @@
 // The AI connector's plain edits of what is in the project (lib/model/ai/ai_edits.dart) over a real ProjectDoc:
 // caw_edit_notes adding, moving, resizing, deleting (as a delete), velocity and the note tools, by a track's clip at a
-// position or by pattern; caw_set_clip moving, trimming, looping, fading, gain and mute; each one undoable edit.
+// position or by pattern; caw_set_clip moving, trimming, looping, fading, gain and mute; caw_set_tempo's tempo, tempo changes and time
+// signatures; each one undoable edit.
 import 'package:caw/model/ai/ai_actions.dart';
 import 'package:caw/model/ai/ai_workspace.dart';
 import 'package:caw/model/audio_clips.dart';
@@ -148,5 +149,31 @@ void main() {
     await clip({'clip': node('clip', 'clip1'), 'lock': false, 'start': {'bar': 5}});
     await expectLater(tools.call('caw_set_clip', {'clip': id}, caller), throwsArgumentError);
     await expectLater(tools.call('caw_set_clip', {'clip': id, 'fade_in_curve': 'wobbly'}, caller), throwsArgumentError);
+  });
+
+  test('caw_set_tempo sets the tempo, a ramped change at a bar and a time signature, and removes them', () async {
+    Future<void> tempo(Map<String, Object?> a) async {
+      final r = await tools.call('caw_set_tempo', a, caller);
+      expect(r.structured?['status'], 'applied', reason: r.text);
+      expect(r.structured!['category'], 'edit');
+    }
+    await tempo({'bpm': 96.04});
+    expect(host.project.bpm, 96.0);
+    await tempo({'bpm': 140, 'at': {'bar': 3}, 'ramp': true});
+    expect([for (final t in host.project.tempoMap) (t.beat, t.bpm, t.ramp)], [(0.0, 96.0, false), (8.0, 140.0, true)]);
+    await tempo({'time_signature': '7/8', 'bar': 2});
+    expect([for (final s in host.project.timeSignatures) (s.bar, s.num, s.den)], [(0, 4, 4), (1, 7, 8)]);
+    final c = (await tools.call('caw_context', const {}, caller)).structured!;
+    expect((c['tempo'] as Map)['map'], hasLength(2));
+    // Bar 3 now starts half a beat earlier (a bar of 7/8 before it), so the change is at beat 8 by steps.
+    await tempo({'remove_tempo_at': {'steps': 32}, 'remove_time_signature_bar': 2});
+    expect(host.project.tempoMap, hasLength(1));
+    expect(host.project.timeSignatures, hasLength(1));
+    for (final bad in [{'remove_tempo_at': {'bar': 4}}, {'time_signature': '5/6'}, {'remove_time_signature_bar': 3}]) {
+      expect((await tools.call('caw_set_tempo', bad, caller)).isError, true, reason: '$bad');
+    }
+    for (final bad in [<String, Object?>{}, {'bpm': 0}, {'ramp': true}, {'time_signature': 'waltz'}, {'bar': 2}]) {
+      await expectLater(tools.call('caw_set_tempo', bad, caller), throwsArgumentError, reason: '$bad');
+    }
   });
 }

@@ -96,6 +96,19 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
         'lock': {'type': 'boolean'},
         'name': _str,
       }, ['clip']), idempotent: true), null),
+  (McpTool(name: 'caw_set_tempo', title: 'Set the tempo', description: 'Sets the tempo (bpm; with at, a tempo '
+      'change there, ramp gliding to it from the one before; without, the song\'s own tempo), removes a tempo change '
+      '(remove_tempo_at), sets the time signature ("7/8") from a bar (default 1), or removes a signature change '
+      '(remove_time_signature_bar). Clips stay on their steps. One undoable edit.',
+      inputSchema: _obj({
+        'bpm': {'type': 'number', 'minimum': 1, 'maximum': 999},
+        'at': positionSchema,
+        'ramp': {'type': 'boolean'},
+        'remove_tempo_at': positionSchema,
+        'time_signature': {'type': 'string', 'pattern': r'^\d{1,2}/\d{1,2}$', 'description': 'e.g. "4/4", "7/8"'},
+        'bar': {'type': 'integer', 'minimum': 1},
+        'remove_time_signature_bar': {'type': 'integer', 'minimum': 2},
+      }), idempotent: true), null),
 ];
 
 /// The curves an audio clip's fades take (the project file's names).
@@ -127,6 +140,8 @@ const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
       return _editNotes(a);
     case 'caw_set_clip':
       return _setClip(a);
+    case 'caw_set_tempo':
+      return _setTempo(a);
   }
   return null;
 }
@@ -231,6 +246,50 @@ const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
   );
   if (a.keys.every((k) => k == 'clip')) throw ArgumentError('give at least one thing to change');
   return (action, 'Change clip $clip');
+}
+
+(AgentAction, String) _setTempo(Map<String, Object?> a) {
+  final bpm = a['bpm'];
+  if (bpm != null && (bpm is! num || !bpm.isFinite || bpm < 1 || bpm > 999)) throw ArgumentError('bpm must be from 1 to 999');
+  final ramp = a['ramp'];
+  if (ramp != null && ramp is! bool) throw ArgumentError('ramp must be true or false');
+  if ((a['at'] != null || ramp != null) && bpm == null) throw ArgumentError('at and ramp go with bpm');
+  (int, int)? sig;
+  final ts = a['time_signature'];
+  if (ts != null) {
+    final m = ts is String ? RegExp(r'^(\d{1,2})/(\d{1,2})$').firstMatch(ts.trim()) : null;
+    if (m == null) throw ArgumentError('time_signature looks like "4/4" or "7/8"');
+    sig = (int.parse(m[1]!), int.parse(m[2]!));
+  }
+  int? bar(String k, int lo) {
+    final v = a[k];
+    if (v == null) return null;
+    if (v is! int || v < lo) throw ArgumentError('$k must be a whole bar number from $lo');
+    return v;
+  }
+  final from = bar('bar', 1);
+  if (from != null && sig == null) throw ArgumentError('bar goes with time_signature');
+  final action = SetTempoAction(
+    bpm: (bpm as num?)?.toDouble(),
+    at: a['at'] == null ? null : AgentPosition.parse(a['at']),
+    ramp: ramp as bool?,
+    removeTempoAt: a['remove_tempo_at'] == null ? null : AgentPosition.parse(a['remove_tempo_at']),
+    signature: sig,
+    bar: from ?? 1,
+    removeSignatureBar: bar('remove_time_signature_bar', 2),
+  );
+  if (bpm == null && sig == null && action.removeTempoAt == null && action.removeSignatureBar == null) {
+    throw ArgumentError('give bpm, time_signature, remove_tempo_at or remove_time_signature_bar');
+  }
+  return (
+    action,
+    [
+      if (bpm != null) 'Tempo $bpm BPM${action.at == null ? '' : ' ${_where(action.at!)}'}',
+      if (action.removeTempoAt != null) 'Remove the tempo change ${_where(action.removeTempoAt!)}',
+      if (sig != null) 'Time signature ${sig.$1}/${sig.$2} from bar ${action.bar}',
+      if (action.removeSignatureBar != null) 'Remove the time signature change at bar ${action.removeSignatureBar}',
+    ].join('; '),
+  );
 }
 
 String _where(AgentPosition at) =>
