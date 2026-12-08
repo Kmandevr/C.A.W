@@ -281,6 +281,10 @@ class McpServer {
     } on TimeoutException {
       _note(caller, 'tools/call', name, 'timed out');
       return ToolResult.error('$name took too long and was stopped').toJson();
+    } on Object {
+      // A tool's own fault: the client learns only that it failed, never the details.
+      _note(caller, 'tools/call', name, 'internal error');
+      return ToolResult.error('$name failed inside C.A.W').toJson();
     }
     _note(caller, 'tools/call', name, result.isError ? 'error: ${_short(result.text, 120)}' : 'ok');
     return result.toJson();

@@ -183,6 +183,8 @@ void main() {
     }
 
     expect(await refused([{'op': 'access'}]), contains('"op" must be one of'));
+    expect(await refused([{'op': 5}]), contains('"op" must be one of'));
+    expect(await refused([{'op': 'insert', 'parent': 7, 'list': 'tracks', 'kind': 'track'}]), contains('op 0'));
     expect(await refused([{'op': 'set', 'node': 'tmissing0', 'field': 'x', 'value': 1}]), contains('refused'));
     expect(await refused([{'op': 'insert', 'parent': 'root', 'list': 'tracks', 'kind': 'pattern', 'fields': <String, Object?>{}}]),
         contains('does not take'));

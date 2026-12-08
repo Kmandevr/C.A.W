@@ -219,7 +219,8 @@ class AgentEditBook {
   Op Function(CollabTree) _read(Object? raw, int i, CollabTree start) {
     if (raw is! Map) throw EditRefused('op $i is not an object');
     final m = <String, Object?>{for (final e in raw.entries) if (e.key is String) e.key as String: e.value};
-    final type = OpType.byWire(m.remove('op') as String? ?? '');
+    final name = m.remove('op');
+    final type = name is String ? OpType.byWire(name) : null;
     if (type == null || !const {OpType.set, OpType.insert, OpType.move, OpType.delete, OpType.revive, OpType.text}.contains(type)) {
       throw EditRefused('op $i: "op" must be one of set, insert, move, delete, revive, text');
     }
@@ -236,7 +237,10 @@ class AgentEditBook {
           _generated.add(id);
         }
         if (_idFieldKinds.contains(kind)) {
-          final f = Map<String, Object?>.of(body['fields'] as Map<String, Object?>);
+          final f = <String, Object?>{
+            for (final e in (body['fields'] as Map).entries)
+              if (e.key is String) e.key as String: e.value,
+          };
           f['id'] ??= body['node'];
           body['fields'] = f;
         }
