@@ -346,9 +346,10 @@ void main() {
       final tools = {for (final t in result(body)['tools'] as List) (t as Map)['name']: t['annotations'] as Map};
       const reads = ['caw_status', 'caw_project_summary', 'caw_list_tracks', 'caw_read_node', 'caw_read_code', 'caw_schema',
         'caw_list_templates', 'caw_list_components', 'caw_propose_edit', 'caw_edit_status', 'caw_list_edits', 'caw_analyse',
-        'caw_context', 'caw_read_notes', 'caw_harmony', 'caw_help', 'caw_list_presets', 'caw_component_params', 'caw_device_params'];
+        'caw_context', 'caw_read_notes', 'caw_harmony', 'caw_help', 'caw_list_presets', 'caw_component_params', 'caw_device_params',
+        'caw_mix_check'];
       const destructive = ['caw_apply_edit', 'caw_write_pattern', 'caw_undo_edit', 'caw_edit_notes',
-        'caw_set_automation', 'caw_set_track', 'caw_set_song', 'caw_delete'];
+        'caw_set_automation', 'caw_set_track', 'caw_set_song', 'caw_delete', 'caw_level', 'caw_master'];
       for (final MapEntry(:key, :value) in tools.entries) {
         expect(value['readOnlyHint'], reads.contains(key), reason: '$key readOnlyHint');
         if (!reads.contains(key)) expect(value['destructiveHint'], destructive.contains(key), reason: '$key destructiveHint');

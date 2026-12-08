@@ -155,6 +155,15 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_delete': ToolHelp('Delete tracks, clips, devices, unused patterns, lanes, sends or markers, in one edit.',
       '{"ids": ["c0k3x9q2a", "d0k3x9q2a"]}', 'Asks the user. A pattern goes only once no clip plays it (delete them in '
       'the same call).'),
+  'caw_level': ToolHelp('Measure tracks and set their faders to targets, or balance them, in one edit.',
+      '{"targets": [{"track": "t0k3x9q2a", "lufs": -18}, {"track": "t1k3x9q2a", "db": -6, "relative_to": "t0k3x9q2a"}]}',
+      'Measures the loop range, else the first 20 s, unless start and end say. A track silent there is skipped. Volume '
+      'automation is scaled with the fader. A "rendering" answer gives a job: call again with {"job": id}.'),
+  'caw_master': ToolHelp('Master the mix: the master chain\'s EQ, compressor and limiter tuned to a loudness.',
+      '{"target_lufs": -14, "true_peak_db": -1}', 'Level the tracks first (caw_level); the chain glues and lifts, it '
+      'doesn\'t fix a mix. Re-running tunes the same devices.'),
+  'caw_mix_check': ToolHelp('A read-only report: clipping, loudness, phone-speaker audibility, masking and stereo.',
+      '{"start": {"bar": 9}, "end": {"bar": 17}}', 'Suggestions name the tool that fixes each problem.'),
   'caw_edit_status': ToolHelp('Where a pending request stands.', '{"id": "r1"}'),
   'caw_list_edits': ToolHelp('Your recent requests and edits.', '{}'),
   'caw_undo_edit': ToolHelp('Undo one of your applied edits.', '{"id": "r1"}',

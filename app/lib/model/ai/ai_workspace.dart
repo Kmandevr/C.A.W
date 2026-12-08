@@ -28,6 +28,7 @@ import '../device_names.dart';
 import '../field_guides.dart';
 import 'ai_actions.dart';
 import 'ai_edits.dart';
+import 'ai_mix.dart' show applyLevel, applyMasterChain;
 import 'ai_native.dart';
 import 'ai_music.dart' as music;
 import 'ai_render.dart';
@@ -766,6 +767,13 @@ class AppAgentWorkspace implements AgentWorkspace {
         applySetSong(copy, action, host.view);
       case DeleteAction():
         applyDelete(copy, current, action);
+      case LevelAction():
+        applyLevel(copy, current, action);
+      case MasterChainAction(:final devices):
+        for (final d in devices) {
+          if (!host.components.any((c) => c.id == d.component)) throw ArgumentError('No component ${d.component} here');
+        }
+        applyMasterChain(copy, action);
       case SetTempoAction():
         applySetTempo(copy, action, host.view);
       case SetAutomationAction():

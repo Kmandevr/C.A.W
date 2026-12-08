@@ -1,7 +1,7 @@
 // The connector's tools for what the user does in the app beyond notes and clips (owner, 2026-12-08: "every tool at
 // its disposal that it can do natively"): the song's own settings (key, master volume, loop range, markers and
-// sections) and deletes. Each call is read into an AgentAction the app makes with its own model; agent_tools.dart
-// lists them and sends their calls here.
+// sections) and deletes; and levelling, mastering and a mix check, which measure and act in one call. Each edit call
+// is read into an AgentAction the app makes with its own model; agent_tools.dart lists them and sends their calls here.
 import 'more_tools.dart' show positionSchema;
 import 'permissions.dart';
 import 'tools.dart';
@@ -33,6 +33,41 @@ final List<(McpTool, AgentCategory?)> nativeToolDefs = [
       'id. Asks the user like any delete; one undoable edit.',
       inputSchema: _obj({'ids': {'type': 'array', 'items': _str, 'minItems': 1, 'maxItems': 64}}, ['ids']),
       destructive: true), null),
+];
+
+const Map<String, Object?> _span = {
+  'start': positionSchema,
+  'end': {'description': 'not included; default the loop range, else the song, cut to 20 s'},
+  'length_beats': {'type': 'number'},
+  'job': {'type': 'string', 'description': 'a job id a call answered "rendering" with: its result'},
+};
+
+/// The levelling, mastering and mix-check tools: each renders and measures in the call ([AgentMixer]).
+final List<(McpTool, AgentCategory?)> mixToolDefs = [
+  (McpTool(name: 'caw_level', title: 'Level tracks', description: 'Measures each track\'s loudness, sets the faders '
+      'to targets (LUFS, or dB against another track) or balances them, scaling volume automation where there is '
+      'some, re-measures, and returns a before and after table. One undoable edit.',
+      inputSchema: _obj({
+        ..._span,
+        'targets': {'type': 'array', 'maxItems': 64, 'items': _obj({'track': _str,
+          'lufs': {'type': 'number', 'minimum': -60, 'maximum': 0},
+          'db': {'type': 'number', 'minimum': -40, 'maximum': 40, 'description': 'against relative_to'},
+          'relative_to': {..._str, 'description': 'a track id'}}, ['track'])},
+        'balance': {'type': 'boolean', 'description': 'every track (or those in tracks) to the same loudness'},
+        'tracks': {'type': 'array', 'items': _str, 'maxItems': 64},
+      }), destructive: true), null),
+  (McpTool(name: 'caw_master', title: 'Master', description: 'Adds or tunes the master chain\'s built-in EQ (a low '
+      'cut), compressor and limiter to reach target_lufs (default -14) under true_peak_db (default -1), re-measures and '
+      'returns the result. One undoable edit.',
+      inputSchema: _obj({
+        ..._span,
+        'target_lufs': {'type': 'number', 'minimum': -30, 'maximum': -5},
+        'true_peak_db': {'type': 'number', 'minimum': -9, 'maximum': 0},
+      }), destructive: true), null),
+  (McpTool(name: 'caw_mix_check', title: 'Mix check', description: 'Listens to the mix and each track: clipping, '
+      'loudness and true peak, phone-speaker audibility per track, masking (tracks loud in the same octave bands), '
+      'stereo width and correlation, with suggestions. Changes nothing.',
+      inputSchema: _obj(_span), readOnly: true, idempotent: true), AgentCategory.read),
 ];
 
 /// The action and label of [name]'s call with arguments [a] when it is one of this file's edit tools, else null.

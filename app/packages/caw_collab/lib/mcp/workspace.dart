@@ -531,15 +531,53 @@ class DeleteAction extends AgentAction {
   AgentCategory get atLeast => AgentCategory.destructive;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Levelling and mastering (caw_level, caw_master: the app measures, then makes one of these).
+
+/// Sets tracks' faders at once: [volumes] by track node id (linear gain). A track whose volume is automated has its
+/// lane's points scaled by the same ratio instead.
+class LevelAction extends AgentAction {
+  const LevelAction(this.volumes);
+  final Map<String, double> volumes;
+}
+
+/// A built-in device on the master chain a mastering pass adds ([uid] null; at [index] of the chain, else the end)
+/// or tunes ([uid]): its [component], the [params] it sets, and un-bypassed.
+class AgentMasterDevice {
+  const AgentMasterDevice({this.uid, required this.component, required this.params, this.index});
+  final String? uid;
+  final String component;
+  final Map<String, double> params;
+  final int? index;
+}
+
+/// Adds or tunes the master chain's devices in one edit (caw_master).
+class MasterChainAction extends AgentAction {
+  const MasterChainAction(this.devices);
+  final List<AgentMasterDevice> devices;
+}
+
+/// Measures and acts in one call (caw_level, caw_master, caw_mix_check): a renderer that can also render stems.
+/// [RenderOutcome.action] is the edit to make (checked like any edit), [RenderOutcome.data] the report.
+abstract interface class AgentMixer {
+  Future<RenderOutcome> mix(String tool, Map<String, Object?> args);
+}
+
 /// What a render or an analysis gives back.
 class RenderOutcome {
   const RenderOutcome.unavailable(this.reason)
       : available = false,
         data = const {},
-        addToProject = null;
-  const RenderOutcome.done(this.data, {this.addToProject})
+        addToProject = null,
+        action = null,
+        actionLabel = null;
+  const RenderOutcome.done(this.data, {this.addToProject, this.action, this.actionLabel})
       : available = true,
         reason = null;
+
+  /// The edit a levelling or mastering call makes, and its label for the user.
+  final AgentAction? action;
+  final String? actionLabel;
 
   final bool available;
   final String? reason;

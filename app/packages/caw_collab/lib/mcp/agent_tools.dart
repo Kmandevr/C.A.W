@@ -283,6 +283,7 @@ class CawAgentTools implements McpToolHost {
           'every tool with an example call and its pitfalls.', inputSchema: _empty, readOnly: true, idempotent: true), null),
       ...moreToolDefs,
       ...nativeToolDefs,
+      ...mixToolDefs,
     ])
       d.$1.name: d,
   };
@@ -348,7 +349,8 @@ class CawAgentTools implements McpToolHost {
   Future<ToolResult> _call(String name, Map<String, Object?> a, McpCaller caller) async {
     final category = categoryOf(name);
     // Asking for a render's result is no new render: it was allowed when it started.
-    final polling = (name == 'caw_render' || name == 'caw_analyse') && a.length == 1 && a['job'] != null;
+    final polling = (name == 'caw_render' || name == 'caw_analyse' || _mixTools.contains(name)) && a.length == 1 &&
+        a['job'] != null;
     if (category != null && !polling) {
       final Gate g;
       try {
@@ -600,6 +602,8 @@ class CawAgentTools implements McpToolHost {
           return _awaitRender(f, name, caller, job as String);
         }
         return _awaitRender(name == 'caw_render' ? workspace.renderer.render(a) : workspace.renderer.analyse(a), name, caller);
+      case 'caw_level' || 'caw_master' || 'caw_mix_check':
+        return _mix(name, a, caller);
       case 'caw_context':
         final c = workspace.context();
         return c == null ? ToolResult.error('No project is open in C.A.W') : _data(c);
@@ -607,6 +611,45 @@ class CawAgentTools implements McpToolHost {
     final more = moreAction(name, a) ?? nativeAction(name, a);
     if (more != null) return _action(more.$1, more.$2, name, caller);
     throw ArgumentError('unknown tool $name');
+  }
+
+  static const _mixTools = {'caw_level', 'caw_master', 'caw_mix_check'};
+  final _mixJobs = <String, Future<ToolResult>>{};
+
+  /// caw_level, caw_master and caw_mix_check: the renderer measures (and plans an edit, made here like any edit, so
+  /// it asks when the user's level says so); past [renderReplyWait] the answer is a job id to ask again with.
+  Future<ToolResult> _mix(String name, Map<String, Object?> a, McpCaller caller) async {
+    final job = a['job'];
+    Future<ToolResult> f;
+    if (job != null) {
+      if (a.length != 1) throw ArgumentError('job goes alone');
+      final earlier = job is String ? _mixJobs.remove(job) : null;
+      if (earlier == null) return ToolResult.error('No job $job (a job\'s result is given once)');
+      f = earlier;
+    } else {
+      final r = workspace.renderer;
+      if (r is! AgentMixer) return _render(const RenderOutcome.unavailable('C.A.W has no renderer here: measure in your own tools'));
+      if (workspace.readTree() == null) return ToolResult.error('No project is open in C.A.W');
+      final mixer = r as AgentMixer;
+      f = () async {
+        final out = await mixer.mix(name, a);
+        if (!out.available || out.action == null) return _render(out);
+        final edit = await _action(out.action!, out.actionLabel ?? name, name, caller);
+        final e = edit.structured ?? const <String, Object?>{};
+        final data = {...out.toJson(), 'edit': {for (final k in const ['id', 'status', 'category', 'reason', 'next']) k: ?e[k]}};
+        return ToolResult(jsonEncode(data), structured: data, isError: edit.isError);
+      }();
+    }
+    try {
+      return await f.timeout(renderReplyWait);
+    } on TimeoutException {
+      final id = job is String ? job : 'mix${++_jobSeq}';
+      _mixJobs[id] = f;
+      while (_mixJobs.length > 8) {
+        _mixJobs.remove(_mixJobs.keys.first);
+      }
+      return _data({'status': 'rendering', 'job': id, 'next': 'Still measuring in C.A.W. Call $name with {"job": "$id"}.'});
+    }
   }
 
   Future<ToolResult> _action(AgentAction action, String label, String tool, McpCaller caller) =>
