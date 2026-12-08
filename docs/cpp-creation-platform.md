@@ -243,7 +243,7 @@ A component is authored and implemented once. C.A.W. loads it through the shared
 
 External formats are adapters, not separate processors:
 
-- CLAP is the first export target. **[Fact, 2026-11-10]** built for Linux and Windows: `caw_add_clap_plugin` builds any component library as a `.clap` holding every component of the bundle, through one wrapper around the C interface, so the processor is not duplicated ([native module SDK](native-module-sdk.md#export-as-a-clap-plug-in)). CI builds the example `.clap` for Linux x64 and Windows x64. Not built: an Export button in the app, macOS bundles, plug-in GUIs.
+- CLAP is the first export target. **[Fact, 2026-11-10]** built for Linux and Windows: `caw_add_clap_plugin` builds any component library as a `.clap` holding every component of the bundle, through one wrapper around the C interface, so the processor is not duplicated ([native module SDK](native-module-sdk.md#export-as-a-clap-plug-in)). CI builds the example `.clap` for Linux x64 and Windows x64, and on Linux runs the engine's CLAP and VST3 hosting adapters' tests against these exports ([engine](engine.md#clap-and-vst3-plug-in-hosting-built-not-wired)). Not built: an Export button in the app, macOS bundles, plug-in GUIs.
 - VST3 follows when its adapter and host validation are ready. **[Fact, secondary source, 2026-11-10]** the VST3 SDK is MIT from 3.8.0 (October 2025); to be checked against its LICENSE when that work starts.
 - Standalone builds reuse the same component implementation and runtime.
 - Host-specific parameter, MIDI, state, channel-layout, latency and UI requirements are translated at the adapter boundary.

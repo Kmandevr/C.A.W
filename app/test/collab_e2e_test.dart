@@ -288,7 +288,7 @@ void main() {
     // A second program on the same data dir is refused by the lock file; the first is unharmed.
     final second = await HostProcess.start(['--config', config]);
     expect(await second.exit.timeout(const Duration(seconds: 30)), 2, reason: second.err.join('\n'));
-    expect(second.err.join('\n'), contains('another caw_host is using the data dir'));
+    expect(second.err.join('\n'), contains('another caw-server is using the data dir'));
 
     // ---- Two devices: the owner joins with its token; Bea knocks with the invite and is admitted.
     final owner = Device('owner', ownerKey, identity.fingerprint, port);

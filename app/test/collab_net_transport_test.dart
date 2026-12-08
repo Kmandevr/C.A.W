@@ -1,6 +1,7 @@
 // caw_collab's TLS WebSocket transport over real localhost sockets: a host and two members converge, the pinned
 // certificate, wrong invites, knocks admitted and refused, signed joins, frame and message size caps, unknown
-// sessions, and slow-loris and idle connections timing out.
+// sessions, slow-loris and idle connections timing out, and the admin endpoint's slots (only authenticated admins
+// count; strangers wait in a small pool, one per address, with a short deadline).
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -95,8 +96,8 @@ class RawPeer {
 
   static Future<RawPeer> tcp(int port) async => RawPeer._(await Socket.connect('127.0.0.1', port));
 
-  Future<void> upgrade({String session = 'sess1'}) async {
-    socket.add(ascii.encode('GET ${NetSettings.pathFor(session)} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+  Future<void> upgrade({String session = 'sess1', String? path}) async {
+    socket.add(ascii.encode('GET ${path ?? NetSettings.pathFor(session)} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
         'Sec-WebSocket-Key: ${base64.encode(List.filled(16, 7))}\r\nSec-WebSocket-Version: 13\r\n\r\n'));
     await until(() => ascii.decode(_in, allowInvalid: true).contains('\r\n\r\n'), what: 'the upgrade');
     final head = ascii.decode(_in, allowInvalid: true);
@@ -403,7 +404,7 @@ void main() {
     bool lan(String a, {bool loopback = true}) => isLanAddress(InternetAddress(a), loopback: loopback);
     for (final a in [
       '10.0.0.1', '10.255.255.255', '172.16.0.1', '172.31.255.254', '192.168.1.20', '169.254.3.4', '127.0.0.1',
-      '127.8.9.10', 'fe80::1', 'febf::1', 'fc00::1', 'fd12:3456::1', '::1', '::ffff:192.168.1.20', '::ffff:10.1.2.3',
+      '127.8.9.10', 'fe80::1', 'febf::1', '::1', '::ffff:192.168.1.20', '::ffff:10.1.2.3',
     ]) {
       expect(lan(a), isTrue, reason: a);
     }
@@ -411,6 +412,8 @@ void main() {
       '8.8.8.8', '172.15.255.255', '172.32.0.1', '192.169.0.1', '11.0.0.1', '100.64.0.1', '100.127.255.254',
       '224.0.0.251', '239.255.255.250', '255.255.255.255', '0.0.0.0', '2001:db8::1', '2a00:1450::1', 'ff02::fb', '::',
       'fec0::1', '::ffff:8.8.8.8', '::ffff:100.64.0.1', '::ffff:224.0.0.1',
+      // Unique local addresses, unless in this device's own prefix: overlay networks hand them out across the internet.
+      'fc00::1', 'fd12:3456::1', 'fd7a:115c:a1e0::1',
     ]) {
       expect(lan(a), isFalse, reason: a);
     }
@@ -420,10 +423,67 @@ void main() {
     expect(lan('192.168.1.20', loopback: false), isTrue);
   });
 
+  test('only authenticated admin connections take admin slots; strangers get a small pool, one per address', () async {
+    final rig = await NetRig.start();
+    final net = rig.net
+      ..maxAdminConnections = 2
+      ..adminAuthTimeout = const Duration(milliseconds: 500);
+    net.onAdmin = (link) {
+      link.send('hello');
+      link.onMessage = (t) {
+        if (link.authenticated()) link.send('in');
+      };
+    };
+    Future<RawPeer> admin() async {
+      final p = await RawPeer.tls(net.port);
+      await p.upgrade(path: NetSettings.adminPath);
+      return p;
+    }
+
+    Future<String> text(RawPeer p) async => utf8.decode((await p.next()).$2);
+
+    final a = await admin();
+    expect(await text(a), 'hello');
+    final b = await admin();
+    expect((await b.json())['t'], 'refused', reason: 'one waiting admin connection per address');
+    await until(() => b.done, what: 'b closed');
+
+    // Authenticated, a takes an admin slot and leaves the waiting pool; waiting connections take no admin slot.
+    a.text('auth');
+    expect(await text(a), 'in');
+    final c = await admin();
+    expect(await text(c), 'hello');
+    net.maxAdminConnections = 1;
+    c.text('auth');
+    expect((await c.json())['t'], 'refused', reason: 'no admin slot left when it authenticates');
+    await until(() => c.done, what: 'c closed');
+    final full = await admin();
+    expect((await full.json())['t'], 'refused', reason: 'with every admin slot taken, nobody waits for one');
+    net.maxAdminConnections = 2;
+
+    // A waiting connection that never authenticates is dropped at the admin deadline, before the handshake one.
+    final d = await admin();
+    final watch = Stopwatch()..start();
+    expect(await text(d), 'hello');
+    await until(() => d.done, what: 'd dropped');
+    expect(watch.elapsed, lessThan(const Duration(milliseconds: 1300)));
+
+    // The waiting pool is small in all, too.
+    net
+      ..maxPreAuthAdminPerAddress = 8
+      ..maxPreAuthAdmin = 2;
+    final e = await admin(), f = await admin(), g = await admin();
+    expect(await text(e), 'hello');
+    expect(await text(f), 'hello');
+    expect((await g.json())['t'], 'refused');
+    expect(a.done, isFalse, reason: 'the authenticated admin stays');
+    await net.stop();
+  });
+
   test('a LAN-only host still takes a member on loopback', () async {
-    final net = NetHost(certificate: cert, address: InternetAddress.loopbackIPv4, settings: _fast, lanOnly: true);
-    expect(net.lanOnly, isTrue);
-    expect(NetHost(certificate: cert).lanOnly, isFalse, reason: 'the standalone host keeps its own --bind rules');
+    final net = NetHost(certificate: cert, address: InternetAddress.loopbackIPv4, settings: _fast, admission: NetAdmission.lan);
+    expect(net.admission, NetAdmission.lan);
+    expect(NetHost(certificate: cert).admission, NetAdmission.internetOpen, reason: 'the standalone host keeps its own --bind rules');
     await net.start();
     final s = await Socket.connect(InternetAddress.loopbackIPv4, net.port);
     await Future<void>.delayed(const Duration(milliseconds: 50));

@@ -9,6 +9,7 @@ import '../ids.dart';
 import '../limits.dart';
 import '../ops.dart';
 import '../presence.dart';
+import 'agents.dart';
 import 'permissions.dart';
 import 'session.dart';
 import 'settings.dart' show MemberCopies, isTermsWord;
@@ -123,9 +124,13 @@ final class Bye extends ClientMessage {
 /// [knobs] are live values.
 final class PresenceSend extends ClientMessage {
   const PresenceSend(
-      {required int epoch, required this.counter, this.avatar, this.selection, this.setsRecording = false, this.recording, this.knobs = const []})
+      {required int epoch, required this.counter, this.avatar, this.selection, this.setsRecording = false, this.recording, this.knobs = const [],
+      this.as})
       : super(epoch);
   final int counter;
+
+  /// The agent of the sender's this presence is for (protocol 1.1; null: the sender's own).
+  final String? as;
   final Avatar? avatar;
   final List<String>? selection;
   final bool setsRecording;
@@ -140,6 +145,7 @@ final class PresenceSend extends ClientMessage {
         if (selection != null) 'selection': selection,
         if (setsRecording) 'rec': recording,
         if (knobs.isNotEmpty) 'knobs': [for (final k in knobs) k.toJson()],
+        if (as != null) 'as': as,
       };
 }
 
@@ -189,6 +195,42 @@ final class BlobGet extends ClientMessage {
   Map<String, Object?> body() => {'hash': hash, 'offset': offset};
 }
 
+/// Brings (or updates) one of the sender's AI agents into the session as its own member (protocol 1.1): the
+/// attestation the sender's device key signed. The host answers with [AgentAnswer].
+final class AgentJoin extends ClientMessage {
+  const AgentJoin({required int epoch, required this.attestation}) : super(epoch);
+  final AgentAttestation attestation;
+  @override
+  String get type => 'agent_join';
+  @override
+  Map<String, Object?> body() => {'attestation': attestation.toJson()};
+}
+
+/// Takes the sender's agent [localId] out of the session (protocol 1.1); its ops stay, with its author id.
+final class AgentLeave extends ClientMessage {
+  const AgentLeave({required int epoch, required this.localId}) : super(epoch);
+  final String localId;
+  @override
+  String get type => 'agent_leave';
+  @override
+  Map<String, Object?> body() => {'local': localId};
+}
+
+/// Undoes confirmed ops [seqs] by [author] (protocol 1.1). The host makes the inverses, as the sender's ops (or its
+/// agent [as]'s) under op ids [clientSeq], [clientSeq] + 1, … (the sender keeps [seqs].length ids for them), when the
+/// sender may undo that author's ops and nothing later depends on them. Answered with [UndoAnswer].
+final class UndoRequest extends ClientMessage {
+  const UndoRequest({required int epoch, required this.author, required this.seqs, required this.clientSeq, this.as}) : super(epoch);
+  final String author;
+  final List<int> seqs;
+  final int clientSeq;
+  final String? as;
+  @override
+  String get type => 'undo';
+  @override
+  Map<String, Object?> body() => {'author': author, 'seqs': seqs, 'clientSeq': clientSeq, if (as != null) 'as': as};
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Host to member
 
@@ -207,7 +249,7 @@ sealed class HostMessage {
 /// is the highest op id (clientSeq) the host has handled from this member (0 for none; absent from an older
 /// host): a member whose own counter is behind it lost its store and starts above it, so no op id is reused.
 final class Welcome extends HostMessage {
-  const Welcome({required int epoch, required this.sessionId, required this.seq, required this.grants, required this.owner, this.token, this.fence, this.lastClientSeq, this.terms, this.copies}) : super(epoch);
+  const Welcome({required int epoch, required this.sessionId, required this.seq, required this.grants, required this.owner, this.token, this.fence, this.lastClientSeq, this.terms, this.copies, this.protocol}) : super(epoch);
   final String sessionId;
   final int seq;
   final List<Grant> grants;
@@ -220,6 +262,9 @@ final class Welcome extends HostMessage {
   /// host's settings (absent from an older host): what the member checks the invite's unsigned word against.
   final String? terms;
   final String? copies;
+
+  /// The host's protocol (absent from a 1.0 host): a member sends agent messages only to a host of 1.1 or later.
+  final ProtocolVersion? protocol;
   @override
   String get type => 'welcome';
   @override
@@ -233,6 +278,7 @@ final class Welcome extends HostMessage {
         if (lastClientSeq != null) 'lastClientSeq': lastClientSeq,
         if (terms != null) 'terms': terms,
         if (copies != null) 'copies': copies,
+        if (protocol != null) 'protocol': protocol.toString(),
       };
 }
 
@@ -327,6 +373,9 @@ final class Refused extends HostMessage {
   static const epochAhead = 'epoch_ahead';
   static const busy = 'busy';
   static const locked = 'locked';
+
+  /// The host's operator disconnected the member for a while (the server's admin protocol).
+  static const kicked = 'kicked';
 
   @override
   String get type => 'refused';
@@ -445,6 +494,91 @@ final class BlobError extends HostMessage {
   Map<String, Object?> body() => {'hash': hash, 'reason': reason, 'message': message};
 }
 
+/// An agent in the session (protocol 1.1, sent only to members who said 1.1): its owner's [attestation] (which any
+/// member can check) and the grants it acts with now ([grants]: its owner's, narrowed by the owner and capped by the
+/// host); [gone] when it left (with its owner, or taken out).
+final class AgentNotice extends HostMessage {
+  const AgentNotice({required int epoch, required this.attestation, this.grants = const [], this.gone = false}) : super(epoch);
+  final AgentAttestation attestation;
+  final List<Grant> grants;
+  final bool gone;
+  String get agent => attestation.agent;
+  @override
+  String get type => 'agent';
+  @override
+  Map<String, Object?> body() => {
+        'attestation': attestation.toJson(),
+        'grants': [for (final g in grants) g.toJson()],
+        if (gone) 'gone': true,
+      };
+}
+
+/// The answer to an [AgentJoin] or [AgentLeave]: [accepted] with the agent's id and grants, and the highest op id
+/// the host has handled from it ([lastClientSeq]), or why not ([reason], [message]).
+final class AgentAnswer extends HostMessage {
+  const AgentAnswer(
+      {required int epoch, required this.localId, required this.agent, required this.accepted, this.grants = const [], this.lastClientSeq = 0,
+      this.reason, this.message})
+      : super(epoch);
+  final String localId;
+  final String agent;
+  final bool accepted;
+  final List<Grant> grants;
+  final int lastClientSeq;
+  final String? reason, message;
+
+  static const invalid = 'invalid';
+  static const unsupported = 'unsupported';
+  static const tooMany = 'too_many';
+  static const removed = 'removed';
+  static const taken = 'taken';
+  static const left = 'left';
+
+  @override
+  String get type => 'agent_answer';
+  @override
+  Map<String, Object?> body() => {
+        'local': localId,
+        'agent': agent,
+        'accepted': accepted,
+        'grants': [for (final g in grants) g.toJson()],
+        'lastClientSeq': lastClientSeq,
+        if (reason != null) 'reason': reason,
+        if (message != null) 'message': message,
+      };
+}
+
+/// The answer to an [UndoRequest] [clientSeq]: [done] with the seqs the inverses were confirmed as, or why not.
+final class UndoAnswer extends HostMessage {
+  const UndoAnswer({required int epoch, required this.clientSeq, required this.done, this.seqs = const [], this.reason, this.message}) : super(epoch);
+  final int clientSeq;
+  final bool done;
+  final List<int> seqs;
+  final String? reason, message;
+
+  /// The sender may not undo that author's ops (only its own, its agents', or anyone's as the session's owner or a
+  /// member who manages access).
+  static const notAllowed = 'not_allowed';
+
+  /// A later change depends on one of them, it is too old, or it can't be undone.
+  static const conflict = 'conflict';
+
+  /// The inverses were refused on their way in (a permission, a limit), as an op would be.
+  static const refused = 'refused';
+  static const invalid = 'invalid';
+
+  @override
+  String get type => 'undo_answer';
+  @override
+  Map<String, Object?> body() => {
+        'clientSeq': clientSeq,
+        'done': done,
+        'seqs': seqs,
+        if (reason != null) 'reason': reason,
+        if (message != null) 'message': message,
+      };
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Codec
 
@@ -539,6 +673,18 @@ String? _recField(Map m) {
   return r;
 }
 
+String? _agentField(Map m, String k) {
+  final a = _opt<String>(m, k);
+  if (a != null && !isAgentId(a)) _bad('$k is not an agent id');
+  return a;
+}
+
+List<Grant> _grants(Map m, CollabLimits limits) {
+  final l = _opt<List>(m, 'grants') ?? const [];
+  if (l.length > 256) _bad('too many grants');
+  return [for (final g in l) grantFromJson(g)];
+}
+
 ClientMessage _client(Object? v, CollabLimits limits) {
   if (v is! Map) _bad('a message is not an object');
   final epoch = _seqField(v, 'epoch');
@@ -594,7 +740,7 @@ ClientMessage _client(Object? v, CollabLimits limits) {
       final sel = v.containsKey('selection') ? _nodeList(v, 'selection') : null;
       return PresenceSend(
           epoch: epoch, counter: _seqField(v, 'n'), avatar: avatar == null ? null : Avatar.fromJson(avatar), selection: sel,
-          setsRecording: v.containsKey('rec'), recording: _recField(v), knobs: _knobs(v));
+          setsRecording: v.containsKey('rec'), recording: _recField(v), knobs: _knobs(v), as: _agentField(v, 'as'));
     case 'lock':
       return LockRequest(epoch: epoch, node: _nodeField(v, 'node'), take: _f<bool>(v, 'take'), force: _opt<bool>(v, 'force') ?? false);
     case 'blob_query':
@@ -603,6 +749,22 @@ ClientMessage _client(Object? v, CollabLimits limits) {
       return BlobPut(epoch: epoch, hash: _hashField(v), offset: _seqField(v, 'offset'), data: decodeChunk(_f<String>(v, 'data')));
     case 'blob_get':
       return BlobGet(epoch: epoch, hash: _hashField(v), offset: _seqField(v, 'offset'));
+    case 'agent_join':
+      return AgentJoin(epoch: epoch, attestation: AgentAttestation.fromJson(v['attestation']));
+    case 'agent_leave':
+      final l = _f<String>(v, 'local');
+      if (!isValidAgentLocalId(l)) _bad('local is not an agent id');
+      return AgentLeave(epoch: epoch, localId: l);
+    case 'undo':
+      final author = _f<String>(v, 'author');
+      if (!AuthorIds.isValid(author)) _bad('author is not an author id');
+      final seqs = _f<List>(v, 'seqs');
+      if (seqs.isEmpty || seqs.length > limits.maxBatchOps) _bad('an undo names 1 to ${limits.maxBatchOps} changes');
+      final cs = _seqField(v, 'clientSeq');
+      if (cs < 1) _bad('clientSeq is under 1');
+      return UndoRequest(
+          epoch: epoch, author: author, clientSeq: cs, as: _agentField(v, 'as'),
+          seqs: [for (final s in seqs) if (s is int && s > 0) s else _bad('a seq is malformed')]);
     default:
       _bad('unknown message ${v['t']}');
   }
@@ -628,7 +790,8 @@ HostMessage _host(Object? v, CollabLimits limits) {
           fence: _opt<String>(v, 'fence'),
           lastClientSeq: last,
           terms: terms,
-          copies: copies);
+          copies: copies,
+          protocol: v['protocol'] is String ? ProtocolVersion.parse(v['protocol'] as String) : null);
     case 'catchup':
       final hasSnap = v.containsKey('snapshot');
       return Catchup(
@@ -678,6 +841,26 @@ HostMessage _host(Object? v, CollabLimits limits) {
       final reason = _f<String>(v, 'reason'), message = _f<String>(v, 'message');
       if (reason.length > 64 || message.length > 1024) _bad('a blob error is too long');
       return BlobError(epoch: epoch, hash: _hashField(v), reason: reason, message: message);
+    case 'agent':
+      return AgentNotice(
+          epoch: epoch, attestation: AgentAttestation.fromJson(v['attestation']), grants: _grants(v, limits),
+          gone: _opt<bool>(v, 'gone') ?? false);
+    case 'agent_answer':
+      final l = _f<String>(v, 'local'), agent = _f<String>(v, 'agent');
+      if (!isValidAgentLocalId(l) || !isAgentId(agent)) _bad('an agent answer names a malformed agent');
+      final reason = _opt<String>(v, 'reason'), message = _opt<String>(v, 'message');
+      if ((reason?.length ?? 0) > 64 || (message?.length ?? 0) > 1024) _bad('an agent answer is too long');
+      return AgentAnswer(
+          epoch: epoch, localId: l, agent: agent, accepted: _f<bool>(v, 'accepted'), grants: _grants(v, limits),
+          lastClientSeq: _seqField(v, 'lastClientSeq'), reason: reason, message: message);
+    case 'undo_answer':
+      final seqs = _f<List>(v, 'seqs');
+      if (seqs.length > limits.maxBatchOps) _bad('an undo answer names too many changes');
+      final reason = _opt<String>(v, 'reason'), message = _opt<String>(v, 'message');
+      if ((reason?.length ?? 0) > 64 || (message?.length ?? 0) > 1024) _bad('an undo answer is too long');
+      return UndoAnswer(
+          epoch: epoch, clientSeq: _seqField(v, 'clientSeq'), done: _f<bool>(v, 'done'), reason: reason, message: message,
+          seqs: [for (final s in seqs) if (s is int && s > 0) s else _bad('a seq is malformed')]);
     default:
       _bad('unknown message ${v['t']}');
   }

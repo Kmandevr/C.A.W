@@ -16,6 +16,8 @@ import '../presence.dart';
 import '../schema.dart';
 import '../tree.dart';
 import '../values.dart';
+import 'agents.dart';
+import 'author_undo.dart';
 import 'messages.dart';
 import 'password.dart';
 import 'permissions.dart';
@@ -23,6 +25,8 @@ import 'session.dart';
 import 'settings.dart';
 import 'storage.dart';
 import 'versions.dart';
+
+part 'host_agents.dart';
 
 /// Where the host sends messages: one implementation per transport.
 abstract interface class HostOutbox {
@@ -48,6 +52,15 @@ class SimulatedCrash implements Exception {
 typedef PasswordCheck = Future<bool> Function(PasswordHash hash, String password);
 
 Future<bool> isolatePasswordCheck(PasswordHash hash, String password) => Isolate.run(() => hash.verify(password));
+
+/// [PasswordHash.create] on another isolate, under this isolate's [PasswordHash.floor] (which tests lower).
+Future<PasswordHash> isolatePasswordCreate(String password, int iterations) {
+  final floor = PasswordHash.floor;
+  return Isolate.run(() {
+    PasswordHash.floor = floor;
+    return PasswordHash.create(password, iterations: iterations);
+  });
+}
 
 /// The host's lifecycle.
 enum HostState {
@@ -124,12 +137,13 @@ class _Bucket {
   double tokens;
   int at;
 
-  /// Takes one token from a bucket of [burst] that refills [perSecond]; false when empty.
-  bool take(int now, int burst, num perSecond) {
+  /// Takes [n] tokens at once from a bucket of [burst] that refills [perSecond]; false (taking none) when it
+  /// holds fewer.
+  bool take(int now, int burst, num perSecond, [int n = 1]) {
     tokens = min(burst.toDouble(), tokens + (now - at) * perSecond / 1000);
     at = now;
-    if (tokens < 1) return false;
-    tokens -= 1;
+    if (tokens < n) return false;
+    tokens -= n;
     return true;
   }
 }
@@ -147,6 +161,9 @@ class _Conn {
   String? member;
   bool pending = false;
   final _Bucket messages;
+
+  /// The protocol the member's hello named: agent messages go only to 1.1 and later ([supportsAgents]).
+  ProtocolVersion? protocol;
 
   /// What admission limits are counted against: the transport's identity, or else the address.
   String get limitKey => identity != null ? 'id:$identity' : 'addr:$address';
@@ -229,7 +246,11 @@ class HostCore {
   /// Chunked blob uploads and fetches.
   late final blobTransfer = BlobHost(settings.blobTransfer);
 
-  late final _rules = PresenceRules(exists: _exists, mayEdit: _mayEdit, mayBreak: _manages);
+  /// Members' AI agents (host_agents.dart), and the recent ops' inverses for undo by author.
+  final agents = AgentRegistry();
+  final undoLog = UndoLog();
+
+  late final _rules = PresenceRules(exists: _exists, mayEdit: _mayEdit, mayBreak: mayBreakLocks);
 
   HostState _state = HostState.running;
   int _epoch = 1, _epochStartSeq = 0, _seq = 0, _lsn = 0;
@@ -250,6 +271,9 @@ class HostCore {
   final _buckets = <String, _Bucket>{};
   final _resumes = <String, _Window>{};
   final _invitesMade = <String, _Window>{};
+
+  /// Agent joins and undo requests per member in the last minute (each costs a signature check or a tree copy).
+  final _agentAsks = <String, _Window>{};
   final _tries = <String, _Window>{};
   final _triesAll = _Window();
   final _joins = <String, _Window>{};
@@ -360,11 +384,15 @@ class HostCore {
         clock: clock ?? _wallClock, passwordCheck: passwordCheck, random: random ?? Random.secure(), faults: faults);
     h.tree = CollabTree.fromSnapshot(schema, jsonDecode(jsonEncode(replica.snapshot())), opLimits: settings.limits);
     h._treeBytes = h._measureTree();
-    if (state.grants.length > settings.maxKnownMembers) throw ArgumentError('over ${settings.maxKnownMembers} members');
+    // Members, and at most one host's cap per member's agents (host_agents.dart).
+    if (state.grants.length > 2 * settings.maxKnownMembers) throw ArgumentError('over ${settings.maxKnownMembers} members');
     for (final e in state.grants.entries) {
       h.permissions.set(e.key, e.value);
     }
     h._tokens.addAll(state.tokens);
+    for (final e in state.agents.entries) {
+      h.agents.remember(e.key, e.value);
+    }
     for (final m in state.tokens.keys) {
       h._lastSeen[m] = h._now;
       // Members the previous host knew keep their standing: nothing here says they were never active.
@@ -380,7 +408,7 @@ class HostCore {
     h._seq = seq;
     h._epochStartSeq = seq;
     for (final op in recentOps) {
-      if (op.seq != null && op.seq! <= seq && h._tokens.containsKey(op.author)) {
+      if (op.seq != null && op.seq! <= seq && (h._tokens.containsKey(op.author) || h.agents.ownerOf(op.author) != null)) {
         h._seenOf(op.author).record(op.clientSeq, _Outcome.ack(op.seq!, _keyOf(op)), settings.dedupeMemory);
       }
     }
@@ -482,6 +510,7 @@ class HostCore {
     if (connectedMembers.contains(member)) return;
     final n = presence.leave(_epoch, member, _now);
     if (n != null) _fanOut(n);
+    _agentsOffline(member);
   }
 
   /// Sends what presence gave: messages to one member's connections, notices to everyone but their member.
@@ -498,18 +527,25 @@ class HostCore {
 
   /// Sends [message] to every joined connection but [except]'s member's.
   void _fanOut(HostMessage message, {String? except}) {
+    // A 1.0 member never hears of agents (host_agents.dart).
+    final agentOnly = message is AgentNotice || (message is PresenceNotice && agents.ownerOf(message.member) != null);
     for (final e in _conns.entries) {
       final m = e.value.member;
-      if (m != null && m != except) outbox.send(e.key, message);
+      if (m != null && m != except && (!agentOnly || supportsAgents(e.value.protocol))) outbox.send(e.key, message);
     }
   }
 
   bool _exists(String node) => tree.node(node) != null && tree.isVisible(node);
 
   bool _mayEdit(String member, String node) =>
-      permissions.allows(tree, member, Capability.editContent, node) ||
-      permissions.allows(tree, member, Capability.editCode, node) ||
-      permissions.allows(tree, member, Capability.routingSettings, node);
+      _allows(member, Capability.editContent, node) ||
+      _allows(member, Capability.editCode, node) ||
+      _allows(member, Capability.routingSettings, node);
+
+  /// Whether [who] (a member, or an agent within its owner's grants) may use [capability] at [node].
+  bool _allows(String who, Capability capability, String? node) => agents.ownerOf(who) != null
+      ? agents.allows(permissions, tree, who, capability, node)
+      : permissions.allows(tree, who, capability, node);
 
   /// A message arrived as text: decoded with the limits; a malformed one ends the connection.
   Future<void> receiveText(String connection, String text) async {
@@ -572,7 +608,8 @@ class HostCore {
       case PresenceSend():
         final m = c.member;
         if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
-        _deliver(presence.update(_epoch, m, message, now, _rules));
+        final who = message.as == null ? m : _ownAgent(m, message.as!);
+        if (who != null) _deliver(presence.update(_epoch, who, message, now, _rules));
       case LockRequest():
         final m = c.member;
         if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
@@ -589,6 +626,15 @@ class HostCore {
             maxBlobBytes: settings.maxBlobBytes);
         outbox.send(connection, answer);
         if (done != null) _fanOut(done, except: m);
+      case AgentJoin():
+        if (c.member == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
+        await _agentJoin(connection, c, message);
+      case AgentLeave():
+        if (c.member == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
+        _agentLeave(connection, c.member!, message);
+      case UndoRequest():
+        if (c.member == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
+        _undo(connection, c.member!, message);
       case BlobGet():
         final m = c.member;
         if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
@@ -650,6 +696,7 @@ class HostCore {
     final v = versionRefusal(version, h.version);
     if (v != null) return _refuse(connection, v.reason, v.message);
     final m = h.member;
+    if (isAgentId(m)) return _refuse(connection, Refused.invalid, 'That id is an AI agent\'s: an agent joins through its owner.');
     final known = _tokens.containsKey(m);
     if (permissions.isKnown(m) && !permissions.canView(m)) return _refuse(connection, Refused.removed, 'You were removed from this session.');
     if (known && !_tokenMatches(m, h.token)) {
@@ -763,17 +810,20 @@ class HostCore {
       }
     }
     c.member = m;
+    c.protocol = h.version.protocol;
     _lastSeen[m] = _now;
     final score = h.score.isFinite ? h.score : 0.0;
     _scores[m] = score.clamp(0, settings.maxScore).toDouble();
     outbox.send(connection, Welcome(
         epoch: _epoch, sessionId: config.sessionId, seq: _seq, grants: permissions.grantsOf(m), owner: config.owner,
         token: issued, fence: _fence, lastClientSeq: _lastHandled(m), terms: settings.terms,
-        copies: settings.memberCopies.wire));
+        copies: settings.memberCopies.wire, protocol: collabProtocol));
     _catchup(connection, h.lastSeq, h.epoch);
     for (final n in presence.snapshot(_epoch, _now, except: m)) {
-      outbox.send(connection, n);
+      // A 1.0 member never hears of agents: their presence would name members it can't place.
+      if (supportsAgents(c.protocol) || agents.ownerOf(n.member) == null) outbox.send(connection, n);
     }
+    _agentSnapshot(connection, c);
     _sendSessionUpdates();
   }
 
@@ -863,15 +913,20 @@ class HostCore {
 
   /// The highest clientSeq handled from [member] that the host still dedupes against (0 for none).
   int _lastHandled(String member) {
-    final s = _seen[member];
-    if (s == null) return 0;
-    return s.recent.keys.fold(s.floor, max);
+    var most = 0;
+    // A member's agents use op ids from the member's own counter, so they count too.
+    for (final id in [member, ...agents.idsOf(member)]) {
+      final s = _seen[id];
+      if (s != null) most = max(most, s.recent.keys.fold(s.floor, max));
+    }
+    return most;
   }
 
-  bool _takeToken(String member) {
+  /// Takes [n] of [member]'s op tokens, all or none.
+  bool _takeToken(String member, [int n = 1]) {
     final now = _now;
     final b = _buckets[member] ??= _Bucket(settings.opBurst.toDouble(), now);
-    return b.take(now, settings.opBurst, settings.opsPerSecond);
+    return b.take(now, settings.opBurst, settings.opsPerSecond, n);
   }
 
   void _step(PipelineStep s) {
@@ -914,7 +969,9 @@ class HostCore {
 
   int _measureTree() => utf8Length(jsonEncode(tree.snapshot()));
 
-  void _submit(String connection, String member, Submit msg) {
+  /// Orders [msg]'s ops from [member] (or its agents) and returns those accepted. [prepaid]: the caller took the
+  /// rate tokens for the whole batch (an undo, all or nothing).
+  List<Op> _submit(String connection, String member, Submit msg, {bool prepaid = false}) {
     _step(PipelineStep.received);
     final replies = <HostMessage>[];
     void reject(int cs, String reason, String message, {bool record = true}) {
@@ -929,7 +986,7 @@ class HostCore {
       for (final r in replies) {
         outbox.send(connection, r);
       }
-      return;
+      return const [];
     }
     if (msg.ops.length > settings.limits.maxBatchOps) {
       for (final op in msg.ops) {
@@ -938,18 +995,19 @@ class HostCore {
       for (final r in replies) {
         outbox.send(connection, r);
       }
-      return;
+      return const [];
     }
     final accepted = <Op>[];
     final kicked = <String>{};
     var sessionChanged = false;
     final eligibleBefore = _eligibleIds();
     for (final op in msg.ops) {
-      if (op.author != member) {
-        reject(op.clientSeq, HostReject.wrongAuthor, 'An op must carry its sender as author.', record: false);
+      if (op.author != member && _ownAgent(member, op.author) == null) {
+        reject(op.clientSeq, HostReject.wrongAuthor, 'An op must carry its sender (or one of its agents here) as author.', record: false);
         continue;
       }
-      final seen = _seenOf(member);
+      // Each author's op ids are deduped apart (an agent's come from its owner's counter, so they still grow).
+      final seen = _seenOf(op.author);
       final had = seen.recent[op.clientSeq];
       if (had != null) {
         replies.add(had.seq != null
@@ -966,7 +1024,7 @@ class HostCore {
         reject(op.clientSeq, HostReject.limit, 'Over ${settings.limits.maxOpBytes} bytes.');
         continue;
       }
-      if (!_takeToken(member)) {
+      if (!prepaid && !_takeToken(member)) {
         reject(op.clientSeq, HostReject.rateLimited, 'Too many changes at once: resend shortly.', record: false);
         continue;
       }
@@ -975,7 +1033,7 @@ class HostCore {
         reject(op.clientSeq, OpRejected.invalid, problem);
         continue;
       }
-      final denied = _permissionProblem(member, op);
+      final denied = _permissionProblem(op.author, op);
       if (denied != null) {
         reject(op.clientSeq, HostReject.permission, denied);
         continue;
@@ -1011,13 +1069,15 @@ class HostCore {
               clientSeq: stamped.clientSeq, baseSeq: stamped.baseSeq, seq: stamped.seq, time: stamped.time);
         }
       }
+      final Op? inverse;
       try {
-        tree.apply(stamped);
+        inverse = tree.apply(stamped);
       } on OpRejected catch (e) {
         reject(op.clientSeq, e.reason, e.message);
         continue;
       }
       _seq++;
+      undoLog.record(stamped, inverse, opBytes: size);
       _treeBytes += delta + (newKey == null ? 0 : newKey.length);
       if (stamped is AccessOp) {
         if (_applyAccess(stamped)) kicked.add(stamped.member);
@@ -1064,12 +1124,25 @@ class HostCore {
     }
     if (sessionChanged || kicked.isNotEmpty) _sendSessionUpdates();
     if (_seq - _snapshotSeq >= settings.snapshotEveryOps) _writeSnapshot();
+    return accepted;
   }
 
   /// Applies a confirmed access change; returns whether it removed the member (no `view` left), in which case
   /// the invites that member made are revoked too.
   bool _applyAccess(AccessOp op) {
     permissions.set(op.member, op.grants);
+    final owner = agents.ownerOf(op.member);
+    if (owner != null) {
+      // The host's cap on an agent holds for every agent of its owner: it is kept on this id alone ([capOf]), so
+      // a new local id can't get round a cap or a removal. It never kicks a connection (an agent has none).
+      for (final id in agents.idsOf(owner)) {
+        if (id != op.member) permissions.remove(id);
+      }
+      for (final r in agents.agentsOf(owner)) {
+        _agentCapped(r.id);
+      }
+      return false;
+    }
     _granted.add(op.member);
     if (permissions.canView(op.member)) return false;
     config.invites.removeWhere((_, inv) => inv.createdBy == op.member);
@@ -1079,7 +1152,7 @@ class HostCore {
   /// Why [member] may not make [op], or null when it may.
   String? _permissionProblem(String member, Op op) {
     for (final (cap, node) in policy.required(op, tree)) {
-      if (!permissions.allows(tree, member, cap, node)) {
+      if (!_allows(member, cap, node)) {
         return node == null ? 'You need ${cap.wire} here.' : 'You need ${cap.wire} on ${node == rootId ? 'the project' : node}.';
       }
     }
@@ -1087,8 +1160,12 @@ class HostCore {
       if (op.member == config.owner && member != config.owner) return 'Only the owner can change the owner\'s access.';
       if (op.grants.length > settings.maxGrantsPerMember) return 'Over ${settings.maxGrantsPerMember} grants for one member.';
       if (!permissions.coversAt(tree, member, op.grants)) return 'You can give only what you have yourself.';
-      // A grant to an id that hasn't joined would go to whoever first says hello with it: grant after they join.
-      if (!_tokens.containsKey(op.member)) return 'Only members who have joined can be given access: grant it after they join.';
+      // A grant to an id that hasn't joined would go to whoever first says hello with it: grant after they join. An
+      // agent the session knows can be capped (its owner gives it grants with its attestation instead).
+      if (!_tokens.containsKey(op.member) && agents.ownerOf(op.member) == null) {
+        return 'Only members who have joined can be given access: grant it after they join.';
+      }
+      if (isAgentId(member)) return 'An AI agent can\'t change access.';
     }
     return null;
   }
@@ -1139,12 +1216,14 @@ class HostCore {
   }
 
   /// Forgets ids that were never active: not the owner, not connected, never given access by an access change,
-  /// no confirmed op, and unseen for [HostSettings.idleIdPruneMs]. Returns how many it forgot.
+  /// no confirmed op, no AI the host capped or removed, and unseen for [HostSettings.idleIdPruneMs]. Their agent
+  /// ids go with them. Returns how many it forgot.
   int _pruneIdle() {
     final now = _now, online = connectedMembers;
     final gone = [
       for (final m in _tokens.keys)
         if (m != config.owner && !online.contains(m) && !_granted.contains(m) && !_active.contains(m) &&
+            agents.ownerCap(permissions, m) == null &&
             now - (_lastSeen[m] ?? 0) >= settings.idleIdPruneMs)
           m,
     ];
@@ -1157,6 +1236,11 @@ class HostCore {
 
   void _forget(Iterable<String> ids) {
     for (final m in ids) {
+      // Its agents go with it (an owner forgotten never acted, so neither did they).
+      for (final a in agents.forgetOwner(m)) {
+        permissions.remove(a);
+        _seen.remove(a);
+      }
       _tokens.remove(m);
       permissions.remove(m);
       _lastSeen.remove(m);
@@ -1167,6 +1251,12 @@ class HostCore {
   }
 
   bool _manages(String member) => member == config.owner || permissions.holds(member, Capability.manageAccess, rootId);
+
+  /// Whether [member] may break another member's lock: the owner or a member who manages access; an agent only
+  /// within its owner's grants and the host's cap ([AgentRegistry.allows]), never by its cap alone.
+  bool mayBreakLocks(String member) => agents.ownerOf(member) != null
+      ? agents.allows(permissions, tree, member, Capability.manageAccess, rootId)
+      : _manages(member);
 
   // Role first, so a self-reported score never lifts a member over the owner or a manager.
   int _tier(String member) => member == config.owner
@@ -1198,6 +1288,7 @@ class HostCore {
       config: _manages(member) ? config : config.withoutLobbySecrets(),
       grants: permissions.all,
       tokens: Map.of(_tokens),
+      agents: agents.owners,
       epoch: _epoch,
       seq: _seq);
 
@@ -1252,7 +1343,7 @@ class HostCore {
       _deliver(presence.flushAll(_epoch, now, _rules));
       blobTransfer.sweep(now);
     }
-    for (final m in [_tries, _joins, _resumes, _invitesMade]) {
+    for (final m in [_tries, _joins, _resumes, _invitesMade, _agentAsks]) {
       m.removeWhere((_, w) => w.count(now) == 0);
     }
     if (expired) {
@@ -1280,6 +1371,7 @@ class HostCore {
     _sync();
     _state = HostState.ended;
     presence.clear();
+    agents.clear();
     blobTransfer.clear();
     _writeSnapshot();
     for (final id in _conns.keys.toList()) {
@@ -1287,6 +1379,22 @@ class HostCore {
       outbox.close(id, Refused.sessionEnded);
     }
     _conns.clear();
+  }
+
+  /// Disconnects every connection of [member] (the server's admin removing it for a while) with [Refused.kicked].
+  /// Its access is unchanged: whether it may come back is the transport's call. Returns how many connections closed.
+  int disconnectMember(String member, {String message = 'The host removed you from the session for a while.'}) {
+    final ids = [for (final e in _conns.entries) if (e.value.member == member) e.key];
+    for (final id in ids) {
+      outbox.send(id, Refused(epoch: _epoch, reason: Refused.kicked, message: message));
+      outbox.close(id, Refused.kicked);
+      _conns.remove(id);
+    }
+    if (ids.isNotEmpty && _state == HostState.running) {
+      _left(member);
+      _sendSessionUpdates();
+    }
+    return ids.length;
   }
 
   /// Opens an ended session again within its resume window.
@@ -1358,6 +1466,7 @@ class HostCore {
       'active': _active.toList(),
       'granted': _granted.toList(),
       'whoMayHost': _eligibility,
+      'agents': agents.owners,
       'seen': {
         for (final e in _seen.entries)
           e.key: {'floor': e.value.floor, 'recent': {for (final r in e.value.recent.entries) '${r.key}': r.value.toJson()}},
@@ -1400,7 +1509,7 @@ class HostCore {
       _state = HostState.values.byName(s['state'] as String);
       _endedAt = s['endedAt'] as int?;
       final grants = grantsFromJson(s['grants'] as Map);
-      if (grants.length > settings.maxKnownMembers) throw const FormatException('too many members');
+      if (grants.length > 2 * settings.maxKnownMembers) throw const FormatException('too many members');
       for (final e in grants.entries) {
         permissions.set(e.key, e.value);
       }
@@ -1413,6 +1522,9 @@ class HostCore {
       _active.addAll((s['active'] as List).cast<String>());
       _granted.addAll((s['granted'] as List).cast<String>());
       _eligibility = s['whoMayHost'] as String;
+      for (final e in ((s['agents'] as Map?) ?? const {}).entries) {
+        agents.remember(e.key as String, e.value as String);
+      }
       for (final e in (s['seen'] as Map).entries) {
         final v = e.value as Map;
         final seen = _seenOf(e.key as String)..floor = v['floor'] as int;
@@ -1437,7 +1549,7 @@ class HostCore {
         final op = decodeOpBinary(body, settings.limits);
         if (op.seq != _seq + 1) throw StateError('the log skips from seq $_seq to ${op.seq}');
         final delta = _bytesDelta(op);
-        tree.apply(op);
+        undoLog.record(op, tree.apply(op));
         _treeBytes += delta;
         _seq = op.seq!;
         if (op is AccessOp) _applyAccess(op);
@@ -1477,6 +1589,8 @@ class HostCore {
           case 'reopened':
             _state = HostState.running;
             _endedAt = null;
+          case 'agent':
+            agents.remember(m['agent'] as String, m['owner'] as String);
         }
       default:
         throw StateError('an unknown log record ${r[0]}');

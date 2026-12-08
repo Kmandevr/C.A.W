@@ -1,10 +1,11 @@
 # C.A.W's shared-document model (Apache-2.0, as C.A.W): node ids, fractional keys, the edit operations and their
-# binary and JSON codec, a generic tree with tombstones and the project schema, a session host core (lib/host/)
-# and a member-side sync engine (lib/client/).
+# binary and JSON codec, a generic tree with tombstones and the project schema, a session host core (lib/host/),
+# a member-side sync engine (lib/client/), the transport (lib/net/), the AI connector's core (lib/mcp/) and the
+# dedicated server's library (lib/server/), with the programs caw-server and caw-mcp in bin/.
 # Pure Dart, no Flutter, so a standalone program can share it with the app. The app's adapter
 # (lib/model/collab/project_tree.dart) maps a project to the tree and back; nothing in the app calls it yet.
 name: caw_collab
-description: "C.A.W's shared-document model: ids, fractional keys, operations and their codec, a tree with tombstones, a schema, a session host core and a client sync engine."
+description: "C.A.W's shared-document model: ids, fractional keys, operations and their codec, a tree with tombstones, a schema, a session host core, a client sync engine and the dedicated server."
 publish_to: 'none'
 version: 0.1.0
 

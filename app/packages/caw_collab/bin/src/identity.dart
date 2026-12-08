@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:caw_collab/caw_collab.dart';
+import 'package:caw_collab/server/private_file.dart';
 
 import 'config.dart';
 
@@ -27,10 +28,7 @@ HostCertificate loadOrCreateIdentity(String path) {
   }
   final cert = HostCertificate.generate();
   try {
-    f.parent.createSync(recursive: true);
-    final tmp = File('$path.tmp')..writeAsStringSync(jsonEncode(cert.toJson()), flush: true);
-    if (!Platform.isWindows) Process.runSync('chmod', ['600', tmp.path]);
-    tmp.renameSync(path);
+    writePrivateFile(path, jsonEncode(cert.toJson()));
   } on FileSystemException catch (e) {
     throw ConfigError('the identity file $path can\'t be written: ${e.osError?.message ?? e.message}');
   }

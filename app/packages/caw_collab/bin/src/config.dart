@@ -1,8 +1,10 @@
-// The standalone host's options: its command-line flags and its JSON config file, read with size limits and
+// caw-server's command line: the one-command server (a data folder holding its settings file, which the flags
+// change) and the older --config mode (sessions from a JSON config file and flags), each read with size limits and
 // checked in full before anything starts, with one clear message for the first problem found.
 import 'dart:io';
 
 import 'package:caw_collab/caw_collab.dart';
+import 'package:caw_collab/server.dart';
 
 /// A config or flag the host can't start with; [message] says which and why.
 class ConfigError implements Exception {
@@ -34,6 +36,7 @@ class SessionSpec {
     required this.lobby,
     this.ownerTokenFile,
     this.passwordFile,
+    this.stored = false,
   });
   final String id;
   final String owner;
@@ -41,6 +44,12 @@ class SessionSpec {
   final Lobby lobby;
   final String? ownerTokenFile;
   final String? passwordFile;
+
+  /// A session the server started through its admin protocol (listed in the data folder's sessions file): when its
+  /// storage is gone (it ended and its cache expired) it is dropped, not created again.
+  final bool stored;
+
+  Map<String, Object?> toJson() => {'id': id, 'owner': owner, 'fileVersion': fileVersion, 'lobby': lobby.name};
 }
 
 /// Everything the host starts with.
@@ -80,20 +89,106 @@ class HostOptions {
   final bool check;
 }
 
-/// What the command line asked for: [help], [version], or a run with [options].
+/// What the command line asked for: [help], [version], a server run ([server]) or an older --config run
+/// ([options]).
 class Invocation {
-  const Invocation({this.help = false, this.version = false, this.options});
+  const Invocation({this.help = false, this.version = false, this.options, this.server});
   final bool help;
   final bool version;
   final HostOptions? options;
+  final ServerInvocation? server;
+}
+
+/// A one-command server run: its data folder and what the flags change.
+class ServerInvocation {
+  const ServerInvocation({
+    required this.dataDir,
+    this.patch = const {},
+    this.identityFile,
+    this.adminPasswordFile,
+    this.pair = false,
+    this.pairFromAnywhere = false,
+    this.qr = true,
+    this.qrLightOnDark = true,
+    this.check = false,
+  });
+  final String dataDir;
+
+  /// The settings the flags set (saved to the settings file).
+  final Map<String, Object?> patch;
+  final String? identityFile;
+
+  /// A file holding a new admin password (one line), hashed into the admin file at start.
+  final String? adminPasswordFile;
+
+  /// Print a pairing code even when the server is claimed.
+  final bool pair;
+
+  /// Take pairing codes from off the server's network while it is unclaimed ([AdminService.pairFromAnywhere]).
+  final bool pairFromAnywhere;
+  final bool qr;
+  final bool qrLightOnDark;
+  final bool check;
+
+  String file(String name) => '$dataDir${Platform.pathSeparator}$name';
+}
+
+/// Where caw-server keeps its data when --data names no folder: the platform's folder for an application's data.
+String defaultDataDir({Map<String, String>? environment}) {
+  final env = environment ?? Platform.environment;
+  final sep = Platform.pathSeparator;
+  if (Platform.isWindows) {
+    final base = env['LOCALAPPDATA'] ?? env['APPDATA'];
+    if (base != null && base.isNotEmpty) return '$base${sep}caw-server';
+  } else if (Platform.isMacOS) {
+    final home = env['HOME'];
+    if (home != null && home.isNotEmpty) return '$home/Library/Application Support/caw-server';
+  } else {
+    final xdg = env['XDG_DATA_HOME'];
+    if (xdg != null && xdg.startsWith('/')) return '$xdg/caw-server';
+    final home = env['HOME'];
+    if (home != null && home.isNotEmpty && home != '/') return '$home/.local/share/caw-server';
+  }
+  return '${Directory.current.path}${sep}caw-server-data';
 }
 
 const usage = '''
-Usage: caw_host --config <file> [options]
+Usage: caw-server [options]
+
+Runs C.A.W's dedicated server: collaboration sessions, managed from the C.A.W app, and optionally the AI connector.
+With no options it keeps its data in the platform's application data folder, listens on every interface on port
+$defaultServerPort, opens that port on the router where it can, and prints a pairing code and QR code: pair the C.A.W
+app with it to manage it. Flags change the saved settings (<data>/settings.json).
+
+  --data <dir>               The data folder (default: the platform's, see below).
+  --port <n>                 The port to listen on, 1-65535 (default $defaultServerPort).
+  --bind <address>           The address to listen on (default ::, every interface, IPv6 and IPv4).
+  --admission <policy>       Who may connect: lan (this network only), invited (from elsewhere only with an
+                             invite or a session password; the default) or open.
+  --advertise <address>      An address or name to put first in invites and the pairing link.
+  --no-portmap / --portmap   Don't (or do) open the port on the router.
+  --admin-password-file <f>  Set the admin password (the backup way to pair) from a file of one line.
+  --pair                     Print a new pairing code even when a device has claimed the server.
+  --pair-from-anywhere       While no device has claimed the server, take its pairing code from any network, not
+                             only this machine and its private network (shared 100.64/10 and overlay VPN
+                             addresses count as other networks).
+  --no-qr                    Print the pairing link without a QR code.
+  --qr-light                 Draw the QR code for dark text on a light background.
+  --identity <file>          The server's TLS identity (default <data>/host_identity.json).
+  --check                    Check the settings and open every session, then exit.
+  --version                  Print the version and exit.
+  --help                     Print this help and exit.
+
+Default data folder: \$XDG_DATA_HOME/caw-server or ~/.local/share/caw-server on Linux, %LOCALAPPDATA%\\caw-server
+on Windows, ~/Library/Application Support/caw-server on macOS.
+
+The older form, kept as before (it neither pairs nor takes admin requests):
+
+Usage: caw-server --config <file> [options]
 
 Runs C.A.W collaboration sessions from a JSON config file. Flags override the config.
 
-  --config <file>     The JSON config file (required).
+  --config <file>     The JSON config file.
   --data-dir <dir>    Where sessions are stored (config "dataDir").
   --port <n>          The port to listen on, 1-65535 (config "port"; default $defaultPort).
   --bind <address>    The address to listen on (config "bind"; default 127.0.0.1).
@@ -119,8 +214,17 @@ Config file:
 Secrets are never put in the config: the owner token (32-256 characters) and the password are read from the
 files it names, once, when a session is first created. The host never logs them.''';
 
-const _flagsWithValue = {'--config', '--data-dir', '--port', '--bind', '--identity', '--advertise'};
-const _switches = {'--check', '--invite', '--help', '--version', '-h'};
+const _flagsWithValue = {
+  '--config', '--data-dir', '--port', '--bind', '--identity', '--advertise', '--data', '--admission', '--admin-password-file',
+};
+const _switches = {
+  '--check', '--invite', '--help', '--version', '-h', '--no-portmap', '--portmap', '--pair', '--pair-from-anywhere', '--no-qr',
+  '--qr-light',
+};
+const _serverOnly = {
+  '--data', '--admission', '--admin-password-file', '--no-portmap', '--portmap', '--pair', '--pair-from-anywhere', '--no-qr',
+  '--qr-light',
+};
 
 /// Reads the command line, and the config file it names; throws [ConfigError] on the first problem.
 Invocation parseInvocation(List<String> args) {
@@ -148,8 +252,53 @@ Invocation parseInvocation(List<String> args) {
   if (switches.contains('--help')) return const Invocation(help: true);
   if (switches.contains('--version')) return const Invocation(version: true);
   final path = values['--config'];
-  if (path == null) throw const ConfigError('--config <file> is required (see --help)');
+  if (path == null) return Invocation(server: _serverInvocation(values, switches));
+  for (final f in [...values.keys, ...switches]) {
+    if (_serverOnly.contains(f)) throw ConfigError('$f is not for --config runs (see --help)');
+  }
   return Invocation(options: readOptions(path, values, check: switches.contains('--check'), invite: switches.contains('--invite')));
+}
+
+ServerInvocation _serverInvocation(Map<String, String> values, Set<String> switches) {
+  if (switches.contains('--invite')) throw const ConfigError('--invite is for --config runs: make invites from the C.A.W app');
+  if (values.containsKey('--data') && values.containsKey('--data-dir')) throw const ConfigError('give --data or --data-dir, not both');
+  if (switches.contains('--portmap') && switches.contains('--no-portmap')) throw const ConfigError('give --portmap or --no-portmap, not both');
+  final dataDir = values['--data'] ?? values['--data-dir'] ?? defaultDataDir();
+  final patch = <String, Object?>{};
+  final portText = values['--port'];
+  if (portText != null) {
+    final p = int.tryParse(portText);
+    if (p == null || p < 1 || p > 65535) throw ConfigError('--port "${_clip(portText)}" is not a port from 1 to 65535');
+    patch['port'] = p;
+  }
+  if (values['--bind'] case final b?) patch['bind'] = b;
+  if (values['--advertise'] case final a?) patch['advertise'] = [a];
+  if (values['--admission'] case final a?) {
+    patch['admission'] = switch (a) {
+      'lan' => 'lan',
+      'invited' || 'internetInvited' => 'internetInvited',
+      'open' || 'internetOpen' => 'internetOpen',
+      _ => throw ConfigError('--admission must be lan, invited or open, not "${_clip(a)}"'),
+    };
+  }
+  if (switches.contains('--no-portmap')) patch['portMapping'] = false;
+  if (switches.contains('--portmap')) patch['portMapping'] = true;
+  try {
+    ServerSettings.defaults().patched(patch);
+  } on SettingsError catch (e) {
+    throw ConfigError(e.message);
+  }
+  return ServerInvocation(
+    dataDir: dataDir,
+    patch: patch,
+    identityFile: values['--identity'],
+    adminPasswordFile: values['--admin-password-file'],
+    pair: switches.contains('--pair'),
+    pairFromAnywhere: switches.contains('--pair-from-anywhere'),
+    qr: !switches.contains('--no-qr'),
+    qrLightOnDark: !switches.contains('--qr-light'),
+    check: switches.contains('--check'),
+  );
 }
 
 /// Reads the config file at [path], with [flags] (by flag name) overriding it.
