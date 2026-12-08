@@ -28,7 +28,9 @@ class AiConnector extends ChangeNotifier {
       allowLegacy: () => _settings.legacyClients,
       log: log,
     );
-    http = McpHttpServer(core: core, settings: () => _settings);
+    // The secret link answers only while the tunnel is up: it is for cloud AIs, never the local network.
+    http = McpHttpServer(
+        core: core, settings: () => _settings, linkReachable: () => tunnel.status.value.phase == TunnelPhase.ready);
     _bookChanges = book.changes.listen((_) {
       _saveHistorySoon();
       notifyListeners();
@@ -109,7 +111,9 @@ class AiConnector extends ChangeNotifier {
   String? get certificatePem => http.certificatePem;
 
   /// Changes the settings, saves them, and restarts the server (and the tunnel) when what it binds changed. Leaving the
-  /// local network makes a new token, so one that crossed it stops working; so does each start and stop of the tunnel.
+  /// local network makes a new token, so one that crossed it stops working; so does each start and stop of the tunnel,
+  /// which also makes a new link secret (as does turning the secret link off). The secret link
+  /// ([ConnectorSettings.linkAccess]) applies from the next request, with no restart.
   Future<void> update(void Function(ConnectorSettings s) change) async {
     final before = (_settings.enabled, _settings.port, _settings.bind, _settings.publicTunnel);
     final logBefore = _settings.activityLog;
@@ -177,14 +181,17 @@ class AiConnector extends ChangeNotifier {
     if (_settings.publicTunnel) await _startTunnel();
   }
 
-  /// A new token for every tunnel: the one the AI is given has never been anywhere else, and (with [_stopTunnel])
-  /// one that crossed Cloudflare stops working when the tunnel does, even if the app was killed while it ran.
+  /// A new token and link secret for every tunnel: the ones the AI is given have never been anywhere else, and (with
+  /// [_stopTunnel]) ones that crossed Cloudflare stop working when the tunnel does, even if the app was killed while
+  /// it ran.
   Future<void> _startTunnel() async {
     if (_settings.bind != ConnectorBind.localhost) {
       await tunnel.refuse('The public tunnel works only while the connector is on this device, not the local network');
       return;
     }
-    _settings.regenerateToken();
+    _settings
+      ..regenerateToken()
+      ..regenerateLinkSecret();
     await store.save(_settings);
     await tunnel.start(http.port ?? _settings.port);
   }
@@ -193,7 +200,9 @@ class AiConnector extends ChangeNotifier {
     final was = tunnel.status.value.phase;
     await tunnel.stop();
     if (was == TunnelPhase.starting || was == TunnelPhase.ready || was == TunnelPhase.failed) {
-      _settings.regenerateToken();
+      _settings
+        ..regenerateToken()
+        ..regenerateLinkSecret();
       await store.save(_settings);
     }
   }
@@ -254,12 +263,40 @@ class AiConnector extends ChangeNotifier {
     return out;
   }
 
-  /// While the tunnel is ready: what the user pastes into claude.ai's custom connector (the endpoint and the
-  /// `Authorization: Bearer` header; [withToken] false leaves the token out, for a shared screen). Null otherwise.
-  String? tunnelText({bool withToken = true}) {
-    final endpoint = tunnel.status.value.endpoint;
-    if (endpoint == null) return null;
-    return AiTunnel.connectorText(endpoint: endpoint, token: withToken ? _settings.token : '<the token from C.A.W>');
+  /// While the tunnel is ready: what the user pastes into [kind]'s custom connector, as one block
+  /// ([ConnectorSetup.text]; [withToken] false leaves the token or link secret out, for a shared screen). Null when
+  /// [connectorSetup] is.
+  String? tunnelText({AiClientKind kind = AiClientKind.claude, bool withToken = true}) =>
+      connectorSetup(kind: kind, withSecrets: withToken)?.text;
+
+  /// What the user enters in [kind] to add the connector through the public tunnel: for claude.ai the endpoint and
+  /// the bearer token, for ChatGPT the secret link with "No authentication". [withSecrets] false puts placeholders
+  /// in place of the token and the link secret. Null while [setupProblem] says why not.
+  ConnectorSetup? connectorSetup({required AiClientKind kind, bool withSecrets = true}) {
+    if (setupProblem(kind) != null) return null;
+    final endpoint = tunnel.status.value.endpoint!;
+    return switch (kind) {
+      AiClientKind.claude =>
+        ConnectorSetup.claude(endpoint: endpoint, token: withSecrets ? _settings.token : '<the token from C.A.W>'),
+      AiClientKind.chatgpt => ConnectorSetup.chatgpt(
+          linkUrl: '${tunnel.status.value.url}${mcpLinkPath(withSecrets ? _settings.linkSecret : '<the secret link from C.A.W>')}'),
+    };
+  }
+
+  /// One line for the screen on why [connectorSetup] has nothing for [kind] yet, or null when it is ready.
+  String? setupProblem(AiClientKind kind) {
+    if (!_settings.enabled) return 'Turn the AI connector on.';
+    if (_settings.bind != ConnectorBind.localhost) {
+      return 'Cloud AIs reach the connector only through the public tunnel, which needs it on this device, not the '
+          'local network.';
+    }
+    if (!_settings.publicTunnel) return 'Turn the public tunnel on.';
+    if (tunnel.status.value.endpoint == null) return 'Wait for the public tunnel to be ready.';
+    if (kind == AiClientKind.chatgpt) {
+      if (!_settings.linkAccess) return 'Turn the secret link on: ChatGPT can\'t send a token.';
+      if (!_settings.legacyClients) return 'Turn earlier MCP clients on: ChatGPT opens with initialize.';
+    }
+    return null;
   }
 
   /// The text the user copies into an AI client ([withToken] false: the token is left out, for a shared screen).

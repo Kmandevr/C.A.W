@@ -1,8 +1,9 @@
 // The AI connector's public tunnel (lib/model/ai/ai_tunnel.dart) with a fake cloudflared: the address is read only
 // from the Quick Tunnel box in cloudflared's log, ready waits for a registered edge connection, failures (no binary,
 // spawn error, early exit, timeout, exit after ready) and stop are reported, the command line keeps the token out and
-// metrics on loopback; the connector starts and stops it with the setting, makes a new token each time, refuses it on
-// the local network, and its Host check takes the Host cloudflared sends.
+// metrics on loopback; the connector starts and stops it with the setting, makes a new token and link secret each
+// time, refuses it on the local network, its Host check takes the Host cloudflared sends, and it gives each AI client
+// (claude.ai, ChatGPT through the secret link) its setup.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -138,6 +139,14 @@ void main() {
       expect(log.lastError, 'Error unmarshaling QuickTunnel response: error="429 Too Many Requests"');
       log.add('2026-12-08T18:20:02Z ERR ${'x' * 500}');
       expect(log.lastError!.length, lessThanOrEqualTo(201));
+    });
+
+    test('blanks a secret link path quoted in an error line', () {
+      final secret = newLinkSecret();
+      final log = CloudflaredLog()
+        ..add('2026-12-08T18:20:02Z ERR Request failed error="context canceled" dest=$_url/mcp/$secret?x=1 type=http');
+      expect(log.lastError!.contains(secret), false);
+      expect(log.lastError, contains('dest=$_url/mcp/…'));
     });
   });
 
@@ -374,6 +383,84 @@ void main() {
 
       expect(await post('127.0.0.1'), isNot(403));
       expect(await post('seasonal-deck-organisms-sf.trycloudflare.com'), 403);
+      await _close(c);
+    });
+  
+    test('ChatGPT\'s setup is the secret link with no authentication; the link works only while the tunnel is ready', () async {
+      final c = await open();
+      expect(c.connectorSetup(kind: AiClientKind.chatgpt), isNull);
+      expect(c.setupProblem(AiClientKind.chatgpt), contains('connector on'));
+      final s0 = c.settings.linkSecret;
+      await c.update((s) => s
+        ..enabled = true
+        ..port = 0
+        ..publicTunnel = true);
+      final s1 = c.settings.linkSecret;
+      expect(s1, isNot(s0), reason: 'a new link secret at every tunnel start');
+      expect(spawns.calls.single.$2.join(' ').contains(s1), false, reason: 'cloudflared never sees the link secret');
+      expect(c.setupProblem(AiClientKind.chatgpt), contains('tunnel to be ready'));
+      spawns.made.single.say([..._startup, _registered]);
+      expect(c.setupProblem(AiClientKind.claude), isNull);
+      expect(c.setupProblem(AiClientKind.chatgpt), contains('secret link on'));
+      expect(c.http.linkActive, false);
+
+      await c.update((s) => s.linkAccess = true);
+      expect(c.settings.linkSecret, s1, reason: 'turning it on keeps the secret the tunnel started with');
+      expect(c.http.linkActive, true);
+      final gpt = c.connectorSetup(kind: AiClientKind.chatgpt)!;
+      expect(gpt.serverUrl, '$_url/mcp/$s1');
+      expect(gpt.authentication, 'No authentication');
+      expect(gpt.authorizationHeader, isNull);
+      expect(gpt.steps.join(' '), contains('Add custom MCP server'));
+      expect(gpt.text, contains('Server URL: $_url/mcp/$s1\nAuthentication: No authentication'));
+      expect(gpt.text.contains(c.settings.token), false, reason: 'the bearer token is never in the link');
+      expect(c.tunnelText(kind: AiClientKind.chatgpt), gpt.text);
+      expect(c.tunnelText(kind: AiClientKind.chatgpt, withToken: false)!.contains(s1), false);
+      final claude = c.connectorSetup(kind: AiClientKind.claude)!;
+      expect(claude.serverUrl, '$_url/mcp');
+      expect(claude.authorizationHeader, 'Bearer ${c.settings.token}');
+      expect(claude.text.contains(s1), false, reason: 'the link secret is only in ChatGPT\'s setup');
+      expect(linkAccessWarning, contains('whole address'));
+
+      Future<int> post(String path) async {
+        final client = HttpClient();
+        try {
+          final req = await client.post('127.0.0.1', c.http.port!, path);
+          req.headers.contentType = ContentType.json;
+          req.write(jsonEncode({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25'}}));
+          final res = await req.close();
+          await res.drain<void>();
+          return res.statusCode;
+        } finally {
+          client.close(force: true);
+        }
+      }
+
+      expect(await post('/mcp/$s1'), 200);
+      await c.update((s) => s.publicTunnel = false);
+      expect(c.running, true);
+      expect(c.settings.linkSecret, isNot(s1), reason: 'a new link secret at every tunnel stop');
+      expect(c.http.linkActive, false);
+      expect(await post('/mcp/$s1'), 404);
+      expect(await post('/mcp/${c.settings.linkSecret}'), 404, reason: 'no tunnel, no link');
+      expect(c.connectorSetup(kind: AiClientKind.chatgpt), isNull);
+      final saved = jsonDecode(await File('${dir.path}/ai-connector.json').readAsString()) as Map;
+      expect(saved['linkSecret'], c.settings.linkSecret);
+      expect(saved['linkAccess'], true);
+      await _close(c);
+    });
+
+    test('the secret link is refused while bound to the local network', () async {
+      final c = await open();
+      await c.update((s) => s
+        ..enabled = true
+        ..port = 0
+        ..bind = ConnectorBind.lan
+        ..publicTunnel = true
+        ..linkAccess = true);
+      expect(c.http.linkActive, false);
+      expect(c.connectorSetup(kind: AiClientKind.chatgpt), isNull);
+      expect(c.setupProblem(AiClientKind.chatgpt), contains('local network'));
       await _close(c);
     });
   });
