@@ -58,8 +58,9 @@ abstract interface class AgentWorkspace {
   Map<String, Object?>? componentParams(String component, {String? prefix, String? group, List<String>? ids, String? search});
 
   /// Device [device]'s values as the engine plays them: its own, else its preset's, else the defaults, with choice
-  /// labels; only ids starting with [prefix] when given. Null for an unknown device.
-  Map<String, Object?>? deviceParams(String device, {String? prefix});
+  /// labels; only ids starting with [prefix] when given, and only those away from their defaults unless [all]. Null
+  /// for an unknown device.
+  Map<String, Object?>? deviceParams(String device, {String? prefix, bool all = false});
 
   /// Presets an AI can apply, built-in and the user's own: each `{preset, name, kind, source, component}` (a track
   /// preset's `template` for caw_add_track), only those of [component] or [kind] (`device` or `track`) when given.

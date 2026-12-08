@@ -493,16 +493,17 @@ class AppAgentWorkspace implements AgentWorkspace {
   }
 
   @override
-  Map<String, Object?>? deviceParams(String device, {String? prefix}) {
+  Map<String, Object?>? deviceParams(String device, {String? prefix, bool all = false}) {
     final use = _devices(host.project).where((d) => d.uid == device).firstOrNull;
     if (use == null) return null;
     final info = host.components.where((c) => c.id == use.id).firstOrNull;
     final preset = use.preset == null ? null : info?.presets.where((p) => p.name == use.preset).firstOrNull;
     final values = <Map<String, Object?>>[];
     var unchanged = 0;
-    final all = info?.parameters ?? const <ComponentParameterInfo>[];
-    final many = prefix == null && all.length > 200;
-    for (final p in all) {
+    final listed = info?.parameters ?? const <ComponentParameterInfo>[];
+    // Only what moved from the defaults, unless every value is asked for (a kit holds thousands).
+    final many = !all;
+    for (final p in listed) {
       if (prefix != null && !p.id.startsWith(prefix)) continue;
       final own = use.params[p.id], fromPreset = preset?.params[p.id];
       final v = own ?? fromPreset ?? p.defaultValue;
@@ -521,7 +522,7 @@ class AppAgentWorkspace implements AgentWorkspace {
     }
     // Values the project holds for parameters the component doesn't list (an unknown or C++ component).
     for (final e in use.params.entries) {
-      if (all.any((p) => p.id == e.key) || (prefix != null && !e.key.startsWith(prefix))) continue;
+      if (listed.any((p) => p.id == e.key) || (prefix != null && !e.key.startsWith(prefix))) continue;
       values.add({'id': e.key, 'value': e.value, 'from': 'set'});
     }
     return {
@@ -531,8 +532,7 @@ class AppAgentWorkspace implements AgentWorkspace {
       if (use.preset != null) 'preset': use.preset,
       'bypass': use.bypass,
       'values': values,
-      if (many) 'left_out': '$unchanged parameters at their defaults (pass a prefix, e.g. "a1_", for every value of one '
-          'part)',
+      if (many && unchanged > 0) 'left_out': '$unchanged parameters at their defaults (all: true lists them too)',
       'how': 'each value is the project\'s own (from: set), else the preset\'s (from: preset), else the default: what '
           'the engine plays',
     };

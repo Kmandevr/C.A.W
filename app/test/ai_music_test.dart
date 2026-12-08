@@ -524,8 +524,13 @@ void main() {
       expect(values['a1_level']!['from'], 'set');
       final fromPreset = values.values.where((v) => v['from'] == 'preset');
       expect(fromPreset, isNotEmpty, reason: 'the preset\'s values show where the device leaves them');
-      expect(values['a1_type']!['label'], isA<String>());
-      expect(values.length, 217);
+      expect(values.values.every((v) => v['id'] != null), true);
+      // Every value of the pad, defaults too, with all: true.
+      final full = await ok('caw_device_params', {'device': kit.uid, 'prefix': 'a1_', 'all': true});
+      final every = {for (final v in (full['values'] as List).cast<Map>()) v['id']: v};
+      expect(every['a1_type']!['label'], isA<String>());
+      expect(every.length, 217);
+      expect(values.length, lessThan(217), reason: 'without all, only values away from their defaults');
       final whole = await ok('caw_device_params', {'device': kit.uid});
       expect(whole['left_out'], contains('defaults'));
       expect(r['preset'], preset.name);

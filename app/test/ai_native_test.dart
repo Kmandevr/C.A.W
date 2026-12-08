@@ -2,6 +2,7 @@
 // real ProjectDoc: caw_set_song's key, master volume, loop range and markers; caw_delete; a track's place; moving
 // effects; a clip's take, split and join; and caw_edit_notes' generators and note split and join. Each is one undoable
 // edit, and deletes ask the user at the default level.
+import 'package:caw/engine/component_info.dart';
 import 'package:caw/model/ai/ai_actions.dart';
 import 'package:caw/model/ai/ai_workspace.dart';
 import 'package:caw/model/pattern_doc.dart';
@@ -149,5 +150,31 @@ void main() {
         reason: 'in A minor, the project key');
     final bad = await tools.call('caw_edit_notes', {'action': 'euclid', 'pattern': pat, 'options': {'pulse': 3}}, caller);
     expect(bad.text, contains('no option pulse'));
+  });
+
+  test('a device read lists only values away from their defaults; fields take a path or a prefix', () async {
+    host.components = [
+      NativeComponentInfo(id: 'kit', name: 'Kit', role: 'instrument', parameters: [
+        for (final pad in ['a1', 'a2'])
+          for (final (k, d) in [('level', 0.5), ('tune', 0.0), ('decay', 0.3)])
+            ComponentParameterInfo(id: '${pad}_$k', name: '$pad $k', defaultValue: d, min: -12, max: 12),
+      ]),
+    ];
+    final kit = ComponentUseDoc('kit', {'a1_level': 0.9, 'a1_tune': 0, 'a2_level': 0.5, 'a2_decay': 0.8});
+    host.project.layers.last.instrument = kit;
+    final r = (await tools.call('caw_read_node', {'id': kit.uid}, caller)).structured!;
+    final fields = r['fields'] as Map;
+    expect(fields['params'], {'a1_level': 0.9, 'a2_decay': 0.8});
+    expect(fields['params_at_default'], 2);
+    final whole = (await tools.call('caw_read_node', {'id': kit.uid, 'all': true, 'fields': ['params']}, caller)).structured!;
+    expect((whole['fields'] as Map)['params'], hasLength(4));
+    final paths = (await tools.call('caw_read_node', {'id': kit.uid, 'fields': ['params.a1_level', 'params.a2_*']},
+        caller)).structured!;
+    expect(paths['fields'], {'params.a1_level': 0.9, 'params.a2_*': {'a2_decay': 0.8}});
+    final values = (await tools.call('caw_device_params', {'device': kit.uid}, caller)).structured!;
+    expect([for (final v in values['values'] as List) (v as Map)['id']], ['a1_level', 'a2_decay']);
+    expect(values['left_out'], contains('4 parameters'));
+    final every = (await tools.call('caw_device_params', {'device': kit.uid, 'all': true}, caller)).structured!;
+    expect(every['values'], hasLength(6));
   });
 }

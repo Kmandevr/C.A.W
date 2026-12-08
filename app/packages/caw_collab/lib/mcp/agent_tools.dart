@@ -119,9 +119,12 @@ class CawAgentTools implements McpToolHost {
           'many clips, devices, sends and lanes it holds.', inputSchema: _empty, readOnly: true, idempotent: true),
           AgentCategory.read),
       (McpTool(name: 'caw_read_node', title: 'Read a node', description: 'One node of the project tree ("root" for the '
-          'project): kind, fields and children, to depth 0-3. Large field values are left out; pass "field" to read one '
-          'whole.', inputSchema: _obj({'id': _str, 'depth': {'type': 'integer', 'minimum': 0, 'maximum': 3}, 'field': _str,
-            'fields': {'type': 'array', 'items': _str, 'maxItems': 64, 'description': 'only these fields, whole'}}, ['id']),
+          'project): kind, fields and children, to depth 0-3. Large values are left out; "fields" reads them. A device\'s '
+          'params list only values away from their defaults unless all: true.',
+          inputSchema: _obj({'id': _str, 'depth': {'type': 'integer', 'minimum': 0, 'maximum': 3}, 'field': _str,
+            'fields': {'type': 'array', 'items': _str, 'maxItems': 64, 'description': 'only these, whole: a field, a '
+                'path ("params.a1_level") or a prefix ("params.a1_*")'},
+            'all': {'type': 'boolean', 'description': 'a device\'s params at their defaults too'}}, ['id']),
           readOnly: true, idempotent: true), AgentCategory.read),
       (McpTool(name: 'caw_read_code', title: 'Read pattern text', description: 'A pattern\'s text by node id: the '
           'piano roll\'s Text view (header, then "at note(s) len vel extras" lines; at and len in sixteenth steps), '
@@ -177,11 +180,12 @@ class CawAgentTools implements McpToolHost {
             'additionalProperties': false,
           }, readOnly: true, idempotent: true), AgentCategory.read),
       (const McpTool(name: 'caw_device_params', title: 'Device values', description: 'A device\'s values as they play '
-          '(its own, else its preset\'s, else the defaults) with choice labels; prefix narrows them.', inputSchema: {
+          '(its own, else its preset\'s) that differ from the defaults, with choice labels; prefix narrows them.', inputSchema: {
             'type': 'object',
             'properties': {
               'device': {'type': 'string', 'description': 'the device\'s node id'},
               'prefix': {'type': 'string'},
+              'all': {'type': 'boolean', 'description': 'values at their defaults too'},
             },
             'required': ['device'],
             'additionalProperties': false,
@@ -401,13 +405,19 @@ class CawAgentTools implements McpToolHost {
         if (depth < 0 || depth > 3) throw ArgumentError('depth must be 0 to 3');
         final field = _text(a, 'field', required: false);
         final only = _strings(a, 'fields', 64);
+        final everything = _flag(a, 'all') ?? false;
         return _withTree((t) {
           if (t.node(id) == null || !t.isVisible(id)) return null;
-          if (field != null) return {'id': id, 'field': field, 'value': t.node(id)!.fields[field]};
+          final fields = _shownFields(t, id, everything);
+          if (field != null) return {'id': id, 'field': field, 'value': fields[field]};
           final times = const {'clip', 'audio_clip'}.contains(t.node(id)!.kind) ? workspace.clipTimes(id) : null;
-          final out = {..._node(t, id, depth), 'time': ?times};
-          // Only the fields asked, whole (no cut), for this node.
-          if (only != null) out['fields'] = {for (final f in only) if (t.node(id)!.fields.containsKey(f)) f: t.node(id)!.fields[f]};
+          final out = {..._node(t, id, depth, shown: fields), 'time': ?times};
+          // Only the fields asked, whole (no cut), for this node: a field, a path into a map field, or a prefix.
+          if (only != null) {
+            out['fields'] = {
+              for (final f in only) f: ?_fieldPath(fields, f),
+            };
+          }
           return out;
         }, missing: 'No node $id');
       case 'caw_read_code':
@@ -473,7 +483,7 @@ class CawAgentTools implements McpToolHost {
         return r == null ? ToolResult.error('No component $component (caw_list_components)') : _data(r);
       case 'caw_device_params':
         final device = _text(a, 'device')!;
-        final r = workspace.deviceParams(device, prefix: _text(a, 'prefix', required: false));
+        final r = workspace.deviceParams(device, prefix: _text(a, 'prefix', required: false), all: _flag(a, 'all') ?? false);
         return r == null ? ToolResult.error('No device $device (caw_context lists them)') : _data(r);
       case 'caw_propose_edit':
         final p = book.preview(_ops(a), agent: agent);
@@ -680,7 +690,36 @@ class CawAgentTools implements McpToolHost {
     };
   }
 
-  Map<String, Object?> _node(CollabTree t, String id, int depth) {
+  /// Node [id]'s fields as a read shows them: a device's params only where they differ from the defaults (unless
+  /// [all]), as the app's device values tell.
+  Map<String, Object?> _shownFields(CollabTree t, String id, bool all) {
+    final n = t.node(id)!;
+    final params = n.fields['params'];
+    if (all || n.kind != 'device' || params is! Map) return n.fields;
+    final played = workspace.deviceParams(id)?['values'];
+    if (played is! List) return n.fields;
+    final moved = {for (final v in played) if (v is Map) v['id']};
+    final kept = {for (final e in params.entries) if (moved.contains(e.key)) e.key: e.value};
+    return {...n.fields, 'params': kept, if (kept.length < params.length) 'params_at_default': params.length - kept.length};
+  }
+
+  /// [f] of [fields]: a field, "field.key" for one entry of a map field, or "field.prefix*" for its entries starting
+  /// with the prefix; null when there is none.
+  static Object? _fieldPath(Map<String, Object?> fields, String f) {
+    if (fields.containsKey(f)) return fields[f];
+    final dot = f.indexOf('.');
+    if (dot <= 0) return null;
+    final map = fields[f.substring(0, dot)];
+    final key = f.substring(dot + 1);
+    if (map is! Map) return null;
+    if (key.endsWith('*')) {
+      final prefix = key.substring(0, key.length - 1);
+      return {for (final e in map.entries) if ('${e.key}'.startsWith(prefix)) e.key: e.value};
+    }
+    return map[key];
+  }
+
+  Map<String, Object?> _node(CollabTree t, String id, int depth, {Map<String, Object?>? shown}) {
     final n = t.node(id)!;
     final lists = t.schema.kinds[n.kind]?.lists.keys ?? const <String>[];
     return {
@@ -689,7 +728,7 @@ class CawAgentTools implements McpToolHost {
       if (id != rootId) 'parent': n.parent,
       if (id != rootId) 'list': n.list,
       if (id != rootId) 'key': n.key,
-      'fields': _fields(n.fields),
+      'fields': _fields(shown ?? _shownFields(t, id, false)),
       'children': {
         for (final list in lists)
           list: [
