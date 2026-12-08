@@ -313,6 +313,7 @@ void main() {
       await c.update(
         (s) => s
           ..approvalWaitSeconds = 0
+          ..autoAllow = AutoAllow.reads
           ..port = 0
           ..enabled = true,
       );

@@ -26,7 +26,10 @@ Future<AiConnector> openTestConnector(WidgetTester tester, FakeWorkspace ws, {Ai
       clock: () => aiTestNow,
       tunnel: tunnel,
     );
-    await c.update((s) => s.approvalWaitSeconds = 0);
+    // Edits land at once by default; these screens test the prompts, so start from reads only.
+    await c.update((s) => s
+      ..approvalWaitSeconds = 0
+      ..autoAllow = AutoAllow.reads);
     return c;
   }))!;
   addTearDown(c.dispose);
