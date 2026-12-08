@@ -4,9 +4,12 @@
 import 'dart:io';
 
 import 'package:caw_collab/caw_collab.dart';
+import 'package:caw_collab/server.dart' show PairLink;
 
 import '../../platform/nsd.dart';
 import 'assets.dart';
+import 'network_settings.dart';
+import 'reachability.dart';
 import 'rights.dart';
 
 /// Where this device stands with a session.
@@ -33,10 +36,32 @@ enum SessionPhase {
   leaving,
 }
 
+/// Who can join a session this device hosts: the session sheet's first choice (owner, 2026-12-08, "Extend Live
+/// session sheet"). Anything beyond this network hosts on mobile data too.
+enum WhoCanJoin {
+  /// Devices on the same Wi-Fi or Ethernet ([NetAdmission.lan]); hosting needs Wi-Fi or Ethernet.
+  thisNetwork,
+
+  /// People given an invite, from any network ([NetAdmission.internetInvited], invites only).
+  invite,
+
+  /// People with an invite or the session's password, from any network ([NetAdmission.internetInvited] with a
+  /// password strong enough for it).
+  password;
+
+  /// The host's admission policy for this choice.
+  NetAdmission get admission => this == thisNetwork ? NetAdmission.lan : NetAdmission.internetInvited;
+
+  /// The choice a saved policy stands for: anything beyond the LAN as [invite] (the sheet never opens a session to
+  /// anyone who reaches it, [NetAdmission.internetOpen]).
+  static WhoCanJoin of(NetAdmission a) => a == NetAdmission.lan ? thisNetwork : invite;
+}
+
 /// What a session is hosted with: every setting, each with a working default (owner, 2026-11-27: hosting needs no
 /// choices).
 class HostDraft {
   HostDraft({
+    this.who,
     this.name = '',
     this.lobby = Lobby.private,
     this.password = '',
@@ -48,12 +73,37 @@ class HostDraft {
     this.maxMembers = 8,
   });
 
+  /// Who can join; null: as the saved settings say (`CrossNetworkSettings.admission`, this network only unless the
+  /// sheet chose otherwise before), with [lobby] and [password] as given.
+  WhoCanJoin? who;
+
   /// The name shown nearby and in the notification; empty: [defaultSessionName], never the project's name.
   String name;
+
+  /// On this network only: invited only (private, the default) or anyone nearby (public).
   Lobby lobby;
 
-  /// A private lobby's password; empty: invites only.
+  /// A private lobby's password; empty: invites only. Required with [WhoCanJoin.password].
   String password;
+
+  /// The admission policy the session is hosted with: [who]'s, else the [saved] one.
+  NetAdmission admissionWith(NetAdmission saved) => who?.admission ?? saved;
+
+  /// The lobby and password the session is hosted with: across networks the lobby is always private, and only
+  /// [WhoCanJoin.password] carries a password there.
+  Lobby get hostLobby => who == null || who == WhoCanJoin.thisNetwork ? lobby : Lobby.private;
+  String get hostPassword => switch (who) {
+        null || WhoCanJoin.thisNetwork => lobby == Lobby.private ? password : '',
+        WhoCanJoin.invite => '',
+        WhoCanJoin.password => password,
+      };
+
+  /// Why this draft can't be hosted under the [saved] policy as it is (a missing or weak password), or null.
+  String? problem([NetAdmission saved = NetAdmission.lan]) {
+    if (who == WhoCanJoin.password && password.isEmpty) return 'Choose a password, or let people join with an invite.';
+    return CrossNetworkSettings().passwordProblem(hostPassword, admission: admissionWith(saved));
+  }
+
   ContributionRights rights;
 
   /// Whether nearby devices see the session listed (its name only; joining still needs an invite).
@@ -165,6 +215,32 @@ class CollabLinkError implements Exception {
   String toString() => message;
 }
 
+/// What joining by address found before joining: the host's status, and whether its key is trusted.
+class AddressCheck {
+  const AddressCheck(
+      {required this.address, required this.status, required this.trust, this.savedName, this.versionProblem, this.conflicts = const []});
+  final HostAddress address;
+  final HostStatus status;
+
+  /// [HostTrust.firstUse]: show [fingerprint] and ask; [HostTrust.changed]: the key is not the one trusted before,
+  /// and a join is refused until the user trusts the new one ([NetworkLink.trustHost]).
+  final HostTrust trust;
+  final String? savedName;
+
+  /// Why this app can't join the host's sessions (versions), or null.
+  final VersionRefusal? versionProblem;
+
+  String get fingerprint => status.fingerprint;
+
+  /// [fingerprint] in groups of four: on first use, compare it with what the host's own screen shows
+  /// ([NetworkLink.hostFingerprint]) over a channel you trust before trusting it.
+  String get fingerprintText => status.fingerprintText;
+
+  /// Other saved servers that last led to the same IP address and port with another key: someone else may be
+  /// answering there. Shown as a warning with the first-use question.
+  final List<KnownHost> conflicts;
+}
+
 /// The link to one session. Every call that changes something says so through [changes].
 abstract class CollabLink {
   Stream<void> get changes;
@@ -272,4 +348,48 @@ abstract interface class SongLink {
 
   /// Whether a dropped connection is being made again.
   bool get reconnecting;
+}
+
+/// What the session sheet's network sections and Settings › Collaboration need of a link besides [CollabLink]:
+/// hosting across networks, joining by address, the saved servers and pairing a caw-server. The live link is one;
+/// a link without it (the screens' older tests) shows none of those sections.
+abstract interface class NetworkLink {
+  /// The settings for sessions across networks, and saving them (they apply from the next session hosted or joined;
+  /// seamless switching at once).
+  Future<CrossNetworkSettings> networkSettings();
+  Future<void> setNetworkSettings(CrossNetworkSettings s);
+
+  /// Whether this device can host for its own network now: it has a Wi-Fi or Ethernet address, or (desktop) may
+  /// listen on every interface. False on a phone on mobile data alone.
+  Future<bool> canHostThisNetwork();
+
+  /// How the hosted session can be reached from other networks, while hosting (null otherwise or until known).
+  ReachabilityReport? get reachability;
+
+  /// The hosted session's admission policy, while hosting.
+  NetAdmission? get hostedAdmission;
+
+  /// Whether the sheet should ask about STUN now, and the user's answer (kept in the settings).
+  bool get needsStunConsent;
+  Future<void> answerStun(bool allow);
+
+  /// The host key's fingerprint in groups of four while hosting, to read out to someone joining by address.
+  String? get hostFingerprint;
+
+  /// The servers joined by address or paired before, newest first; forgetting one.
+  Future<List<KnownHost>> savedHosts();
+  Future<void> forgetHost(HostAddress address);
+
+  /// Reads [text] as an address and asks the host there for its status; throws [CollabLinkError].
+  Future<AddressCheck> checkAddress(String text);
+
+  /// Trusts the key [check] saw for its address and saves the server.
+  Future<void> trustHost(AddressCheck check);
+
+  /// Joins session [session] of the host [check] found; throws [CollabLinkError].
+  Future<void> joinAddress(AddressCheck check, {required String name, String? password, int session = 0});
+
+  /// Claims the caw-server [link] names with its pairing code, pinned to its key, and saves it as a trusted server;
+  /// returns this device's admin id. Throws [CollabLinkError].
+  Future<String> pairServer(PairLink link, {String name});
 }

@@ -1,7 +1,8 @@
 // What a hosted session's paths in from other networks look like: for each path (the local network, global IPv6,
 // a router mapping, the STUN-seen address, relays) whether it worked, failed or is untested, with one plain reason.
 // Nothing is called reachable without a test: a mapping the router granted is "untested" until a connection through
-// it is seen.
+// it is seen. [HostReach] sums it up in one state for the session sheet.
+import 'package:caw_collab/caw_collab.dart' show NetAdmission;
 
 /// One way in to the host.
 enum ReachPath {
@@ -35,7 +36,7 @@ enum ReachOutcome {
 /// Why a path is as it is, each with a sentence a person can act on ([text]).
 enum ReachReason {
   listening('This device is listening on its local network.'),
-  lanOnly('The session takes only devices on this network: choose "invited" or "open" to host across networks.'),
+  lanOnly('The session takes only devices on this network: choose "People with an invite" or "With a password" to host across networks.'),
   kindOff('This kind of address is switched off in the settings.'),
   mappingOff('Router port opening is switched off in the settings.'),
   mappingPending('Asking the router to open the port...'),
@@ -99,4 +100,57 @@ class ReachabilityReport {
 
   @override
   String toString() => 'ReachabilityReport(${checks.join(', ')})';
+}
+
+/// The hosted session's reach in one state, for the session sheet (owner, 2026-12-08: "reachable over the internet /
+/// only on this network / not reachable, why").
+enum ReachState {
+  /// A path from outside was seen working.
+  internet,
+
+  /// A path from outside exists (an opened port, a global IPv6 address, a public address, a relay) but this device
+  /// can't confirm it works: many routers and carriers can only be tested from outside.
+  internetUntested,
+
+  /// Still finding out (asking the router).
+  checking,
+
+  /// Only devices on this network can join (the session was hosted for this network only).
+  thisNetwork,
+
+  /// No path from outside: [HostReach.why] says why.
+  notReachable,
+}
+
+/// [state] with the reasons behind it, each a sentence a person can act on.
+class HostReach {
+  const HostReach(this.state, this.why);
+  final ReachState state;
+  final List<String> why;
+
+  /// The reasons an outside path might work but is untested.
+  static const _plausible = {
+    ReachReason.mapped, ReachReason.ipv6Firewall, ReachReason.relaySet, ReachReason.stunDirect, ReachReason.hairpinInconclusive,
+  };
+
+  /// Sums up [report] for a session hosted under [admission].
+  static HostReach of(NetAdmission? admission, ReachabilityReport? report) {
+    if (admission == null || admission == NetAdmission.lan) {
+      return const HostReach(ReachState.thisNetwork, ['People on the same Wi-Fi or Ethernet can join. To host across networks, end the session and choose who can join.']);
+    }
+    if (report == null) return const HostReach(ReachState.checking, []);
+    final outside = [for (final c in report.checks) if (c.path != ReachPath.lan) c];
+    if (outside.any((c) => c.outcome == ReachOutcome.worked)) {
+      return HostReach(ReachState.internet, [for (final c in outside) if (c.outcome == ReachOutcome.worked) c.reason.text]);
+    }
+    final plausible = [for (final c in outside) if (c.outcome == ReachOutcome.untested && _plausible.contains(c.reason)) c.reason.text];
+    if (plausible.isNotEmpty) return HostReach(ReachState.internetUntested, plausible);
+    if (outside.any((c) => c.reason == ReachReason.mappingPending)) return const HostReach(ReachState.checking, []);
+    final why = <String>[
+      for (final c in outside)
+        if (c.outcome == ReachOutcome.failed || c.reason == ReachReason.stunNotAllowed || c.reason == ReachReason.gatewayNeedsConfirmation)
+          c.reason.text,
+    ];
+    return HostReach(ReachState.notReachable, why.toSet().toList());
+  }
 }
