@@ -13,6 +13,10 @@ import 'device_key.dart';
 /// The transport's version, in the WebSocket path and in every join message.
 const int netProtocolVersion = 1;
 
+/// The port a host listens on when it uses a fixed one and the port a join by address assumes when none is given:
+/// the standalone host's default too (`bin/src/config.dart`). Assumption: this package's own choice.
+const int netDefaultPort = 7420;
+
 /// The bounds and timers of a connection. Assumption: every number here is this package's own choice.
 class NetSettings {
   const NetSettings({
@@ -46,6 +50,8 @@ class NetSettings {
     this.newLanConnectionBurst = 32,
     this.attemptDelay = const Duration(milliseconds: 250),
     this.connectTimeout = const Duration(seconds: 20),
+    this.statusAnswersPerSecond = 2,
+    this.statusAnswerBurst = 8,
   });
 
   /// From the first byte to admission or a knock: TLS, the WebSocket upgrade and the signed join (a slow-loris
@@ -148,6 +154,11 @@ class NetSettings {
   /// [handshakeTimeout]).
   final Duration connectTimeout;
 
+  /// Status answers ([NetSettings.statusPath]) the host gives, all askers together: [statusAnswersPerSecond] on
+  /// average and [statusAnswerBurst] at once; past it an asker is refused as busy. On top of the connection limits.
+  final double statusAnswersPerSecond;
+  final int statusAnswerBurst;
+
   /// The most bytes the host queues for a welcomed member that does not read; past it the connection is dropped
   /// (the member catches up when it rejoins): its catch-up ([maxClientInboundBytes]) plus one member-sized message
   /// ([maxHostInboundBytes]) of margin.
@@ -158,6 +169,10 @@ class NetSettings {
 
   /// The WebSocket path for [sessionId].
   static String pathFor(String sessionId) => '$pathPrefix$sessionId';
+
+  /// The WebSocket path of the host's status answer (`address_join.dart`): never a session's, since a session id
+  /// has no '/'.
+  static const statusPath = '${pathPrefix}_/status';
 }
 
 /// Why the transport refused a join (alongside the host core's [Refused] reasons, which reuse the same message).

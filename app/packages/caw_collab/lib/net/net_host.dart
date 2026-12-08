@@ -11,13 +11,17 @@ import '../host/host_core.dart';
 import '../host/host_transport.dart';
 import '../host/messages.dart';
 import '../host/session.dart';
+import '../host/versions.dart' show collabProtocol;
 import '../limits.dart';
 import 'address.dart';
+import 'address_join.dart';
 import 'certificate.dart';
 import 'channel.dart';
 import 'der.dart';
 import 'device_key.dart';
+import 'invite.dart' show InviteCandidate;
 import 'join.dart';
+import 'path_switch.dart';
 import 'websocket.dart';
 
 export 'address.dart';
@@ -179,7 +183,8 @@ class NetHost implements HostTransport {
         },
         _random = random ?? Random.secure(),
         _accepts = NetRateLimit(perSecond: settings.newConnectionsPerSecond, burst: settings.newConnectionBurst),
-        _lanAccepts = NetRateLimit(perSecond: settings.newLanConnectionsPerSecond, burst: settings.newLanConnectionBurst);
+        _lanAccepts = NetRateLimit(perSecond: settings.newLanConnectionsPerSecond, burst: settings.newLanConnectionBurst),
+        _statusAnswers = NetRateLimit(perSecond: settings.statusAnswersPerSecond, burst: settings.statusAnswerBurst);
 
   final HostCertificate certificate;
   final NetSettings settings;
@@ -212,6 +217,10 @@ class NetHost implements HostTransport {
   /// New connections from off the network, and (an allowance of their own, so a flood from outside can't hold
   /// them back) from this device and private networks.
   final NetRateLimit _accepts, _lanAccepts;
+
+  /// Status answers ([NetSettings.statusPath]), all askers together.
+  final NetRateLimit _statusAnswers;
+  final _listings = <String, ({String? name, bool listed})>{};
   RawServerSocket? _server;
   Timer? _sweeper;
   final _hosts = <String, HostCore>{};
@@ -356,6 +365,7 @@ class NetHost implements HostTransport {
       if (p.gone) return ws.destroy('dropped');
       p.ws = ws;
       ws.onClose = (code, reason) => _gone(p);
+      if (ws.requestPath == NetSettings.statusPath) return _answerStatus(p);
       final session = ws.requestPath.substring(NetSettings.pathPrefix.length);
       final host = _hosts[session];
       if (host == null || host.state != HostState.running) {
@@ -492,6 +502,67 @@ class NetHost implements HostTransport {
       ws.close(WsClose.policy, reason);
     }
     _gone(p, answered: true);
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
+  // Status and candidates (joining by address, path switching)
+
+  /// What the status answer says of session [sessionId]: its [name] (cleaned by the caller) and whether it is
+  /// [listed], which shows the name and member counts to askers from off this host's network (on it, they always
+  /// show). Unlisted is the default (owner, 2026-12-08).
+  void describe(String sessionId, {String? name, bool listed = false}) {
+    final n = name == null ? null : (name.length > 64 ? name.substring(0, 64) : name);
+    _listings[sessionId] = (name: n, listed: listed);
+  }
+
+  /// The unauthenticated status answer: per running session, what a join needs, its id only when no invite is
+  /// needed, and its name and member counts as [describe] allows; never an invite, token, owner or member id.
+  /// Rate-limited for all askers together ([NetSettings.statusAnswersPerSecond]).
+  void _answerStatus(_Peer p) {
+    if (!_statusAnswers.take()) return _refuseJoin(p, NetRefusal.busy, 'Too many status queries: try again shortly.');
+    final running = [for (final e in _hosts.entries) if (e.value.state == HostState.running) e];
+    final first = running.isEmpty ? null : running.first.value;
+    final text = jsonEncode(statusMessage(
+        appVersion: first?.config.hostApp ?? '',
+        protocol: collabProtocol,
+        fileVersion: first?.config.fileVersion ?? 0,
+        schemaHash: first?.schema.hash ?? ('0' * 64),
+        sessions: [for (final e in running.take(maxStatusSessions)) _sessionStatus(e.key, e.value, offNetwork: p.offNetwork)]));
+    p.ws?.send(text);
+    p.ws?.close(WsClose.normal, 'status');
+    _gone(p, answered: true);
+  }
+
+  HostSessionStatus _sessionStatus(String id, HostCore h, {required bool offNetwork}) {
+    final c = h.config;
+    final access = c.lobby == Lobby.private && c.password != null
+        ? HostAccess.password
+        : c.lobby == Lobby.public &&
+                netAdmitsJoin(admission, offNetwork: offNetwork, known: false, invite: false, passwordLobby: false)
+            ? HostAccess.open
+            : HostAccess.invite;
+    final l = _listings[id];
+    final show = !offNetwork || (l?.listed ?? false);
+    return HostSessionStatus(
+        access: access,
+        sessionId: access == HostAccess.invite ? null : id,
+        name: show ? l?.name : null,
+        members: show ? h.connectedMembers.length : null,
+        maxMembers: show ? h.settings.maxMembers : null);
+  }
+
+  /// Tells every welcomed member of [sessionId] the host's [candidates] (before its paths change, so members can
+  /// move first); returns how many it reached.
+  int announceCandidates(String sessionId, List<InviteCandidate> candidates) {
+    if (candidates.isEmpty) return 0;
+    final text = netCandidatesMessage(candidates);
+    var n = 0;
+    for (final p in _peers.values.toList()) {
+      if (p.session != sessionId || p.stage != _Stage.admitted || !p.welcomed || p.gone) continue;
+      p.ws?.send(text);
+      n++;
+    }
+    return n;
   }
 
   // -------------------------------------------------------------------------------------------------------------

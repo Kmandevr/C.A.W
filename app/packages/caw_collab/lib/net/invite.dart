@@ -76,6 +76,29 @@ class InviteCandidate {
 
   String encode() => '${kind.name}:$host:$port';
 
+  static final _kindText = RegExp(r'^[a-z0-9]{1,8}$');
+  static final _portDigits = RegExp(r'^[0-9]{1,5}$');
+
+  /// Reads one encoded candidate ([encode]) from untrusted [text] (at most 280 characters): null when it is
+  /// malformed, and [unknownKind] when its kind is one this build does not know (a later build may add kinds).
+  static Object? tryParse(String text) {
+    if (text.length > 280) return null;
+    final first = text.indexOf(':'), last = text.lastIndexOf(':');
+    if (first <= 0 || last <= first + 1 || last == text.length - 1) return null;
+    final kindName = text.substring(0, first), portText = text.substring(last + 1);
+    if (!_kindText.hasMatch(kindName) || !_portDigits.hasMatch(portText)) return null;
+    final kind = InviteCandidateKind.values.where((k) => k.name == kindName).firstOrNull;
+    if (kind == null) return unknownKind;
+    try {
+      return InviteCandidate(kind, text.substring(first + 1, last), int.parse(portText));
+    } on ArgumentError {
+      return null;
+    }
+  }
+
+  /// What [tryParse] returns for a well-formed candidate of a kind this build does not know.
+  static const unknownKind = #unknownKind;
+
   @override
   String toString() => encode();
 
@@ -205,7 +228,6 @@ class InviteLink {
     return '$prefix$where&k=$secret&f=${b64u(fromHex(fingerprint)!)}${terms == null ? '' : '&t=$terms'}';
   }
 
-  static final _kindName = RegExp(r'^[a-z0-9]{1,8}$');
   static final _portText = RegExp(r'^[0-9]{1,5}$');
 
   /// Parses an untrusted invite string (version 1 or 2), refusing anything over [maxLength], with an unknown,
@@ -255,13 +277,10 @@ class InviteLink {
       if (items.length > maxCandidates) bad('too many candidates');
       final candidates = <InviteCandidate>[];
       for (final item in items) {
-        final first = item.indexOf(':'), last = item.lastIndexOf(':');
-        if (first <= 0 || last <= first + 1 || last == item.length - 1) bad('a candidate is malformed');
-        final kindName = item.substring(0, first), portText = item.substring(last + 1);
-        if (!_kindName.hasMatch(kindName) || !_portText.hasMatch(portText)) bad('a candidate is malformed');
-        final kind = InviteCandidateKind.values.where((k) => k.name == kindName).firstOrNull;
-        if (kind == null) continue;
-        candidates.add(InviteCandidate(kind, item.substring(first + 1, last), int.parse(portText)));
+        final c = InviteCandidate.tryParse(item);
+        if (c == InviteCandidate.unknownKind) continue;
+        if (c is! InviteCandidate) bad('a candidate is malformed');
+        candidates.add(c);
       }
       if (candidates.isEmpty) bad('no candidate this build can use: update C.A.W');
       return InviteLink(candidates: candidates, sessionId: fields['s']!, secret: fields['k']!, fingerprint: hexOf(f), terms: fields['t']);

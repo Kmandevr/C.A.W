@@ -291,6 +291,18 @@ class SyncClient {
   final _history = ListQueue<Change>();
   int _nextCs = 1, _nextId = 1;
   ClientTransport? _transport;
+
+  /// The connection [connect] replaced, open until the new one is welcomed or ends.
+  ClientTransport? _retiring;
+
+  /// A move from a joined connection to another is under way ([connect]).
+  bool _moving = false;
+
+  void _retire() {
+    final r = _retiring;
+    _retiring = null;
+    r?.close();
+  }
   bool _joined = false;
   int _connectedAt = 0, _sentAt = 0, _lastResume = 0, _opsSinceShadow = 0;
   final _inFlight = <int>{};
@@ -348,12 +360,12 @@ class SyncClient {
 
   /// Makes a change: [op] (its header is replaced by this member's) is checked, applied to [view] and queued, and
   /// sent when the member is joined. It becomes a draft while other drafts wait, or while not joined with
-  /// [ClientSettings.holdOfflineEdits]. Throws [OpRejected] when it doesn't apply to [view] or is malformed or over
+  /// [ClientSettings.holdOfflineEdits] (moving to another connection does not count: [connect]). Throws [OpRejected] when it doesn't apply to [view] or is malformed or over
   /// a limit (nothing changes), [ClientFull] when the queue is full, and [StateError] before any state is here.
   Change edit(Op op) {
     if (!hasState) throw StateError('no state yet: join the session first');
     if (_local.length >= settings.maxLocalChanges) throw ClientFull('${settings.maxLocalChanges} changes are waiting');
-    final draft = _drafts > 0 || (!_joined && settings.holdOfflineEdits);
+    final draft = _drafts > 0 || (!_joined && !_moving && settings.holdOfflineEdits);
     final stamped = op.withHeader(author: member, clientSeq: draft ? 0 : _nextCs, baseSeq: _applied);
     if (stamped.seq != null || stamped.time != null) throw const OpRejected(OpRejected.invalid, 'a local op carries no seq or time');
     final problem = opProblem(stamped, settings.limits);
@@ -434,13 +446,15 @@ class SyncClient {
   // Connection
 
   /// Starts a connection over [transport] (dropping any other) with a hello that asks to resume after
-  /// [confirmedSeq], or for a whole snapshot when no usable state is here.
+  /// [confirmedSeq], or for a whole snapshot when no usable state is here. The connection it replaces is closed
+  /// once the new one is welcomed (make before break: the host moves the member to the new connection when the
+  /// hello reaches it, so it never sees the member leave); whatever still arrives on it is ignored.
   void connect(ClientTransport transport) {
     final old = _transport;
-    if (old != null && !identical(old, transport)) {
-      _transport = null;
-      old.close();
-    }
+    _retire();
+    if (old != null && !identical(old, transport)) _retiring = old;
+    // Moving from a live, joined connection is not going offline: edits made until the welcome stay pending.
+    _moving = _retiring != null && _joined;
     _transport = transport;
     _joined = false;
     _inFlight.clear();
@@ -469,6 +483,8 @@ class SyncClient {
   }
 
   void _closed() {
+    _retire();
+    _moving = false;
     _transport = null;
     _joined = false;
     _inFlight.clear();
@@ -599,6 +615,8 @@ class SyncClient {
   }
 
   void _welcome(Welcome m) {
+    _retire();
+    _moving = false;
     if (_joined) return;
     final t = m.token;
     if (t != null && (t.length < minProposedToken || t.length > 256)) throw const CollabDecodeError('the issued token is malformed');

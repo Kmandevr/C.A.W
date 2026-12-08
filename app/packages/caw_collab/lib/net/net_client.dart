@@ -12,6 +12,7 @@ import 'channel.dart';
 import 'device_key.dart';
 import 'invite.dart';
 import 'join.dart';
+import 'path_switch.dart';
 import '../diagnostics.dart';
 import 'websocket.dart';
 
@@ -54,7 +55,15 @@ bool certificateMatches(X509Certificate cert, String fingerprint) =>
 class NetClientLink implements ClientTransport {
   NetClientLink._(this._ws, this.client, this.settings, this.address) {
     _ws.maxMessageBytes = settings.maxClientInboundBytes;
-    _ws.onMessage = (text) => client.receiveText(text, this);
+    _ws.onMessage = (text) {
+      // The host's transport messages (its changed candidates) are the link's, never the session's.
+      if (isNetCandidatesMessage(text)) {
+        final c = parseNetCandidates(text);
+        if (c != null) onCandidates?.call(c);
+        return;
+      }
+      client.receiveText(text, this);
+    };
     _ws.onClose = (code, reason) {
       _timer?.cancel();
       client.closed(this, reason);
@@ -65,6 +74,7 @@ class NetClientLink implements ClientTransport {
       _pingSentAt = null;
       final ms = DateTime.now().millisecondsSinceEpoch - sent;
       notifyDiagnostics(client.diagnostics, (d) => d.latency(ms));
+      onRtt?.call(ms);
     };
     _timer = Timer.periodic(settings.pingInterval, (_) {
       if (DateTime.now().millisecondsSinceEpoch - _ws.lastHeard > settings.idleTimeout.inMilliseconds) {
@@ -81,6 +91,12 @@ class NetClientLink implements ClientTransport {
   final NetSettings settings;
   Timer? _timer;
   int? _pingSentAt;
+
+  /// Called with the host's candidates when it announces that they changed (`path_switch.dart`).
+  void Function(List<InviteCandidate> candidates)? onCandidates;
+
+  /// Called with each ping's round trip in milliseconds.
+  void Function(int ms)? onRtt;
 
   /// The address that answered ([via]'s host).
   final String address;
