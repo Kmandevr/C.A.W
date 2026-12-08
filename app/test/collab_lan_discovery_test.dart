@@ -21,7 +21,7 @@ Map<String, Object?> record({
       'name': name,
       'host': host,
       'port': port,
-      'txt': txt ?? {'v': Uint8List.fromList(utf8.encode('1.0')), 'n': Uint8List.fromList(utf8.encode('Song')),},
+      'txt': txt ?? {'v': Uint8List.fromList(utf8.encode('$collabProtocol')), 'n': Uint8List.fromList(utf8.encode('Song')),},
     };
 
 void main() {

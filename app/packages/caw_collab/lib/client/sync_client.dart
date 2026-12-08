@@ -16,6 +16,7 @@ import '../schema.dart';
 import '../tree.dart';
 import '../values.dart';
 import '../host/host_core.dart' show HostReject, minProposedToken;
+import '../host/agents.dart' show isAgentId, maxAgentsPerOwner;
 import '../host/messages.dart';
 import '../host/settings.dart' show MemberCopies;
 import '../host/versions.dart';
@@ -149,6 +150,12 @@ class SyncClient {
     c._nextCs = _count(v, 'nextClientSeq');
     c._nextId = _count(v, 'nextId');
     if (c._nextCs < 1 || c._nextId < 1) throw const CollabDecodeError('a counter is under 1');
+    final ag = _optField<List>(v, 'agents') ?? const [];
+    if (ag.length > maxAgentsPerOwner) throw const CollabDecodeError('too many agents');
+    for (final a in ag) {
+      if (a is! String || !isAgentId(a)) throw const CollabDecodeError('an agent id is malformed');
+      c._agents.add(a);
+    }
     final entries = _field<List>(v, 'entries');
     if (entries.length > settings.maxLocalChanges) throw const CollabDecodeError('too many changes');
     for (final e in entries) {
@@ -156,7 +163,7 @@ class SyncClient {
       final id = _count(e, 'id');
       final status = switch (e['status']) { 'pending' => ChangeStatus.pending, 'draft' => ChangeStatus.draft, _ => null };
       final op = opFromJson(e['op'], limits);
-      if (status == null || id >= c._nextId || c._local.containsKey(id) || op.author != member || op.seq != null) {
+      if (status == null || id >= c._nextId || c._local.containsKey(id) || !c._mine(op.author) || op.seq != null) {
         throw const CollabDecodeError('a change is malformed');
       }
       final pending = status == ChangeStatus.pending;
@@ -247,6 +254,12 @@ class SyncClient {
   /// The newest host's proof of its epoch, from its welcome.
   String? fence;
 
+  /// The host's protocol, from its welcome (null: a 1.0 host, which knows nothing of agents or undo by author).
+  ProtocolVersion? hostProtocol;
+
+  /// Whether the host takes agent members and undo requests ([supportsAgents]).
+  bool get hostSupportsAgents => supportsAgents(hostProtocol);
+
   /// Who would host next, from the latest session update.
   List<Successor> successors = const [];
 
@@ -312,6 +325,11 @@ class SyncClient {
   final _inFlight = <int>{};
   bool _backoff = false;
   CollabTree? _view;
+  final _agents = <String>{};
+  final _recent = ListQueue<(int, String)>();
+
+  /// How many confirmed ops [recentBy] remembers (seq and author only).
+  static const recentMemory = 2048;
 
   // -------------------------------------------------------------------------------------------------------------
   // State
@@ -356,6 +374,39 @@ class SyncClient {
     return null;
   }
 
+  // -------------------------------------------------------------------------------------------------------------
+  // Agents (protocol 1.1)
+
+  bool _mine(String author) => author == member || _agents.contains(author);
+
+  /// The agent ids this member may author ops as ([edit]'s `as`): its own agents (client/agents.dart).
+  Set<String> get agents => Set.unmodifiable(_agents);
+
+  /// Lets [edit] author ops as agent [agent]; its op ids come from this member's own counter.
+  void addAgent(String agent) {
+    if (!isAgentId(agent)) throw ArgumentError.value(agent, 'agent');
+    if (_agents.add(agent)) _persistQueue();
+  }
+
+  /// Takes [agent] off; changes it made that are still waiting stay as they are.
+  void removeAgent(String agent) {
+    if (_agents.remove(agent)) _persistQueue();
+  }
+
+  /// Keeps [count] op ids for ops the host will make on this member's behalf (an undo's inverses); returns the
+  /// first. They are never used for a change of this device's own.
+  int reserveClientSeqs(int count) {
+    if (count < 1) throw ArgumentError.value(count, 'count');
+    final first = _nextCs;
+    _nextCs += count;
+    _persistQueue();
+    return first;
+  }
+
+  /// The seqs of [author]'s confirmed ops this member has seen recently (at most [recentMemory] in all), oldest
+  /// first: what an undo by author can name.
+  List<int> recentBy(String author) => [for (final (s, a) in _recent) if (a == author) s];
+
   /// Whether nothing is left to do: every change answered and in [confirmed], no draft, nothing waiting.
   bool get settled => _local.isEmpty && _buffer.isEmpty && _inFlight.isEmpty && !_gap;
 
@@ -366,11 +417,12 @@ class SyncClient {
   /// sent when the member is joined. It becomes a draft while other drafts wait, or while not joined with
   /// [ClientSettings.holdOfflineEdits] (moving to another connection does not count: [connect]). Throws [OpRejected] when it doesn't apply to [view] or is malformed or over
   /// a limit (nothing changes), [ClientFull] when the queue is full, and [StateError] before any state is here.
-  Change edit(Op op) {
+  Change edit(Op op, {String? as}) {
     if (!hasState) throw StateError('no state yet: join the session first');
+    if (as != null && !_agents.contains(as)) throw ArgumentError.value(as, 'as', 'Not an agent of this member');
     if (_local.length >= settings.maxLocalChanges) throw ClientFull('${settings.maxLocalChanges} changes are waiting');
     final draft = _drafts > 0 || (!_joined && !_moving && settings.holdOfflineEdits);
-    final stamped = op.withHeader(author: member, clientSeq: draft ? 0 : _nextCs, baseSeq: _applied);
+    final stamped = op.withHeader(author: as ?? member, clientSeq: draft ? 0 : _nextCs, baseSeq: _applied);
     if (stamped.seq != null || stamped.time != null) throw const OpRejected(OpRejected.invalid, 'a local op carries no seq or time');
     final problem = opProblem(stamped, settings.limits);
     if (problem != null) throw OpRejected(OpRejected.invalid, problem);
@@ -642,7 +694,7 @@ class SyncClient {
         successors = m.successors;
       case Refused():
         break;
-      case PresenceNotice() || LockAnswer() || BlobStatus() || BlobData() || BlobError():
+      case PresenceNotice() || LockAnswer() || BlobStatus() || BlobData() || BlobError() || AgentNotice() || AgentAnswer() || UndoAnswer():
         if (_joined) onSideMessage?.call(m);
     }
     if (m.epoch > _epoch) _epoch = m.epoch;
@@ -668,6 +720,7 @@ class SyncClient {
     if (t != null) token = t;
     fence = m.fence ?? fence;
     grants = m.grants;
+    hostProtocol = m.protocol;
     _joined = true;
     notifyDiagnostics(diagnostics, (d) => _everJoined ? d.reconnected() : d.sessionJoined());
     _everJoined = true;
@@ -793,7 +846,9 @@ class SyncClient {
         }
       }
       if (op is AccessOp && op.member == member) grants = op.grants;
-      if (op.author == member) {
+      _recent.add((op.seq!, op.author));
+      if (_recent.length > recentMemory) _recent.removeFirst();
+      if (_mine(op.author)) {
         final id = _byCs[op.clientSeq];
         final e = id == null ? null : _local[id];
         if (e != null && _sameChange(e.op, op)) {
@@ -947,6 +1002,7 @@ class SyncClient {
       'epoch': _epoch,
       'nextClientSeq': _nextCs,
       'nextId': _nextId,
+      if (_agents.isNotEmpty) 'agents': _agents.toList(),
       'entries': [
         for (final e in _local.values)
           if (e.status == ChangeStatus.draft || (e.status == ChangeStatus.pending && e.seq == null))

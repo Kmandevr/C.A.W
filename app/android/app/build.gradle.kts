@@ -91,6 +91,9 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // cloudflared is an executable named like a library (the AI tunnel); it is built stripped, and must
+            // reach the device byte for byte.
+            keepDebugSymbols += "**/libcloudflared.so"
         }
     }
 
@@ -101,6 +104,15 @@ android {
         sourceSets.getByName("main") {
             jniLibs.srcDir("$compilerPackage/jniLibs")
             assets.srcDir("$compilerPackage/assets")
+        }
+    }
+
+    // cloudflared for the AI connector's public tunnel, when CI built it (app/android/cloudflared/build.sh):
+    // jniLibs/arm64-v8a/libcloudflared.so. Without it the app works and says the tunnel isn't in this build.
+    val tunnelPackage = System.getenv("CAW_TUNNEL_PACKAGE")
+    if (tunnelPackage != null) {
+        sourceSets.getByName("main") {
+            jniLibs.srcDir("$tunnelPackage/jniLibs")
         }
     }
 

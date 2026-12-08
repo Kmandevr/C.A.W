@@ -31,6 +31,9 @@ class _Host implements AgentProjectHost {
   @override
   String? editBlocked;
 
+  @override
+  bool liveSession = false;
+
   List<ProjectOp> touched = [];
   AgentIdentity? agent;
   NativeComponentTrust? trust;

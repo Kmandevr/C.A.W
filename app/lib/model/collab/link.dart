@@ -82,10 +82,18 @@ class SessionMember {
     this.locks = const [],
     this.recording,
     this.selection = const [],
+    this.agentOwner,
+    this.ownerName,
   });
 
-  /// The member id: the first 128 bits of the device key's hash, which the device proved when it joined.
+  /// The member id: the first 128 bits of the device key's hash, which the device proved when it joined (an AI
+  /// agent's id instead when [agentOwner] is set: `agentIdOf` its owner's id and its own).
   final String id;
+
+  /// For an AI agent (protocol 1.1): the member id of the person it belongs to, and that person's name.
+  final String? agentOwner, ownerName;
+
+  bool get isAgent => agentOwner != null;
 
   /// The name the member chose (not checked by anyone); null until its presence arrives.
   final String? name;
@@ -105,16 +113,22 @@ class SessionMember {
   /// The authenticated handle: the member id's first eight hex digits, which a name can't fake.
   String get handle => memberHandle(id);
 
-  /// "Kim @3f9a-c21b", or the handle alone before the name arrives.
+  /// "Kim @3f9a-c21b", or the handle alone before the name arrives; an AI agent is "Claude (Kim's AI)", its owner
+  /// named by name or, before that arrives, by handle.
   String get label {
     final n = name;
+    final o = agentOwner;
+    if (o != null) {
+      final on = ownerName;
+      return agentLabel(n == null || n.isEmpty ? 'AI' : n, on == null || on.isEmpty ? memberHandle(o) : on);
+    }
     return n == null || n.isEmpty ? handle : '$n $handle';
   }
 
   /// The same member with [grants] instead.
   SessionMember withGrants(List<Grant>? grants) => SessionMember(
       id: id, name: name, grants: grants, connected: connected, isOwner: isOwner, isSelf: isSelf, locks: locks,
-      recording: recording, selection: selection);
+      recording: recording, selection: selection, agentOwner: agentOwner, ownerName: ownerName);
 }
 
 /// A member id's short handle, `@` and its first eight hex digits in two groups.
@@ -223,6 +237,12 @@ abstract class CollabLink {
   /// Leaves the session, or ends it when hosting: a member without a copy grant loses its fetched files; one with
   /// it keeps them. The link also goes idle by itself when the host ends the session or removes this member.
   Future<void> leave();
+}
+
+/// What the song bridge needs of a link for AI members (protocol 1.1): this device's side of the session's agents
+/// while in a session (the live link is one; a link without it carries no AI members).
+abstract interface class AgentLink {
+  AgentMembers? get songAgents;
 }
 
 /// What the song bridge (song_bridge.dart) needs of a link besides [CollabLink]: this device's sync client in the

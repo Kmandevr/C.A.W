@@ -19,6 +19,10 @@ abstract interface class AgentWorkspace {
   /// Why AI clients may not edit now (no project open, a recording), or null when they may.
   String? get editBlocked;
 
+  /// Whether the open project is a live session's song: the AI's edits then go to the session as its own member's
+  /// ops, and native code always asks the user (owner, 2026-12-08).
+  bool get liveSession;
+
   /// Why [next] can't become the project (the project reader refuses it, a C++ component id is repeated), or null.
   String? check(CollabTree next);
 
