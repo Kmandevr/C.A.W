@@ -77,6 +77,29 @@ void main() {
     expect((await call('caw_batch', {'steps': [{'tool': 'caw_undo_edit', 'args': {'id': 'r1'}}]})).text, contains('step 1'));
   });
 
+  test('caw_batch reads calls, name and arguments as steps, tool and args; a wrong shape names the right one', () async {
+    final r = await call('caw_batch', {'calls': [
+      {'name': 'caw_set_track', 'arguments': {'track': 'tbass0001', 'name': 'Sub'}},
+      {'tool': 'caw_write_pattern', 'args': {'id': 'pbeat0001', 'source': '0 C3 1 1'}},
+    ]});
+    expect(r.structured!['status'], 'applied', reason: r.text);
+    expect(ws.tree.node('tbass0001')!.fields['name'], 'Sub');
+    expect(ws.tree.node('pbeat0001')!.fields['source'], '0 C3 1 1');
+
+    Matcher namesShape = isA<ArgumentError>().having((e) => '${e.message}', 'message', contains('"steps": [{"tool"'));
+    expect(() => call('caw_batch', {'edits': []}), throwsA(namesShape));
+    expect(() => call('caw_batch', {}), throwsA(namesShape));
+    expect(() => call('caw_batch', {'steps': [], 'calls': []}), throwsA(namesShape));
+    final noTool = await call('caw_batch', {'steps': [{'function': 'caw_set_track', 'args': {}}]});
+    expect(noTool.isError, true);
+    expect(noTool.text, allOf(contains('step 1'), contains('"steps": [{"tool"')));
+    final both = await call('caw_batch', {'steps': [{'tool': 'caw_set_track', 'name': 'caw_set_track', 'args': {}}]});
+    expect(both.text, contains('not both'));
+    final schema = tools.tools.firstWhere((t) => t.name == 'caw_batch');
+    expect(schema.inputSchema['properties'], containsPair('calls', isA<Map>()));
+    expect(schema.description, contains('"arguments" for args'));
+  });
+
   test('caw_cue moves the playhead and plays, and shows the question; without a transport it says so', () async {
     final r = await call('caw_cue', {'at': {'bar': 5}, 'play': true, 'question': 'Too busy here?'});
     expect(r.isError, false, reason: r.text);

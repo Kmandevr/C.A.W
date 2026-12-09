@@ -152,7 +152,7 @@ void main() {
     expect(bad.text, contains('no option pulse'));
   });
 
-  test('a device read lists only values away from their defaults; fields take a path or a prefix', () async {
+  test('a device read lists values away from their defaults and those it holds; fields take a path or a prefix', () async {
     host.components = [
       NativeComponentInfo(id: 'kit', name: 'Kit', role: 'instrument', parameters: [
         for (final pad in ['a1', 'a2'])
@@ -164,18 +164,31 @@ void main() {
     host.project.layers.last.instrument = kit;
     final r = (await tools.call('caw_read_node', {'id': kit.uid}, caller)).structured!;
     final fields = r['fields'] as Map;
-    expect(fields['params'], {'a1_level': 0.9, 'a2_decay': 0.8});
-    expect(fields['params_at_default'], 2);
+    expect(fields['params'], {'a1_level': 0.9, 'a1_tune': 0.0, 'a2_level': 0.5, 'a2_decay': 0.8},
+        reason: 'values the project holds are shown, at their defaults too');
+    expect(fields['params_at_default'], isNull);
     final whole = (await tools.call('caw_read_node', {'id': kit.uid, 'all': true, 'fields': ['params']}, caller)).structured!;
     expect((whole['fields'] as Map)['params'], hasLength(4));
     final paths = (await tools.call('caw_read_node', {'id': kit.uid, 'fields': ['params.a1_level', 'params.a2_*']},
         caller)).structured!;
-    expect(paths['fields'], {'params.a1_level': 0.9, 'params.a2_*': {'a2_decay': 0.8}});
+    expect(paths['fields'], {'params.a1_level': 0.9, 'params.a2_*': {'a2_level': 0.5, 'a2_decay': 0.8}});
     final values = (await tools.call('caw_device_params', {'device': kit.uid}, caller)).structured!;
-    expect([for (final v in values['values'] as List) (v as Map)['id']], ['a1_level', 'a2_decay']);
-    expect(values['left_out'], contains('4 parameters'));
+    expect([for (final v in values['values'] as List) (v as Map)['id']], ['a1_level', 'a1_tune', 'a2_level', 'a2_decay']);
+    expect(values['left_out'], contains('2 parameters'));
     final every = (await tools.call('caw_device_params', {'device': kit.uid, 'all': true}, caller)).structured!;
     expect(every['values'], hasLength(6));
+    // A device holding many values at their defaults (a preset load writes every one) lists only those that moved.
+    host.components = [
+      NativeComponentInfo(id: 'kit', name: 'Kit', role: 'instrument', parameters: [
+        for (var i = 0; i < 40; i++) ComponentParameterInfo(id: 'p$i', name: 'p$i', defaultValue: 0, min: -1, max: 1),
+      ]),
+    ];
+    kit.params
+      ..clear()
+      ..addAll({for (var i = 0; i < 40; i++) 'p$i': i == 3 ? 0.5 : 0.0});
+    final big = (await tools.call('caw_read_node', {'id': kit.uid}, caller)).structured!;
+    expect((big['fields'] as Map)['params'], {'p3': 0.5});
+    expect((big['fields'] as Map)['params_at_default'], 39);
   });
 
   test('reads carry a revision; if_changed_since answers unchanged; edit results give the new state', () async {

@@ -227,6 +227,15 @@ void main() {
     expect(host.cues.single, (32.0, true));
     expect(r['question'], 'shown');
     expect(tools.messages.all.single.text, 'Does the bass sit right?');
+
+    // The user already playing: play: false moves the playhead, keeps playing, and says so.
+    host.view = const AgentView(playing: true);
+    final moved = await call('caw_cue', {'from_bar': 2, 'play': false});
+    final transport = (moved['transport'] as Map).cast<String, Object?>();
+    expect(transport['playing'], true);
+    expect(transport['note'], contains('already playing'));
+    host.view = const AgentView();
+    expect(((await call('caw_cue', {'from_bar': 2}))['transport'] as Map).containsKey('note'), isFalse);
   });
 
   test('caw_list_projects and project on the reads read a saved project without opening it', () async {
@@ -287,6 +296,12 @@ void main() {
       expect(m['brightnessHz'] as int, greaterThan((m['expectedHz'] as num).toDouble()));
     }
     expect(notes.first['name'], 'C3');
+    // Note names are read as pattern text reads them (tester, 1.1.4-alpha.7: only numbers were taken).
+    final named = await call('caw_audition', {'component': 'org.caw.flagship', 'notes': [{'pitch': 'C3'}, {'pitch': 60}, {'pitch': 'C5'}]});
+    expect([for (final m in named['notes'] as List) (m as Map)['pitch']], [48, 60, 72]);
+    final bad = await tools.call('caw_audition', {'component': 'org.caw.flagship', 'notes': [{'pitch': 'H4'}]}, caller);
+    expect(bad.isError, true);
+    expect(bad.text, contains('note name'));
   }, skip: false);
 
   test('caw_compare marks a span and answers the deltas after a change', () async {
@@ -328,5 +343,56 @@ void main() {
     expect((drums['lufs'] as num).toDouble(), closeTo(0, 0.1));
     expect(deltas['mix'], isA<Map>());
     expect((await tools.call('caw_compare', {'against': 'b999'}, caller)).isError, true);
+  });
+
+  test('caw_compare: focus_hz sees a narrow cut the octave band blurs; bands: third reports third-octave bands', () async {
+    // Each track: a 450 Hz tone at 0.1 times its fader (the cut) and a steady 560 Hz tone at 0.2 (same octave band).
+    render = (projectJson, requestJson) {
+      final p = jsonDecode(projectJson) as Map<String, Object?>;
+      final q = jsonDecode(requestJson) as Map<String, Object?>;
+      final n = (((q['end_steps'] as num) - (q['start_steps'] as num)) * 0.125 * _rate).round();
+      final layers = [for (final l in p['layers'] as List) (l as Map).cast<String, Object?>()];
+      List<double> tone(Map<String, Object?> l) => [
+            for (var i = 0; i < n; i++)
+              0.1 * (l['volume'] as num) * math.sin(2 * math.pi * 450 * i / _rate) + 0.2 * math.sin(2 * math.pi * 560 * i / _rate),
+          ];
+      final dirPath = q['out_dir'] as String;
+      final files = <Map<String, Object?>>[];
+      if (q['mix'] == true) {
+        _writeWav('$dirPath/mix.wav', tone(layers.firstWhere((l) => l['id'] == 'bass')));
+        files.add({'path': '$dirPath/mix.wav', 'kind': 'mix', 'frames': n});
+      }
+      return _Handle(Future.value(jsonEncode({'ok': true, 'files': files})));
+    };
+    await call('caw_set_track', {'track': node('track', 'bass'), 'volume': 1.0});
+    final mark = await call('caw_compare', {'mark': true, 'start': {'bar': 1}, 'end': {'bar': 3}, 'bands': 'third',
+      'focus_hz': 450});
+    final measured = ((mark['measured'] as Map)['mix'] as Map).cast<String, Object?>();
+    expect((measured['bandsDb'] as Map).keys, hasLength(thirdOctaveBands.length));
+    expect((measured['focusDb'] as Map).keys.single, '450.0');
+    expect(mark['bands'], contains('third'));
+    await call('caw_set_track', {'track': node('track', 'bass'), 'volume': 0.5});
+    final after = await call('caw_compare', {'against': mark['baseline']});
+    final mix = ((after['deltas'] as Map)['mix'] as Map).cast<String, Object?>();
+    final focus = ((mix['focusDb'] as Map)['450.0'] as num).toDouble();
+    expect(focus, lessThan(-4), reason: 'a halved 450 Hz tone: close to -6 dB in the focus band');
+
+    // The same change through octave bands (the default) barely moves the 500 Hz band.
+    await call('caw_set_track', {'track': node('track', 'bass'), 'volume': 1.0});
+    final octave = await call('caw_compare', {'mark': true, 'start': {'bar': 1}, 'end': {'bar': 3}});
+    final octaveMix = ((octave['measured'] as Map)['mix'] as Map).cast<String, Object?>();
+    expect((octaveMix['bandsDb'] as Map).keys, hasLength(octaveBands.length), reason: 'the default is unchanged');
+    expect(octaveMix.containsKey('focusDb'), isFalse);
+    await call('caw_set_track', {'track': node('track', 'bass'), 'volume': 0.5});
+    final octaveAfter = await call('caw_compare', {'against': octave['baseline']});
+    final band = (((octaveAfter['deltas'] as Map)['mix'] as Map)['bandsDb'] as Map)['500.0'] as num;
+    expect(band.toDouble(), greaterThan(focus + 1.5), reason: 'the octave band blurs the cut with its neighbour');
+
+    final badBands = await tools.call('caw_compare', {'mark': true, 'bands': 'tenth'}, caller);
+    expect(badBands.isError, true);
+    expect(badBands.text, contains('"octave" or "third"'));
+    final badFocus = await tools.call('caw_compare', {'mark': true, 'focus_hz': 5}, caller);
+    expect(badFocus.isError, true);
+    expect(badFocus.text, contains('focus_hz'));
   });
 }

@@ -58,12 +58,16 @@ const Map<String, String> kindPrefixes = {
 /// Kinds whose node keeps its own id as its `id` field (the project tree reads it back from there).
 const Set<String> _idFieldKinds = {'track', 'clip', 'audio_clip', 'pattern'};
 
+/// Why an edit that changes nothing is refused ([AgentEditBook.previewAction]).
+const String noChangeRefusal = 'That changes nothing';
+
 /// The tools whose "Allow always" covers their whole category: they can do anything in it, so a narrower rule
 /// would not be narrower.
 const Set<String> generalTools = {'caw_apply_edit', 'caw_undo_edit'};
 
 /// One short line saying what [changes] (an edit's change entries, [EditPreview.changes]) do: the change itself when
-/// there is one, else counts by what was done to which kind ("added 1 track; changed 3 values on 2 clips").
+/// there is one, else counts by what was done to which kind ("added 1 track; changed 3 values on 2 clips"), each key
+/// a map field changes (a device's params) counted as a value.
 String summarizeChanges(List<Map<String, Object?>> changes) {
   if (changes.isEmpty) return 'no changes';
   if (changes.length == 1) return plainAiText(changes.single['line'] as String? ?? '', 160);
@@ -78,7 +82,15 @@ String summarizeChanges(List<Map<String, Object?>> changes) {
   for (final c in changes) {
     final op = c['op'], kind = c['kind'] is String ? c['kind'] as String : 'node';
     if (op == 'set' || op == 'text') {
-      values++;
+      // A map field (a device's params) counts each key it changes: one op can set many values.
+      final from = c['from'], to = c['to'];
+      if (op == 'set' && (from is Map || from == null) && to is Map) {
+        final Map<Object?, Object?> was = from is Map ? from : const {};
+        final n = {...was.keys, ...to.keys}.where((k) => '${was[k]}' != '${to[k]}' || was.containsKey(k) != to.containsKey(k)).length;
+        values += n == 0 ? 1 : n;
+      } else {
+        values++;
+      }
       (valueNodes[kind] ??= {}).add('${c['node']}');
       continue;
     }
@@ -333,7 +345,7 @@ class AgentEditBook {
     } on ArgumentError catch (e) {
       throw EditRefused('${e.message}');
     }
-    if (ops.isEmpty) throw const EditRefused('That changes nothing');
+    if (ops.isEmpty) throw const EditRefused(noChangeRefusal);
     if (ops.length > settings().maxOpsPerEdit) throw EditRefused('${ops.length} ops is over the limit of ${settings().maxOpsPerEdit} per edit');
     return _check(tree, [for (final op in ops) (_) => op.withHeader(author: agent.id, clientSeq: 0, baseSeq: 0)],
         atLeast: action.atLeast);

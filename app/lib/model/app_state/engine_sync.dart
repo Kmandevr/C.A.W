@@ -297,10 +297,12 @@ extension AppStateEngineSync on AppState {
   }
 
   /// [p]'s engine JSON as the project sync sends it, without the preview: a track render (freeze and bounce,
-  /// lib/model/freeze.dart) plays a copy of the project through it.
-  String engineJsonOf(ProjectDoc p) => _engineJson(of: p, preview: false);
+  /// lib/model/freeze.dart) and an AI's render play a copy of the project through it. Nothing that only the live
+  /// playback has goes in: lanes being written ([suspendedLanes]) play from the project as saved, so a render while
+  /// the user plays sounds as one while stopped (AI tester, 2026-12-09).
+  String engineJsonOf(ProjectDoc p) => _engineJson(of: p, preview: false, live: false);
 
-  String _engineJson({Map<String, String>? sourceOverrides, ProjectDoc? of, bool preview = true}) {
+  String _engineJson({Map<String, String>? sourceOverrides, ProjectDoc? of, bool preview = true, bool live = true}) {
     final pv = previewOnly && preview ? this.preview : null;
     final project = of ?? this.project;
     return project.toEngineJson(
@@ -310,7 +312,7 @@ extension AppStateEngineSync on AppState {
         auditionOnly: previewOnly && preview,
         voices: settings.lightMode ? 4 : 32, // global cap; each generator chooses its own voice count
         swap: settings.swapTiming.name,
-        suspendLanes: suspendedLanes,
+        suspendLanes: live ? suspendedLanes : const {},
         // The engine's built-ins (org.caw.*) are always loaded, so they play beside the project's loaded ones.
         playableComponents: nativeComponents == null ? null : {
           ...nativeComponents!.loaded,

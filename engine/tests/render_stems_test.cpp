@@ -2,6 +2,7 @@
 // freeze and bounce (1.0.5, #209): pre-fader stems, latency-aligned, and a frozen track (its stem played as an audio
 // clip in place of its instrument and effects) sounding as the live track does, tails and a tempo ramp included.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -10,6 +11,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "audio_clips.h"
@@ -798,4 +800,75 @@ TEST(a_frozen_clip_with_lengthens_song_false_keeps_the_song_s_length) {
     CHECK(parseProject("{\"loop_bars\":1,\"layers\":[{\"id\":\"t\",\"audio_clips\":[{\"id\":\"c\",\"path\":\"x.wav\","
                        "\"length_steps\":40}]}]}", spec, error));
     CHECK_EQ(spec.loopBars, 3);
+}
+
+// Tester, 1.1.4-alpha.7: an AI's level check rendered a playing track as silent while the user played the song in
+// the app (the same call worked stopped). A song render with stems, from a span with a pre-roll as the AI asks for
+// one, sounds the same whatever a live device does meanwhile: none running, one playing the same song on another
+// thread throughout, or one opening and closing while the render runs (the offline mix pool steps aside then).
+TEST(a_song_render_is_the_same_while_a_live_device_plays) {
+    ProjectSpec p = band();
+    p.loopBars = 8;
+    p.layers[0].clips[0].lengthSteps = 128;  // every track plays over the span
+    p.layers[2].clips[0].lengthSteps = 120;
+    SongRenderRequest q = floatRequest("");
+    q.mix = true;
+    q.layers = {"a", "b", "c"};
+    q.stemsThroughMaster = false;
+    q.bounds = SongBounds::Selection;
+    q.startSteps = 32;  // a span from bar 3, rendered from bar 1 for its pre-roll as the AI's renders are
+    q.endSteps = 112;
+    auto render = [&](const char* tag) {
+        q.outDir = tempDir(tag);
+        SongRenderResult r;
+        CHECK(renderSong(p, q, r));
+        std::vector<std::vector<float>> files;
+        for (const char* id : {"", "a", "b", "c"}) {
+            const RenderedFile* f = fileFor(r, id);
+            CHECK(f != nullptr);
+            files.push_back(f ? readWav(f->path) : std::vector<float>{});
+        }
+        std::filesystem::remove_all(q.outDir);
+        return files;
+    };
+    const auto alone = render("alone");
+    for (size_t i = 1; i < alone.size(); ++i) CHECK(peakDb(alone[i]) > -60.0);
+
+    // A live device plays the song on its own thread the whole time.
+    {
+        Engine live(48000);
+        live.setProject(p);
+        live.startLiveMixPool();
+        live.play();
+        std::atomic<bool> stop{false};
+        std::thread device([&] {
+            float l[256], r[256];
+            while (!stop.load()) live.process(l, r, 256);
+        });
+        const auto during = render("during");
+        stop = true;
+        device.join();
+        live.stopLiveMixPool();
+        for (size_t i = 0; i < alone.size(); ++i) same(during[i], alone[i], __LINE__);
+    }
+
+    // A live device opening and closing over and over while the render runs.
+    {
+        std::atomic<bool> stop{false};
+        std::thread device([&] {
+            while (!stop.load()) {
+                Engine live(48000);
+                live.setProject(p);
+                live.startLiveMixPool();
+                live.play();
+                float l[256], r[256];
+                for (int k = 0; k < 20; ++k) live.process(l, r, 256);
+                live.stopLiveMixPool();
+            }
+        });
+        const auto flipping = render("flipping");
+        stop = true;
+        device.join();
+        for (size_t i = 0; i < alone.size(); ++i) same(flipping[i], alone[i], __LINE__);
+    }
 }

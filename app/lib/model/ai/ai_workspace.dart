@@ -627,6 +627,9 @@ class AppAgentWorkspace implements AgentWorkspace, AgentTransport, AgentProjectL
       v.timeSelection, v.selectedNotes?.pattern, v.selectedNotes?.notes.join(',')].join('|');
   }
 
+  /// How many values a device may hold at their defaults and still have them listed by a read ([deviceParams]).
+  static const heldDefaultsShown = 32;
+
   @override
   Map<String, Object?>? deviceParams(String device, {String? prefix, bool all = false}) {
     final use = _devices(host.project).where((d) => d.uid == device).firstOrNull;
@@ -638,14 +641,19 @@ class AppAgentWorkspace implements AgentWorkspace, AgentTransport, AgentProjectL
     final values = <Map<String, Object?>>[];
     var unchanged = 0;
     final listed = info?.parameters ?? const <ComponentParameterInfo>[];
-    // Only what moved from the defaults, unless every value is asked for (a kit holds thousands).
+    // Only what moved from the defaults, unless every value is asked for (a kit holds thousands). A value the project
+    // holds at the default is shown too (set over a preset, or by a batch: tester, 2026-12-09, a read after four
+    // values showed one), unless the device holds more of those than [heldDefaultsShown] (a preset load writes every
+    // value): those are then counted with the inherited defaults.
     final many = !all;
-    for (final p in listed) {
-      if (prefix != null && !p.id.startsWith(prefix)) continue;
+    final shown = [for (final p in listed) if (prefix == null || p.id.startsWith(prefix)) p];
+    final heldDefaults = shown.where((p) => use.params[p.id] == p.defaultValue).length;
+    final showHeld = heldDefaults <= heldDefaultsShown;
+    for (final p in shown) {
       final own = use.params[p.id], fromPreset = preset?.params[p.id];
       final v = own ?? fromPreset ?? p.defaultValue;
       final from = own != null ? 'set' : fromPreset != null ? 'preset' : 'default';
-      if (many && v == p.defaultValue) {
+      if (many && v == p.defaultValue && (own == null || !showHeld)) {
         unchanged++;
         continue;
       }
@@ -990,7 +998,9 @@ class AppAgentWorkspace implements AgentWorkspace, AgentTransport, AgentProjectL
     if (layer == null) throw ArgumentError('Only an effect on a track takes a sidechain key');
     String? source;
     if (key != null) {
-      source = _projectIdOf(current, key.track, 'track');
+      // A track's node id, or its project id as a device's stored key names it ({"layer", "tap"}).
+      source = _projectIdOf(current, key.track, 'track') ??
+          copy.layers.where((l) => l.id == key.track).firstOrNull?.id;
       if (source == null) throw ArgumentError('No track ${key.track}');
       if (!RoutingPlan.of(copy).canKey(layer, source)) {
         throw ArgumentError('${layer.name} can\'t be keyed from that track: it is the same track, plays nothing, or '

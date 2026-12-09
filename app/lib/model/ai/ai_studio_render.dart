@@ -11,6 +11,7 @@ import 'dart:typed_data';
 import 'package:caw_collab/mcp.dart';
 
 import '../collab/project_tree.dart';
+import '../pattern_doc.dart' show noteNumber;
 import '../project.dart';
 import '../song_export.dart' show SongRenderStarter;
 import '../tempo_map.dart';
@@ -85,9 +86,15 @@ Future<RenderOutcome> runAudition(AgentRenderHost host, SongRenderStarter starte
   final notes = <({int pitch, double beats, double velocity})>[
     for (final n in (rawNotes as List?) ?? const [{'pitch': 48}, {'pitch': 60}, {'pitch': 72}])
       () {
-        if (n is! Map || n['pitch'] is! num) throw ArgumentError('each note is {pitch, length_beats?, velocity?}');
-        final pitch = (n['pitch'] as num).round(), len = n['length_beats'] ?? 2, vel = n['velocity'] ?? 0.8;
-        if (pitch < 0 || pitch > 127) throw ArgumentError('pitch is 0 to 127');
+        if (n is! Map) throw ArgumentError('each note is {pitch, length_beats?, velocity?}');
+        // A MIDI number, or a note name as pattern text writes it (C4 is 60; C#4 or Db4), by the same parser.
+        final raw = n['pitch'];
+        final number = raw is num ? raw.toDouble() : (raw is String ? noteNumber(raw.trim()) : null);
+        if (number == null || !number.isFinite) {
+          throw ArgumentError('pitch is a MIDI number (60 is middle C) or a note name such as A4, C#3 or Db3');
+        }
+        final pitch = number.round(), len = n['length_beats'] ?? 2, vel = n['velocity'] ?? 0.8;
+        if (pitch < 0 || pitch > 127) throw ArgumentError('pitch is 0 to 127 (C-1 to G9)');
         if (len is! num || len <= 0 || len > 16) throw ArgumentError('length_beats is above 0, at most 16');
         if (vel is! num || vel < 0 || vel > 1) throw ArgumentError('velocity is 0 to 1');
         return (pitch: pitch, beats: len.toDouble(), velocity: vel.toDouble());
@@ -367,11 +374,12 @@ Map<String, Object?> _summary((Map<String, Object?>, double?) v) {
     'crestDb': ?m['crestDb'],
     'correlation': ?stereo?['correlation'],
     'sideToMidDb': ?stereo?['sideToMidDb'],
-    'bandsDb': ?m['octaveBandsDb'],
+    'bandsDb': ?(m['thirdOctaveBandsDb'] ?? m['octaveBandsDb']),
+    if (m['focusDb'] case {'hz': final num hz, 'db': final num db}) 'focusDb': {'${hz.toDouble()}': db},
   };
 }
 
-/// [after] minus [before], key by key (octave bands band by band), rounded to 0.1.
+/// [after] minus [before], key by key (bands band by band), rounded to 0.1.
 Map<String, Object?> _delta(Map<String, Object?> before, Map<String, Object?> after) => {
       for (final k in after.keys)
         if (after[k] is num && before[k] is num)
@@ -394,7 +402,12 @@ Future<RenderOutcome> runCompare(AgentMixTools tools, Map<String, Object?> a) as
   Map<String, Object?> args;
   ({String project, Map<String, Object?> args, Map<String, Map<String, Object?>> values})? base;
   if (mark) {
-    args = {for (final k in const ['start', 'end', 'length_beats', 'per_track']) if (a[k] != null) k: a[k]};
+    args = {for (final k in const ['start', 'end', 'length_beats', 'per_track', 'bands', 'focus_hz']) if (a[k] != null) k: a[k]};
+    final bands = args['bands'], focus = args['focus_hz'];
+    if (bands != null && bands != 'octave' && bands != 'third') throw ArgumentError('bands is "octave" or "third"');
+    if (focus != null && (focus is! num || !focus.isFinite || focus < focusMinHz || focus > focusMaxHz)) {
+      throw ArgumentError('focus_hz is a frequency from ${focusMinHz.round()} to ${focusMaxHz.round()} Hz');
+    }
   } else {
     if (a.keys.any((k) => k != 'against')) throw ArgumentError('against takes the baseline\'s span: give it alone');
     base = _baselines[against];
@@ -404,7 +417,8 @@ Future<RenderOutcome> runCompare(AgentMixTools tools, Map<String, Object?> a) as
   }
   final (spec, note) = tools.spanOf(args, p, tree);
   final layers = args['per_track'] == true ? [for (final l in p.layers) if (!l.isFolder) l.id].take(32).toList() : <String>[];
-  final measured = await tools.measureSpan(p, spec, layers: layers);
+  final thirds = args['bands'] == 'third', focusHz = (args['focus_hz'] as num?)?.toDouble();
+  final measured = await tools.measureSpan(p, spec, layers: layers, thirdOctave: thirds, focusHz: focusHz);
   final values = {for (final e in measured.entries) e.key: _summary(e.value)};
   String label(String key) {
     if (key == 'mix') return 'mix';
@@ -421,6 +435,8 @@ Future<RenderOutcome> runCompare(AgentMixTools tools, Map<String, Object?> a) as
       'baseline': id,
       'span': {'start': spec.startStep / 4, 'end': spec.endStep / 4, 'unit': 'beats'},
       'span_note': ?note,
+      if (thirds) 'bands': 'third-octave (nominal centres, Hz)',
+      if (focusHz != null) 'focus': 'focusDb: the level in a band a sixth of an octave wide around ${_r1(focusHz)} Hz',
       'measured': {for (final e in values.entries) label(e.key): e.value},
       'next': 'Make your change, then call caw_compare with {"against": "$id"}.',
     });
@@ -432,6 +448,7 @@ Future<RenderOutcome> runCompare(AgentMixTools tools, Map<String, Object?> a) as
         if (base!.values[e.key] != null) label(e.key): _delta(base.values[e.key]!, e.value),
     },
     'after': {for (final e in values.entries) label(e.key): e.value},
+    if (thirds) 'bands': 'third-octave (nominal centres, Hz)',
     'units': 'deltas are after minus before: dB (LUFS, peaks, crest, bands, side to mid) and correlation',
   });
 }

@@ -79,6 +79,9 @@ class AgentMixTools {
   final AgentRenderHost host;
   final SongRenderStarter starter;
 
+  /// Whether this call has rendered again files that measured silent under the gate ([_measure]): once per call.
+  bool _faintRetried = false;
+
   Future<RenderOutcome> run(String tool, Map<String, Object?> a) async {
     final blocked = host.renderBlocked;
     if (blocked != null) return RenderOutcome.unavailable(blocked);
@@ -111,22 +114,41 @@ class AgentMixTools {
   /// while notes or audio play in it (seen right after many device adds, 2026-12-09: four tracks at -200 dB, right
   /// on a re-run) is rendered once more, then refused rather than reported as silence.
   Future<Map<String, _Measure>> _measure(ProjectDoc p, AgentRenderSpec spec, {List<String> layers = const [],
-      bool mix = true, bool full = false, bool retried = false}) async {
+      bool mix = true, bool full = false, bool retried = false, bool thirdOctave = false, double? focusHz}) async {
     await host.engineSettled();
-    final result = await _measureOnce(p, spec, layers: layers, mix: mix, full: full);
+    final result = await _measureOnce(p, spec, layers: layers, mix: mix, full: full, thirdOctave: thirdOctave,
+        focusHz: focusHz);
     final wrong = [
       for (final e in result.entries)
         if (e.value.peak <= -199)
           ...expectedSound(p, spec.startStep, spec.endStep, e.key == 'mix' ? null : e.key),
     ];
-    if (wrong.isEmpty) return result;
-    if (!retried) return _measure(p, spec, layers: layers, mix: mix, full: full, retried: true);
+    if (wrong.isEmpty) {
+      // A file that measures as silent (no loudness above -70 LUFS) while notes or audio play in it (AI tester,
+      // 2026-12-09: a kick "silent" in one level call while the user played): only those files are rendered again,
+      // once per call (a quiet but real track costs one more render, not one per measure), and kept as measured then.
+      if (retried || _faintRetried) return result;
+      final faint = [
+        for (final e in result.entries)
+          if (e.value.silent && expectedSound(p, spec.startStep, spec.endStep, e.key == 'mix' ? null : e.key).isNotEmpty)
+            e.key,
+      ];
+      if (faint.isEmpty) return result;
+      _faintRetried = true;
+      final again = await _measureOnce(p, spec, layers: [for (final k in faint) if (k != 'mix') k],
+          mix: faint.contains('mix'), full: full, thirdOctave: thirdOctave, focusHz: focusHz);
+      return {...result, ...again};
+    }
+    if (!retried) {
+      return _measure(p, spec, layers: layers, mix: mix, full: full, retried: true, thirdOctave: thirdOctave,
+          focusHz: focusHz);
+    }
     throw _Failed('The render came back silent twice although ${wrong.join(', ')} play in this span: the engine may '
         'be busy (playback, loading): try again in a moment');
   }
 
   Future<Map<String, _Measure>> _measureOnce(ProjectDoc p, AgentRenderSpec spec, {required List<String> layers,
-      required bool mix, required bool full}) async {
+      required bool mix, required bool full, bool thirdOctave = false, double? focusHz}) async {
     final stamp = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
     final dir = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}caw-ai-mix-$stamp');
     await dir.create(recursive: true);
@@ -153,7 +175,10 @@ class AgentMixTools {
         for (final path in paths) {
           trimWavStart(path, skip);  // the pre-roll off first
         }
-        return [for (final path in paths) analyseWavFile(path, full: full, onsets: false)];
+        return [
+          for (final path in paths)
+            analyseWavFile(path, full: full, onsets: false, thirdOctave: thirdOctave, focusHz: focusHz),
+        ];
       });
       final result = <String, _Measure>{};
       for (var i = 0; i < files.length; i++) {
@@ -174,10 +199,37 @@ class AgentMixTools {
   (AgentRenderSpec, String?) spanOf(Map<String, Object?> a, ProjectDoc p, CollabTree tree) => _span(a, p, tree);
 
   /// [p] rendered over [spec] and measured in full (the mix as "mix", and each of [layers]): each file's measures and
-  /// loudness, for caw_compare.
+  /// loudness, for caw_compare; [thirdOctave] and [focusHz] as [analyseWavFile] takes them.
   Future<Map<String, (Map<String, Object?>, double?)>> measureSpan(ProjectDoc p, AgentRenderSpec spec,
-          {List<String> layers = const []}) async =>
-      {for (final e in (await _measure(p, spec, layers: layers, full: true)).entries) e.key: (e.value.m, e.value.lufs)};
+          {List<String> layers = const [], bool thirdOctave = false, double? focusHz}) async =>
+      {
+        for (final e in (await _measure(p, spec, layers: layers, full: true, thirdOctave: thirdOctave,
+                focusHz: focusHz))
+            .entries)
+          e.key: (e.value.m, e.value.lufs),
+      };
+
+  /// Why track [id] measured as silent, as far as the project shows: muted, soloed out or at fader 0 (a level is
+  /// measured as the track meets the others), else silent in the span.
+  static String whySilent(ProjectDoc p, String id) {
+    final l = p.layers.firstWhere((l) => l.id == id);
+    if (l.mute) return 'is muted (unmute it to measure it)';
+    // A track plays under a solo when it, a folder it is in, or a track inside it (a folder) is soloed.
+    LayerDoc? parent(LayerDoc x) => p.layers.where((o) => o.id == x.parentId).firstOrNull;
+    bool within(LayerDoc x, LayerDoc folder) {
+      var at = parent(x);
+      for (var depth = 0; at != null && depth < 64; depth++, at = parent(at)) {
+        if (at.id == folder.id) return true;
+      }
+      return false;
+    }
+    final soloed = p.layers.where((o) => o.solo).toList();
+    if (soloed.isNotEmpty && !soloed.any((o) => o.id == l.id || within(l, o) || within(o, l))) {
+      return 'is soloed out (another track is soloed)';
+    }
+    if (l.volume <= 0) return 'has its fader at 0';
+    return 'is silent in the span';
+  }
 
   static ProjectDoc _copy(ProjectDoc p) =>
       ProjectDoc.fromJson(jsonDecode(jsonEncode(p.toJson())) as Map<String, dynamic>);
@@ -245,7 +297,7 @@ class AgentMixTools {
       if (t.ref == null) continue;
       final ref = want[t.ref] ?? before[t.ref]?.lufs;
       if (ref == null || ref <= _silentLufs) {
-        skipped[id] = '${name[t.ref]} is silent in the span';
+        skipped[id] = '${name[t.ref]} ${whySilent(p, t.ref!)}';
         continue;
       }
       want[id] = ref + t.db!;
@@ -254,11 +306,11 @@ class AgentMixTools {
     for (final MapEntry(key: id, value: target) in want.entries) {
       final m = before[id], l = p.layers.firstWhere((l) => l.id == id);
       if (m == null || m.silent) {
-        skipped[id] = 'silent in the span';
+        skipped[id] = '${name[id]} ${whySilent(p, id)}';
         continue;
       }
       if (l.volume <= 0) {
-        skipped[id] = 'its fader is at 0 (silent)';
+        skipped[id] = '${name[id]} has its fader at 0';
         continue;
       }
       volumes[id] = l.volume * _gain(target - m.lufs!);

@@ -26,6 +26,22 @@ const batchTools = {
 /// The most steps one batch holds.
 const maxBatchSteps = 32;
 
+/// caw_batch's arguments in one line, for its description and its errors.
+const batchShape = 'Shape: {"steps": [{"tool": "caw_set_track", "args": {...}}, ...]} (also read: "calls" for steps, '
+    '"name" for tool, "arguments" for args).';
+
+/// caw_batch's step list (as `steps` or its alias `calls`).
+final _batchSteps = <String, Object?>{'type': 'array', 'minItems': 1, 'maxItems': maxBatchSteps, 'items': {
+  'type': 'object',
+  'properties': {
+    'tool': {'type': 'string', 'enum': batchTools.toList()..sort()},
+    'args': {'type': 'object', 'description': 'the tool\'s own arguments'},
+    'name': {'type': 'string', 'enum': batchTools.toList()..sort(), 'description': 'the same as tool'},
+    'arguments': {'type': 'object', 'description': 'the same as args'},
+  },
+  'additionalProperties': false,
+}};
+
 /// The reads that take `project` to read another saved project instead of the open one.
 const otherProjectReads = {'caw_context', 'caw_read_notes', 'caw_harmony'};
 
@@ -46,13 +62,11 @@ final List<(McpTool, AgentCategory?)> studioToolDefs = [
       })), null),
   (McpTool(name: 'caw_batch', title: 'Several edits as one', description: 'Runs up to $maxBatchSteps edit calls in order '
       'and lands them as ONE undoable edit: if one fails nothing lands and the error names the step. Asks once, at the '
-      'highest category among its steps. Steps: ${(batchTools.toList()..sort()).join(', ')}.',
+      'highest category among its steps. $batchShape Steps: ${(batchTools.toList()..sort()).join(', ')}.',
       inputSchema: _obj({
-        'steps': {'type': 'array', 'minItems': 1, 'maxItems': maxBatchSteps, 'items': _obj({
-          'tool': {'type': 'string', 'enum': (batchTools.toList()..sort())},
-          'args': {'type': 'object', 'description': 'the tool\'s own arguments'},
-        }, ['tool', 'args'])},
-      }, ['steps']), destructive: true), null),
+        'steps': _batchSteps,
+        'calls': {..._batchSteps, 'description': 'the same as steps'},
+      }), destructive: true), null),
   (McpTool(name: 'caw_arrange', title: 'Arrange bars', description: 'Bars across every track: insert_bars (at, count: '
       'everything from bar at moves later: clips, automation, markers, tempo and time-signature changes, the loop), '
       'delete_bars (at, count: what is in them goes, the rest moves up), copy_bars and move_bars (bars from..to, '
@@ -79,7 +93,8 @@ final List<(McpTool, AgentCategory?)> studioToolDefs = [
         'component': {..._str, 'description': 'instead of track: an instrument component id'},
         'params': {'type': 'object', 'description': 'with component: its parameter values'},
         'notes': {'type': 'array', 'maxItems': 16, 'items': _obj({
-          'pitch': {'type': 'number', 'minimum': 0, 'maximum': 127},
+          'pitch': {'description': 'a MIDI number (60 is middle C) or a note name: A4, C#3, Db3', 'anyOf': [
+            {'type': 'number', 'minimum': 0, 'maximum': 127}, {'type': 'string', 'maxLength': 4}]},
           'length_beats': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 16},
           'velocity': {'type': 'number', 'minimum': 0, 'maximum': 1},
         }, ['pitch'])},
@@ -114,7 +129,9 @@ final List<(McpTool, AgentCategory?)> studioToolDefs = [
       }), destructive: true), null),
   (McpTool(name: 'caw_compare', title: 'Before and after', description: 'mark: true measures a span (the mix, and each '
       'track with per_track) and returns a baseline id; against: id measures the same span again and returns the '
-      'deltas: LUFS, true peak, crest, octave bands and stereo width. Changes nothing.',
+      'deltas: LUFS, true peak, crest, octave bands (bands: "third" for third-octave ones) and stereo width; '
+      'focus_hz adds the level in a band a sixth of an octave wide around that frequency, to check a narrow EQ move. '
+      'Changes nothing.',
       inputSchema: _obj({
         'mark': {'type': 'boolean'},
         'against': {..._str, 'description': 'a baseline id from mark'},
@@ -122,6 +139,10 @@ final List<(McpTool, AgentCategory?)> studioToolDefs = [
         'end': {'description': 'not included; default the loop range, else the song, cut to 20 s'},
         'length_beats': _num,
         'per_track': {'type': 'boolean'},
+        'bands': {'type': 'string', 'enum': ['octave', 'third'], 'description': 'mark: octave (default) or '
+            'third-octave bands (25 Hz to 20 kHz)'},
+        'focus_hz': {..._num, 'minimum': 20, 'maximum': 20000, 'description': 'mark: also the level in a band a '
+            'sixth of an octave wide around this frequency (focusDb)'},
         'job': {..._str, 'description': 'a job id a call answered "rendering" with: its result'},
       }), readOnly: true, idempotent: true), AgentCategory.read),
 ];
@@ -355,7 +376,8 @@ const Map<String, ToolHelp> studioToolHelp = {
   ),
   'caw_compare': ToolHelp(
     'Measure before you change the mix (mark), then after (against): the deltas show what your change did.',
-    '{"mark": true, "start": {"bar": 9}, "end": {"bar": 13}, "per_track": true}',
-    'against re-measures the span the mark used; baselines last while the app runs.'
+    '{"mark": true, "start": {"bar": 9}, "end": {"bar": 13}, "per_track": true, "bands": "third", "focus_hz": 450}',
+    'against re-measures the span (and bands and focus) the mark used; baselines last while the app runs. Octave '
+        'bands are too coarse for a narrow EQ move: give focus_hz at its frequency, or bands: "third".'
   ),
 };

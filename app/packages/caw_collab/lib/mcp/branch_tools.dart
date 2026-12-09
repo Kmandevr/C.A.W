@@ -22,7 +22,8 @@ const _actions = ['list', 'status', 'create', 'switch', 'merge', 'discard'];
 const McpTool branchTool = McpTool(name: 'caw_branch', title: 'Project branches', description: 'Local branches of '
     'the open project, full copies kept on this device: list or status, create (a copy of the open state, opened), '
     'switch, merge (a branch into main, main\'s old state kept as a restore point) and discard. Switch and merge '
-    'are one undoable step each.',
+    'are one undoable step each. While the user hosts the song live, create makes a closed snapshot (switch is '
+    'refused) and merge lands in the live song as ordinary edits; members of a session can\'t branch the host\'s song.',
     inputSchema: {
       'type': 'object',
       'properties': {
