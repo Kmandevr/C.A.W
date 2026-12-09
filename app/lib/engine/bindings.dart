@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
-const int cawApiVersion = 55;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
+const int cawApiVersion = 56;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
 
 /// caw_engine_load_component_ex and caw_engine_scan_component flags (caw.h, API 37).
 const int cawLoadLegacyGrace = 1;
@@ -395,6 +395,10 @@ class Bindings {
         play = lib.lookupFunction<Int32 Function(Pointer<Void>), int Function(Pointer<Void>)>('caw_engine_play'),
         playAt = lib.lookupFunction<Int32 Function(Pointer<Void>, Double), int Function(Pointer<Void>, double)>(
             'caw_engine_play_at'),
+        playAtTime = lib.lookupFunction<Int32 Function(Pointer<Void>, Double, Int64), int Function(Pointer<Void>, double, int)>(
+            'caw_engine_play_at_time'),
+        playAtTimeLate = lib.lookupFunction<Int64 Function(Pointer<Void>), int Function(Pointer<Void>)>(
+            'caw_engine_play_at_time_late'),
         playCountIn = lib.lookupFunction<Int32 Function(Pointer<Void>, Double, Int32), int Function(Pointer<Void>, double, int)>(
             'caw_engine_play_count_in'),
         setMetronome = lib.lookupFunction<Int32 Function(Pointer<Void>, Int32), int Function(Pointer<Void>, int)>(
@@ -722,6 +726,8 @@ class Bindings {
   final int Function(Pointer<Void>) notesOff;
   final int Function(Pointer<Void>) play; // API 40: 1 reached the audio thread, 0 its queue was full
   final int Function(Pointer<Void>, double) playAt;
+  final int Function(Pointer<Void>, double, int) playAtTime;  // API 56
+  final int Function(Pointer<Void>) playAtTimeLate;  // API 56
   final int Function(Pointer<Void>, double, int) playCountIn;
   final int Function(Pointer<Void>, int) setMetronome;
   final Pointer<Utf8> Function(Pointer<Utf8>) migrateInstrument;

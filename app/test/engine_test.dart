@@ -204,4 +204,13 @@ void main() {
     expect(e.layerMeters(0), isEmpty);
     e.dispose();
   }, skip: skip);
+
+  test('a scheduled start (API 56) is queued and reads not taken yet', () {
+    final e = Engine.create();
+    // No audio device runs here, so the command stays queued: the late reading is -1 until a callback takes it.
+    expect(e.playAtTime(0, e.midiClockNs + 1000000000), isTrue);
+    expect(e.playAtTimeLate, -1);
+    expect(e.playAtTime(4.5, 0), isTrue, reason: 'a past time is accepted (it starts at once, late)');
+    e.dispose();
+  }, skip: skip);
 }

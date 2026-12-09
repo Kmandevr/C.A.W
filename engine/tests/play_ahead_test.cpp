@@ -877,6 +877,37 @@ TEST(play_ahead_thread_stop_fades_only_the_ahead_rings) {
     CHECK_NEAR(run.out.back(), level, 1e-4);  // both ring on at full level
 }
 
+// A scheduled start (API 56) while playing stops as a Stop does, in the callback that takes it: the ahead track's ring
+// fades over its own 5 ms and comes back with its tail while the live track never dips (before, it took the drop-all
+// route of a seek: the song played on, unstopped, for the callbacks the drop waited). Then it starts at its time.
+TEST(play_ahead_thread_scheduled_start_while_playing_stops_as_a_stop) {
+    AheadScope off(-1);
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setPlayAhead(true);
+    CHECK(e.playAheadIntent("l0", Engine::AheadIntent::Hold));
+    CHECK(ok(e.setProject(project({dc(0.25), dc(0.2)}))));
+    CHECK(e.play());
+    ThreadedRun run(e, 256);
+    CHECK(run.untilAhead(48000 * 5 / 256));
+    CHECK_EQ(e.aheadStats().tracks, 1);  // l1
+    const float level = run.out.back();
+    const float live = static_cast<float>(0.25 * std::cos(3.14159265358979323846 / 4.0));
+    const size_t from = run.out.size();
+    CHECK(e.playAtTime(0, Engine::midiClockNs() + 2'000'000'000));
+    run.calls(1);
+    CHECK(!e.meters().playing);  // stopped in the callback that took it
+    run.calls(20);
+    CHECK_EQ(e.aheadStats().tracks, 0);  // back, with its tail
+    float least = 1;
+    for (size_t i = from; i < run.out.size(); ++i) least = std::min(least, run.out[i]);
+    CHECK(least >= live * 0.999f);
+    CHECK(maxStep(run.out, from - 1, run.out.size()) <= (level - live) / 240.0f * 1.1f);
+    CHECK_NEAR(run.out.back(), level, 1e-4);
+    CHECK(!e.meters().playing);  // waiting for its time
+    CHECK_EQ(e.playAtTimeLate(), int64_t{0});
+}
+
 // Play during a stop's tail (a pause and a quick resume): the tracks go ahead again at once. The stop's tail kept
 // every track previewing, and so live, for up to 30 s while the song sounded (previewing_).
 TEST(play_ahead_thread_quick_resume_goes_ahead) {

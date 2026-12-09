@@ -765,6 +765,9 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
             // A jump while playing: tracks whose history holds where it lands play on from there (aheadRewind) and
             // keep their rings; the rest are dropped as before.
             // (A count-in asked while playing is ignored: that Play is a jump too, #317.)
+            // A scheduled start (API 56) applies at once: playing, it stops as a Stop does (the rings fade, their tails
+            // come back: aheadStopped); the rings left are dropped at its start frame (aheadClearForStart).
+            if (c.scheduled) return AheadRoute::Apply;
             const bool jump = playing_ && !paused_;  // frozen, a Play ends the pause and starts as from a stop
             if (jump) {
                 aheadRewindMark(c);
@@ -914,6 +917,14 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
         default:
             return AheadRoute::Park;
     }
+}
+
+// A scheduled start's frame (API 56, startScheduled): every track still ahead is dropped first, as a Play from a stop
+// drops them (aheadRoute). False while a producer has not let go yet (it slips a sample).
+bool Engine::aheadClearForStart() noexcept {
+    if (aheadTracks_.load(std::memory_order_relaxed) == 0) return true;
+    for (int i = 0; i < PlayAhead::kTracks; ++i) ahead_->track(i).keepThroughSeek = false;  // none kept
+    return aheadDropAll(kAheadSeek);
 }
 
 // A Stop (endPlayback), or a callback after it: every ahead track's ring fades out over 5 ms (the preview chunks play

@@ -1662,3 +1662,43 @@ TEST(play_ahead_starved_share_is_the_lesser) {
     CHECK(std::fabs(Engine::aheadShareOf(0.9e9, 48000, 2e9, 480000, 48000, true) - 0.2) < 1e-9);
     CHECK_EQ(Engine::aheadShareOf(1e8, 4800, 1e8, 4800, 48000, false), -1.0);  // under a quarter second
 }
+
+// A scheduled start (API 56) with play-ahead on and a mix pool: silent to its frame, then the immediate Play's bits,
+// shifted, with the routed song's tracks going ahead after it as they do after a Play.
+TEST(play_ahead_routed_scheduled_start_plays_the_live_bits_from_its_frame) {
+    const ProjectSpec p = routedSong();
+    auto renderFrom = [&](int64_t k, bool pool, Engine::AheadStats* most) {
+        AheadScope scope(3000);
+        Engine e(48000);
+        CHECK(ok(e.setProject(p)));
+        if (pool) CHECK(e.startMixPool(2));
+        const int64_t t0 = 7'000'000'000;
+        if (k < 0) e.play();
+        else CHECK(e.playAtTime(0, t0 + k * 1'000'000'000 / 48000));
+        std::vector<float> out;
+        float l[480], r[480];
+        for (int c = 0; c < 400; ++c) {
+            e.setMidiClockForTest(t0 + int64_t{c} * 10'000'000);  // 480-frame callbacks: 10 ms each
+            e.process(l, r, 480);
+            out.insert(out.end(), l, l + 480);
+            if (most && e.aheadStats().tracks > most->tracks) *most = e.aheadStats();
+        }
+        return out;
+    };
+    const std::vector<float> live = renderFrom(-1, false, nullptr);
+    for (int64_t k : {int64_t{300}, int64_t{1500}}) {
+        for (bool pool : {false, true}) {
+            Engine::AheadStats most;
+            const std::vector<float> got = renderFrom(k, pool, &most);
+            bool silent = true;
+            for (int64_t i = 0; i < k; ++i) silent = silent && got[static_cast<size_t>(i)] == 0.0f;
+            CHECK(silent);
+            const std::vector<float> shifted(got.begin() + k, got.end());
+            const std::vector<float> want(live.begin(), live.begin() + static_cast<std::ptrdiff_t>(shifted.size()));
+            const size_t d = firstDiff(want, shifted);
+            if (d != SIZE_MAX) std::printf("     k %lld pool %d: first differing sample %zu\n", static_cast<long long>(k), pool ? 1 : 0, d);
+            CHECK(d == SIZE_MAX);
+            CHECK(most.tracks > 0);
+        }
+    }
+}
