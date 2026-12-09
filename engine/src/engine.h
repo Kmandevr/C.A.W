@@ -344,6 +344,14 @@ public:
     // sample after the last beat. 0 beats is play(). Its beats are the ticks (1/den notes) of the signature where
     // playback starts; with [bars], [beats] is bars (0..16) of that signature's ticks, so it starts on an accent.
     bool playCountIn(double fromStep, int beats, bool bars = false);
+    // A scheduled start (caw.h API 56): plays from [fromStep] at the first sample whose time on the MIDI clock (the
+    // callback-start clock positionAt reads) is at or after [timeNs]: the callback that takes it is silent up to that
+    // frame. Already past: at once, and playAtTimeLate reads how late. While playing, it first stops as stop() does.
+    // A stop, pause or another play before the time cancels it.
+    bool playAtTime(double fromStep, int64_t timeNs);
+    // How late (ns, >= 0) the last scheduled start sent was when the audio thread took it, or when a stall made it
+    // late (0: on time); -1 before the audio thread has taken that one (an earlier one's answer is not read as its).
+    int64_t playAtTimeLate() const noexcept;
     // How many Play commands (play, a count-in) have been sent (control thread): caw_audio_tune_buffer tells a new
     // playback from a long quiet one by it.
     uint64_t playsSent() const noexcept { return playCount_; }
@@ -841,6 +849,7 @@ private:
     int countInBar_ = 4;  // count-in ticks per bar (the signature where the playback starts)
     uint64_t countInPlayCount_ = 0;
     uint32_t countInTouchStamp_ = 0;
+    bool countInClicks_ = true;  // false: the wait is a scheduled start's (API 56), silent
     int clickLeft_ = 0, clickLen_ = 0;
     double clickPhase_ = 0, clickInc_ = 0, clickAmp_ = 0;
     std::atomic<float> clickVolume_{1.0f};
@@ -859,6 +868,15 @@ private:
     void takePreview() noexcept;  // once per callback, after takeToneRequest
     std::atomic<bool> previewTaken_{false};  // a track node played the sample preview this chunk (any mix thread)
     void startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp) noexcept;
+    void stopTransport() noexcept;              // a Stop's work while playing (Cmd::Stop, a scheduled start)
+    void schedulePlay(const Cmd& c) noexcept;   // a scheduled start (API 56), at a callback's first sample
+    void scheduleWait(int64_t ahead) noexcept;  // its frames left from [ahead] ns, or its start now
+    void scheduleCallback() noexcept;           // each callback's start while it waits
+    void startScheduled() noexcept;             // it lands at midiFrame_ (play-ahead's rings dropped first)
+    void publishLate(int64_t ns) noexcept;
+    void cancelJump() noexcept;                 // a held jump a scheduled start follows never lands
+    void applyOffline();                        // engine_project.cpp: send()'s offline applyCommands
+    bool aheadClearForStart() noexcept;         // engine_ahead.cpp: no track ahead (dropped as a Play from a stop)
     void startClick(bool accent) noexcept;
     double nextClick() noexcept;  // the click's next sample (0 when none sounds)
     double bpm_ = 120.0;
@@ -1102,6 +1120,14 @@ private:
     static constexpr double kFollowHysteresisBpm = 0.01;  // a smaller move isn't sent
     static constexpr double kFollowSmoothing = 0.5;       // each update goes this share of the way
     std::atomic<int64_t> cbTimeNs_{0}, cbPos_{-1};  // the last callback's start on the MIDI clock, and g_ then (-1: stopped)
+    int64_t cbNowNs_ = 0;  // audio thread: this callback's start on the MIDI clock (cbTimeNs_ publishes it)
+    int64_t cbSmoothNs_ = 0;  // audio thread: the same smoothed (midiOutClock_), which a scheduled start counts from
+    int64_t schedStartNs_ = 0;  // audio thread: the waiting scheduled start's time (API 56)
+    uint64_t schedSeq_ = 0;     // ... and its Play's count, which the late reading carries
+    // playAtTimeLate: the last scheduled start sent (control thread), and the audio thread's answer and whose it is.
+    std::atomic<uint64_t> schedSent_{0}, lateSeq_{0};
+    std::atomic<int64_t> lateNs_{0};
+    std::atomic<bool> offlineApply_{false};  // send() applies the queue offline (no callback's clock)
     std::vector<std::string> order_;  // layer ids in project order, for meters
     uint64_t playCount_ = 0;     // Play commands sent (control thread)
     uint32_t touchCounter_ = 0;  // knob moves (control thread); wraps, compared by difference

@@ -420,6 +420,8 @@ struct Engine::Cmd {
     uint32_t touchStamp = 0;   // Play: the last touch stamp before it (later stamps are touches after it)
     int countInBeats = 0;      // Play: beats of count-in clicks before it starts (bars when countInBars)
     bool countInBars = false;
+    bool scheduled = false;    // Play: a scheduled start (API 56) at startNs on the MIDI clock
+    int64_t startNs = 0;
     // Preview: what to do with preview [previewId] on [slot]: 0 note on, 1 glide to [pitch], 2 note off, 3 all off.
     int previewOp = 0;
     int32_t previewId = 0;

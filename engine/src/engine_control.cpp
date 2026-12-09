@@ -580,6 +580,36 @@ bool Engine::playCountIn(double fromStep, int beats, bool bars) {
     return true;
 }
 
+// API 56: the time is clamped to [0, 2^62] ns so the audio thread's arithmetic on it cannot overflow (a time before
+// the clock's zero is simply late; 2^62 ns is about 146 years).
+bool Engine::playAtTime(double fromStep, int64_t timeNs) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    drainRetired();
+    Cmd c;
+    c.type = Cmd::Play;
+    c.fromStep = fromStep;
+    c.scheduled = true;
+    c.startNs = std::clamp<int64_t>(timeNs, 0, int64_t{1} << 62);
+    c.playCount = playCount_ + 1;
+    c.touchStamp = touchCounter_;
+    schedSent_.store(c.playCount, std::memory_order_release);  // the late reading waits for this one's answer
+    if (!send(c)) return false;
+    playCount_ = c.playCount;
+    loudness_->requestReset();
+    return true;
+}
+
+// The audio thread publishes the lateness, then whose it is (lateSeq_, release); an answer for another start than
+// the last one sent (an earlier one still queued when this was sent) reads -1.
+int64_t Engine::playAtTimeLate() const noexcept {
+    const uint64_t sent = schedSent_.load(std::memory_order_acquire);
+    const uint64_t before = lateSeq_.load(std::memory_order_acquire);
+    const int64_t v = lateNs_.load(std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const uint64_t after = lateSeq_.load(std::memory_order_relaxed);
+    return sent != 0 && before == sent && after == sent ? v : -1;
+}
+
 bool Engine::setMetronome(bool on) {
     std::lock_guard<std::mutex> lock(ctl_);
     Cmd c;

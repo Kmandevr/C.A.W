@@ -243,8 +243,12 @@ extern "C" {
    the notes are released and instruments and effects ring out at full level (with tracks playing ahead, a 3 ms fade
    first). New: caw_engine_pause (a 2 ms fade out, then the engine freezes: silence, every state held),
    caw_engine_resume (on from the frozen sample after a 2 ms fade in, the same bits once it has passed; with nothing
-   paused, it plays from its step) and caw_engine_paused. Renders and exports are unchanged. */
-#define CAW_API_VERSION 55
+   paused, it plays from its step) and caw_engine_paused. Renders and exports are unchanged.
+   56 (2026-12-09): a scheduled play start (docs/engine.md "Scheduled start"): caw_engine_play_at_time plays from a
+   step at the first sample whose time on the MIDI clock (the one caw_engine_position_at reads) reaches a given time,
+   silent before it in that callback; caw_engine_play_at_time_late reads how late the last one arrived. Nothing else
+   changes. */
+#define CAW_API_VERSION 56
 /* The component index that names a layer's native instrument rather than one of its "components". */
 #define CAW_INSTRUMENT_INDEX 0xFFFFFFFFu
 /* A component index with this bit (API version 22) names component (index & ~CAW_NOTE_COMPONENT) of the layer's
@@ -559,6 +563,22 @@ CAW_API int32_t caw_engine_set_metronome(CawEngine* e, int32_t on);
 /* Ends every knob touch (a parameter set while playing overrides its lane until the next play), so the lanes rule
    again at once: the host's automation Touch mode calls it when a written control is let go. */
 CAW_API int32_t caw_engine_release_touches(CawEngine* e);
+/* API 56, a scheduled start (docs/engine.md "Scheduled start"): plays from `step` (as caw_engine_play_at: sixteenth
+   steps into the project loop, a step past 0 fading in over 10 ms) at the first sample whose time on the MIDI clock
+   (caw_midi_clock_ns: each callback's start, smoothed over the callbacks; without the output latency) is at or after
+   `time_ns`, the frames left worked out again at each callback so drift and skipped callbacks move the frame, not the
+   time. Silent until then (previews and ringing tails still sound, as in a count-in). On a steady clock and a time on
+   a whole sample, caw_engine_position_at(e, time_ns) then reads the step's frame. A time already reached when the
+   audio thread takes it starts at once (caw_engine_play_at_time_late says how late). While playing, the transport
+   first stops there as caw_engine_stop does, then waits; while paused, the pause ends silently first; behind a jump
+   still fading, the jump never lands. A caw_engine_stop, _pause, _play, _play_at, count-in or another scheduled start
+   before the time cancels it. An engine updated offline takes it as a Play at once. 1 when queued, 0 when the queue
+   stayed full or for a null engine. */
+CAW_API int32_t caw_engine_play_at_time(CawEngine* e, double step, int64_t time_ns);
+/* API 56: how late, in ns, the last caw_engine_play_at_time sent was when the audio thread took it, or when a stall
+   made it late (0: on time); -1 before the audio thread has taken that one (or when its queue was full), or for a null
+   engine. */
+CAW_API int64_t caw_engine_play_at_time_late(CawEngine* e);
 /* API 55: the transport stops at the next callback's first sample and its position stays there (the next
    caw_engine_play_at from that step goes on from it); notes are released and instruments and effects ring out at full
    level. While tracks play ahead (caw_engine_set_play_ahead) the song fades out over 3 ms first, and the position

@@ -239,6 +239,104 @@ void Engine::mixToneOnly(float* left, float* right, int frames, bool previewTake
 
 void Engine::setLiveCostScaleForTest(double scale) noexcept { gLiveCostScale.store(scale, std::memory_order_relaxed); }
 
+// A Stop's work (Cmd::Stop when not paused; a scheduled start while playing): the transport stops at this callback's
+// first sample and stays there.
+void Engine::stopTransport() noexcept {
+    if (playing_) {
+        // Owner, 2026-12-04: the transport stops here, at this callback's first sample, and stays there.
+        // MIDI out (API 47): notes end and the clock stops at once.
+        lanesOff(midiFrame_, false);
+        if (clockPorts_) clockSend(clockPorts_, midiFrame_, midibyte::kStop);
+        clockPorts_ = 0;
+        // Notes are released now and the instruments and effects ring out at full level, from their state
+        // at this sample (or on up from the level a resume's fade in, or a pause's fade out, had reached).
+        // Tracks playing ahead fade their rings out and come back with their tails (aheadStopped).
+        const double level = playLevel();
+        playing_ = false;
+        const int len = std::max(1, static_cast<int>(kStopSeconds * sr_));
+        endPlayback(static_cast<int>(std::lround((1.0 - level) * len)), len);
+    }
+    playRampIn_ = 0;
+    pauseFade_ = 0;
+}
+
+// A scheduled start (API 56), taken at a callback's first sample (applyCommands). While playing it stops first, as a
+// Stop (the tails ring on through the wait; play-ahead's rings fade as at a Stop: aheadRoute applies it at once); a
+// count-in it cancels ends its click here. Then the count-in's wait, without clicks, runs to the first sample at or
+// after its time on the smoothed callback clock (scheduleWait, again at each callback's start: scheduleCallback), and
+// startScheduled lands there. Both times are clamped to [0, 2^62] (playAtTime, the clocks), so the differences cannot
+// overflow. Taken offline (setProjectOffline applies the queue on the control thread: no callback, no clock), it
+// starts at once.
+void Engine::schedulePlay(const Cmd& c) noexcept {
+    clickLeft_ = 0;
+    stopTransport();
+    schedStartNs_ = c.startNs;
+    schedSeq_ = c.playCount;
+    countInClicks_ = false;
+    countInAt_ = 0;
+    countInFrom_ = c.fromStep;
+    countInPlayCount_ = c.playCount;
+    countInTouchStamp_ = c.touchStamp;
+    if (offlineApply_.load(std::memory_order_relaxed)) {
+        publishLate(0);
+        startScheduled();
+        return;
+    }
+    const int64_t ahead = c.startNs - cbSmoothNs_;
+    publishLate(ahead < 0 ? -ahead : 0);
+    scheduleWait(ahead);
+}
+
+// The frames from this callback's first sample to the scheduled time ([ahead] ns on), or the start now when it has
+// come: ceil, the arithmetic positionAt floors (a time on a whole sample lands on that sample).
+void Engine::scheduleWait(int64_t ahead) noexcept {
+    if (ahead > 0) {
+        countInLeft_ = std::max<int64_t>(1, static_cast<int64_t>(std::ceil(static_cast<double>(ahead) * sr_ / 1e9)));
+    } else {
+        countInLeft_ = 0;
+        startScheduled();
+    }
+}
+
+// Each callback's start while a scheduled start waits: the frames left are worked out again from its time and this
+// callback's clock, so the device's drift against the MIDI clock, skipped callbacks (a stall, an xrun), a stream
+// restart or a new rate move the frame, not the time. A stall past the time starts it here, late (publishLate).
+void Engine::scheduleCallback() noexcept {
+    if (countInLeft_ <= 0 || countInClicks_) return;
+    const int64_t ahead = schedStartNs_ - cbSmoothNs_;
+    if (ahead < 0) publishLate(-ahead);
+    scheduleWait(ahead);
+}
+
+// The scheduled start lands at midiFrame_: tracks still ahead (a Stop's rings still fading, a producer not yet let
+// go) are dropped first, as a Play from a stop drops them; while one has not let go, or the retire queue is full,
+// it slips a sample and tries again.
+void Engine::startScheduled() noexcept {
+    if (aheadClearForStart() && canRetire(static_cast<size_t>(2 * slotCount_))) {
+        startPlay(countInFrom_, countInPlayCount_, countInTouchStamp_);
+    } else {
+        countInLeft_ = 1;  // [Assumption] rare (play-ahead's thread lets go within a chunk); a sample later
+    }
+}
+
+void Engine::publishLate(int64_t ns) noexcept {
+    lateNs_.store(ns, std::memory_order_relaxed);
+    lateSeq_.store(schedSeq_, std::memory_order_release);
+}
+
+// A held jump whose Play a scheduled start follows at the head of the queue: it never lands (its Start would go out
+// to MIDI clock followers only to be stopped). The old position has faded out (the jump's fade ended), so it stops
+// there as a Stop does, its tails fading back in from that silence as after a Stop behind a landed jump.
+void Engine::cancelJump() noexcept {
+    jumpWait_ = false;
+    jumpFade_ = 0;
+    if (aheadTracks_.load(std::memory_order_relaxed) > 0)
+        for (int i = 0; i < PlayAhead::kTracks; ++i) ahead_->track(i).keepThroughSeek = false;  // nothing rewinds
+    playRampLen_ = std::max(1, static_cast<int>(kStopSeconds * sr_));
+    playRampIn_ = playRampLen_;  // level 0: the jump's fade out ended
+    stopTransport();
+}
+
 void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp) noexcept {
     playing_ = true;
     aheadGroupCap_ = aheadGroupCapDefault_;  // play-ahead: a group underrun's smaller cap lasts until Play
@@ -616,7 +714,8 @@ void Engine::applyCommands() noexcept {
         // A jump (#317): its Play is held while the old position fades out, and a burst of Plays (a cursor dragged)
         // collapses to the last; the commands behind it wait until it lands.
         const bool replaces = jumpWait_;
-        if (c.type == Cmd::Play && (replaces || jumpStart(c))) {
+        // (A scheduled start, API 56, is never a jump: it stops what plays and waits for its time, schedulePlay.)
+        if (c.type == Cmd::Play && !c.scheduled && (replaces || jumpStart(c))) {
             if (!cmds_->pop(c)) break;
             // A Play that replaces the held one may land where the tracks the first kept have no history.
             letGoDue = letGoDue || replaces;
@@ -712,6 +811,11 @@ bool Engine::jumpStart(const Cmd& c) noexcept {
 // takes its rings back (aheadRoute, with nothing heard: no ring fades). False while a producer has not let go yet:
 // it stays silent and tries again at the next callback's start.
 bool Engine::landJump() noexcept {
+    Cmd next;
+    if (cmds_->peek(next) && next.type == Cmd::Play && next.scheduled) {  // API 56: a scheduled start takes over
+        cancelJump();
+        return true;
+    }
     Cmd& c = *jumpPlay_;
     if (aheadTracks_.load(std::memory_order_relaxed) > 0 && aheadRoute(c) == AheadRoute::Wait) return false;
     applyCommand(c);  // startPlay: the new position fades in over 10 ms
@@ -1093,7 +1197,12 @@ void Engine::applyCommand(Cmd& c) noexcept {
             }
             case Cmd::Play:
                 if (paused_) endPauseSilently();  // what was frozen never sounds: the Play starts as from a stop
-                countInLeft_ = 0;
+                countInLeft_ = 0;  // a Play cancels a count-in or a scheduled start still waiting
+                countInClicks_ = true;
+                if (c.scheduled) {
+                    schedulePlay(c);
+                    break;
+                }
                 if (c.countInBeats > 0 && stepLen_ > 0 && !playing_) {
                     // Count-in: clicks first; process() starts the playback when they end. Its beats are the
                     // metronome's ticks (1/den notes) at the tempo and signature where the playback starts.
@@ -1125,22 +1234,7 @@ void Engine::applyCommand(Cmd& c) noexcept {
                     endPauseSilently();
                     break;
                 }
-                if (playing_) {
-                    // Owner, 2026-12-04: the transport stops here, at this callback's first sample, and stays there.
-                    // MIDI out (API 47): notes end and the clock stops at once.
-                    lanesOff(midiFrame_, false);
-                    if (clockPorts_) clockSend(clockPorts_, midiFrame_, midibyte::kStop);
-                    clockPorts_ = 0;
-                    // Notes are released now and the instruments and effects ring out at full level, from their state
-                    // at this sample (or on up from the level a resume's fade in, or a pause's fade out, had reached).
-                    // Tracks playing ahead fade their rings out and come back with their tails (aheadStopped).
-                    const double level = playLevel();
-                    playing_ = false;
-                    const int len = std::max(1, static_cast<int>(kStopSeconds * sr_));
-                    endPlayback(static_cast<int>(std::lround((1.0 - level) * len)), len);
-                }
-                playRampIn_ = 0;
-                pauseFade_ = 0;
+                stopTransport();
                 break;
             case Cmd::Pause:
                 if (c.flag) {
@@ -1343,8 +1437,7 @@ static void expressionAt(const NoteExpression& x, double into, double len, doubl
 // frame in this callback. A message for a track that is not running wakes it as a preview does, so a key played
 // while stopped is heard.
 void Engine::takeDeviceMidi(int frames) noexcept {
-    const int64_t test = midiClockTest_.load(std::memory_order_relaxed);
-    const int64_t now = test >= 0 ? test : midiClockNs();
+    const int64_t now = cbNowNs_;  // read once at the callback's start (process), so a scheduled start agrees with it
     cbTimeNs_.store(now, std::memory_order_relaxed);
     cbPos_.store(playing_ ? g_ : -1, std::memory_order_release);
     midiChunkFrom_ = 0;
@@ -1736,8 +1829,7 @@ void Engine::endPauseSilently() noexcept {
 // control change, pressure, a bend, a program) only its latest value, so a pause of any length fills no more of the
 // list than the controllers moved.
 void Engine::holdDeviceMidi() noexcept {
-    const int64_t test = midiClockTest_.load(std::memory_order_relaxed);
-    cbTimeNs_.store(test >= 0 ? test : midiClockNs(), std::memory_order_relaxed);
+    cbTimeNs_.store(cbNowNs_, std::memory_order_relaxed);
     cbPos_.store(-1, std::memory_order_release);
     auto sameValue = [](const Midi2Event& a, const Midi2Event& b) noexcept {
         if (a.type != b.type || a.target != b.target || a.group != b.group || a.channel != b.channel) return false;
@@ -3564,13 +3656,17 @@ void Engine::process(float* left, float* right, int frames) noexcept {
     {
         const int64_t test = midiClockTest_.load(std::memory_order_relaxed);
         const int64_t now = test >= 0 ? test : midiClockNs();
-        // Smoothed over the callbacks (CallbackClock), so the wake-up's own jitter isn't in the messages' times.
-        midiOutAnchorNs_ = midiOutClock_.anchor(now, frames, sr_) + midiOutLatencyNs_.load(std::memory_order_relaxed) +
+        cbNowNs_ = now;  // this callback's start, for positionAt (takeDeviceMidi)
+        // Smoothed over the callbacks (CallbackClock), so the wake-up's own jitter isn't in the messages' times, nor
+        // in a scheduled start's (API 56).
+        cbSmoothNs_ = midiOutClock_.anchor(now, frames, sr_);
+        midiOutAnchorNs_ = cbSmoothNs_ + midiOutLatencyNs_.load(std::memory_order_relaxed) +
             static_cast<int64_t>(std::llround(static_cast<double>(midiOutDelayFrames_.load(std::memory_order_relaxed)) * 1e9 / sr_));
         midiOutQ_->beginCallback();
         midiFrame_ = 0;
     }
     applyCommands();
+    scheduleCallback();  // a scheduled start waiting (API 56): its frame from this callback's clock
     updateSolo();
     // The pool for this callback (speed phase 5c); idle workers sleep at once while nothing plays. Speed phase 5d:
     // a wake goes out now, so sleeping workers are up by the first level (the chunk's planning runs meanwhile).
@@ -3590,7 +3686,8 @@ void Engine::process(float* left, float* right, int frames) noexcept {
     mixOn_.store(mixParallel_, std::memory_order_relaxed);
     if (pool_) {
         const PartScope pool(parts(), Part::MixPool);
-        const bool idle = !mixParallel_ || paused_ || (!playing_ && !previewing_ && countInLeft_ == 0);
+        // (A scheduled start's silent wait, API 56, is idle too: it may last minutes.)
+        const bool idle = !mixParallel_ || paused_ || (!playing_ && !previewing_ && (countInLeft_ == 0 || !countInClicks_));
         pool_->park(idle);
         // Only when the last callback handed the pool a level: a project whose levels have one busy node each
         // (one heavy instrument) never has idle workers spinning beside the callback (on a hyperthreaded core they
@@ -3641,7 +3738,8 @@ void Engine::process(float* left, float* right, int frames) noexcept {
                     std::fill(right + i, right + i + m, 0.0f);
                     mixToneOnly(left + i, right + i, m);
                 }
-                for (int j = 0; j < done; ++j) {
+                // (A scheduled start's wait, API 56, is the same without the clicks.)
+                for (int j = 0; j < done && countInClicks_; ++j) {
                     if (countInAt_ % countInBeat_ == 0) startClick((countInAt_ / countInBeat_) % std::max(1, countInBar_) == 0);
                     ++countInAt_;
                     const float v = static_cast<float>(nextClick());
@@ -3652,7 +3750,8 @@ void Engine::process(float* left, float* right, int frames) noexcept {
                 i += done;
                 midiFrame_ = i;  // a Play here sends its clock and programs from this frame
                 if (countInLeft_ == 0) {
-                    if (canRetire(static_cast<size_t>(2 * slotCount_))) startPlay(countInFrom_, countInPlayCount_, countInTouchStamp_);
+                    if (!countInClicks_) startScheduled();  // API 56
+                    else if (canRetire(static_cast<size_t>(2 * slotCount_))) startPlay(countInFrom_, countInPlayCount_, countInTouchStamp_);
                     else countInLeft_ = 1;  // [Assumption] a full retire queue is rare; the start slips by a sample
                 }
                 continue;

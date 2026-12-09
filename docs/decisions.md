@@ -6,6 +6,13 @@ updated: 2026-12-09
 
 # Decisions
 
+## 2026-12-09: A scheduled play start (owner-approved proposal; the details are Claude's choices)
+
+- **Owner-approved:** a new `caw_engine_play_at_time(e, step, time_ns)`, the inverse of `caw_engine_position_at`, so a start is sample-accurate on the MIDI clock instead of whenever a queued command lands (for playing together; the session protocol and UI are not built).
+- **Chosen:** C API 56 ([engine](engine.md#scheduled-start-api-56)). The time is on the callback-start clock `position_at` reads (no output latency: the caller subtracts its own), the start is the first sample at or after it, and the wait reuses the count-in's path without clicks, so cancelling, previews, tails, play-ahead and the mix pool behave as they do during a count-in. The return value stays the queue status of the other transport calls; lateness is a separate reading, `caw_engine_play_at_time_late` (ns late when taken, 0 on time, -1 not taken yet), so a host can tell a peer how far off it started.
+- **Chosen (Claude, small):** while playing, a scheduled start stops the transport as a Stop does and then waits, rather than jumping at the time (a jump fades the old position out over 5 ms first, which would land late); while paused, the pause ends silently first. A time outside [0, 2^62] ns is clamped.
+- **Audio review (2026-12-09, same day):** the wait counts from the smoothed callback clock MIDI out uses (its delay-locked loop: no wake-up jitter, a reset on a stall) and is worked out again at each callback's start, so drift, skipped callbacks or a restart move the frame, not the time (before, a frame count fixed when the command was taken). With play-ahead it applies at once as a Stop (the rings' tails kept) and drops what is still ahead at its start frame (before, it took a seek's drop-all and the song played on for its callbacks). It ends a count-in click it cancels, cancels a held jump instead of landing it (no MIDI Start then Stop), parks the mix pool through the wait, reads the lateness only for the last start sent (a Play count published with it), and an offline update starts a queued one at once rather than counting from no clock.
+
 ## 2026-12-09: Session text chat
 
 - **Owner:** live collaboration's switch-on includes text chat only (no voice or video), in the existing theme with the control kit; chat is treated like the song (2026-12-03 privacy: only the host and those given a copy keep the song; telemetry collects nothing about it): memory only, cleared when the session ends or you leave.

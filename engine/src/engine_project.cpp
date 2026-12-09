@@ -169,15 +169,23 @@ void Engine::drainRetired() {
     aheadCollect();  // play-ahead's arrays a new memory budget replaced
 }
 
+// The control thread applying the queue for an offline update (no audio callback can run): a scheduled start taken
+// here has no callback clock and starts at once (schedulePlay).
+void Engine::applyOffline() {
+    offlineApply_.store(true, std::memory_order_relaxed);
+    applyCommands();
+    offlineApply_.store(false, std::memory_order_relaxed);
+}
+
 bool Engine::send(const Cmd& c) {
     // Reclaim completed objects before publishing more work. This also makes room
     // for the audio thread to transfer any pending retirements into the SPSC queue.
     drainRetired();
-    if (offlineControl_) applyCommands();
+    if (offlineControl_) applyOffline();
     // The audio thread empties the queue every callback; offline installation drains it synchronously.
     for (int tries = 0; !cmds_->push(c); ++tries) {
         drainRetired();
-        if (offlineControl_) applyCommands();
+        if (offlineControl_) applyOffline();
         if (tries > sendRetries_) {
             delete c.pattern;  // audio stalled; drop rather than hang the app
             delete c.automation;
@@ -193,7 +201,7 @@ bool Engine::send(const Cmd& c) {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    if (offlineControl_) applyCommands();
+    if (offlineControl_) applyOffline();
     return true;
 }
 

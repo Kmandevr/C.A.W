@@ -316,6 +316,12 @@ int32_t caw_engine_play_at(CawEngine* e, double step) {
     return e && e->engine->play(step) ? 1 : 0;
 }
 
+int32_t caw_engine_play_at_time(CawEngine* e, double step, int64_t time_ns) {
+    return e && e->engine->playAtTime(step, time_ns) ? 1 : 0;
+}
+
+int64_t caw_engine_play_at_time_late(CawEngine* e) { return e ? e->engine->playAtTimeLate() : -1; }
+
 int32_t caw_engine_play_count_in(CawEngine* e, double step, int32_t beats) {
     return e && e->engine->playCountIn(step, beats) ? 1 : 0;
 }
