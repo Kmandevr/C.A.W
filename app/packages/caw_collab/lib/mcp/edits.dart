@@ -3,6 +3,7 @@
 // the user's Allow once, Allow always or Deny, which only the app can give. Applied edits keep their inverses so an AI
 // can undo its own edit while nothing has changed or been put inside what it changed. Kept across restarts (bounded).
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import '../codec.dart' show opFromJson, opFromJsonBody;
@@ -347,6 +348,8 @@ class AgentEditBook {
       } on EditRefused catch (e) {
         throw EditRefused('op $i: ${e.message}');
       }
+      final wrong = _wrongType(op, tree);
+      if (wrong != null) throw EditRefused('op $i: $wrong');
       final change = _describe(op, tree);
       if (workspace.isNative(op, tree) && (workspace.liveSession || !workspace.nativeTrusted(op, tree))) {
         category = AgentCategory.native;
@@ -424,6 +427,43 @@ class AgentEditBook {
         throw EditRefused(e.message);
       }
     };
+  }
+
+  /// Why [op] gives a field a value of another JSON type than the project holds there (the field's value before a
+  /// set, or the same field of a sibling of that kind for an insert), naming the field; null when it fits.
+  static String? _wrongType(Op op, CollabTree before) {
+    String? kindOf(Object? v) => switch (v) {
+          null => null,
+          bool() => 'true or false',
+          num() => 'a number',
+          String() => 'a string',
+          List() => 'a list',
+          Map() => 'an object',
+          _ => null,
+        };
+    String? clash(String kind, String field, Object? had, Object? value) {
+      final want = kindOf(had), got = kindOf(value);
+      if (want == null || got == null || want == got) return null;
+      return '$kind field "$field" takes $want, not $got (${jsonEncode(value)})';
+    }
+    switch (op) {
+      case SetOp(:final node, :final field, :final value):
+        final n = before.node(node);
+        return n == null ? null : clash(n.kind, field, n.fields[field], value);
+      case InsertOp(:final parent, :final list, :final kind, :final fields):
+        final like = [
+          for (final id in before.children(parent, list).take(32))
+            if (before.node(id)!.kind == kind) before.node(id)!,
+        ];
+        for (final MapEntry(:key, :value) in fields.entries) {
+          final had = like.map((n) => n.fields[key]).where((v) => v != null).firstOrNull;
+          final c = clash(kind, key, had, value);
+          if (c != null) return c;
+        }
+        return null;
+      default:
+        return null;
+    }
   }
 
   /// Whether [op] (already applied to [after]) adds a track: an insert of one, or bringing one back.

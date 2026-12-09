@@ -8,11 +8,12 @@ import 'dart:math' as math;
 
 import '../ids.dart' show rootId;
 import '../tree.dart';
-import '../ops.dart' show InsertOp;
+import '../ops.dart' show InsertOp, MoveOp, Op, SetOp, TextOp;
 import 'agent_guide.dart';
 import 'edits.dart';
 import 'messages.dart';
 import 'more_tools.dart';
+import 'native_tools.dart';
 import 'permissions.dart';
 import 'settings.dart';
 import 'tools.dart';
@@ -121,25 +122,25 @@ class CawAgentTools implements McpToolHost {
           'many clips, devices, sends and lanes it holds.', inputSchema: _empty, readOnly: true, idempotent: true),
           AgentCategory.read),
       (McpTool(name: 'caw_read_node', title: 'Read a node', description: 'One node of the project tree ("root" for the '
-          'project): kind, fields and children, to depth 0-3. Large field values are left out; pass "field" to read one '
-          'whole.', inputSchema: _obj({'id': _str, 'depth': {'type': 'integer', 'minimum': 0, 'maximum': 3}, 'field': _str,
-            'fields': {'type': 'array', 'items': _str, 'maxItems': 64, 'description': 'only these fields, whole'}}, ['id']),
+          'project): kind, fields and children, to depth 0-3. Large values are left out; "fields" reads them. A device\'s '
+          'params list only values away from their defaults unless all: true.',
+          inputSchema: _obj({'id': _str, 'depth': {'type': 'integer', 'minimum': 0, 'maximum': 3}, 'field': _str,
+            'fields': {'type': 'array', 'items': _str, 'maxItems': 64, 'description': 'only these, whole: a field, a '
+                'path ("params.a1_level") or a prefix ("params.a1_*")'},
+            'all': {'type': 'boolean', 'description': 'a device\'s params at their defaults too'}}, ['id']),
           readOnly: true, idempotent: true), AgentCategory.read),
-      (McpTool(name: 'caw_read_code', title: 'Read pattern text', description: 'A pattern\'s text by node id: the '
-          'piano roll\'s Text view (header, then "at note(s) len vel extras" lines; at and len in sixteenth steps), '
-          'decoded from the MIDI the project stores; caw_write_pattern takes the same text back. Without an id, every '
-          'pattern with its name and text length.', inputSchema: _obj({'id': {..._str, 'description': 'a pattern node id'}}),
+      (McpTool(name: 'caw_read_code', title: 'Read pattern text', description: 'A pattern\'s text by node id (header, then "at '
+          'note(s) len vel extras" lines in sixteenth steps), as caw_write_pattern takes it. Without an id, every '
+          'pattern\'s name and text length.', inputSchema: _obj({'id': {..._str, 'description': 'a pattern node id'}}),
           readOnly: true, idempotent: true), AgentCategory.read),
-      (McpTool(name: 'caw_read_notes', title: 'Read notes', description: 'A pattern\'s notes (by pattern or clip node '
-          'id): its pattern text, its length in bars and beats, and each note with bar and beat (1-based, within the '
-          'pattern), name and MIDI number, length in beats, velocity, and MPE bend in semitones over the note; plus the '
-          'clips that play it with their song bars.',
+      (McpTool(name: 'caw_read_notes', title: 'Read notes', description: 'A pattern\'s notes (pattern or clip id): its '
+          'text and length, each note with bar and beat (1-based), name, MIDI number, length, velocity and MPE bend, and '
+          'the clips playing it.',
           inputSchema: _obj({'id': {..._str, 'description': 'a pattern or clip node id'}}, ['id']),
           readOnly: true, idempotent: true), AgentCategory.read),
-      (McpTool(name: 'caw_harmony', title: 'Harmony', description: 'What sounds across the pitched, unmuted tracks over '
-          'a span (default the loop range, else the first 32 bars), per step (default one beat) and per bar: the '
-          'pitches with MPE bends and the instrument\'s transpose applied, the bass, a chord label, and the key the notes '
-          'play (Krumhansl-Kessler estimate with confidence, the bass tonic and mode) against the project\'s key field.',
+      (McpTool(name: 'caw_harmony', title: 'Harmony', description: 'What sounds across the pitched tracks over a span '
+          '(default the loop range, else 32 bars), per step and per bar: pitches (bends and transpose applied), the '
+          'bass, a chord label, and the key the notes play with its confidence.',
           inputSchema: _obj({
             'start': positionSchema,
             'end': {...positionSchema, 'description': 'where it ends, not included ({"bar": 17} ends after bar 16)'},
@@ -179,11 +180,12 @@ class CawAgentTools implements McpToolHost {
             'additionalProperties': false,
           }, readOnly: true, idempotent: true), AgentCategory.read),
       (const McpTool(name: 'caw_device_params', title: 'Device values', description: 'A device\'s values as they play '
-          '(its own, else its preset\'s, else the defaults) with choice labels; prefix narrows them.', inputSchema: {
+          '(its own, else its preset\'s) that differ from the defaults, with choice labels; prefix narrows them.', inputSchema: {
             'type': 'object',
             'properties': {
               'device': {'type': 'string', 'description': 'the device\'s node id'},
               'prefix': {'type': 'string'},
+              'all': {'type': 'boolean', 'description': 'values at their defaults too'},
             },
             'required': ['device'],
             'additionalProperties': false,
@@ -221,6 +223,8 @@ class CawAgentTools implements McpToolHost {
             'mute': {'type': 'boolean'}, 'solo': {'type': 'boolean'}, 'color': {'type': 'integer', 'minimum': 0, 'maximum': 7},
             'output': _str,
             'parent': {..._str, 'description': 'a folder track\'s id to move it into, or "root" to take it out'},
+            'index': {'type': 'integer', 'minimum': 0, 'description': 'its place among its folder\'s tracks, 0 first'},
+            'length_beats': {'type': 'number', 'minimum': 0, 'description': 'an old clipless track\'s length; 0 follows the loop'},
             'scale_automation': {'type': 'boolean', 'description': 'the volume is automated: scale the lane\'s points '
                 'by new volume / old instead'},
             'sends': {'type': 'array', 'maxItems': 8, 'items': _obj({'to': _str,
@@ -239,11 +243,12 @@ class CawAgentTools implements McpToolHost {
               'properties': {'track': _str, 'tap': {'type': 'string', 'enum': ['pre', 'post']}}, 'required': ['track'],
               'additionalProperties': false},},
               ['component'])), null),
-      (McpTool(name: 'caw_set_device', title: 'Set a device', description: 'Loads a preset (built-in or the user\'s '
-          'own, caw_list_presets) into a device, every value at once, bypasses it, or sets its sidechain key. One undoable '
-          'edit.',
+      (McpTool(name: 'caw_set_device', title: 'Set a device', description: 'Loads a preset (caw_list_presets) into a '
+          'device, bypasses it, sets its sidechain key, or moves it in its chain or to another track. One undoable edit.',
           inputSchema: _obj({'device': {..._str, 'description': 'the device\'s node id'},
             'preset': {..._str, 'description': 'its "preset" from caw_list_presets'}, 'bypass': {'type': 'boolean'},
+            'index': {'type': 'integer', 'minimum': 0, 'description': 'its place in its chain, 0 first'},
+            'track': {..._str, 'description': 'move it to this track\'s effects, or "master"'},
             'key': {'description': 'a sidechain key {"track": <track id>, "tap": "pre" or "post"}, or false to remove '
                 'it', 'anyOf': [{'type': 'boolean', 'const': false}, {'type': 'object',
               'properties': {'track': _str, 'tap': {'type': 'string', 'enum': ['pre', 'post']}}, 'required': ['track'],
@@ -268,15 +273,15 @@ class CawAgentTools implements McpToolHost {
           'to a WAV in the project (optionally onto a track) or the file library; asks the user. See caw_help.',
           inputSchema: _renderSchema), AgentCategory.render),
       (const McpTool(name: 'caw_analyse', title: 'Analyse audio', description: 'Renders a span of the mix or one track '
-          'without keeping it and measures it: peak, RMS, crest (peak over RMS), stereo correlation and side-to-mid, '
-          'integrated loudness (LUFS), octave-band levels, onset times, a phone-speaker view (loudness above 150 Hz), '
-          'the strongest pitch classes per beat and the audio\'s root and key. Default span: the loop range, else '
-          'the song, cut to 20 s (the result says so); keep spans short so the reply arrives through the tunnel.',
+          'and measures it: peak, RMS, crest, stereo, LUFS, octave bands, onsets, a phone-speaker view, pitch classes '
+          'per beat, root and key. Default span: the loop range, else the song, cut to 20 s; keep spans short.',
           inputSchema: _analyseSchema, readOnly: true, idempotent: true), AgentCategory.read),
       (const McpTool(name: 'caw_help', title: 'Guide', description: 'The full guide: the workflow, the facts about '
           'C.A.W\'s projects (pattern text, MPE bends, loop range, clip loops, what asks the user, render limits) and '
           'every tool with an example call and its pitfalls.', inputSchema: _empty, readOnly: true, idempotent: true), null),
       ...moreToolDefs,
+      ...nativeToolDefs,
+      ...mixToolDefs,
       (cawNoteTool, null),
     ])
       d.$1.name: d,
@@ -289,14 +294,45 @@ class CawAgentTools implements McpToolHost {
   /// answers with the first call's result) and `label` (what the user sees for the edit).
   static final List<McpTool> _tools = [
     for (final d in _defs.values)
-      d.$1.readOnly || d.$1.name == 'caw_help' || d.$1.name == 'caw_status' ? d.$1 : _withCallerArgs(d.$1),
+      _revisionReads.contains(d.$1.name)
+          ? _withSince(d.$1)
+          : d.$1.readOnly || d.$1.name == 'caw_help' || d.$1.name == 'caw_status' ? d.$1 : _withCallerArgs(d.$1),
   ];
+
+  /// The reads that take `if_changed_since` and answer with the project's `revision`.
+  static const _revisionReads = {'caw_context', 'caw_project_summary', 'caw_list_tracks', 'caw_read_node',
+    'caw_read_code', 'caw_read_notes', 'caw_harmony'};
+
+  static McpTool _withSince(McpTool t) => McpTool(name: t.name, title: t.title, description: t.description,
+      inputSchema: {
+        ...t.inputSchema,
+        'properties': {
+          ...?(t.inputSchema['properties'] as Map?)?.cast<String, Object?>(),
+          'if_changed_since': {'type': 'integer', 'description': 'a revision'},
+        },
+      },
+      readOnly: t.readOnly, destructive: t.destructive, idempotent: t.idempotent);
+
+  /// The project's revision: it moves whenever the tree or what reads show beside it (the view) differs from when it
+  /// was last asked. It starts from the clock, so a restarted connector never repeats an earlier number.
+  int? _revision() {
+    final t = workspace.readTree();
+    if (t == null) return null;
+    final seen = '${jsonEncode(t.snapshot())}\u0000${workspace.viewKey}';
+    if (seen != _seen) {
+      _seen = seen;
+      _rev++;
+    }
+    return _rev;
+  }
+
+  String? _seen;
+  int _rev = DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   static McpTool _withCallerArgs(McpTool t) {
     final props = Map<String, Object?>.of((t.inputSchema['properties'] as Map?)?.cast<String, Object?>() ?? const {});
-    props['request_key'] = {'type': 'string', 'maxLength': 64, 'description': 'your own id for this call: a repeat '
-        'with the same key (after a lost reply) gives the first result instead of doing it twice'};
-    props.putIfAbsent('label', () => {'type': 'string', 'maxLength': 80, 'description': 'what the user sees for it'});
+    props['request_key'] = {'type': 'string', 'maxLength': 64, 'description': 'a repeat gives the first result'};
+    props.putIfAbsent('label', () => {'type': 'string', 'maxLength': 80, 'description': 'shown to the user'});
     return McpTool(name: t.name, title: t.title, description: t.description,
         inputSchema: {...t.inputSchema, 'properties': props}, readOnly: t.readOnly, destructive: t.destructive,
         idempotent: t.idempotent);
@@ -343,7 +379,8 @@ class CawAgentTools implements McpToolHost {
   Future<ToolResult> _call(String name, Map<String, Object?> a, McpCaller caller) async {
     final category = categoryOf(name);
     // Asking for a render's result is no new render: it was allowed when it started.
-    final polling = (name == 'caw_render' || name == 'caw_analyse') && a.length == 1 && a['job'] != null;
+    final polling = (name == 'caw_render' || name == 'caw_analyse' || _mixTools.contains(name)) && a.length == 1 &&
+        a['job'] != null;
     if (category != null && !polling) {
       final Gate g;
       try {
@@ -387,6 +424,18 @@ class CawAgentTools implements McpToolHost {
   }
 
   Future<ToolResult> _run(String name, Map<String, Object?> a, McpCaller caller) async {
+    if (!_revisionReads.contains(name)) return _runTool(name, a, caller);
+    final since = a['if_changed_since'];
+    if (since != null && since is! int) throw ArgumentError('if_changed_since is a revision number (caw_context gives it)');
+    final before = _revision();
+    if (since != null && since == before) return _data({'unchanged': true, 'revision': before});
+    final r = await _runTool(name, {...a}..remove('if_changed_since'), caller);
+    final data = r.structured;
+    if (r.isError || data == null || before == null) return r;
+    return _data({...data, 'revision': before});
+  }
+
+  Future<ToolResult> _runTool(String name, Map<String, Object?> a, McpCaller caller) async {
     switch (name) {
       case 'caw_status':
         return _data(_status());
@@ -400,13 +449,19 @@ class CawAgentTools implements McpToolHost {
         if (depth < 0 || depth > 3) throw ArgumentError('depth must be 0 to 3');
         final field = _text(a, 'field', required: false);
         final only = _strings(a, 'fields', 64);
+        final everything = _flag(a, 'all') ?? false;
         return _withTree((t) {
           if (t.node(id) == null || !t.isVisible(id)) return null;
-          if (field != null) return {'id': id, 'field': field, 'value': t.node(id)!.fields[field]};
+          final fields = _shownFields(t, id, everything);
+          if (field != null) return {'id': id, 'field': field, 'value': fields[field]};
           final times = const {'clip', 'audio_clip'}.contains(t.node(id)!.kind) ? workspace.clipTimes(id) : null;
-          final out = {..._node(t, id, depth), 'time': ?times};
-          // Only the fields asked, whole (no cut), for this node.
-          if (only != null) out['fields'] = {for (final f in only) if (t.node(id)!.fields.containsKey(f)) f: t.node(id)!.fields[f]};
+          final out = {..._node(t, id, depth, shown: fields), 'time': ?times};
+          // Only the fields asked, whole (no cut), for this node: a field, a path into a map field, or a prefix.
+          if (only != null) {
+            out['fields'] = {
+              for (final f in only) f: ?_fieldPath(fields, f),
+            };
+          }
           return out;
         }, missing: 'No node $id');
       case 'caw_read_code':
@@ -472,7 +527,7 @@ class CawAgentTools implements McpToolHost {
         return r == null ? ToolResult.error('No component $component (caw_list_components)') : _data(r);
       case 'caw_device_params':
         final device = _text(a, 'device')!;
-        final r = workspace.deviceParams(device, prefix: _text(a, 'prefix', required: false));
+        final r = workspace.deviceParams(device, prefix: _text(a, 'prefix', required: false), all: _flag(a, 'all') ?? false);
         return r == null ? ToolResult.error('No device $device (caw_context lists them)') : _data(r);
       case 'caw_propose_edit':
         final p = book.preview(_ops(a), agent: agent);
@@ -532,7 +587,8 @@ class CawAgentTools implements McpToolHost {
                 pan: num01('pan', -1, 1), mute: flag('mute'), solo: flag('solo'), color: color as int?,
                 output: _text(a, 'output', required: false),
                 sends: [for (final s in (sends as List?) ?? const []) AgentSend.parse(s)],
-                scaleAutomation: _flag(a, 'scale_automation') ?? false, parent: _text(a, 'parent', required: false)),
+                scaleAutomation: _flag(a, 'scale_automation') ?? false, parent: _text(a, 'parent', required: false),
+                index: _int(a, 'index'), lengthBeats: num01('length_beats', 0, 1048576)),
             'Change ${_nameOf(track)}: ${_trackChanges(a)}', name, caller);
       case 'caw_add_device':
         final inst = _flag(a, 'instrument'), replace = _flag(a, 'replace');
@@ -550,12 +606,18 @@ class CawAgentTools implements McpToolHost {
         final device = _text(a, 'device')!, preset = _text(a, 'preset', required: false), bypass = _flag(a, 'bypass');
         final rawKey = a['key'];
         final key = rawKey == null || rawKey == false ? null : AgentKey.parse(rawKey);
-        if (preset == null && bypass == null && !a.containsKey('key')) throw ArgumentError('give preset, bypass or key');
-        return _action(SetDeviceAction(device: device, preset: preset, bypass: bypass, key: key, clearKey: rawKey == false),
+        final index = _int(a, 'index'), to = _text(a, 'track', required: false);
+        if (index != null && index < 0) throw ArgumentError('index must be 0 or more');
+        if (preset == null && bypass == null && !a.containsKey('key') && index == null && to == null) {
+          throw ArgumentError('give preset, bypass, key, index or track');
+        }
+        return _action(SetDeviceAction(device: device, preset: preset, bypass: bypass, key: key, clearKey: rawKey == false,
+            index: index, toTrack: to),
             [if (preset != null) 'Load preset $preset into ${_nameOf(device)}',
               if (bypass != null) '${bypass ? 'Bypass' : 'Un-bypass'} ${_nameOf(device)}',
               if (key != null) 'Key ${_nameOf(device)} from ${_nameOf(key.track)} (${key.pre ? 'pre' : 'post'} fader)',
-              if (rawKey == false) 'Remove the key of ${_nameOf(device)}'].join('; '), name, caller);
+              if (rawKey == false) 'Remove the key of ${_nameOf(device)}',
+              if (to != null || index != null) 'Move ${_nameOf(device)}${to == null ? '' : ' to ${to == 'master' ? 'the master' : _nameOf(to)}'}'].join('; '), name, caller);
       case 'caw_list_presets':
         final kind = _text(a, 'kind', required: false);
         if (kind != null && kind != 'device' && kind != 'track') throw ArgumentError('kind is device or track');
@@ -582,6 +644,8 @@ class CawAgentTools implements McpToolHost {
           return _awaitRender(f, name, caller, job as String);
         }
         return _awaitRender(name == 'caw_render' ? workspace.renderer.render(a) : workspace.renderer.analyse(a), name, caller);
+      case 'caw_level' || 'caw_master' || 'caw_mix_check':
+        return _mix(name, a, caller);
       case 'caw_context':
         final c = workspace.context();
         return c == null ? ToolResult.error('No project is open in C.A.W') : _data(c);
@@ -592,9 +656,48 @@ class CawAgentTools implements McpToolHost {
         final n = messages.add(kind, text, agent: agent, client: caller.label);
         return _data({'shown': true, if (n.cut) 'cutTo': AgentMessages.maxChars});
     }
-    final more = moreAction(name, a);
+    final more = moreAction(name, a) ?? nativeAction(name, a);
     if (more != null) return _action(more.$1, more.$2, name, caller);
     throw ArgumentError('unknown tool $name');
+  }
+
+  static const _mixTools = {'caw_level', 'caw_master', 'caw_mix_check'};
+  final _mixJobs = <String, Future<ToolResult>>{};
+
+  /// caw_level, caw_master and caw_mix_check: the renderer measures (and plans an edit, made here like any edit, so
+  /// it asks when the user's level says so); past [renderReplyWait] the answer is a job id to ask again with.
+  Future<ToolResult> _mix(String name, Map<String, Object?> a, McpCaller caller) async {
+    final job = a['job'];
+    Future<ToolResult> f;
+    if (job != null) {
+      if (a.length != 1) throw ArgumentError('job goes alone');
+      final earlier = job is String ? _mixJobs.remove(job) : null;
+      if (earlier == null) return ToolResult.error('No job $job (a job\'s result is given once)');
+      f = earlier;
+    } else {
+      final r = workspace.renderer;
+      if (r is! AgentMixer) return _render(const RenderOutcome.unavailable('C.A.W has no renderer here: measure in your own tools'));
+      if (workspace.readTree() == null) return ToolResult.error('No project is open in C.A.W');
+      final mixer = r as AgentMixer;
+      f = () async {
+        final out = await mixer.mix(name, a);
+        if (!out.available || out.action == null) return _render(out);
+        final edit = await _action(out.action!, out.actionLabel ?? name, name, caller);
+        final e = edit.structured ?? const <String, Object?>{};
+        final data = {...out.toJson(), 'edit': {for (final k in const ['id', 'status', 'category', 'reason', 'next']) k: ?e[k]}};
+        return ToolResult(jsonEncode(data), structured: data, isError: edit.isError);
+      }();
+    }
+    try {
+      return await f.timeout(renderReplyWait);
+    } on TimeoutException {
+      final id = job is String ? job : 'mix${++_jobSeq}';
+      _mixJobs[id] = f;
+      while (_mixJobs.length > 8) {
+        _mixJobs.remove(_mixJobs.keys.first);
+      }
+      return _data({'status': 'rendering', 'job': id, 'next': 'Still measuring in C.A.W. Call $name with {"job": "$id"}.'});
+    }
   }
 
   Future<ToolResult> _action(AgentAction action, String label, String tool, McpCaller caller) =>
@@ -607,12 +710,71 @@ class CawAgentTools implements McpToolHost {
       for (final op in p.ops)
         if (op is InsertOp && named.contains(op.kind)) {'id': op.node, 'kind': op.kind},
     ];
+    final ops = List.of(p.ops);
     final r = book.submit(p, label: label, tool: tool, agent: agent, client: caller.label);
     await book.waitFor(r, Duration(seconds: settings().approvalWaitSeconds));
     final res = _request(r, created: p.created);
-    if (made.isEmpty || res.structured == null) return res;
-    final data = {...res.structured!, 'created': made};
+    if (res.structured == null) return res;
+    final applied = r.status == RequestStatus.applied;
+    if (made.isEmpty && !applied) return res;
+    final warnings = applied ? workspace.warningsFor({for (final op in ops) ?_opNode(op)}) : const <String>[];
+    final data = {
+      ...res.structured!,
+      if (made.isNotEmpty) 'created': made,
+      if (applied) 'state': ?_stateAfter(ops),
+      if (applied) 'revision': ?_revision(),
+      if (warnings.isNotEmpty) 'warnings': warnings,
+    };
     return ToolResult(jsonEncode(data), structured: data, isError: res.isError);
+  }
+
+  static String? _opNode(Op op) => switch (op) {
+        InsertOp(:final node) || SetOp(:final node) || TextOp(:final node) || MoveOp(:final node) => node,
+        _ => null,
+      };
+
+  /// The compact new state of what [ops] changed, so the AI need not read it again: by node id, its kind and name
+  /// and the fields set (a new node's every field), long values given by length. At most 16 nodes.
+  Map<String, Object?>? _stateAfter(List<Op> ops) {
+    final t = workspace.readTree();
+    if (t == null) return null;
+    final changed = <String, Set<String>?>{}; // null: the whole node (inserted)
+    void field(String node, String f) {
+      if (changed.containsKey(node) && changed[node] == null) return;
+      (changed[node] ??= <String>{}).add(f);
+    }
+    for (final op in ops) {
+      switch (op) {
+        case InsertOp(:final node):
+          changed[node] = null;
+        case SetOp(:final node, field: final f) || TextOp(:final node, field: final f):
+          field(node, f);
+        case MoveOp(:final node):
+          changed.putIfAbsent(node, () => <String>{});
+        default:
+      }
+    }
+    Object? cut(Object? v) {
+      final size = jsonEncode(v).length;
+      return size > 300 ? {'jsonLength': size} : v;
+    }
+    final out = <String, Object?>{};
+    for (final MapEntry(key: id, value: only) in changed.entries) {
+      final n = t.node(id);
+      if (n == null || !t.isVisible(id)) continue;
+      if (out.length == 16) {
+        out['more'] = changed.length - 16;
+        break;
+      }
+      final shown = _shownFields(t, id, false);
+      out[id] = {
+        'kind': n.kind,
+        if (n.fields['name'] != null) 'name': n.fields['name'],
+        for (final MapEntry(:key, :value) in shown.entries)
+          if (key != 'name' && (only == null || only.contains(key))) key: cut(value),
+      };
+    }
+    return out.isEmpty ? null : out;
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -678,7 +840,36 @@ class CawAgentTools implements McpToolHost {
     };
   }
 
-  Map<String, Object?> _node(CollabTree t, String id, int depth) {
+  /// Node [id]'s fields as a read shows them: a device's params only where they differ from the defaults (unless
+  /// [all]), as the app's device values tell.
+  Map<String, Object?> _shownFields(CollabTree t, String id, bool all) {
+    final n = t.node(id)!;
+    final params = n.fields['params'];
+    if (all || n.kind != 'device' || params is! Map) return n.fields;
+    final played = workspace.deviceParams(id)?['values'];
+    if (played is! List) return n.fields;
+    final moved = {for (final v in played) if (v is Map) v['id']};
+    final kept = {for (final e in params.entries) if (moved.contains(e.key)) e.key: e.value};
+    return {...n.fields, 'params': kept, if (kept.length < params.length) 'params_at_default': params.length - kept.length};
+  }
+
+  /// [f] of [fields]: a field, "field.key" for one entry of a map field, or "field.prefix*" for its entries starting
+  /// with the prefix; null when there is none.
+  static Object? _fieldPath(Map<String, Object?> fields, String f) {
+    if (fields.containsKey(f)) return fields[f];
+    final dot = f.indexOf('.');
+    if (dot <= 0) return null;
+    final map = fields[f.substring(0, dot)];
+    final key = f.substring(dot + 1);
+    if (map is! Map) return null;
+    if (key.endsWith('*')) {
+      final prefix = key.substring(0, key.length - 1);
+      return {for (final e in map.entries) if ('${e.key}'.startsWith(prefix)) e.key: e.value};
+    }
+    return map[key];
+  }
+
+  Map<String, Object?> _node(CollabTree t, String id, int depth, {Map<String, Object?>? shown}) {
     final n = t.node(id)!;
     final lists = t.schema.kinds[n.kind]?.lists.keys ?? const <String>[];
     return {
@@ -687,7 +878,7 @@ class CawAgentTools implements McpToolHost {
       if (id != rootId) 'parent': n.parent,
       if (id != rootId) 'list': n.list,
       if (id != rootId) 'key': n.key,
-      'fields': _fields(n.fields),
+      'fields': _fields(shown ?? _shownFields(t, id, false)),
       'children': {
         for (final list in lists)
           list: [

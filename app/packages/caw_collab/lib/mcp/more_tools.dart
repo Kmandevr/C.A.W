@@ -14,16 +14,8 @@ Map<String, Object?> _obj(Map<String, Object?> props, [List<String> required = c
     {'type': 'object', 'properties': props, if (required.isNotEmpty) 'required': required, 'additionalProperties': false};
 
 /// A position: "playhead", a bar and beat (from 1), or sixteenth steps from the start.
-const Map<String, Object?> positionSchema = {
-  'description': '"playhead", {"bar": 9, "beat": 1} (1-based) or {"steps": n}',
-  'anyOf': [
-    {'type': 'string', 'enum': ['playhead']},
-    {
-      'type': 'object',
-      'properties': {'bar': {'type': 'integer'}, 'beat': {'type': 'number'}, 'steps': {'type': 'number'}},
-    },
-  ],
-};
+/// A position: no type list (the reader checks it), to keep tools/list short.
+const Map<String, Object?> positionSchema = {'description': '"playhead", {"bar": 9, "beat": 1} (1-based) or {"steps": n}'};
 
 const Map<String, Object?> _noteSchema = {
   'type': 'object',
@@ -39,32 +31,26 @@ const Map<String, Object?> _noteSchema = {
 /// The tools this file adds, with the category their calls are checked as (null: checked by the edit they make).
 final List<(McpTool, AgentCategory?)> moreToolDefs = [
   (const McpTool(name: 'caw_context', title: 'The song and where the user is', description: 'The whole song in '
-      'musical terms, in one call: every track with its instrument and effects, every clip\'s bar range (1-based, '
-      'inclusive) and loop length, each pattern\'s notes as pattern text (large ones point to caw_read_notes), the '
-      'loop range and selection as bars, the tempo and time signature, the key the notes play beside the project\'s '
-      'key field, and warnings (loop_bars against the loop range). Also the playhead and what is selected: what '
-      '"here", "this track" or "this clip" mean.',
+      'musical terms: tracks with instruments and effects, clips as bars (1-based, inclusive), patterns as text, the '
+      'loop range, tempo, time signature, the key the notes play, warnings, the playhead and the selection ("here", '
+      '"this clip"), and a revision for if_changed_since.',
       inputSchema: {'type': 'object', 'additionalProperties': false}, readOnly: true, idempotent: true), AgentCategory.read),
   (McpTool(name: 'caw_place', title: 'Place notes or a clip', description: 'Places notes (or a clip of an existing '
-      'pattern) on a track at a position: the playhead, a bar and beat, or steps. Notes go into the pattern of the '
-      'clip playing there (every clip of that pattern hears them), or into a new pattern clip from the bar\'s start '
-      'when none plays there. One undoable edit.',
+      'pattern) on a track at a position. Notes go into the pattern of the clip playing there (every clip of it hears '
+      'them), else into a new clip from the bar\'s start.',
       inputSchema: _obj({
         'track': _str,
         'at': {
           'description': '${positionSchema['description']}, or {"loop": true}: a new clip filling the loop range exactly, '
               'looping at the loop length the other clips there use (notes\' start_beats count from the loop\'s start)',
-          'anyOf': [...positionSchema['anyOf'] as List, _obj({'loop': {'type': 'boolean', 'const': true}}, ['loop'])],
         },
         'notes': {'type': 'array', 'items': _noteSchema, 'maxItems': AgentNote.maxPerCall},
         'pattern': {..._str, 'description': 'a pattern node id: place a clip of it instead of notes'},
         'length_beats': {..._num, 'description': 'a new clip\'s length (default: whole bars around the notes)'},
       }, ['track'])), null),
-  (McpTool(name: 'caw_edit_notes', title: 'Edit notes', description: 'Edits the notes of the pattern a clip plays on '
-      'a track at a position (song time), or of a pattern by node id (times from its start). action: add (notes, as '
-      'caw_place), or move, resize, delete, velocity, quantize, legato, reverse, invert_up, invert_down or humanize the '
-      'notes picked by pitch and start_beats in "notes", or every note starting within span_beats after the position. '
-      'Every clip of that pattern hears it. One undoable edit; delete asks the user like any delete.',
+  (McpTool(name: 'caw_edit_notes', title: 'Edit notes', description: 'Edits the notes of the pattern a clip plays at '
+      'a track\'s position, or of a pattern by id (times from its start). add, euclid and random write notes; the '
+      'others change those picked in "notes" (pitch, start_beats) or starting within span_beats. delete asks.',
       inputSchema: _obj({
         'action': {'type': 'string', 'enum': [for (final k in NoteEditKind.values) k.wire]},
         'track': _str,
@@ -81,11 +67,15 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
         'velocity': {..._num, 'description': 'velocity: the new velocity, 0-1'},
         'grid_beats': {..._num, 'description': 'quantize: the grid (default 0.25, sixteenths)'},
         'amount': {..._num, 'description': 'humanize: how much, 0-1 (default 0.1)'},
+        'options': {'type': 'object', 'description': 'split: at_beats. euclid: pulses, steps, rotate, pitch, '
+            'cell_beats. random: span_beats, cell_beats, low, high, density (0-1), seed (in the project key). '
+            'arpeggiate: rate_beats, order (up, down, updown). chord_stamp: seventh. connect: glide (0-1). tremolo: '
+            'cycle_beats, depth (0-1), wave (sine, triangle, square), repeat with rate_beats. vibrato: cents, hz, fade '
+            '(0-1). invert_pitch: center (MIDI)'},
       }, ['action']), destructive: true), null),
-  (McpTool(name: 'caw_set_clip', title: 'Change a clip', description: 'Changes a pattern clip or an audio clip by its '
-      'node id: only what is given. Move it (start, or track for another track), trim its length, loop it, start it '
-      'later in its pattern, mute, lock or name it; an audio clip also takes fades and gain. A locked clip must be '
-      'unlocked (lock: false) before it moves. One undoable edit.',
+  (McpTool(name: 'caw_set_clip', title: 'Change a clip', description: 'Changes a pattern or audio clip: only what is '
+      'given. Move it (start, track), trim, loop, offset, mute, lock, name, pick a take; an audio clip also fades and '
+      'gain. split_at or join (alone) cut or glue pattern clips. A locked clip changes only after lock: false.',
       inputSchema: _obj({
         'clip': {..._str, 'description': 'a clip or audio clip node id (caw_context, caw_read_node)'},
         'start': {...positionSchema, 'description': 'where it starts: ${positionSchema['description']}'},
@@ -102,11 +92,14 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
         'mute': {'type': 'boolean'},
         'lock': {'type': 'boolean'},
         'name': _str,
+        'take': {'description': 'a take number (1 the oldest), "next" or "prev"', 'anyOf': [{'type': 'integer', 'minimum': 1},
+          {'type': 'string', 'enum': ['next', 'prev']}]},
+        'split_at': {...positionSchema, 'description': 'split it here (song time): the right part gets its own pattern'},
+        'join': {'type': 'array', 'items': _str, 'maxItems': 64, 'description': 'clips on its track to glue to it'},
       }, ['clip']), idempotent: true), null),
-  (McpTool(name: 'caw_set_tempo', title: 'Set the tempo', description: 'Sets the tempo (bpm; with at, a tempo '
-      'change there, ramp gliding to it from the one before; without, the song\'s own tempo), removes a tempo change '
-      '(remove_tempo_at), sets the time signature ("7/8") from a bar (default 1), or removes a signature change '
-      '(remove_time_signature_bar). Clips stay on their steps. One undoable edit.',
+  (McpTool(name: 'caw_set_tempo', title: 'Set the tempo', description: 'Sets the tempo (bpm; with at, a change '
+      'there, ramp gliding to it), removes one (remove_tempo_at), sets the time signature ("7/8") from a bar (default '
+      '1) or removes one (remove_time_signature_bar). Clips stay on their steps.',
       inputSchema: _obj({
         'bpm': {'type': 'number', 'minimum': 1, 'maximum': 999},
         'at': positionSchema,
@@ -116,11 +109,10 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
         'bar': {'type': 'integer', 'minimum': 1},
         'remove_time_signature_bar': {'type': 'integer', 'minimum': 2},
       }), idempotent: true), null),
-  (McpTool(name: 'caw_set_automation', title: 'Set automation', description: 'Sets or clears points of an '
-      'automation lane: a track\'s volume (linear gain 0-3.98: 1 is 0 dB, 3.98 is +12 dB) or pan (-1 to 1) with track and target, or a '
-      'device\'s parameter (in its range, caw_list_components) with device and param. set adds the points (one at the '
-      'same place is replaced), making the lane when there is none; clear removes the points from..to, or the whole '
-      'lane without them (a delete: it asks the user). One undoable edit.',
+  (McpTool(name: 'caw_set_automation', title: 'Set automation', description: 'Sets or clears an automation lane\'s '
+      'points: a track\'s volume (gain 0-3.98, 1 is 0 dB) or pan (-1 to 1) with track and target, or a device\'s '
+      'parameter with device and param. set adds points (replacing one at the same place) and makes the lane; clear '
+      'removes points from..to, or the whole lane (asks).',
       inputSchema: _obj({
         'action': {'type': 'string', 'enum': ['set', 'clear']},
         'track': _str,
@@ -201,7 +193,13 @@ const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
   final span = number('span_beats', lo: 0, positive: true);
   final add = kind == NoteEditKind.add;
   if (add && list.isEmpty) throw ArgumentError('add needs notes');
-  if (!add && list.isEmpty == (span == null)) throw ArgumentError('pick the notes with notes or span_beats, not both or neither');
+  if (kind.writes && !add && (list.isNotEmpty || span != null)) throw ArgumentError('${kind.wire} writes new notes: leave notes and span_beats out');
+  if (!kind.writes && list.isEmpty == (span == null)) throw ArgumentError('pick the notes with notes or span_beats, not both or neither');
+  final rawOptions = a['options'];
+  if (rawOptions != null && (rawOptions is! Map || rawOptions.length > 16 ||
+      rawOptions.entries.any((e) => e.key is! String || (e.value is! num && e.value is! bool && e.value is! String)))) {
+    throw ArgumentError('options is an object of up to 16 numbers, flags or words');
+  }
   final action = EditNotesAction(
     kind: kind,
     track: track,
@@ -217,6 +215,7 @@ const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
     velocity: number('velocity', lo: 0, hi: 1),
     gridBeats: number('grid_beats', lo: 0, hi: 64, positive: true),
     amount: number('amount', lo: 0, hi: 1),
+    options: {for (final e in ((rawOptions as Map?) ?? const {}).entries) e.key as String: e.value},
   );
   switch (kind) {
     case NoteEditKind.move when action.byBeats == 0 && action.bySemitones == 0:
@@ -235,6 +234,9 @@ const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
     NoteEditKind.invertUp => 'Invert up',
     NoteEditKind.invertDown => 'Invert down',
     NoteEditKind.velocity => 'Set the velocity of',
+    NoteEditKind.euclid || NoteEditKind.random => 'Write ${kind.wire} notes',
+    NoteEditKind.chordStamp => 'Stamp chords on',
+    NoteEditKind.invertPitch => 'Mirror the pitch of',
     _ => '${kind.wire[0].toUpperCase()}${kind.wire.substring(1)}',
   };
   return (action, '$verb $what $where');
@@ -276,9 +278,23 @@ const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
     mute: flag('mute'),
     lock: flag('lock'),
     name: _text(a, 'name', required: false),
+    take: switch (a['take']) {
+      null => null,
+      final int n when n >= 1 => n,
+      'next' || 'prev' => a['take'],
+      _ => throw ArgumentError('take is a take number from 1, "next" or "prev"'),
+    },
+    splitAt: a['split_at'] == null ? null : AgentPosition.parse(a['split_at']),
+    join: switch (a['join']) {
+      null => const [],
+      final List l when l.isNotEmpty && l.length <= 64 && l.every((x) => x is String) => l.cast<String>(),
+      _ => throw ArgumentError('join is a list of 1-64 clip node ids'),
+    },
   );
   if (a.keys.every((k) => k == 'clip')) throw ArgumentError('give at least one thing to change');
-  return (action, 'Change clip $clip');
+  if ((a['split_at'] != null || a['join'] != null) && a.length > 2) throw ArgumentError('split_at and join each go alone');
+  return (action, a['split_at'] != null ? 'Split clip $clip ${_where(action.splitAt!)}'
+      : a['join'] != null ? 'Join ${action.join.length + 1} clips' : 'Change clip $clip');
 }
 
 (AgentAction, String) _setTempo(Map<String, Object?> a) {

@@ -28,6 +28,8 @@ import '../device_names.dart';
 import '../field_guides.dart';
 import 'ai_actions.dart';
 import 'ai_edits.dart';
+import 'ai_mix.dart' show applyLevel, applyMasterChain;
+import 'ai_native.dart';
 import 'ai_music.dart' as music;
 import 'ai_render.dart';
 import '../project.dart';
@@ -160,7 +162,14 @@ class AppAgentWorkspace implements AgentWorkspace {
   Map<String, Object?>? context() {
     final t = readTree();
     if (t == null) return null;
-    return {...agentContext(host.project, t, host.view), ...music.songPicture(host.project, t)};
+    final note = host.project.aiNote;
+    return {
+      // First, so every AI reads what an earlier one learnt before the song itself (owner, 2026-12-08).
+      'ai_note': note ?? 'None yet: at the end, write what you learnt about this song and the user\'s style with '
+          'caw_set_song ai_note',
+      ...agentContext(host.project, t, host.view),
+      ...music.songPicture(host.project, t),
+    };
   }
 
   @override
@@ -197,11 +206,28 @@ class AppAgentWorkspace implements AgentWorkspace {
     try {
       ProjectTree.fromTree(next, local: host.project, id: host.project.id);
       return null;
+    } on TypeError catch (e) {
+      // A value inside a field (a lane's points, a device's params) of the wrong JSON type: say so, not a Dart cast.
+      final m = RegExp(r"type '(\w+)[^']*' is not a subtype of type '(\w+)").firstMatch('$e');
+      return m == null
+          ? 'a value has the wrong type'
+          : 'a value inside a field is ${_jsonKind(m[1]!)} where the project takes ${_jsonKind(m[2]!)}: check the '
+              'nested values the edit sets (caw_schema, or read the field first)';
     } on Object catch (e) {
       final text = '$e';
       return text.length > 300 ? '${text.substring(0, 300)}…' : text;
     }
   }
+
+  static String _jsonKind(String dart) => switch (dart) {
+        'String' => 'a string',
+        'int' || 'double' || 'num' => 'a number',
+        'bool' => 'true or false',
+        'List' => 'a list',
+        'Map' || '_Map' || 'LinkedHashMap' => 'an object',
+        'Null' => 'null',
+        _ => 'another type',
+      };
 
   @override
   void commit(CollabTree next, Set<String> touched, String label, AgentIdentity agent) {
@@ -492,16 +518,49 @@ class AppAgentWorkspace implements AgentWorkspace {
   }
 
   @override
-  Map<String, Object?>? deviceParams(String device, {String? prefix}) {
+  List<String> warningsFor(Set<String> nodes) {
+    final t = readTree();
+    if (t == null) return const [];
+    final p = host.project;
+    final layers = <String>{};
+    for (final id in nodes) {
+      final n = t.node(id);
+      final track = n?.kind == 'send' ? t.node(n!.parent) : n;
+      if (track?.kind == 'track' && track!.fields['id'] is String) layers.add(track.fields['id'] as String);
+    }
+    if (layers.isEmpty) return const [];
+    final plan = RoutingPlan.of(p);
+    String nameOf(String id) => p.layers.where((l) => l.id == id).firstOrNull?.name ?? id;
+    return [
+      for (final l in p.layers)
+        if (layers.contains(l.id))
+          for (final s in l.sends)
+            if (!s.mute && s.to == plan.outputOf(l))
+              '${l.name} sends to ${nameOf(s.to)}, which it already outputs to: it is heard there twice (remove the '
+                  'send, or set its output elsewhere)',
+    ];
+  }
+
+  @override
+  String get viewKey {
+    final v = host.view;
+    // While playing, the playhead moves every moment: only that it plays counts.
+    return [v.playing ? 'playing' : v.playheadStep, v.selectedTrack, (v.selectedClips.toList()..sort()).join(','),
+      v.timeSelection, v.selectedNotes?.pattern, v.selectedNotes?.notes.join(',')].join('|');
+  }
+
+  @override
+  Map<String, Object?>? deviceParams(String device, {String? prefix, bool all = false}) {
     final use = _devices(host.project).where((d) => d.uid == device).firstOrNull;
     if (use == null) return null;
     final info = host.components.where((c) => c.id == use.id).firstOrNull;
     final preset = use.preset == null ? null : info?.presets.where((p) => p.name == use.preset).firstOrNull;
     final values = <Map<String, Object?>>[];
     var unchanged = 0;
-    final all = info?.parameters ?? const <ComponentParameterInfo>[];
-    final many = prefix == null && all.length > 200;
-    for (final p in all) {
+    final listed = info?.parameters ?? const <ComponentParameterInfo>[];
+    // Only what moved from the defaults, unless every value is asked for (a kit holds thousands).
+    final many = !all;
+    for (final p in listed) {
       if (prefix != null && !p.id.startsWith(prefix)) continue;
       final own = use.params[p.id], fromPreset = preset?.params[p.id];
       final v = own ?? fromPreset ?? p.defaultValue;
@@ -520,7 +579,7 @@ class AppAgentWorkspace implements AgentWorkspace {
     }
     // Values the project holds for parameters the component doesn't list (an unknown or C++ component).
     for (final e in use.params.entries) {
-      if (all.any((p) => p.id == e.key) || (prefix != null && !e.key.startsWith(prefix))) continue;
+      if (listed.any((p) => p.id == e.key) || (prefix != null && !e.key.startsWith(prefix))) continue;
       values.add({'id': e.key, 'value': e.value, 'from': 'set'});
     }
     return {
@@ -530,8 +589,7 @@ class AppAgentWorkspace implements AgentWorkspace {
       if (use.preset != null) 'preset': use.preset,
       'bypass': use.bypass,
       'values': values,
-      if (many) 'left_out': '$unchanged parameters at their defaults (pass a prefix, e.g. "a1_", for every value of one '
-          'part)',
+      if (many && unchanged > 0) 'left_out': '$unchanged parameters at their defaults (all: true lists them too)',
       'how': 'each value is the project\'s own (from: set), else the preset\'s (from: preset), else the default: what '
           'the engine plays',
     };
@@ -704,6 +762,7 @@ class AppAgentWorkspace implements AgentWorkspace {
         }
         if (action.parent case final parent?) _moveTrack(copy, current, l, parent);
         applyRouting(copy, current, l, action);
+        applyTrackPlace(copy, l, action);
       case AddDeviceAction(:final track, :final component, :final instrument, :final replace, :final preset):
         final known = host.components.any((c) => c.id == component) ||
             copy.cppComponents.any((c) => c.componentId == component);
@@ -750,12 +809,27 @@ class AppAgentWorkspace implements AgentWorkspace {
         if (preset != null) _loadPreset(use, preset);
         if (bypass != null) use.bypass = bypass;
         if (key != null || clearKey) _setKey(copy, current, use, key);
+        if (action.index != null || action.toTrack != null) applyDeviceMove(copy, current, action);
       case PlaceAction():
         applyPlace(copy, current, action, host.view);
       case EditNotesAction():
         applyEditNotes(copy, current, action, host.view);
+      case SetClipAction(:final take, :final splitAt, :final join) when take != null || splitAt != null || join.isNotEmpty:
+        applyClipNative(copy, current, action, host.view);
+        if (splitAt == null && join.isEmpty && _hasClipChanges(action)) applySetClip(copy, current, action, host.view);
       case SetClipAction():
         applySetClip(copy, current, action, host.view);
+      case SetSongAction():
+        applySetSong(copy, action, host.view);
+      case DeleteAction():
+        applyDelete(copy, current, action);
+      case LevelAction():
+        applyLevel(copy, current, action);
+      case MasterChainAction(:final devices):
+        for (final d in devices) {
+          if (!host.components.any((c) => c.id == d.component)) throw ArgumentError('No component ${d.component} here');
+        }
+        applyMasterChain(copy, action);
       case SetTempoAction():
         applySetTempo(copy, action, host.view);
       case SetAutomationAction():
@@ -774,6 +848,12 @@ class AppAgentWorkspace implements AgentWorkspace {
         final next = ProjectTree.toTree(copy, author: AgentIdentity.local.id);
     return treeDiff(current, next, author: AgentIdentity.local.id);
   }
+
+  /// Whether [a] changes more of its clip than the take.
+  static bool _hasClipChanges(SetClipAction a) => a.start != null || a.track != null || a.lengthBeats != null ||
+      a.loop != null || a.loopBeats != null || a.offsetBeats != null || a.fadeIn != null || a.fadeOut != null ||
+      a.fadeInCurve != null || a.fadeOutCurve != null || a.gainDb != null || a.mute != null || a.lock != null ||
+      a.name != null;
 
   /// Moves [l] (with what is inside it) into folder track [parent] (node id), at the end of its tracks, or out of
   /// any folder for "root" (to the end of the song), through the project's own move (ProjectMove: no folder goes

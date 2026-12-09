@@ -19,6 +19,7 @@ import '../collab/project_tree.dart';
 import '../project.dart';
 import '../song_export.dart' show SongRenderStarter, startNativeSongRender;
 import 'ai_actions.dart';
+import 'ai_mix.dart' show AgentMixTools, mixOutcome;
 import 'ai_music.dart' show soundingNotes, trackSounds;
 import 'music_theory.dart';
 
@@ -137,7 +138,7 @@ String safeFileName(String s) {
 }
 
 /// [AgentRenderer] over the app's song render.
-class AppAgentRenderer implements AgentRenderer {
+class AppAgentRenderer implements AgentRenderer, AgentMixer {
   AppAgentRenderer(this.host, {this.agent = AgentIdentity.local, SongRenderStarter? starter, DateTime Function()? clock})
       : _starter = starter ?? startNativeSongRender,
         _clock = clock ?? DateTime.now;
@@ -153,6 +154,11 @@ class AppAgentRenderer implements AgentRenderer {
 
   @override
   Future<RenderOutcome> analyse(Map<String, Object?> a) => _once(() => _render(a, keep: false));
+
+  /// caw_level, caw_master and caw_mix_check (ai_mix.dart), one render at a time like the others.
+  @override
+  Future<RenderOutcome> mix(String tool, Map<String, Object?> a) =>
+      _once(() => mixOutcome(() => AgentMixTools(host, _starter).run(tool, a)));
 
   Future<RenderOutcome> _once(Future<RenderOutcome> Function() f) async {
     if (_busy) return const RenderOutcome.unavailable('Another render is running: one at a time, try again when it ends');
@@ -331,7 +337,9 @@ const List<double> octaveBands = [31.5, 63, 125, 250, 500, 1000, 2000, 4000, 800
 /// With [full] and [beats] (each beat's start in seconds into the file), also a chromagram: the energy of each pitch
 /// class (a 4096-point FFT per block, 55 Hz to 5 kHz, equal temperament at A4 = 440 Hz) per beat (`chromaByBeat`),
 /// over the whole file (`chroma`) and below 260 Hz (`bassChroma`), as raw lists for [audioPitch].
-Map<String, Object?> analyseWavFile(String path, {bool full = true, List<double> beats = const []}) {
+///
+/// Always also a true-peak estimate ([TruePeak]); [onsets] false leaves the onsets out (a stem's mix check).
+Map<String, Object?> analyseWavFile(String path, {bool full = true, List<double> beats = const [], bool onsets = true}) {
   final f = File(path).openSync();
   try {
     final head = f.readSync(12);
@@ -366,7 +374,7 @@ Map<String, Object?> analyseWavFile(String path, {bool full = true, List<double>
     final float = format == 3 && bits == 32;
     if (!float && !(format == 1 && (bits == 16 || bits == 24 || bits == 32))) throw FormatException('unsupported WAV format $format/$bits');
     final width = bits ~/ 8, frameBytes = width * channels;
-    final m = _Meter(rate, full, full ? beats : const []);
+    final m = _Meter(rate, full, full ? beats : const [], onsets: onsets);
     var left = dataLength! - dataLength % frameBytes;
     const blockFrames = 8192;
     while (left > 0) {
@@ -399,7 +407,7 @@ Map<String, Object?> analyseWavFile(String path, {bool full = true, List<double>
 }
 
 class _Meter {
-  _Meter(this.rate, this.full, this.beats) {
+  _Meter(this.rate, this.full, this.beats, {this.onsets = true}) {
     for (final fc in octaveBands) {
       if (fc >= rate / 2.2) continue;
       // A constant-skirt band-pass (RBJ cookbook) one octave wide around fc.
@@ -413,9 +421,10 @@ class _Meter {
   static double _sinh(double x) => (math.exp(x) - math.exp(-x)) / 2;
 
   final int rate;
-  final bool full;
+  final bool full, onsets;
   final List<double> beats;
   final _bands = <_Band>[];
+  final _truePeak = TruePeak();
   late final _chroma = _Chroma(rate, beats);
   late final _onsets = OnsetDetector(rate);
   double _peak = 0, _sum = 0;
@@ -429,6 +438,7 @@ class _Meter {
 
   void sample(double x, int channel) {
     _loud.add(x, channel);
+    _truePeak.add(x, channel);
     if (full) _phone.add(x, channel);
     final a = x.abs();
     if (a > _peak) _peak = a;
@@ -464,7 +474,7 @@ class _Meter {
     for (final b in _bands) {
       b.run(mono);
     }
-    _onsets.add(mono);
+    if (onsets) _onsets.add(mono);
   }
 
   static double _db(double v) => v <= 1e-10 ? -200 : 20 * math.log(v) / math.ln10;
@@ -472,13 +482,14 @@ class _Meter {
   Map<String, Object?> result(int channels) => {
         'channels': channels,
         'peakDb': _r(_db(_peak)),
+        'truePeakDb': _r(_db(math.max(_peak, _truePeak.peak))),
         'rmsDb': _r(_db(_samples == 0 ? 0 : math.sqrt(_sum / _samples))),
         // Peak over RMS: about 3 dB for a sine, 12-20 dB for an unmastered mix with clean transients, under 8 dB
         // for a heavily limited master (common mastering guidance, an assumption rather than a standard).
         if (_peak > 1e-10) 'crestDb': _r(_db(_peak) - _db(math.sqrt(_sum / _samples))),
         'stereo': ?_stereo(channels),
         if (full) 'octaveBandsDb': {for (final b in _bands) '${b.fc}': _r(_db(b.frames == 0 ? 0 : math.sqrt(b.sum / b.frames)))},
-        if (full) 'onsetsSeconds': _onsets.onsets(),
+        if (full && onsets) 'onsetsSeconds': _onsets.onsets(),
         'measuredLufs': _loud.integrated(),
         if (full)
           'phoneSpeaker': {
@@ -489,6 +500,51 @@ class _Meter {
           },
         if (full && beats.isNotEmpty) ..._chroma.result(),
       };
+}
+
+/// A true-peak estimate: the signal 4x oversampled (a 48-tap windowed-sinc interpolator, Hann window, one 12-tap
+/// phase per output) and the largest magnitude, as ITU-R BS.1770's Annex 2 describes the method. [Assumption] its
+/// filter is this code's own, not the annex's coefficients: within about 0.1 dB of the inter-sample peak of a sine
+/// at up to a quarter of the sample rate (the tests).
+class TruePeak {
+  TruePeak() {
+    if (_phases.isEmpty) {
+      const n = _taps * 4;
+      final h = List<double>.generate(n, (i) {
+        final t = (i - (n - 1) / 2) / 4;
+        final sinc = t == 0 ? 1.0 : math.sin(math.pi * t) / (math.pi * t);
+        return sinc * (0.5 - 0.5 * math.cos(2 * math.pi * (i + 0.5) / n));
+      });
+      for (var k = 0; k < 4; k++) {
+        final p = [for (var j = 0; j < _taps; j++) h[k + 4 * j]];
+        final sum = p.reduce((a, b) => a + b);
+        _phases.add([for (final c in p) c / sum]);
+      }
+    }
+  }
+
+  static const _taps = 12;
+  static final _phases = <List<double>>[];
+  final _history = <List<double>>[];
+  final _at = <int>[];
+  double peak = 0;
+
+  void add(double x, int channel) {
+    while (_history.length <= channel) {
+      _history.add(List.filled(_taps, 0));
+      _at.add(0);
+    }
+    final h = _history[channel];
+    final at = _at[channel] = (_at[channel] + 1) % _taps;
+    h[at] = x;
+    for (final p in _phases) {
+      var y = 0.0;
+      for (var j = 0; j < _taps; j++) {
+        y += p[j] * h[(at - j + _taps) % _taps];
+      }
+      if (y.abs() > peak) peak = y.abs();
+    }
+  }
 }
 
 /// Onsets by spectral flux (the half-wave rectified rise of each STFT bin's log magnitude, summed over the bins:

@@ -1224,6 +1224,12 @@ class ProjectDoc {
   /// null until the video is first edited). Kept as JSON here so the project model doesn't depend on the video's.
   Map<String, dynamic>? musicVideo;
 
+  /// The AI note (owner, 2026-12-08): what an AI connected to this song learnt about it and the user's style (keys,
+  /// sounds, how tracks are laid out and mixed), read by every AI with caw_context and shown and edited in the
+  /// project settings. Null when there is none; at most [maxAiNoteChars] characters; optional in the file.
+  String? aiNote;
+  static const maxAiNoteChars = 4000;
+
   /// Project modulation (#161, modulation.dart): modulators and the links from their outputs to any knob.
   List<ModulatorDoc> modulators = [];
   List<ModLinkDoc> modLinks = [];
@@ -1558,6 +1564,7 @@ class ProjectDoc {
         if (vcaGroups.isNotEmpty) 'vca_groups': [for (final g in vcaGroups) g.toJson(withIds: true)],
         if (assets.isNotEmpty) 'assets': [for (final a in assets) a.toJson()],
         if (musicVideo != null) 'music_video': musicVideo,
+        if (aiNote case final n? when n.isNotEmpty) 'ai_note': n,
         if (automationFollowsClips) 'automation_follows_clips': true,
         if (recentAutomation.isNotEmpty) 'recent_automation': recentAutomation,
         if (created != null) 'created': created!.toUtc().toIso8601String(),
@@ -1836,6 +1843,9 @@ class ProjectDoc {
     ];
     project.markers = sectionsApart(read);
     if (j['music_video'] is Map) project.musicVideo = Map<String, dynamic>.from(j['music_video'] as Map);
+    if (j['ai_note'] case final String n when n.trim().isNotEmpty) {
+      project.aiNote = n.length > maxAiNoteChars ? n.substring(0, maxAiNoteChars) : n;
+    }
     for (final layer in project.layers) {
       for (final clip in layer.audioClips) {
         clip.ensureSeconds(project.bpm);

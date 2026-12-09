@@ -14,7 +14,8 @@ You cannot answer requests yourself. Your edits can be undone with caw_undo_edit
 /// How to work, in order.
 const String cawGuideWorkflow = '''
 Workflow:
-1. Read the context: caw_context gives the whole song in musical terms (tracks with instruments and effects, every
+1. Read the context: caw_context starts with ai_note, what earlier AIs learnt about this song and the user's style:
+   read it first and follow it. It then gives the whole song in musical terms (tracks with instruments and effects, every
    clip's bar range and loop, each pattern's notes as pattern text, the loop range and selection as bars, tempo,
    time signature, and the key the notes actually play beside the project's key field).
 2. Before writing parts, read caw_harmony (what sounds, beat by beat and bar by bar, with chord labels and the key)
@@ -22,7 +23,9 @@ Workflow:
 3. State a plan for the user to confirm: a chord chart by bar, which track, which bars.
 4. Write with the higher-level tools (caw_place, caw_edit_notes, caw_write_pattern, caw_add_track...), in bars and
    beats.
-5. Check: caw_harmony again (does the new part fit the chords?), caw_analyse for levels and the audio's key.''';
+5. Check: caw_harmony again (does the new part fit the chords?), caw_analyse for levels and the audio's key.
+6. At the end, update the AI note (caw_set_song ai_note, the whole note, at most 4000 characters) with what you
+   learnt: the keys, sounds, track layout and mixing habits the user likes. Keep it short and current.''';
 
 /// The one-off facts an AI needs about C.A.W's projects.
 const String cawGuideFacts = '''
@@ -77,8 +80,11 @@ const Map<String, ToolHelp> cawToolHelp = {
       '{"kind": "plan", "text": "Add a piano in E Phrygian under the chorus, bars 9-16."}',
       'Don\'t narrate each step: every change already shows as a chip. At most 1500 characters.'),
   'caw_status': ToolHelp('First: what runs without asking, the limits, whether a project is open.', '{}'),
-  'caw_context': ToolHelp('The whole song at once, in bars and beats: start here, and read again after edits.', '{}',
-      'selection.notes is null until the piano roll shares its selection.'),
+  'caw_context': ToolHelp('The whole song at once, in bars and beats: start here.', '{"if_changed_since": 1765238400}',
+      'Its revision moves with any change (the stopped playhead and the selection too); every read takes '
+      'if_changed_since and answers {"unchanged": true} when nothing moved. Edit results give the new state of what '
+      'they changed and the revision after them, so there is no need to read again. selection.notes is null until the '
+      'piano roll shares its selection.'),
   'caw_project_summary': ToolHelp('The project node\'s own fields and its tracks and patterns by id.', '{}',
       'Its fields are the file\'s: loop_bars is the minimum song length, key is only a label.'),
   'caw_list_tracks': ToolHelp('Every track\'s fields and child counts.', '{}'),
@@ -120,14 +126,16 @@ const Map<String, ToolHelp> cawToolHelp = {
       'Keep the header; at and len are sixteenth steps. A new pattern plays only once a clip uses it (caw_place).'),
   'caw_set_parameter': ToolHelp('One device parameter, in its range.', '{"device": "d0k3x9q2a", "param": "cutoff", "value": 0.4}',
       'A choice parameter takes its value\'s index: caw_list_components with ids gives the labels.'),
-  'caw_set_track': ToolHelp('A track\'s name, volume, pan, mute, solo, colour, output and sends.',
-      '{"track": "l0k3x9q2a", "volume": 0.6, "pan": -0.2}', 'Removing a send asks the user.'),
+  'caw_set_track': ToolHelp('A track\'s name, volume, pan, mute, solo, colour, output, sends, folder (parent) and '
+      'place among its folder\'s tracks (index).',
+      '{"track": "l0k3x9q2a", "volume": 0.6, "pan": -0.2, "index": 0}', 'Removing a send asks the user.'),
   'caw_add_device': ToolHelp('An instrument or effect on a track, or an effect on the master, optionally from a '
       'preset; replace: true swaps the track\'s instrument in one step.',
       '{"track": "l0k3x9q2a", "component": "org.caw.starling", "instrument": true, "replace": true, "preset": "Grand piano"}',
       'Swapping out a third-party or C++ instrument asks the user (its state goes).'),
-  'caw_set_device': ToolHelp('Load a preset into a device that is already there, bypass it, or key it from another '
-      'track (sidechain: a compressor or ducker on the bass keyed from the kick).',
+  'caw_set_device': ToolHelp('Load a preset into a device that is already there, bypass it, key it from another '
+      'track (sidechain: a compressor or ducker on the bass keyed from the kick), or move it: index in its chain, '
+      'track for another track\'s effects or "master".',
       '{"device": "d0k3x9q2a", "key": {"track": "l0k3x9q2a", "tap": "pre"}}',
       'A preset sets every value: the ones it leaves out go to their defaults.'),
   'caw_list_presets': ToolHelp('Find a preset: the built-in ones and the user\'s own ("My presets": device and track '
@@ -137,16 +145,35 @@ const Map<String, ToolHelp> cawToolHelp = {
       'that fills the loop range exactly.',
       '{"track": "l0k3x9q2a", "at": {"bar": 9, "beat": 1}, "notes": [{"pitch": 52, "start_beats": 0, "length_beats": 2, "velocity": 0.7}]}',
       'Notes go into the clip already playing there (every clip of its pattern hears them); start_beats counts from at.'),
-  'caw_edit_notes': ToolHelp('Move, resize, delete, velocity, quantize... notes picked by pitch and start.',
+  'caw_edit_notes': ToolHelp('Move, resize, delete, velocity, quantize, split, join... notes picked by pitch and '
+      'start, and the piano roll\'s generators: euclid and random write notes; arpeggiate, chord_stamp, connect, '
+      'tremolo, vibrato and invert_pitch change the picked ones (settings in options).',
       '{"action": "move", "track": "l0k3x9q2a", "at": {"bar": 9}, "notes": [{"pitch": 52, "start_beats": 0}], "by_semitones": -1}',
       'Changes the pattern: every clip of it hears the change. delete asks the user.'),
-  'caw_set_clip': ToolHelp('Move, trim, loop, offset, mute, fade or rename a clip.',
+  'caw_set_clip': ToolHelp('Move, trim, loop, offset, mute, fade or rename a clip, pick a take, split it (split_at) '
+      'or glue clips (join).',
       '{"clip": "c0k3x9q2a", "start": {"bar": 9}, "length_beats": 32, "loop_beats": 16}',
-      'A locked clip moves only after lock: false.'),
+      'A locked clip changes only after lock: false. join deletes the clips it glues, so it asks.'),
   'caw_set_tempo': ToolHelp('The tempo, tempo changes and time signatures.', '{"bpm": 92}'),
   'caw_set_automation': ToolHelp('Points of a volume, pan or parameter lane.',
       '{"action": "set", "track": "l0k3x9q2a", "target": "volume", "points": [{"at": {"bar": 9}, "value": 0.5}]}',
       'Clearing a whole lane asks the user.'),
+  'caw_set_song': ToolHelp('The song\'s key label, master volume, loop range, markers and sections, and the AI note.',
+      '{"loop": {"start": {"bar": 9}, "end": {"bar": 17}}, "markers": [{"at": {"bar": 9}, "end": {"bar": 17}, "name": "Chorus"}]}',
+      'Sections never overlap; removing a marker asks. ai_note replaces the whole note: rewrite it, keeping what still '
+      'holds.'),
+  'caw_delete': ToolHelp('Delete tracks, clips, devices, unused patterns, lanes, sends or markers, in one edit.',
+      '{"ids": ["c0k3x9q2a", "d0k3x9q2a"]}', 'Asks the user. A pattern goes only once no clip plays it (delete them in '
+      'the same call).'),
+  'caw_level': ToolHelp('Measure tracks and set their faders to targets, or balance them, in one edit.',
+      '{"targets": [{"track": "t0k3x9q2a", "lufs": -18}, {"track": "t1k3x9q2a", "db": -6, "relative_to": "t0k3x9q2a"}]}',
+      'Measures the loop range, else the first 20 s, unless start and end say. A track silent there is skipped. Volume '
+      'automation is scaled with the fader. A "rendering" answer gives a job: call again with {"job": id}.'),
+  'caw_master': ToolHelp('Master the mix: the master chain\'s EQ, compressor and limiter tuned to a loudness.',
+      '{"target_lufs": -14, "true_peak_db": -1}', 'Level the tracks first (caw_level); the chain glues and lifts, it '
+      'doesn\'t fix a mix. Re-running tunes the same devices.'),
+  'caw_mix_check': ToolHelp('A read-only report: clipping, loudness, phone-speaker audibility, masking and stereo.',
+      '{"start": {"bar": 9}, "end": {"bar": 17}}', 'Suggestions name the tool that fixes each problem.'),
   'caw_edit_status': ToolHelp('Where a pending request stands.', '{"id": "r1"}'),
   'caw_list_edits': ToolHelp('Your recent requests and edits.', '{}'),
   'caw_undo_edit': ToolHelp('Undo one of your applied edits.', '{"id": "r1"}',

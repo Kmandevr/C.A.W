@@ -78,7 +78,13 @@ class ServerWorkspace implements AgentWorkspace {
       null;
 
   @override
-  Map<String, Object?>? deviceParams(String device, {String? prefix}) => null;
+  Map<String, Object?>? deviceParams(String device, {String? prefix, bool all = false}) => null;
+
+  @override
+  String get viewKey => '';
+
+  @override
+  List<String> warningsFor(Set<String> nodes) => const [];
 
   @override
   List<Map<String, Object?>> presets({String? component, String? kind}) => const [];
