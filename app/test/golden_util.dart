@@ -2,6 +2,7 @@
 // Material icons, Android's UI font) so layouts measure like on a phone, and pumps a widget at the plan's sizes.
 import 'dart:io';
 
+import 'package:caw/ui/crow.dart';
 import 'package:caw/ui/glass.dart';
 import 'package:caw/ui/theme.dart';
 import 'package:flutter/material.dart';
@@ -52,6 +53,9 @@ Finder get goldenScreen => find.byKey(goldenKey);
 /// Pumps [child] in the app's theme at [size], with animations settled.
 Future<void> pumpGolden(WidgetTester tester, Widget child, Size size) async {
   await loadAppFonts(tester);
+  // The crow sleeps between 2 and 5 am: goldens show it awake whatever the hour.
+  crowClock = () => DateTime(2026, 1, 1, 12);
+  addTearDown(() => crowClock = DateTime.now);
   // Images (the crow logo) decode only when an earlier test ran async work, so a golden would depend on test order:
   // start every golden with an empty cache, so the logo is always undrawn in goldens.
   imageCache

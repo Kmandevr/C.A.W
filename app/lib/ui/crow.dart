@@ -82,6 +82,10 @@ class CrowPainter extends CustomPainter {
       old.color != color || old.eye != eye || old.pose != pose || old.wing != wing || old.branch != branch;
 }
 
+/// The clock a perched crow reads when not given [PerchedCrow.now] (golden tests fix it, so a screenshot never
+/// depends on the hour it runs).
+DateTime Function() crowClock = DateTime.now;
+
 /// The crow perched beside an empty state's text; between 2 and 5 am it sleeps. [now] is for tests.
 class PerchedCrow extends StatelessWidget {
   const PerchedCrow({super.key, this.size = 36, this.now});
@@ -90,7 +94,7 @@ class PerchedCrow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final asleep = crowSleepsAt(now ?? DateTime.now());
+    final asleep = crowSleepsAt(now ?? crowClock());
     return ExcludeSemantics(
       child: SizedBox.square(
         key: ValueKey(asleep ? 'crow-asleep' : 'crow-perched'),
