@@ -1,6 +1,7 @@
 // The isolated plug-in host's control frames: header and payload encoding, every read bounded.
 #include "isolation/control_protocol.h"
 
+#include <cfloat>
 #include <cmath>
 #include <cstring>
 #include <unordered_set>
@@ -197,7 +198,8 @@ bool bad(std::string* error, const std::string& what) {
 
 }  // namespace
 
-bool encodeDescribePage(const IsolatedDescriptor& d, uint32_t first, ControlWriter* w, uint32_t* count) {
+bool encodeDescribePage(const IsolatedDescriptor& d, uint32_t first, ControlWriter* w, uint32_t* count,
+                        uint32_t maxCount) {
     *count = 0;
     const auto total = static_cast<uint32_t>(d.parameters.size());
     if (first > total) return false;
@@ -215,7 +217,7 @@ bool encodeDescribePage(const IsolatedDescriptor& d, uint32_t first, ControlWrit
     // The page's parameter count goes before the parameters: work out how many fit first.
     std::size_t room = w->bytes().size() + 4 <= kMaxReplyBody ? kMaxReplyBody - w->bytes().size() - 4 : 0;
     uint32_t n = 0;
-    for (uint32_t i = first; i < total; ++i) {
+    for (uint32_t i = first; i < total && n < maxCount; ++i) {
         const DescribedParameter& p = d.parameters[i];
         if (p.id.size() > kMaxDescribedName || p.name.size() > kMaxDescribedName || p.unit.size() > kMaxDescribedUnit)
             return false;
@@ -289,6 +291,11 @@ bool decodeDescribePage(ControlReader& r, uint32_t first, IsolatedDescriptor* he
         if (!std::isfinite(p.minimum) || !std::isfinite(p.maximum) || !std::isfinite(p.defaultValue) ||
             !std::isfinite(p.step))
             return bad(error, which + "a value that is not finite");
+        // The engine and the host carry parameter values as f32 (Parameter events, SetParameters): a range past the
+        // float range would make those conversions undefined.
+        if (std::fabs(p.minimum) > FLT_MAX || std::fabs(p.maximum) > FLT_MAX || std::fabs(p.defaultValue) > FLT_MAX ||
+            std::fabs(p.step) > FLT_MAX)
+            return bad(error, which + "a value past the float range");
         if (p.minimum > p.maximum) return bad(error, which + "an inverted range");
         if (p.defaultValue < p.minimum || p.defaultValue > p.maximum) return bad(error, which + "a default outside its range");
         if (p.step < 0.0) return bad(error, which + "a negative step");

@@ -232,4 +232,16 @@ void BlockConsumer::pop() noexcept {
     ring_.control->readSeq.store(++read_, std::memory_order_release);
 }
 
+uint64_t BlockConsumer::skipAll() noexcept {
+    const uint64_t avail = ring_.control->writeSeq.load(std::memory_order_acquire) - read_;
+    if (avail == 0) return 0;
+    if (avail > ring_.layout.params.slots) {
+        ++faults_;
+        return 0;
+    }
+    read_ += avail;
+    ring_.control->readSeq.store(read_, std::memory_order_release);
+    return avail;
+}
+
 }  // namespace caw::isolation

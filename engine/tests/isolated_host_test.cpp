@@ -57,6 +57,7 @@ struct Stream {
     std::vector<uint32_t> faded;
     uint64_t n = 0;           // blocks so far
     std::vector<BlockEvent> events;  // sent with the next block, then cleared
+    bool noWait = false;             // blocks go on at once, whether or not the host answers
 
     explicit Stream(IsolatedProcessor& p) : proc(p) {}
 
@@ -82,6 +83,7 @@ struct Stream {
         faded.push_back(proc.exchange().lastFadedFrames());
         const uint64_t seq = n++;
         const auto deadline = Clock::now() + std::chrono::milliseconds(2000);
+        if (noWait) return;
         if (proc.state() == HostState::Running) {
             while (proc.state() == HostState::Running && !proc.exchange().answerReady() &&
                    proc.exchange().answered() <= seq && Clock::now() < deadline)
@@ -713,6 +715,12 @@ TEST(isolation_process_describe_pages_are_bounded) {
     CHECK(pageRefused([](IsolatedDescriptor& d) { d.outputChannels = kMaxDescribedChannels + 1; }, "channels"));
     CHECK(pageRefused([](IsolatedDescriptor& d) { d.latencyFrames = kMaxDescribedLatency + 1; }, "latency"));
     CHECK(pageRefused([](IsolatedDescriptor& d) { d.id.clear(); }, "component id"));
+    // Values travel as f32: one past the float range would be undefined to convert.
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.parameters[0].maximum = 1e300; }, "float range"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) {
+        d.parameters[0].minimum = -1e39;
+        d.parameters[0].defaultValue = 0.0;
+    }, "float range"));
 
     // Raw pages a hostile host could send: too many parameters, a count past the total, a page starting elsewhere,
     // a state size over the cap, a string longer than its limit, bytes left over, a page cut short.
@@ -895,8 +903,8 @@ TEST(isolation_process_restart_restores_state_and_parameters) {
     proc.stop();
 }
 
-// processWaiting (a worker's step): with a host every block plays its output without sleeping between calls;
-// without one each call gives up after its timeout and bypasses.
+// processWaiting (a worker's step): with a host every block plays its output without sleeping between calls; with
+// one that does not answer the call gives up after its timeout and bypasses; with none it does not wait.
 TEST(isolation_process_waiting_step) {
     IsolatedProcessor proc;
     std::string error;
@@ -919,17 +927,150 @@ TEST(isolation_process_waiting_step) {
     }
     CHECK(exact);
     CHECK_EQ(proc.exchange().stats().misses.load(), 0u);
-    proc.stop();
-    // The host is gone. One plain step first (the last block's answer may have come before the host went); the next
-    // block's span needs that step's answer, which never comes: the wait times out, and the block bypasses.
+    // The host is running but not answering (paused). One plain step first (the last block's answer may have come
+    // before the pause); the next block's span needs that step's answer, which does not come in time: the wait times
+    // out, and the block bypasses.
+    CHECK(proc.sendTestFault(ControlFault::Pause, 400, &error));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
     proc.process(ins, outs, 2, kFrames);
     const uint64_t missesBefore = proc.exchange().stats().misses.load();
-    const auto t0 = Clock::now();
+    auto t0 = Clock::now();
     proc.processWaiting(ins, outs, 2, kFrames, 30000);
-    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-    std::printf("isolation processWaiting with no host: %.1f ms for a 30 ms timeout\n", ms);
+    double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    std::printf("isolation processWaiting with a paused host: %.1f ms for a 30 ms timeout\n", ms);
     CHECK(ms >= 29.0);
     CHECK(ms < 1000.0);
     CHECK(!proc.exchange().lastBlockHit());
     CHECK_EQ(proc.exchange().stats().misses.load(), missesBefore + 1);
+    // With no host at all (stopped) it does not wait: there is nothing to wait for.
+    proc.stop();
+    t0 = Clock::now();
+    proc.processWaiting(ins, outs, 2, kFrames, 30000);
+    ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    CHECK(ms < 10.0);
+    CHECK(!proc.exchange().lastBlockHit());
+}
+
+// A host that stretches its description over many slow pages (each within the per-request timeout) is cut off by the
+// description's one deadline: start() fails in about controlTimeoutMs, not pages x the timeout.
+TEST(isolation_process_slow_description_has_one_deadline) {
+    IsolatedConfig c = fixtureConfig();
+    c.testHostMode = "slow-describe";  // 200 one-parameter pages, 30 ms each: 6 s in all
+    c.controlTimeoutMs = 500;
+    IsolatedProcessor proc;
+    std::string error;
+    const auto t0 = Clock::now();
+    CHECK(!proc.start(c, &error));
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
+    std::printf("isolation slow description cut off after %lld ms: %s\n", static_cast<long long>(ms), error.c_str());
+    CHECK(error.find("in time") != std::string::npos);
+    CHECK(ms < 2500);
+    CHECK(proc.state() == HostState::Failed);
+    CHECK_EQ(proc.status().hostPid, 0);
+}
+
+// A state read slowly (each chunk within the per-request timeout) is cut off by the transfer's deadline; the host is
+// dropped and restarted, so the control lock is not held for the whole slow transfer.
+TEST(isolation_process_slow_state_transfer_is_cut_off) {
+    IsolatedConfig c = gainConfig();
+    c.testHostMode = "slow-state";  // every state request answered 100 ms late
+    c.controlTimeoutMs = 250;
+    c.stateChunkBytes = 1;          // the 8-byte state in 8 chunks: 900 ms in all
+    IsolatedProcessor proc;
+    std::string error;
+    CHECK(proc.start(c, &error));
+    if (proc.state() != HostState::Running) return;
+    Stream s(proc);
+    for (int b = 0; b < 5; ++b) s.block();
+    std::vector<uint8_t> bytes;
+    uint32_t version = 0;
+    const auto t0 = Clock::now();
+    CHECK(!proc.saveState(&bytes, &version, &error));
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
+    std::printf("isolation slow state cut off after %lld ms: %s\n", static_cast<long long>(ms), error.c_str());
+    CHECK(error.find("in time") != std::string::npos);
+    CHECK(ms < 600);
+    CHECK(s.until([&] { return proc.status().totalCrashes >= 1; }, 5000));  // the stuck host was replaced
+    proc.stop();
+}
+
+// A parameter change in a block ring 0 had no room for (the host paused) still reaches the host, in a later block.
+TEST(isolation_process_parameter_change_survives_a_full_ring) {
+    IsolatedProcessor proc;
+    std::string error;
+    CHECK(proc.start(gainConfig(), &error));
+    if (proc.state() != HostState::Running) return;
+    Stream s(proc);
+    for (int b = 0; b < 10; ++b) s.block();
+    CHECK(proc.sendTestFault(ControlFault::Pause, 300, &error));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));  // the host's loop is in its pause
+    s.noWait = true;
+    for (int b = 0; b < 8; ++b) s.block();  // ring 0 (4 slots) fills
+    s.events = {parameterEvent(0, 1, 0.25f)};
+    s.block();
+    CHECK(!proc.exchange().lastBlockSent());  // that block, and its change, did not go
+    s.noWait = false;
+    CHECK(s.until([&] { return proc.exchange().lastBlockHit() && s.channelIs(s.n - 1, 1, 0.25f); }, 5000));
+    for (int b = 0; b < 5; ++b) s.block();
+    CHECK(s.channelIs(s.n - 1, 1, 0.25f));
+    CHECK(s.channelIs(s.n - 1, 0, 1.0f));
+    CHECK_EQ(proc.status().totalCrashes, 0u);
+    proc.stop();
+}
+
+// A project's values reach the host before its first block and hold from frame 0 (no ramp from the defaults: "left"
+// smooths over 8 frames, so an event would ramp it); an unknown id fails start().
+TEST(isolation_process_initial_parameters_jump) {
+    IsolatedConfig c = gainConfig();
+    c.initialParameters = {{"left", 3.0}, {"right", 9.0}};  // right clamped to its maximum, 4
+    IsolatedProcessor proc;
+    std::string error;
+    CHECK(proc.start(c, &error));
+    if (proc.state() != HostState::Running) return;
+    CHECK_EQ(proc.parameterValue(0), 3.0f);
+    CHECK_EQ(proc.parameterValue(1), 4.0f);
+    Stream s(proc);
+    for (int b = 0; b < 4; ++b) s.block();
+    CHECK(s.channelIs(1, 0, 3.0f));
+    CHECK(s.channelIs(1, 1, 4.0f));
+    proc.stop();
+    IsolatedConfig bad = gainConfig();
+    bad.initialParameters = {{"nope", 1.0}};
+    IsolatedProcessor refused;
+    CHECK(!refused.start(bad, &error));
+    CHECK(error.find("unknown parameter") != std::string::npos);
+}
+
+// While the host restarts: processWaiting does not wait (no host to wait for), and a loaded state is kept and given
+// to the new host.
+TEST(isolation_process_while_restarting) {
+    IsolatedConfig c = gainConfig();
+    c.restartBackoffMs = 1500;
+    IsolatedProcessor proc;
+    std::string error;
+    CHECK(proc.start(c, &error));
+    if (proc.state() != HostState::Running) return;
+    Stream s(proc);
+    for (int b = 0; b < 10; ++b) s.block();
+    CHECK(proc.sendTestFault(ControlFault::Crash, 0, &error));
+    CHECK(s.until([&] { return proc.status().crashes >= 1; }, 5000));
+    CHECK(proc.state() == HostState::Restarting);
+    float inBuf[2][kFrames] = {}, outBuf[2][kFrames];
+    const float* ins[2] = {inBuf[0], inBuf[1]};
+    float* outs[2] = {outBuf[0], outBuf[1]};
+    const auto t0 = Clock::now();
+    for (int b = 0; b < 5; ++b) proc.processWaiting(ins, outs, 2, kFrames, 200000);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
+    CHECK(ms < 100);  // five blocks at a 200 ms timeout each would take a second
+    const auto state = u64State(9000000);
+    bool pending = false;
+    CHECK(proc.loadState(state.data(), state.size(), 7, &error, &pending));
+    CHECK(pending);
+    CHECK(waitState(proc, s, HostState::Running, 10000));
+    for (int b = 0; b < 5; ++b) s.block();
+    bool ok = false;
+    const uint64_t blocks = savedBlocks(proc, &ok);
+    CHECK(ok);
+    CHECK(blocks >= 9000000 && blocks <= 9000000 + s.n + 5);
+    proc.stop();
 }

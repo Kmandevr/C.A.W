@@ -121,7 +121,7 @@ void AudioSide::take(const BlockView& b) noexcept {
     const auto queueCap = static_cast<uint32_t>(queue_.size());
     for (uint32_t i = 0; i < b.eventCount; ++i) {
         BlockEvent e;
-        if (!b.event(i, &e)) {
+        if (!b.event(i, &e) || e.kind != static_cast<uint16_t>(BlockEventKind::Midi)) {
             bump(stats_.badEvents);
             continue;
         }
@@ -181,6 +181,7 @@ void AudioSide::run(const float* const* in, float* const* out, uint32_t channels
     if (!ready_ || channels == 0 || channels > params_.channels || frames == 0 || frames > latency_) {
         silence(out, channels, frames);  // the caller's buffers; nothing sent, the stream does not move
         bump(stats_.configErrors);
+        lastSent_ = false;
         return;
     }
     const uint64_t mask = cap_ - 1;
@@ -206,6 +207,7 @@ void AudioSide::run(const float* const* in, float* const* out, uint32_t channels
     }
     const uint64_t producerFaults = toHost_.faults();
     s.sent = toHost_.push(seq, in, channels, frames, events, eventCount);
+    lastSent_ = s.sent;
     if (!s.sent) bump(toHost_.faults() != producerFaults ? stats_.faults : stats_.dropped);
     if (s.sent) waker_.notify();  // nothing new for a host that has not kept up
     // 3. Take whatever the host has finished (at most a ring's worth: bounded). processWaiting only: until this

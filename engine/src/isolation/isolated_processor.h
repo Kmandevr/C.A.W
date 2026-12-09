@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "isolation/block_exchange.h"
@@ -50,7 +51,9 @@ struct IsolatedConfig {
     uint32_t latencyFrames = 0;    // 0: maxFrames (one block late)
     MissPolicy missPolicy = MissPolicy::Dry;
     uint32_t heartbeatTimeoutMs = 500;
-    uint32_t controlTimeoutMs = 5000;  // each control request's reply, but Load's
+    // Each control request's reply but Load's, and the whole description's (all its pages together). A state
+    // transfer gets this plus a second for each kMinStateBytesPerSecond of its size, in all.
+    uint32_t controlTimeoutMs = 5000;
     uint32_t loadTimeoutMs = 30000;    // Load's reply (the host opens, scans and initialises the library)
     uint32_t restartBackoffMs = 100;
     uint32_t maxCrashes = 3;           // unforgiven crashes before giving up
@@ -58,7 +61,15 @@ struct IsolatedConfig {
     bool allowTestFaults = false;      // tests: the host honours TestFault
     std::string testHostMode;          // tests, with allowTestFaults: the host's --test-mode (plugin_host.h)
     bool testHostModeOnRestart = false;  // tests: give testHostMode to restarted hosts only
+    uint32_t stateChunkBytes = 0;        // tests: a state's chunk size (0: kMaxStateChunk; at most it)
+    // The parameters' values the component starts with (a project's), by id, in place of the defaults: they reach
+    // the host before its first block (SetParameters, no ramp), as in-process setInitial. An unknown id or a value
+    // that is not finite fails start(); a value outside the range is clamped to it.
+    std::vector<std::pair<std::string, double>> initialParameters;
 };
+
+// The slowest a state transfer may go before the host counts as stuck (killed, and restarted as after a crash).
+inline constexpr uint64_t kMinStateBytesPerSecond = 4ull << 20;
 
 enum class HostState : uint8_t { Stopped, Starting, Running, Restarting, Failed };
 
@@ -85,18 +96,19 @@ public:
     void stop();
 
     // The audio callback's step (AudioSide::process): never allocates, locks, waits, logs or does I/O. Parameter
-    // events among `events` also set the values a restarted host is given.
+    // events among `events` also set the values a restarted host is given. A parameter change that did not reach
+    // the host (ring 0 full: the host behind, paused or dead; or past the block's events) is sent again, at frame 0
+    // with its latest value, in the next block that goes; so is every parameter once after a restart.
     void process(const float* const* in, float* const* out, uint32_t channels, uint32_t frames,
                  const BlockEvent* events = nullptr, uint32_t eventCount = 0) noexcept {
-        noteParameters(events, eventCount);
-        audio_.process(in, out, channels, frames, events, eventCount);
+        step(in, out, channels, frames, events, eventCount, 0);
     }
     // A worker thread's step (play-ahead, export; never the audio callback): AudioSide::processWaiting, which waits up
-    // to `timeoutUs` for the host's output before bypassing.
+    // to `timeoutUs` for the host's output before bypassing; it does not wait while no host runs (restarting,
+    // failed or stopped), so a worker is not slowed by a timeout a block.
     void processWaiting(const float* const* in, float* const* out, uint32_t channels, uint32_t frames,
                         uint32_t timeoutUs, const BlockEvent* events = nullptr, uint32_t eventCount = 0) noexcept {
-        noteParameters(events, eventCount);
-        audio_.processWaiting(in, out, channels, frames, events, eventCount, timeoutUs);
+        step(in, out, channels, frames, events, eventCount, state() == HostState::Running ? timeoutUs : 0);
     }
 
     // After a start() that succeeded: the component as its host described it, checked; the same for the processor's
@@ -105,9 +117,12 @@ public:
     // Off the audio thread, while the host runs: the component's state (at most the description's maxStateBytes,
     // itself at most kMaxIsolatedStateBytes), read in chunks and checked; kept here for a restart.
     bool saveState(std::vector<uint8_t>* out, uint32_t* version, std::string* error);
-    // Off the audio thread, while the host runs: sends a state for the component to load (the host pauses its audio
-    // for it); once it is loaded it is kept here for a restart. A refused state changes nothing kept.
-    bool loadState(const uint8_t* data, std::size_t size, uint32_t version, std::string* error);
+    // Off the audio thread: sends a state for the component to load (the host pauses its audio for it); once it is
+    // loaded it is kept here for a restart. A refused state changes nothing kept. While the host is restarting the
+    // state is kept and given to the new host before its first block (`pending` true; the host's verdict comes then:
+    // a refusal is a failed restart). False with no host to give it to (stopped, failed).
+    bool loadState(const uint8_t* data, std::size_t size, uint32_t version, std::string* error,
+                   bool* pending = nullptr);
     // The last parameter value process() sent for parameter `index` (the default before any), for tests and a UI.
     float parameterValue(uint32_t index) const noexcept {
         return index < paramCount_ ? paramValues_[index].load(std::memory_order_relaxed) : 0.0f;
@@ -133,18 +148,17 @@ private:
     bool request(ControlType type, const ControlWriter& payload, uint64_t* value, std::string* error,
                  uint32_t timeoutMs, bool cancellable, std::vector<unsigned char>* body = nullptr);
     bool describe(IsolatedDescriptor* out, std::string* error);         // the supervisor's (launch)
+    bool applyInitialParameters(std::string* error);                    // the first launch's
+    // A state transfer: within one deadline in all (controlTimeoutMs plus the size at kMinStateBytesPerSecond).
     bool sendState(const uint8_t* data, std::size_t size, uint32_t version, std::string* error);
+    uint32_t stateChunk() const noexcept;
     bool sendParameters(std::string* error);
     // saveState / loadState: a host whose channel went out of step is killed, so the supervisor restarts it.
     void dropOutOfStepHost();
-    void noteParameters(const BlockEvent* events, uint32_t count) noexcept {
-        for (uint32_t i = 0; events && i < count; ++i) {
-            uint32_t index = 0;
-            float v = 0.0f;
-            if (readParameterEvent(events[i], &index, &v) && index < paramCount_ && std::isfinite(v))
-                paramValues_[index].store(v, std::memory_order_relaxed);
-        }
-    }
+    // The audio side's step with the parameter bookkeeping; the audio thread's (or one worker's) only.
+    void step(const float* const* in, float* const* out, uint32_t channels, uint32_t frames, const BlockEvent* events,
+              uint32_t eventCount, uint32_t waitUs) noexcept;
+    void markPending(uint32_t index) noexcept;
     void setState(HostState s) noexcept { state_.store(s, std::memory_order_release); }
 
     IsolatedConfig config_;
@@ -167,6 +181,13 @@ private:
     // The last value of each parameter process() sent (allocated by the first launch, before process may run).
     std::unique_ptr<std::atomic<float>[]> paramValues_;
     uint32_t paramCount_ = 0;
+    // The audio thread's: parameters whose latest value has not gone into ring 0 yet (a FIFO of indices, each at most
+    // once), and the block's events (re-sends first, then the caller's). All sized by the first launch.
+    std::unique_ptr<uint32_t[]> pendingList_;
+    std::unique_ptr<uint8_t[]> isPending_;
+    uint32_t pendingHead_ = 0, pendingCount_ = 0;
+    std::vector<BlockEvent> sendScratch_;
+    std::atomic<bool> resendAll_{false};  // the supervisor sets it once a restarted host runs
     std::atomic<bool> cancel_{false};  // stop() has begun
     std::atomic<uint32_t> stallForTest_{0};
 
