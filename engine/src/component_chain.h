@@ -385,7 +385,7 @@ public:
     ComponentAutomation* swapAutomation(ComponentAutomation* next) noexcept {
         ComponentAutomation* old = automation_;
         automation_ = next;
-        ++automationSwaps_;  // a freed table's address can come back, so a swap is told apart by count, not pointer
+        if (next != old) ++automationSwaps_;  // a freed table's address can come back: a swap is told apart by count
         return old;
     }
 
