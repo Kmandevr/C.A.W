@@ -1,6 +1,7 @@
 // The host's settings, every one with a working default, so hosting needs no choices (owner, 2026-11-27).
 import '../blobs.dart';
 import '../limits.dart';
+import '../chat.dart' show ChatSettings;
 import '../presence.dart';
 import 'password.dart';
 import 'permissions.dart';
@@ -60,6 +61,7 @@ class HostSettings {
     this.blobQuotaBytes = 4 << 30,
     this.limits = CollabLimits.standard,
     this.presence = const PresenceSettings(),
+    this.chat = const ChatSettings(),
     this.blobTransfer = const BlobTransferSettings(),
   });
 
@@ -161,6 +163,9 @@ class HostSettings {
   /// Presence's rate and the soft locks' lease and caps.
   final PresenceSettings presence;
 
+  /// Chat's rate and how many recent messages the host keeps in memory.
+  final ChatSettings chat;
+
   /// Blob transfer's rate, unfinished uploads and send backlog.
   final BlobTransferSettings blobTransfer;
 
@@ -181,6 +186,7 @@ class HostSettings {
     if (p.perSecond < 1 || p.burst < 1 || p.lockLeaseMs < 1 || p.maxLocksPerMember < 1 || p.maxLocks < 1 || p.lockMemory < 1) {
       return 'a presence setting is under 1';
     }
+    if (chat.perSecond <= 0 || chat.burst < 1 || chat.history < 0) return 'a chat setting is out of range';
     if (b.bytesPerSecond < 1 || b.burstBytes < blobChunkBytes || b.maxPartials < 1 || b.maxBacklogBytes < 0) {
       return 'a blob transfer setting is out of range (the burst must hold one chunk of $blobChunkBytes bytes)';
     }

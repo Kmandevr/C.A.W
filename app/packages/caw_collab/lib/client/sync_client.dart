@@ -260,6 +260,9 @@ class SyncClient {
   /// Whether the host takes agent members and undo requests ([supportsAgents]).
   bool get hostSupportsAgents => supportsAgents(hostProtocol);
 
+  /// Whether the host relays text chat ([supportsChat]).
+  bool get hostSupportsChat => supportsChat(hostProtocol);
+
   /// Who would host next, from the latest session update.
   List<Successor> successors = const [];
 
@@ -277,7 +280,7 @@ class SyncClient {
   /// Called whenever a change moves on (made, sent again as a draft, confirmed, rejected, discarded).
   void Function(Change change)? onChange;
 
-  /// Called with each presence and blob message from the host (for a PresenceView, a BlobFetcher, a BlobUploader).
+  /// Called with each presence, chat and blob message from the host (for a PresenceView, a BlobFetcher, a BlobUploader).
   void Function(HostMessage message)? onSideMessage;
 
   /// Called after each welcome, when presence and blob transfers may (re)start.
@@ -694,7 +697,8 @@ class SyncClient {
         successors = m.successors;
       case Refused():
         break;
-      case PresenceNotice() || LockAnswer() || BlobStatus() || BlobData() || BlobError() || AgentNotice() || AgentAnswer() || UndoAnswer():
+      case PresenceNotice() || LockAnswer() || BlobStatus() || BlobData() || BlobError() || AgentNotice() || AgentAnswer() || UndoAnswer() ||
+          ChatNotice() || ChatRefused():
         if (_joined) onSideMessage?.call(m);
     }
     if (m.epoch > _epoch) _epoch = m.epoch;

@@ -84,7 +84,56 @@ class CollabSession extends ChangeNotifier implements SessionCopyGate {
   /// Whether the members' list lets this device change access: the host's owner, or a member given manage_access.
   bool get managesAccess => isHosting || link.myGrants.any((g) => g.capability == Capability.manageAccess && g.scope == rootId);
 
+  // Chat (protocol 1.2; in memory only, never saved: ChatLink).
+
+  ChatLink? get _chatLink => switch (link) {
+        final ChatLink l => l,
+        _ => null,
+      };
+
+  int _chatWatchers = 0;
+
+  /// Whether this session has chat: in a session, over a link that carries it.
+  bool get hasChat => inSession && _chatLink != null;
+
+  /// Whether the host relays chat (an older host's C.A.W doesn't).
+  bool get chatAvailable => hasChat && _chatLink!.chatAvailable;
+
+  /// The messages, oldest first.
+  List<ChatEntry> get chat => hasChat ? _chatLink!.chat : const [];
+
+  /// Others' messages not seen yet: none while the chat is on screen ([watchChat]).
+  int get chatUnread => hasChat && _chatWatchers == 0 ? _chatLink!.chatUnread : 0;
+
+  /// Why the host refused this device's last message, until the next one.
+  String? get chatProblem => hasChat ? _chatLink!.chatProblem : null;
+
+  /// Sends [text]; returns why it can't go, or null when it went.
+  String? sendChat(String text) {
+    final l = _chatLink;
+    if (l == null || !inSession) return 'You are not in a session.';
+    final why = l.sendChat(text);
+    notifyListeners();
+    return why;
+  }
+
+  /// The chat is on screen: messages count as read while any watcher is ([unwatchChat] when it goes).
+  void watchChat() {
+    _chatWatchers++;
+    _chatLink?.markChatRead();
+  }
+
+  void unwatchChat() {
+    if (_chatWatchers > 0) _chatWatchers--;
+  }
+
+  /// Who sent [e], as the members list shows them now ("Kim @3f9a-c21b", an AI as "Claude (Kim's AI)"), or by the
+  /// name it had when it wrote, beside its authenticated handle, once it has left.
+  SessionMember chatSender(ChatEntry e) =>
+      link.members.where((m) => m.id == e.member).firstOrNull ?? SessionMember(id: e.member, name: e.name, connected: false);
+
   void _onLink() {
+    if (_chatWatchers > 0) _chatLink?.markChatRead();
     final p = link.phase;
     if (p == SessionPhase.hosting) _owned = true;
     if (inSession) {

@@ -16,7 +16,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:caw_collab/caw_collab.dart';
-import 'package:caw_collab/mcp.dart' show AgentIdentity;
+import 'package:caw_collab/mcp.dart' show AgentChatLine, AgentIdentity;
 import 'package:caw_services/sha256.dart';
 import 'package:flutter/foundation.dart';
 
@@ -375,6 +375,31 @@ class SongBridge extends ChangeNotifier implements AgentSessionSink {
 
   @override
   void dropAgent(AgentIdentity agent) => agents?.leave(agent.id);
+
+  @override
+  List<AgentChatLine>? agentChat(AgentIdentity agent) {
+    if (!bridging || !session.hasChat) return null;
+    final mine = agents?.mine[agent.id]?.id;
+    return [
+      for (final e in session.chat)
+        AgentChatLine(id: e.id, from: e.member, label: session.chatSender(e).label, text: e.text, at: e.at, mine: e.member == mine),
+    ];
+  }
+
+  @override
+  void sendAgentChat(String text, AgentIdentity agent) {
+    final l = session.link, a = agents, c = _client;
+    if (!bridging || l is! ChatLink || a == null || c == null) throw StateError('No live session is open to chat in');
+    if (!c.hostSupportsChat) throw StateError('The session\'s host runs an older C.A.W without chat');
+    final me = a.mine[agent.id];
+    if (me == null || me.status != AgentStatus.joined) {
+      if (me?.status == AgentStatus.refused) throw StateError('The host refused the AI as a member: ${me!.message ?? me.reason}');
+      unawaited(a.bring(agent.id, agent.name, grants: me?.grants));
+      throw StateError('The AI is joining the session as its own member: try again in a moment');
+    }
+    final why = (l as ChatLink).sendChat(text, as: me.id);
+    if (why != null) throw StateError(why);
+  }
 
   @override
   void pushAgentEdit(ProjectDoc next, AgentIdentity agent) {

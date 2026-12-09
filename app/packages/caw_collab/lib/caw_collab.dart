@@ -4,6 +4,7 @@
 library;
 
 export 'blobs.dart';
+export 'chat.dart';
 export 'client/agents.dart';
 export 'client/client_store.dart';
 export 'client/memory_link.dart';

@@ -12,6 +12,7 @@ import '../ops.dart' show InsertOp, MoveOp, Op, SetOp, TextOp;
 import 'agent_guide.dart';
 import 'bounce_tools.dart';
 import 'branch_tools.dart';
+import 'chat_tools.dart';
 import 'context_tools.dart';
 import 'edits.dart';
 import 'messages.dart';
@@ -35,7 +36,10 @@ const String cawServerInstructionsLead = 'On caw-server these tools read one liv
 /// The connector's tool host, for one AI identity.
 class CawAgentTools implements McpToolHost {
   CawAgentTools({required this.workspace, required this.book, required this.settings, this.agent = AgentIdentity.local,
-      this.renderReplyWait = const Duration(seconds: 60), this.context, this.branches});
+      this.renderReplyWait = const Duration(seconds: 60), this.context, this.branches, this.chat});
+
+  /// The live session's chat (caw_chat_read, caw_chat_send); null where there is none (caw-server, tests).
+  final AgentChat? chat;
 
   final AgentWorkspace workspace;
 
@@ -308,6 +312,7 @@ class CawAgentTools implements McpToolHost {
       (bounceTool, AgentCategory.render),
       ...mixToolDefs,
       (cawNoteTool, null),
+      ...chatToolDefs,
       ...contextToolDefs,
       ...studioToolDefs,
     ])
@@ -459,6 +464,8 @@ class CawAgentTools implements McpToolHost {
       'caw_render' => 'Render audio',
       'caw_bounce' => 'Bounce ${a['source'] is String ? plainAiText(a['source'] as String, 40) : ''} to audio',
       'caw_analyse' => 'Analyse audio',
+      'caw_chat_read' => 'Read the session chat',
+      'caw_chat_send' => chatSendLabel,
       _ => 'Read: $tool',
     };
   }
@@ -725,6 +732,8 @@ class CawAgentTools implements McpToolHost {
         } on StateError catch (e) {
           return ToolResult.error(e.message);
         }
+      case 'caw_chat_read' || 'caw_chat_send':
+        return chatToolCall(name, a, chat, agent)!;
       case 'caw_note':
         final kind = AgentMessageKind.byWire(a['kind']), text = a['text'];
         if (kind == null || kind == AgentMessageKind.notes) throw ArgumentError('kind must be plan, reply or question');

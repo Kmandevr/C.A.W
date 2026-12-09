@@ -315,6 +315,26 @@ abstract class CollabLink {
   Future<void> leave();
 }
 
+/// The session's text chat as a link carries it (protocol 1.2; the live link is one): in memory only, never saved,
+/// sent to telemetry or written to the project, and forgotten when the session ends or this device leaves.
+abstract interface class ChatLink {
+  /// The messages this device has, oldest first.
+  List<ChatEntry> get chat;
+
+  /// Others' messages since [markChatRead].
+  int get chatUnread;
+  void markChatRead();
+
+  /// Whether the session's host relays chat (an older host doesn't).
+  bool get chatAvailable;
+
+  /// Why the host refused this device's last message, until the next one.
+  String? get chatProblem;
+
+  /// Sends [text] as this member, or as its AI agent [as]; returns why it can't go, or null when it went.
+  String? sendChat(String text, {String? as});
+}
+
 /// What the song bridge needs of a link for AI members (protocol 1.1): this device's side of the session's agents
 /// while in a session (the live link is one; a link without it carries no AI members).
 abstract interface class AgentLink {
