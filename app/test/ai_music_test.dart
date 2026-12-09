@@ -659,6 +659,24 @@ void main() {
     });
   });
 
+  test('the AI undoes its own track added inside a folder between other tracks', () async {
+    settings.autoAllow = AutoAllow.editsAndDeletes;
+    settings.addRule(AgentCategory.structure, AgentIdentity.local);
+    final f = await ok('caw_add_track', {'folder': true, 'name': 'Drums bus'});
+    final folderNode = ((f['created'] as List).cast<Map>()).firstWhere((c) => c['kind'] == 'track')['id'] as String;
+    await ok('caw_add_track', {'name': 'Hats', 'parent': folderNode});
+    await ok('caw_add_track', {'name': 'Tail'});
+    final before = [for (final l in host.project.layers) l.name];
+    // Inside the folder: it lands between Hats and Tail, so every track after it moves down a place.
+    final snare = await ok('caw_add_track', {'name': 'Snare', 'parent': folderNode});
+    expect(snare['status'], 'applied', reason: '$snare');
+    final names = [for (final l in host.project.layers) l.name];
+    expect(names.indexOf('Snare'), lessThan(names.indexOf('Tail')));
+    final undo = await tools.call('caw_undo_edit', {'id': snare['id']}, caller);
+    expect(undo.isError, false, reason: undo.text);
+    expect([for (final l in host.project.layers) l.name], before);
+  });
+
   group('mix ranges', () {
     test('track volume takes the app\'s whole range: up to +12 dB, the same as sends and the faders', () async {
       expect(agentMaxTrackGain, kMaxMixGain);

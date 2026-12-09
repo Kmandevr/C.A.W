@@ -476,10 +476,20 @@ class AgentEditBook {
         _ => rootId,
       };
 
+  /// A node's state for an undo's "changed since": by ids (its parent, list and fields), not its position key. The
+  /// app's tree is rebuilt from the project on each read, giving every node after an inserted one a new key, so a
+  /// key would read as a change (an AI couldn't undo a track it added between others, 2026-12-09).
   static String _state(CollabTree t, String id) {
     final n = t.node(id);
     if (n == null) return 'null';
-    return canonicalJson({'kind': n.kind, 'parent': n.parent, 'list': n.list, 'key': n.key, 'deleted': n.deleted, 'fields': n.fields});
+    return canonicalJson({'kind': n.kind, 'parent': n.parent, 'list': n.list, 'deleted': n.deleted, 'fields': n.fields});
+  }
+
+  /// A stored state from before states left out the position key (edits kept across a restart), without it.
+  static String _withoutKey(String state) {
+    if (!state.contains('"key"')) return state;
+    final j = jsonDecode(state);
+    return j is Map<String, dynamic> ? canonicalJson(j..remove('key')) : state;
   }
 
   /// Every visible node under [id].
@@ -698,7 +708,7 @@ class AgentEditBook {
   /// Why undoing [e] on [tree] would overwrite something, or null when it wouldn't.
   String? _undoProblem(AgentRequest e, CollabTree tree) {
     final p = e.preview!;
-    final changed = [for (final n in p.after.entries) if (_state(tree, n.key) != n.value) n.key];
+    final changed = [for (final n in p.after.entries) if (_state(tree, n.key) != _withoutKey(n.value)) n.key];
     if (changed.isNotEmpty) {
       return 'Changed since edit ${e.id}: ${changed.take(8).map((n) => _name(tree, n)).join(', ')}'
           '${changed.length > 8 ? ' and ${changed.length - 8} more' : ''}. Undo would overwrite those changes';
