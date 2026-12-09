@@ -37,18 +37,23 @@ void main() {
       }
     });
 
-    test('Esc and the app command line remain owned by Vim', () {
+    test("Esc stays Vim's; the command line's field edits its text, and Esc, Enter and Tab stay Vim's (#20)", () {
       expect(defer(Area.code, VimMode.normal, 'Esc'), isFalse);
-      expect(
-        shouldDeferTextEditingKey(
-          editingText: true,
-          commandLineOpen: true,
-          area: Area.code,
-          mode: VimMode.insert,
-          chord: KeyChord('Backspace'),
-        ),
-        isFalse,
-      );
+      bool line(String key, {bool focused = true}) => shouldDeferTextEditingKey(
+            editingText: focused,
+            commandLineOpen: true,
+            area: Area.code,
+            mode: VimMode.insert,
+            chord: KeyChord(key),
+          );
+      for (final key in ['Backspace', 'Delete', 'Left', 'Right', 'Home', 'End', 'A']) {
+        expect(line(key), isTrue, reason: key);
+      }
+      for (final key in ['Esc', 'Enter', 'Tab']) {
+        expect(line(key), isFalse, reason: key);
+      }
+      // Before its field takes the focus, the command line's keys are Vim's.
+      expect(line('Backspace', focused: false), isFalse);
     });
 
     test('unfocused text fields do not affect action routing', () {

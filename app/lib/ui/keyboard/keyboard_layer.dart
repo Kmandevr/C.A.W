@@ -59,6 +59,8 @@ class _KeyboardLayerState extends State<KeyboardLayer> {
   KeyEventResult _menuKey(KeyEvent e, ModalRoute<dynamic> route, KeyRouterState? router) {
     var chord = keyChordFromEvent(e);
     if (chord == null) return KeyEventResult.ignored;
+    // A field in the sheet or dialog (a rename) keeps its typing, arrows and Enter (#20); Esc still closes.
+    if (focusIsInTextField() && chord.key != 'Esc') return KeyEventResult.ignored;
     if (router != null) {
       if (!KeyAreaHost.keyboardSeen.value) KeyAreaHost.keyboardSeen.value = true;
       if (router.vimKeys) chord = vimArrowFor(chord) ?? chord;

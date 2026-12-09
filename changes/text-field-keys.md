@@ -1,0 +1,2 @@
+### Fixed
+- **Typing in dialogs and the command line:** a key typed into a rename or other field in a dialog or sheet no longer moves the focus to a button that starts with that letter, so Backspace keeps working in the field (#20); arrows and Enter stay in the field too. In the `:` command line, Backspace and the arrows edit the field where the cursor is, and what it shows is the command that runs.
