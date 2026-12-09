@@ -135,7 +135,7 @@ class _Ctx {
     final id = '$name${suffix.isEmpty ? '' : '_$suffix'}_${size.name}_${light ? 'light' : 'dark'}';
     final small = <String>[];
     if (size.phone && _out.isNotEmpty) {
-      final ev = await const MinimumTapTargetGuideline(size: Size(44, 44), link: '').evaluate(tester);
+      final ev = await const MinimumTapTargetGuideline(size: Size(48, 48), link: '').evaluate(tester);
       if (!ev.passed) {
         for (final line in ev.reason!.split('\n')) {
           if (line.trim().isEmpty || line.startsWith('See also')) continue;
