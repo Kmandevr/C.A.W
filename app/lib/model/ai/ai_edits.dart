@@ -71,9 +71,11 @@ void applyEditNotes(ProjectDoc copy, CollabTree current, EditNotesAction a, Agen
   }
   for (final p in a.picks) {
     final at = step(p.startBeats);
+    // Within 1/960 beat (tester, 2026-12-09): a start read back as 3.667 beats is the note at 14.667 steps.
+    final want = origin + p.startBeats * 4;
     final hit = [
       for (final n in doc.notes)
-        if ((n.at - at).toDouble().abs() < 1e-6 && (p.pitch == null || n.pitch.round() == p.pitch!.round())) n.id,
+        if ((n.at.toDouble() - want).abs() <= 4 / 960 + 1e-9 && (p.pitch == null || n.pitch.round() == p.pitch!.round())) n.id,
     ];
     if (hit.isEmpty) {
       throw ArgumentError('No note${p.pitch == null ? '' : ' of pitch ${_n(p.pitch!)}'} starts ${_n(p.startBeats)} '

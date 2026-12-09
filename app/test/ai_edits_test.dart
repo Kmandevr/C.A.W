@@ -75,6 +75,18 @@ void main() {
     expect(notes().last, (12.0, 43.0, 4.0, 0.8));
   });
 
+  test('caw_edit_notes picks a note within 1/960 beat of start_beats, as a start read back rounded', () async {
+    final pat = node('pattern', 'pat');
+    await edit({'action': 'add', 'pattern': pat, 'notes': [{'pitch': 50, 'start_beats': 11 / 3}]});  // step 14.667
+    await edit({'action': 'velocity', 'pattern': pat, 'notes': [{'pitch': 50, 'start_beats': 3.667}], 'velocity': 0.3});
+    expect(notes().firstWhere((n) => n.$2 == 50).$4, 0.3);
+    // Past the tolerance it misses, with the reason.
+    final miss = await tools.call('caw_edit_notes',
+        {'action': 'velocity', 'pattern': pat, 'notes': [{'pitch': 50, 'start_beats': 3.669}], 'velocity': 0.5}, caller);
+    expect(miss.isError, true);
+    expect(miss.text, contains('No note of pitch'));
+  });
+
   test('caw_edit_notes delete is a delete: it asks the user at the default level', () async {
     final r = await tools.call('caw_edit_notes', {'action': 'delete', 'pattern': node('pattern', 'pat'),
       'notes': [{'pitch': 36}]}, caller);
