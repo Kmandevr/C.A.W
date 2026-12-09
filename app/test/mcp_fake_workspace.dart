@@ -77,6 +77,11 @@ class FakeWorkspace implements AgentWorkspace {
     return switch (action) {
       SetTrackAction(:final track, :final name?) when current.node(track) != null => [set(track, 'name', name)],
       WritePatternAction(:final id?, :final source) when current.node(id) != null => [set(id, 'source', source)],
+      BatchAction() => () {
+          final out = <Op>[];
+          runBatchSteps(action, (s) => out.addAll(opsFor(s, current)));
+          return out;
+        }(),
       _ => throw ArgumentError('Not in this fake'),
     };
   }

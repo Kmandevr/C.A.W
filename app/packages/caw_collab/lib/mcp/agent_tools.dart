@@ -17,6 +17,7 @@ import 'more_tools.dart';
 import 'native_tools.dart';
 import 'permissions.dart';
 import 'settings.dart';
+import 'studio_tools.dart';
 import 'tools.dart';
 import 'workspace.dart';
 
@@ -287,6 +288,7 @@ class CawAgentTools implements McpToolHost {
       ...mixToolDefs,
       (cawNoteTool, null),
       ...contextToolDefs,
+      ...studioToolDefs,
     ])
       d.$1.name: d,
   };
@@ -299,13 +301,23 @@ class CawAgentTools implements McpToolHost {
   static final List<McpTool> _tools = [
     for (final d in _defs.values)
       _revisionReads.contains(d.$1.name)
-          ? _withSince(d.$1)
+          ? _withProject(_withSince(d.$1))
           : d.$1.readOnly || d.$1.name == 'caw_help' || d.$1.name == 'caw_status' ? d.$1 : _withCallerArgs(d.$1),
   ];
 
   /// The reads that take `if_changed_since` and answer with the project's `revision`.
   static const _revisionReads = {'caw_context', 'caw_project_summary', 'caw_list_tracks', 'caw_read_node',
     'caw_read_code', 'caw_read_notes', 'caw_harmony'};
+
+  /// [t] with `project` when it is one of the reads that can read another saved project ([otherProjectReads]).
+  static McpTool _withProject(McpTool t) => !otherProjectReads.contains(t.name) ? t : McpTool(name: t.name, title: t.title,
+      description: t.description, inputSchema: {
+        ...t.inputSchema,
+        'properties': {
+          ...?(t.inputSchema['properties'] as Map?)?.cast<String, Object?>(),
+          'project': {'type': 'string', 'description': 'another saved project\'s id (caw_list_projects), read-only'},
+        },
+      }, readOnly: t.readOnly, destructive: t.destructive, idempotent: t.idempotent);
 
   static McpTool _withSince(McpTool t) => McpTool(name: t.name, title: t.title, description: t.description,
       inputSchema: {
@@ -428,6 +440,7 @@ class CawAgentTools implements McpToolHost {
   }
 
   Future<ToolResult> _run(String name, Map<String, Object?> a, McpCaller caller) async {
+    if (a['project'] != null && otherProjectReads.contains(name)) return _otherProject(name, a);
     if (!_revisionReads.contains(name)) return _runTool(name, a, caller);
     final since = a['if_changed_since'];
     if (since != null && since is! int) throw ArgumentError('if_changed_since is a revision number (caw_context gives it)');
@@ -648,8 +661,16 @@ class CawAgentTools implements McpToolHost {
           return _awaitRender(f, name, caller, job as String);
         }
         return _awaitRender(name == 'caw_render' ? workspace.renderer.render(a) : workspace.renderer.analyse(a), name, caller);
-      case 'caw_level' || 'caw_master' || 'caw_mix_check':
+      case 'caw_level' || 'caw_master' || 'caw_mix_check' || 'caw_audition' || 'caw_compare':
         return _mix(name, a, caller);
+      case 'caw_cue':
+        return _cue(a, caller);
+      case 'caw_batch':
+        return _batch(a, caller);
+      case 'caw_list_projects':
+        final lib = workspace is AgentProjectLibrary ? workspace as AgentProjectLibrary : null;
+        if (lib == null) return ToolResult.error('C.A.W can\'t list other projects here');
+        return _data({'projects': await lib.listProjects()});
       case 'caw_context':
         final c = workspace.context();
         if (c == null) return ToolResult.error('No project is open in C.A.W');
@@ -669,12 +690,12 @@ class CawAgentTools implements McpToolHost {
         final n = messages.add(kind, text, agent: agent, client: caller.label);
         return _data({'shown': true, if (n.cut) 'cutTo': AgentMessages.maxChars});
     }
-    final more = moreAction(name, a) ?? nativeAction(name, a);
+    final more = moreAction(name, a) ?? nativeAction(name, a) ?? studioAction(name, a);
     if (more != null) return _action(more.$1, more.$2, name, caller);
     throw ArgumentError('unknown tool $name');
   }
 
-  static const _mixTools = {'caw_level', 'caw_master', 'caw_mix_check'};
+  static const _mixTools = {'caw_level', 'caw_master', 'caw_mix_check', ...studioMixTools};
   final _mixJobs = <String, Future<ToolResult>>{};
 
   /// caw_level, caw_master and caw_mix_check: the renderer measures (and plans an edit, made here like any edit, so
@@ -713,8 +734,118 @@ class CawAgentTools implements McpToolHost {
     }
   }
 
-  Future<ToolResult> _action(AgentAction action, String label, String tool, McpCaller caller) =>
-      _submit(book.previewAction(action, agent), (Zone.current[#cawLabel] as String?) ?? label, tool, caller);
+  Future<ToolResult> _action(AgentAction action, String label, String tool, McpCaller caller) {
+    // Inside caw_batch a step's action is collected, not made ([_batch]).
+    final batch = Zone.current[#cawBatch];
+    if (batch is List<BatchStep>) {
+      batch.add(BatchStep(tool, action, label));
+      return Future.value(const ToolResult(''));
+    }
+    return _submit(book.previewAction(action, agent), (Zone.current[#cawLabel] as String?) ?? label, tool, caller);
+  }
+
+  /// caw_batch: each step is read by its own tool into an action, then all of them land as one edit (checked once,
+  /// at the highest category among them). A step that doesn't read or apply lands nothing and names itself.
+  Future<ToolResult> _batch(Map<String, Object?> a, McpCaller caller) async {
+    final raw = a['steps'];
+    if (raw is! List || raw.isEmpty || raw.length > maxBatchSteps) throw ArgumentError('steps is a list of 1-$maxBatchSteps steps');
+    final steps = <BatchStep>[];
+    for (var i = 0; i < raw.length; i++) {
+      final s = raw[i];
+      final tool = s is Map ? s['tool'] : null, args = s is Map ? s['args'] : null;
+      if (tool is! String || !batchTools.contains(tool)) {
+        return ToolResult.error('step ${i + 1}: tool must be one of ${(batchTools.toList()..sort()).join(', ')}');
+      }
+      if (args is! Map) return ToolResult.error('step ${i + 1} ($tool): args must be an object');
+      final got = <BatchStep>[];
+      try {
+        await runZoned(() => _runTool(tool, {for (final e in args.entries) '${e.key}': e.value}, caller),
+            zoneValues: {#cawBatch: got});
+      } on ArgumentError catch (e) {
+        return ToolResult.error('step ${i + 1} ($tool): ${e.message}');
+      }
+      if (got.length != 1) return ToolResult.error('step ${i + 1} ($tool): makes no edit a batch can hold');
+      steps.add(got.single);
+    }
+    final label = steps.length == 1 ? steps.single.label : '${steps.length} edits: ${steps.map((s) => s.label).join('; ')}';
+    return _action(BatchAction(steps), label.length > 80 ? '${label.substring(0, 79)}…' : label, 'caw_batch', caller);
+  }
+
+  /// caw_cue: the loop range as an edit (when given), then the playhead and playback, then the question.
+  Future<ToolResult> _cue(Map<String, Object?> a, McpCaller caller) async {
+    int? bar(String k) {
+      final v = a[k];
+      if (v == null) return null;
+      if (v is! int || v < 1 || v > 100000) throw ArgumentError('$k must be a bar number from 1');
+      return v;
+    }
+    final from = bar('from_bar'), to = bar('to_bar') ?? from;
+    if (to != null && from == null) throw ArgumentError('to_bar goes with from_bar');
+    if (from != null && to! < from) throw ArgumentError('to_bar must be at or after from_bar');
+    final play = a['play'], question = a['question'];
+    if (play != null && play is! bool) throw ArgumentError('play must be true or false');
+    if (question != null && (question is! String || question.isEmpty || question.length > 1500)) {
+      throw ArgumentError('question is text of at most 1500 characters');
+    }
+    final at = a['at'] != null ? AgentPosition.parse(a['at']) : from != null ? AgentPosition.barBeat(from) : null;
+    final transport = workspace is AgentTransport ? workspace as AgentTransport : null;
+    if (transport == null && (at != null || play == true)) return ToolResult.error('C.A.W has no transport here');
+    if (from == null && at == null && play != true && question == null) {
+      throw ArgumentError('give from_bar, at, play or question');
+    }
+    final out = <String, Object?>{};
+    if (from != null) {
+      final r = await _action(
+          SetSongAction(loopOn: true, loopStart: AgentPosition.barBeat(from), loopEnd: AgentPosition.barBeat(to! + 1)),
+          from == to ? 'Loop bar $from' : 'Loop bars $from-$to', 'caw_cue', caller);
+      if (r.isError || r.structured?['status'] != 'applied') return r;
+      out['loop'] = {'from_bar': from, 'to_bar': to, 'edit': r.structured!['id']};
+    } else if (at != null || play == true) {
+      // Moving the playhead changes nothing in the project: checked as a plain edit, which runs at the default level.
+      final Gate g;
+      try {
+        g = await book.gate(AgentCategory.edit, 'caw_cue', agent, client: caller.label, label: 'Move the playhead');
+      } on EditRefused catch (e) {
+        return ToolResult.error(e.message);
+      }
+      if (!g.allowed) return _request(g.request!);
+      if (g.request != null) book.finished(g.request!);
+    }
+    if (at != null || play == true) {
+      try {
+        out['transport'] = transport!.cue(at ?? const AgentPosition.playhead(), play: play == true);
+      } on EditRefused catch (e) {
+        return ToolResult.error(e.message);
+      }
+    }
+    if (question is String) {
+      messages.add(AgentMessageKind.question, question, agent: agent, client: caller.label);
+      out['question'] = 'shown';
+    }
+    return _data(out);
+  }
+
+  /// A read of another saved project ([otherProjectReads] with `project`), never the open one's state.
+  Future<ToolResult> _otherProject(String name, Map<String, Object?> a) async {
+    final id = _text(a, 'project')!;
+    if (a['if_changed_since'] != null) throw ArgumentError('if_changed_since reads the open project only');
+    final lib = workspace is AgentProjectLibrary ? workspace as AgentProjectLibrary : null;
+    if (lib == null) return ToolResult.error('C.A.W can\'t read other projects here');
+    final AgentWorkspace? other;
+    try {
+      other = await lib.readOnlyProject(id);
+    } on EditRefused catch (e) {
+      return ToolResult.error(e.message);
+    }
+    if (other == null) return ToolResult.error('No project $id (caw_list_projects)');
+    final rest = {...a}..remove('project');
+    final Map<String, Object?>? r = switch (name) {
+      'caw_context' => other.context(),
+      'caw_read_notes' => other.readNotes(_text(rest, 'id')!),
+      _ => other.harmony(rest),
+    };
+    return r == null ? ToolResult.error('Nothing like that in project $id') : _data({'project': id, 'readOnly': true, ...r});
+  }
 
   Future<ToolResult> _submit(EditPreview p, String label, String tool, McpCaller caller) async {
     // The new nodes' ids before the ops are released (an applied edit drops them).
