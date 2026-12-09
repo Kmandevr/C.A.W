@@ -1,6 +1,6 @@
 # Handoff
 
-Commit: b0714f6 (Main = #356; 1.1.4-alpha.6 is the last release; Flutter /opt/fl/flutter/bin)
+Commit: b0714f6 (Main = #356; 1.1.4-alpha.7 version PR open, alpha.6 the last release; Flutter /opt/fl/flutter/bin)
 Branch: ccr-bd7ac4df-86w0bh (the only branch to push, in both repositories; never force-push; recreate it with a normal push after a merge deletes it)
 
 ## Goal
