@@ -320,17 +320,30 @@ extension AppStateEngineSync on AppState {
         voices: settings.lightMode ? 4 : 32, // global cap; each generator chooses its own voice count
         swap: settings.swapTiming.name,
         suspendLanes: live ? suspendedLanes : const {},
-        // The engine's built-ins (org.caw.*) are always loaded, so they play beside the project's loaded ones.
-        playableComponents: nativeComponents == null ? null : {
-          ...nativeComponents!.loaded,
-          for (final c in [
-            ...project.masterComponents,
-            for (final l in project.layers) ...[...l.components, ?l.instrument],
-          ])
-            if (c.id.startsWith('org.caw.')) c.id,
-        },
+        playableComponents: _playableComponents(project),
         sourceOverrides: sourceOverrides);
   }
+
+  // The components playback plays of [project] (toEngineJson(playableComponents:); null: every one): the C++ ones
+  // the engine loaded, and the engine's built-ins (org.caw.*), which are always loaded.
+  Set<String>? _playableComponents(ProjectDoc project) => nativeComponents == null ? null : {
+        ...nativeComponents!.loaded,
+        for (final c in [
+          ...project.masterComponents,
+          for (final l in project.layers) ...[...l.components, ?l.instrument],
+        ])
+          if (c.id.startsWith('org.caw.')) c.id,
+      };
+
+  /// [p]'s engine JSON for an export (the Export page and sheet, the music video's renders): playback's component
+  /// filter, so a component playback leaves out (Blocked, or not trusted for its current sources) is left out of the
+  /// export too, never handed to the render. The voice cap stays toEngineJson's default (8), as exports had before:
+  /// whether exports should use playback's 32 is the owner's question (docs/decisions.md, 2026-12-09).
+  String exportJsonOf(ProjectDoc p) => p.toEngineJson(playableComponents: _playableComponents(p));
+
+  /// The C++ components the live engine may lend an export of [project] (API 58's allow-list): those loaded and
+  /// trusted for their current sources (NativeComponentManager.exportable); none without a manager.
+  Set<String> exportableComponents(ProjectDoc project) => nativeComponents?.exportable(project) ?? const {};
 
   /// Returns once the engine holds the project as it is now: an update still waiting on its timer is sent at once,
   /// and one being sent is awaited (an AI's render or analysis right after its edits, 2026-12-09).

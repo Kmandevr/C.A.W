@@ -14,12 +14,19 @@ void main() {
   test('renders lend from the live engine until it, and only it, stops lending', () {
     final live = Pointer<Void>.fromAddress(0x1000), other = Pointer<Void>.fromAddress(0x2000);
     expect(NativeEngineWorkPool.lender, nullptr);
-    NativeEngineWorkPool.lendFrom(live);
+    expect(NativeEngineWorkPool.lendable, isEmpty);
+    var allowed = {'a.b.c'};
+    NativeEngineWorkPool.lendFrom(live, allowed: () => allowed);
     expect(NativeEngineWorkPool.lender, live);
+    expect(NativeEngineWorkPool.lendable, {'a.b.c'});
+    allowed = {};  // blocked since: asked again at each submit
+    expect(NativeEngineWorkPool.lendable, isEmpty);
     NativeEngineWorkPool.stopLending(other);  // another engine going away (a test's, the Benchmark's) changes nothing
     expect(NativeEngineWorkPool.lender, live);
     NativeEngineWorkPool.stopLending(live);
     expect(NativeEngineWorkPool.lender, nullptr);
+    allowed = {'a.b.c'};
+    expect(NativeEngineWorkPool.lendable, isEmpty, reason: 'nothing is lent without a lender');
   });
 
   test('hardware profile and workload plans come from the native engine', () {

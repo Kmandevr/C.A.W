@@ -1434,9 +1434,11 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
 
   /// Makes this the engine whose loaded C++ components every export, stem, freeze, bounce and AI render borrows (API
   /// 58), under the trust the user gave each: those renders' own engines are made from the project JSON alone and
-  /// would otherwise miss them. The app's live engine calls it once (AppState.engine); [dispose] ends it.
-  void lendComponentsToRenders() {
-    if (!_disposed) NativeEngineWorkPool.lendFrom(_handle);
+  /// would otherwise miss them. [allowed] gives, at each submit, the ids the app counts as loaded and trusted for the
+  /// project (never a Blocked one); the engine lends only those, and only the ones the render's project names. The
+  /// app's live engine calls it once (AppState.engine); [dispose] ends it.
+  void lendComponentsToRenders({required Set<String> Function() allowed}) {
+    if (!_disposed) NativeEngineWorkPool.lendFrom(_handle, allowed: allowed);
   }
 
   void dispose() {

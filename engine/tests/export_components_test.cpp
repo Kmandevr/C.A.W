@@ -16,13 +16,19 @@
 #include "engine.h"
 #include "native_component_test_path.h"
 #include "project.h"
+#include "render.h"
 #include "test.h"
+
+#if CAW_ISOLATED_HOST
+#include "isolation/isolated_module.h"
+#endif
 
 using namespace caw;
 
 namespace {
 
 constexpr const char* kGain = "org.caw.tests.native-loader.gain";  // left/right gains 0..4
+constexpr const char* kEcho = "org.caw.tests.native-loader.echo";  // a feedback echo: state carried block to block
 
 // One track holding a 0.5 sine through the gain component (left x2, right x0.5) for one bar.
 const char* kProject = R"({"caw_project":1,"bpm":120,"loop_bars":1,
@@ -30,6 +36,18 @@ const char* kProject = R"({"caw_project":1,"bpm":120,"loop_bars":1,
     "layers":[{"id":"t","name":"T","pattern":"hold",
       "instrument":{"id":"org.caw.test.osc","params":{"mode":1,"shape":0,"level":0.5}},
       "components":[{"id":"org.caw.tests.native-loader.gain","params":{"left":2,"right":0.5}}]}]})";
+
+// The same, then the echo (A5: a stateful component, so the export must run it block for block as playback does), and
+// a second gain on another layer (two instances, for the Isolated host caps).
+const char* kStatefulProject = R"({"caw_project":1,"bpm":120,"loop_bars":1,
+    "modules":[{"id":"hold","source":"---\nkind: pattern\nlength: 16\n---\n0 C4 4 1\n8 E4 2 1\n"}],
+    "layers":[{"id":"t","name":"T","pattern":"hold",
+      "instrument":{"id":"org.caw.test.osc","params":{"mode":1,"shape":0,"level":0.5}},
+      "components":[{"id":"org.caw.tests.native-loader.gain","params":{"left":2,"right":0.5}},
+                    {"id":"org.caw.tests.native-loader.echo"}]},
+     {"id":"u","name":"U","pattern":"hold",
+      "instrument":{"id":"org.caw.test.osc","params":{"mode":1,"shape":1,"level":0.25}},
+      "components":[{"id":"org.caw.tests.native-loader.gain","params":{"left":1,"right":1}}]}]})";
 
 // The left and right peaks of interleaved stereo from `from` on.
 std::pair<double, double> peaks(const std::vector<float>& lr, size_t from = 0) {
@@ -79,18 +97,22 @@ std::vector<float> readFloatWav(const std::string& path) {
     return out;
 }
 
-// The live engine as the app has it: the gain component loaded under `trust`, the project playing it.
-CawEngine* liveEngineWithGain(int32_t trust) {
+// The live engine as the app has it: the gain component (and, with `echo`, the echo) loaded under `trust`, the project
+// playing it.
+CawEngine* liveEngineWithGain(int32_t trust, const char* project = kProject, bool echo = false) {
     const char* path = caw::test::nativeComponentPath();
     CHECK(path != nullptr);
     if (!path) return nullptr;
     CawEngine* engine = caw_engine_create(48000);
-    char* loaded = caw_engine_load_component(engine, path, kGain, trust);
-    const std::string text = loaded ? loaded : "";
-    caw_free(loaded);
-    if (!ok(text)) std::fprintf(stderr, "load: %s\n", text.c_str());
-    CHECK(ok(text));
-    char* set = caw_engine_set_project(engine, kProject);
+    for (const char* id : {kGain, kEcho}) {
+        if (id == kEcho && !echo) break;
+        char* loaded = caw_engine_load_component(engine, path, id, trust);
+        const std::string text = loaded ? loaded : "";
+        caw_free(loaded);
+        if (!ok(text)) std::fprintf(stderr, "load: %s\n", text.c_str());
+        CHECK(ok(text));
+    }
+    char* set = caw_engine_set_project(engine, project);
     CHECK(set && ok(set));  // playback has it
     caw_free(set);
     return engine;
@@ -140,13 +162,16 @@ std::vector<float> playLive(CawEngine* engine, int64_t frames) {
     return out;
 }
 
-// The song render's mix (32-bit float) through the worker pool, with or without the live engine.
-JobOutcome songExport(CawEngine* lender, bool withEngine, const std::string& dir) {
+// The song render's mix (32-bit float) through the worker pool, with or without the live engine and the ids the app
+// allows it to lend (by default the gain and the echo: what the app counts as loaded and trusted).
+JobOutcome songExport(CawEngine* lender, bool withEngine, const std::string& dir,
+                      const std::vector<const char*>& allowed = {kGain, kEcho}, const char* project = kProject) {
     const std::string request = R"({"out_dir":")" + dir + R"(","project":"Gain","bit_depth":32})";
     CawWorkerPool* pool = caw_worker_pool_create(2);
     CawJob* job = withEngine
-        ? caw_worker_pool_submit_song_with_engine(pool, lender, kProject, request.c_str(), CAW_JOB_OFFLINE)
-        : caw_worker_pool_submit_song(pool, kProject, request.c_str(), CAW_JOB_OFFLINE);
+        ? caw_worker_pool_submit_song_with_engine(pool, lender, allowed.data(), static_cast<int32_t>(allowed.size()),
+                                                  project, request.c_str(), CAW_JOB_OFFLINE)
+        : caw_worker_pool_submit_song(pool, project, request.c_str(), CAW_JOB_OFFLINE);
     const JobOutcome o = finish(job);
     caw_worker_pool_destroy(pool);
     return o;
@@ -198,8 +223,9 @@ TEST(a_loop_export_with_the_live_engine_plays_its_loaded_component) {
     const JobOutcome gap = finish(caw_worker_pool_submit_render(pool, kProject, &opts, out.c_str(), CAW_JOB_OFFLINE));
     CHECK_EQ(gap.state, int32_t{CAW_JOB_FAILED});
     CHECK(gap.error.find("is not loaded") != std::string::npos);
-    const JobOutcome o = finish(
-        caw_worker_pool_submit_render_with_engine(pool, live, kProject, &opts, out.c_str(), CAW_JOB_OFFLINE));
+    const char* allowed[] = {kGain};
+    const JobOutcome o = finish(caw_worker_pool_submit_render_with_engine(pool, live, allowed, 1, kProject, &opts,
+                                                                          out.c_str(), CAW_JOB_OFFLINE));
     CHECK_EQ(o.state, int32_t{CAW_JOB_SUCCEEDED});
     const std::vector<float> file = readFloatWav(out);
     CHECK_EQ(file.size(), size_t{2 * 48000 * 2});
@@ -219,9 +245,10 @@ TEST(lent_components_stay_loaded_until_the_borrowing_render_ends) {
     std::string error;
     CHECK(parseProject(kProject, p, error));
     auto live = std::make_unique<Engine>(48000);
-    CHECK(!live->lendLoadedComponents());  // nothing loaded, nothing lent
+    CHECK(!live->lendLoadedComponents({kGain}));  // nothing loaded, nothing lent
     CHECK(live->loadNativeComponent(path, kGain, NativeModuleTrust::Trusted).success);
-    LentComponents lent = live->lendLoadedComponents();
+    CHECK(!live->lendLoadedComponents({}));  // nothing allowed, nothing lent
+    LentComponents lent = live->lendLoadedComponents({kGain});
     CHECK(lent && lent->size() == 1);
     CHECK(!live->unloadNativeComponent(kGain));  // in use by what was lent
     {
@@ -242,7 +269,7 @@ TEST(lent_components_stay_loaded_until_the_borrowing_render_ends) {
     // And once nothing holds it, the live engine may unload it again.
     Engine again(48000);
     CHECK(again.loadNativeComponent(path, kGain, NativeModuleTrust::Trusted).success);
-    lent = again.lendLoadedComponents();
+    lent = again.lendLoadedComponents({kGain});
     CHECK(!again.unloadNativeComponent(kGain));
     lent.reset();
     CHECK(again.unloadNativeComponent(kGain));
@@ -255,11 +282,81 @@ TEST(destroying_the_live_engine_does_not_wait_for_a_render_that_borrows_from_it)
     const std::string dir = tempDir("destroy");
     const std::string request = R"({"out_dir":")" + dir + R"(","project":"Gain","bit_depth":32})";
     CawWorkerPool* pool = caw_worker_pool_create(2);
-    CawJob* job = caw_worker_pool_submit_song_with_engine(pool, live, kProject, request.c_str(), CAW_JOB_OFFLINE);
+    const char* allowed[] = {kGain};
+    CawJob* job = caw_worker_pool_submit_song_with_engine(pool, live, allowed, 1, kProject, request.c_str(),
+                                                          CAW_JOB_OFFLINE);
     caw_engine_destroy(live);  // either before the job lent (it then fails "not loaded") or after (it plays)
     const JobOutcome o = finish(job);
     CHECK(o.state == CAW_JOB_SUCCEEDED || o.error.find("is not loaded") != std::string::npos);
     caw_worker_pool_destroy(pool);
+    std::filesystem::remove_all(dir);
+}
+
+// S1: the app lends only what it counts as loaded and trusted for this project. A component the user Blocked after it
+// was loaded is still loaded in the live engine until playback lets it go, but the app leaves it off the allow-list:
+// the export fails "not loaded", as before API 58, and never runs it.
+TEST(an_export_lends_only_the_components_the_app_allows) {
+    CawEngine* live = liveEngineWithGain(CAW_NATIVE_TRUST_TRUSTED);
+    if (!live) return;
+    const std::string dir = tempDir("allow");
+    const JobOutcome none = songExport(live, true, dir, {});  // Blocked since it loaded: not allowed
+    CHECK_EQ(none.state, int32_t{CAW_JOB_FAILED});
+    CHECK(none.error.find("is not loaded") != std::string::npos);
+    const JobOutcome other = songExport(live, true, dir, {kEcho});  // another id allowed: the gain still isn't lent
+    CHECK_EQ(other.state, int32_t{CAW_JOB_FAILED});
+    CHECK(other.error.find("is not loaded") != std::string::npos);
+    CHECK_EQ(songExport(live, true, dir, {kGain}).state, int32_t{CAW_JOB_SUCCEEDED});
+    // A malformed allow-list is refused at submit.
+    CawWorkerPool* pool = caw_worker_pool_create(1);
+    const std::string request = R"({"out_dir":")" + dir + R"(","project":"Gain","bit_depth":32})";
+    const char* bad[] = {kGain, nullptr};
+    const char* empty[] = {""};
+    CHECK(!caw_worker_pool_submit_song_with_engine(pool, live, bad, 2, kProject, request.c_str(), CAW_JOB_OFFLINE));
+    CHECK(!caw_worker_pool_submit_song_with_engine(pool, live, empty, 1, kProject, request.c_str(), CAW_JOB_OFFLINE));
+    CHECK(!caw_worker_pool_submit_song_with_engine(pool, live, nullptr, 1, kProject, request.c_str(), CAW_JOB_OFFLINE));
+    CHECK(!caw_worker_pool_submit_song_with_engine(pool, live, bad, -1, kProject, request.c_str(), CAW_JOB_OFFLINE));
+    caw_worker_pool_destroy(pool);
+    caw_engine_destroy(live);
+    std::filesystem::remove_all(dir);
+}
+
+// S2: of what is allowed and loaded, a render gets only what its project names.
+TEST(a_render_borrows_only_the_lent_components_its_project_names) {
+    const char* path = caw::test::nativeComponentPath();
+    CHECK(path != nullptr);
+    if (!path) return;
+    Engine live(48000);
+    CHECK(live.loadNativeComponent(path, kGain, NativeModuleTrust::Trusted).success);
+    CHECK(live.loadNativeComponent(path, kEcho, NativeModuleTrust::Trusted).success);
+    CHECK(!live.lendLoadedComponents({"org.caw.tests.native-loader.unknown"}));
+    const LentComponents both = live.lendLoadedComponents({kGain, kEcho});
+    CHECK(both && both->size() == 2);
+    ProjectSpec p;
+    std::string error;
+    CHECK(parseProject(kProject, p, error));  // names the gain only
+    const LentComponents named = lentNamedBy(p, both);
+    CHECK(named && named->size() == 1);
+    if (named && !named->empty()) CHECK(named->front().descriptor->id == kGain);
+    ProjectSpec stateful;
+    CHECK(parseProject(kStatefulProject, stateful, error));
+    CHECK(lentNamedBy(stateful, both) == both);  // names both: the same set
+    CHECK(!lentNamedBy(ProjectSpec{}, both));
+}
+
+// A5: a stateful component (a feedback echo after the gain) exports bit for bit as the live engine plays it.
+TEST(a_song_export_of_a_stateful_component_matches_playback_bit_for_bit) {
+    CawEngine* live = liveEngineWithGain(CAW_NATIVE_TRUST_TRUSTED, kStatefulProject, true);
+    if (!live) return;
+    const std::string dir = tempDir("stateful");
+    const JobOutcome o = songExport(live, true, dir, {kGain, kEcho}, kStatefulProject);
+    CHECK_EQ(o.state, int32_t{CAW_JOB_SUCCEEDED});
+    const std::vector<float> file = readFloatWav(dir + "/Gain.wav");
+    const int64_t frames = 2 * 48000;
+    CHECK_EQ(file.size(), static_cast<size_t>(frames) * 2);
+    CHECK(file == playLive(live, frames));
+    const auto p = peaks(file);
+    CHECK(p.first > 0.1 && p.second > 0.05);
+    caw_engine_destroy(live);
     std::filesystem::remove_all(dir);
 }
 
@@ -286,5 +383,86 @@ TEST(a_song_export_plays_an_isolated_component_in_its_own_host) {
     caw_engine_destroy(trusted);
     caw_engine_destroy(isolated);
     for (const std::string& d : {a, b, c}) std::filesystem::remove_all(d);
+}
+// A1: an Isolated component is lent as a description of the render's own, so the render never holds (nor releases on
+// its thread) the live entry's owner: the live engine can unload it while a render has it, and the render still plays.
+TEST(an_isolated_component_is_lent_without_the_live_owner) {
+    const char* path = caw::test::nativeComponentPath();
+    CHECK(path != nullptr);
+    if (!path) return;
+    ProjectSpec p;
+    std::string error;
+    CHECK(parseProject(kProject, p, error));
+    Engine live(48000);
+    CHECK(live.loadNativeComponent(path, kGain, NativeModuleTrust::Isolated).success);
+    LentComponents lent = live.lendLoadedComponents({kGain});
+    CHECK(lent && lent->size() == 1);
+    CHECK(live.unloadNativeComponent(kGain));  // nothing of the live entry is held
+    Engine offline(48000);
+    offline.borrowComponents(lent);
+    lent.reset();
+    CHECK(ok(offline.setProjectOffline(p)));
+    offline.play();
+    std::vector<float> l(512), r(512), lr;
+    for (int i = 0; i < 40; ++i) {
+        offline.process(l.data(), r.data(), 512);
+        for (int k = 0; k < 512; ++k) lr.insert(lr.end(), {l[k], r[k]});
+    }
+    checkGainPlays(peaks(lr, lr.size() / 2));
+}
+
+// A2: a host start that timed out in an export poisons the export's description only: playback's instances still
+// start (and the reverse: a later export gets a fresh description).
+TEST(an_export_load_timeout_does_not_stop_the_live_engines_isolated_instances) {
+    CawEngine* live = liveEngineWithGain(CAW_NATIVE_TRUST_ISOLATED);
+    if (!live) return;
+    const std::string dir = tempDir("timeout");
+    caw::isolation::IsolatedLimits limits;
+    limits.loadTimeoutMs = 300;
+    caw::isolation::setIsolatedLimitsForTest(limits);
+    caw::isolation::IsolatedModuleProcessor::allowTestFaultsForTest(true);
+    caw::isolation::setIsolatedHostModeForTest("hang-load");
+    const JobOutcome hung = songExport(live, true, dir, {kGain});
+    CHECK_EQ(hung.state, int32_t{CAW_JOB_FAILED});
+    caw::isolation::setIsolatedHostModeForTest("");
+    caw::isolation::IsolatedModuleProcessor::allowTestFaultsForTest(false);
+    caw::isolation::setIsolatedLimitsForTest({});
+    // Playback starts a new host for the component (the old instance's retires later): it is not poisoned.
+    for (const char* project : {R"({"caw_project":1,"bpm":120,"loop_bars":1,"layers":[]})", kProject}) {
+        const uint32_t before = caw::isolation::liveIsolatedHosts();
+        char* set = caw_engine_set_project(live, project);
+        CHECK(set && ok(set));
+        caw_free(set);
+        if (project == kProject) CHECK_EQ(caw::isolation::liveIsolatedHosts(), before + 1);
+    }
+    CHECK_EQ(songExport(live, true, dir, {kGain}).state, int32_t{CAW_JOB_SUCCEEDED});
+    caw_engine_destroy(live);
+    std::filesystem::remove_all(dir);
+    CHECK_EQ(caw::isolation::offlineIsolatedHosts(), 0u);
+}
+
+// A3: exports' Isolated hosts have a cap of their own: over it the export fails saying so, and playback's hosts are
+// neither taken nor counted.
+TEST(exports_count_isolated_hosts_against_their_own_cap) {
+    CawEngine* live = liveEngineWithGain(CAW_NATIVE_TRUST_ISOLATED, kStatefulProject, true);
+    if (!live) return;
+    const uint32_t liveHosts = caw::isolation::liveIsolatedHosts();
+    CHECK(liveHosts >= 3u);  // gain and echo on one layer, gain on the other
+    const std::string dir = tempDir("cap");
+    caw::isolation::IsolatedLimits limits;
+    limits.maxOfflineHosts = 1;
+    limits.maxLiveHosts = liveHosts;  // playback's places are all taken: an export must not need one
+    caw::isolation::setIsolatedLimitsForTest(limits);
+    const JobOutcome over = songExport(live, true, dir, {kGain, kEcho}, kStatefulProject);
+    CHECK_EQ(over.state, int32_t{CAW_JOB_FAILED});
+    CHECK(over.error.find("exports' Isolated host limit") != std::string::npos);
+    limits.maxOfflineHosts = 8;
+    caw::isolation::setIsolatedLimitsForTest(limits);
+    CHECK_EQ(songExport(live, true, dir, {kGain, kEcho}, kStatefulProject).state, int32_t{CAW_JOB_SUCCEEDED});
+    CHECK_EQ(caw::isolation::liveIsolatedHosts(), liveHosts);
+    CHECK_EQ(caw::isolation::offlineIsolatedHosts(), 0u);
+    caw::isolation::setIsolatedLimitsForTest({});
+    caw_engine_destroy(live);
+    std::filesystem::remove_all(dir);
 }
 #endif

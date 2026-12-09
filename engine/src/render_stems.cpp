@@ -312,9 +312,11 @@ bool renderRange(const ProjectSpec& base, const SongRenderRequest& req, const st
     Engine eng(sr);
     eng.borrowComponents(req.components);  // the live engine's loaded components, under the trust they were loaded with
     eng.useOfflineMixPool();  // the mix graph on several threads unless a live device runs (speed phase 5c)
+    beginOfflineBuild();
     const std::string installed = eng.setProjectOffline(p);
     if (installed.find("\"ok\":true") == std::string::npos) {
         error = "couldn't install the project for the render: " + installed;
+        explainOfflineBuildFailure(error);
         cleanup();
         return false;
     }

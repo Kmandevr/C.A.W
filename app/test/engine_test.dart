@@ -228,7 +228,8 @@ void main() {
     }
     const gain = 'org.caw.tests.native-loader.gain';
     final e = Engine.create();
-    e.lendComponentsToRenders();
+    var allowed = {gain};  // what the app counts as loaded and trusted (NativeComponentManager.exportable)
+    e.lendComponentsToRenders(allowed: () => allowed);
     final loaded = await e.loadNativeComponent(
         artifactPath: component, expectedComponentId: gain, trust: NativeComponentTrust.trusted);
     expect(loaded.ok, isTrue, reason: loaded.error);
@@ -249,6 +250,12 @@ void main() {
     // The Export page's (loops, one-shots).
     final loop = RenderJob.start(RenderRequest(projectJson: json, kind: ExportKind.loop, outPath: '${dir.path}/loop.wav'));
     expect(await loop.result, isNull);
+
+    // Blocked since it loaded: still in the live engine, but off the allow-list, so no render gets it.
+    allowed = {};
+    final blocked = await startNativeSongRender(json, request('Blocked')).result;
+    expect(blocked, contains('is not loaded'));
+    allowed = {gain};
 
     // Once the live engine goes, nothing is lent: the render says the component is not loaded.
     e.dispose();

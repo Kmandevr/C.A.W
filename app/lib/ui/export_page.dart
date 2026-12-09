@@ -257,7 +257,7 @@ class _ExportPageState extends State<ExportPage> {
     }
     final item = _QueuedExport(
       fileName: _fileName(),
-      projectJson: s.project.toEngineJson(),
+      projectJson: s.exportJsonOf(s.project),
       kind: _kind,
       sampleRate: _rate,
       float32: _float,
@@ -470,7 +470,7 @@ class _ExportPageState extends State<ExportPage> {
       final outputFile = File(path);
       file = outputFile;
       final startedJob = RenderJob.start(RenderRequest(
-        projectJson: p.toEngineJson(),
+        projectJson: s.exportJsonOf(p),
         kind: _kind,
         outPath: path,
         sampleRate: _rate,

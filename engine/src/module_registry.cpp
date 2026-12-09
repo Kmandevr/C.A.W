@@ -772,27 +772,39 @@ bool ModuleRegistry::unload(std::string_view id) {
     return false;
 }
 
-LentComponents ModuleRegistry::lend() const {
+LentComponents ModuleRegistry::lend(const std::vector<std::string>& ids) const {
     std::vector<ModuleRegistration> out;
-    for (const ModuleRegistration& r : registrations_)
-        if (r.descriptor && (r.component || r.isolated)) out.push_back(r);
+    for (const ModuleRegistration& r : registrations_) {
+        if (!r.descriptor || !(r.component || r.isolated)) continue;
+        bool asked = false;
+        for (const std::string& id : ids) asked = asked || r.descriptor->id == id;
+        if (!asked) continue;
+        if (r.component) {
+            out.push_back(r);  // a Trusted library: shared by reference, kept loaded until the render ends
+            continue;
+        }
+#if CAW_ISOLATED_HOST
+        // An Isolated entry: a description of the render's own (its own load timeout; each instance still gets its own
+        // host), so the render never holds, or releases on its thread, the live entry's owner.
+        auto copy = isolation::copyIsolatedComponent(*static_cast<const isolation::IsolatedComponent*>(r.foreignOwner.get()));
+        if (!copy) continue;
+        ModuleRegistration lent;
+        lent.descriptor = &copy->descriptor;
+        auto holder = std::make_shared<std::shared_ptr<void>>(std::move(copy));
+        lent.foreignOwner = std::shared_ptr<void>(holder, holder->get());
+        lent.foreignCreate = &isolation::createIsolatedModule;
+        lent.isolated = true;
+        out.push_back(std::move(lent));
+#endif
+    }
     if (out.empty()) return {};
     return std::make_shared<const std::vector<ModuleRegistration>>(std::move(out));
 }
 
 void ModuleRegistry::borrow(const LentComponents& lent) {
     if (!lent) return;
-    for (const ModuleRegistration& r : *lent) {
-        if (!r.descriptor || !(r.component || r.isolated) || find(r.descriptor->id)) continue;
-        ModuleRegistration copy = r;
-        if (r.isolated) {
-            // As registerIsolated: this registry's own reference (aliased to the same description), so use_count()
-            // here counts this entry and its instances, while the holder keeps the lender's entry in use.
-            auto holder = std::make_shared<std::shared_ptr<void>>(r.foreignOwner);
-            copy.foreignOwner = std::shared_ptr<void>(holder, r.foreignOwner.get());
-        }
-        registrations_.push_back(std::move(copy));
-    }
+    for (const ModuleRegistration& r : *lent)
+        if (r.descriptor && (r.component || r.isolated) && !find(r.descriptor->id)) registrations_.push_back(r);
 }
 
 const ModuleDescriptor* ModuleRegistry::find(std::string_view id) const noexcept {
@@ -992,12 +1004,20 @@ std::unique_ptr<ModuleProcessor> ModuleRegistry::create(std::string_view id) con
         }
         if (registration.foreignCreate) {
             // The instance must hold a copy of foreignOwner, so the entry can't be removed under it: one that took
-            // none is refused (control thread, under the registry's lock, so nothing else adds a reference meanwhile).
+            // none is refused. An instance that shows its copy (HeldForeignOwner: an Isolated one) is checked directly
+            // (the same control block); any other by use_count() before and after (control thread, under the
+            // registry's lock; such an owner, a hosted plug-in's, is never lent, so no other thread copies it).
             const long before = registration.foreignOwner.use_count();
             std::unique_ptr<ModuleProcessor> processor = registration.foreignCreate(registration.foreignOwner);
-            if (!processor || registration.foreignOwner.use_count() <= before ||
-                !moduleDescriptorsMatch(processor->descriptor(), *registration.descriptor))
-                return {};
+            if (!processor) return {};
+            bool holds = false;
+            if (const auto* held = dynamic_cast<const HeldForeignOwner*>(processor.get())) {
+                const std::shared_ptr<void>& o = held->heldForeignOwner();
+                holds = o && !o.owner_before(registration.foreignOwner) && !registration.foreignOwner.owner_before(o);
+            } else {
+                holds = registration.foreignOwner.use_count() > before;
+            }
+            if (!holds || !moduleDescriptorsMatch(processor->descriptor(), *registration.descriptor)) return {};
             return processor;
         }
         if (!registration.factory) continue;

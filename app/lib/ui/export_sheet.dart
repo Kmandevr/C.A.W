@@ -173,7 +173,7 @@ class _SongExportPanelState extends State<SongExportPanel> {
     final title = '${p.name.isEmpty ? 'Song' : p.name} · ${o.source.label}'
         '${o.hasStems ? ' (${o.stems.label.toLowerCase()})' : ''} · ${_range.label} · '
         '${o.bitDepth == 32 ? '32-bit float' : '${o.bitDepth}-bit'} · ${o.sampleRate ~/ 1000 == o.sampleRate / 1000 ? o.sampleRate ~/ 1000 : (o.sampleRate / 1000).toStringAsFixed(1)} kHz';
-    final added = widget.queue.add(title: title, projectJson: p.toEngineJson(), request: request);
+    final added = widget.queue.add(title: title, projectJson: s.exportJsonOf(p), request: request);
     if (added) {
       final projectId = p.id;
       widget.queue.jobs.last.whenDone = (_) => s.noteExported(projectId);

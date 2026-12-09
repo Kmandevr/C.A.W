@@ -370,9 +370,9 @@ bool Engine::unloadNativeComponent(const std::string& id) {
     return nativeModules_.unload(id);
 }
 
-LentComponents Engine::lendLoadedComponents() {
+LentComponents Engine::lendLoadedComponents(const std::vector<std::string>& ids) {
     std::lock_guard<std::mutex> lock(ctl_);
-    return nativeModules_.lend();
+    return nativeModules_.lend(ids);
 }
 
 void Engine::borrowComponents(const LentComponents& lent) {

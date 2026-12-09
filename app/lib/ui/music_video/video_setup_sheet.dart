@@ -235,7 +235,7 @@ class _MusicVideoPanelState extends State<MusicVideoPanel> {
 
   /// Auto-cut's loudness from the range's rendered audio.
   Future<List<double>?> Function() _loudness(int a, int b) => () async => analyzeSongLoudness(projectJson:
-      p.toEngineJson(), scene: _scene, startStep: a, endStep: b, workDir: await _workDir(), audio: widget.audio,
+      s.exportJsonOf(p), scene: _scene, startStep: a, endStep: b, workDir: await _workDir(), audio: widget.audio,
       cancelled: () => !mounted);
 
   /// Saves the video's setup and shots with the project.
@@ -279,7 +279,7 @@ class _MusicVideoPanelState extends State<MusicVideoPanel> {
     _scene = videoSceneFor(s);
     // The render's own handles on the images, so closing the sheet (which lets its own go) can't pull them away.
     final bitmaps = <String, ui.Image>{for (final e in _images.images.entries) e.key: e.value.clone()};
-    final render = MusicVideoRender(projectJson: p.toEngineJson(), scene: _scene, options: draft ? o.draft() : o.copy(),
+    final render = MusicVideoRender(projectJson: s.exportJsonOf(p), scene: _scene, options: draft ? o.draft() : o.copy(),
         startStep: a, endStep: b, encoder: _encoder, workDir: dir, audio: widget.audio, timeline: _doc.timeline.copy(),
         doc: _doc.copy(), bitmaps: bitmaps, draft: draft);
     setState(() => _message = null);

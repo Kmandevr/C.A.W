@@ -30,7 +30,8 @@
 // The host is the caw_plugin_host program beside the engine's own binary (libcaw, or the executable it is linked
 // into: engineBinaryPath): a host path that resolves (links followed) outside that directory is refused. The host
 // re-opens the library by its path, so it is given the SHA-256 the engine's scan computed and refuses (LoadFailed) a
-// file whose own scan differs. Hosts are limited: at most kMaxLiveIsolatedHosts at once; each start waits at most
+// file whose own scan differs. Hosts are limited: at most kMaxLiveIsolatedHosts at once for playback and
+// kMaxOfflineIsolatedHosts for offline renders; each start waits at most
 // kIsolatedLoadTimeoutMs for the load; a library whose start timed out once fails its other instances at once; and a
 // project build (IsolatedStartBudget) spends at most kIsolatedStartBudgetMs starting hosts in all.
 namespace caw::isolation {
@@ -43,6 +44,9 @@ inline constexpr uint32_t kIsolatedLatencyFrames = 512;
 // A parameter that moves within a block (automation, modulation) reaches the host every this many frames.
 inline constexpr uint32_t kIsolatedEventSpacing = 8;
 inline constexpr uint32_t kMaxLiveIsolatedHosts = 32;
+// Hosts that offline renders (exports, stems, freeze: buildingOffline) start, counted apart from playback's, so an
+// export never takes playback's places (and playback never an export's).
+inline constexpr uint32_t kMaxOfflineIsolatedHosts = 32;
 inline constexpr uint32_t kIsolatedLoadTimeoutMs = 10000;
 inline constexpr uint32_t kIsolatedStartBudgetMs = 30000;
 // An offline render's (export, stems) wait for a block's answer before it plays dry (processWaiting).
@@ -60,13 +64,18 @@ void setIsolatedHostPathForTest(const std::string& path);
 // Tests: the limits above, and a --test-mode for new hosts (with allowTestFaultsForTest).
 struct IsolatedLimits {
     uint32_t maxLiveHosts = kMaxLiveIsolatedHosts;
+    uint32_t maxOfflineHosts = kMaxOfflineIsolatedHosts;
     uint32_t loadTimeoutMs = kIsolatedLoadTimeoutMs;
     uint32_t startBudgetMs = kIsolatedStartBudgetMs;
 };
 void setIsolatedLimitsForTest(const IsolatedLimits& limits);
 void setIsolatedHostModeForTest(const std::string& mode);
-// Hosts started by instances and not yet stopped.
+// Hosts started by playback's instances, and by offline renders' (buildingOffline), not yet stopped.
 uint32_t liveIsolatedHosts() noexcept;
+uint32_t offlineIsolatedHosts() noexcept;
+// Whether an activate on this thread was refused for the offline renders' cap since the last call (an export's
+// error names it); clears it.
+bool takeOfflineHostCapRefusal() noexcept;
 
 // Around a project build (engine_project.cpp), on its thread: the hosts its instances start share one deadline
 // (startBudgetMs from here); an instance activated once it has passed fails at once. Nested: the outer one counts.
@@ -100,6 +109,10 @@ struct IsolatedComponent {
 std::shared_ptr<IsolatedComponent> describeIsolatedComponent(const std::string& path, std::string_view expectedId,
                                                              const std::string& sha256, ModuleLoadError* code,
                                                              std::string* error);
+// A description of its own for an offline render's registry (ModuleRegistry::lend): the same library, file hash and
+// description, and a fresh loadTimedOut, so a host that timed out in an export never stops playback's instances
+// (nor the reverse), and the render never holds the live registration's owner. Null if it can't be made.
+std::shared_ptr<IsolatedComponent> copyIsolatedComponent(const IsolatedComponent& from);
 // The registration's ForeignCreate: an instance holding a copy of `owner` (an IsolatedComponent).
 std::unique_ptr<ModuleProcessor> createIsolatedModule(const std::shared_ptr<void>& owner) noexcept;
 
@@ -114,10 +127,11 @@ std::unique_ptr<ModuleProcessor> createIsolatedModule(const std::shared_ptr<void
 // clears the exchange and has the host reset the component before the next block (a Reset event): never waits.
 // State save and load go over the control channel (control thread); a save while the host is restarting or failed
 // gives the last state kept here.
-class IsolatedModuleProcessor final : public ModuleProcessor, public InitialParameters {
+class IsolatedModuleProcessor final : public ModuleProcessor, public InitialParameters, public HeldForeignOwner {
 public:
     explicit IsolatedModuleProcessor(std::shared_ptr<void> owner);
     ~IsolatedModuleProcessor() override;
+    const std::shared_ptr<void>& heldForeignOwner() const noexcept override { return owner_; }
 
     const ModuleDescriptor& descriptor() const noexcept override { return component_->descriptor; }
     bool activate(double sampleRate, uint32_t maxFrames) noexcept override;
@@ -148,7 +162,8 @@ private:
     std::vector<float> lastSent_;           // the value the host was last sent, per parameter (audio thread)
     std::vector<BlockEvent> events_;        // a block's Parameter events, kEventsPerParameter per parameter at most
     bool offline_ = false;                  // activated by an offline build: process waits for the host
-    bool counted_ = false;                  // holds one of the live hosts' places (liveIsolatedHosts)
+    bool counted_ = false;                  // holds one of the hosts' places (liveIsolatedHosts, offlineIsolatedHosts)
+    bool countedOffline_ = false;           // that place is an offline render's
     std::vector<std::pair<std::string, double>> initial_;  // setInitialParameters
     // The last state loaded or saved (control thread): given to a new host at activate, and saved while none runs.
     mutable std::mutex stateMutex_;

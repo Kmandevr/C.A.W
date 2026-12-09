@@ -17,6 +17,10 @@
 #include "sample_time.h"
 #include "wav.h"
 
+#if CAW_ISOLATED_HOST
+#include "isolation/isolated_module.h"
+#endif
+
 namespace caw {
 
 namespace {
@@ -80,9 +84,11 @@ bool recordTo(const ProjectSpec& p, int sr, const LentComponents& lent, int64_t 
     Engine eng(sr);
     eng.borrowComponents(lent);  // the live engine's loaded components, under the trust they were loaded with
     eng.useOfflineMixPool();  // the mix graph on several threads unless a live device runs (speed phase 5c)
+    beginOfflineBuild();
     const std::string projectResult = eng.setProjectOffline(p);
     if (projectResult.find("\"ok\":true") == std::string::npos) {
         error = "couldn't install project for offline export: " + projectResult;
+        explainOfflineBuildFailure(error);
         return false;
     }
     eng.play();
@@ -417,6 +423,46 @@ int64_t stepFrame(const ProjectSpec& p, int sr, int64_t steps) {
     TempoMap tm;
     tm.build(tempoPointsOf(p), sr);
     return static_cast<int64_t>(tm.roundFrame(static_cast<double>(steps)));
+}
+
+void beginOfflineBuild() noexcept {
+#if CAW_ISOLATED_HOST
+    (void)isolation::takeOfflineHostCapRefusal();
+#endif
+}
+
+void explainOfflineBuildFailure(std::string& error) {
+#if CAW_ISOLATED_HOST
+    if (isolation::takeOfflineHostCapRefusal())
+        error += " (exports' Isolated host limit reached: too many Isolated component instances render at once; let "
+                 "another export finish, or use fewer Isolated instances)";
+#else
+    (void)error;
+#endif
+}
+
+LentComponents lentNamedBy(const ProjectSpec& project, const LentComponents& lent) {
+    if (!lent) return {};
+    auto named = [&project](std::string_view id) {
+        auto in = [&id](const std::vector<ComponentSpec>& list) {
+            for (const ComponentSpec& c : list)
+                if (c.id == id) return true;
+            return false;
+        };
+        if (in(project.masterComponents) || in(project.auditionComponents) || project.auditionInstrument.id == id)
+            return true;
+        for (const LayerSpec& l : project.layers)
+            if (l.instrument.id == id || in(l.components) || in(l.noteComponents) || in(l.midiComponents)) return true;
+        for (const ModulatorSpec& m : project.modulators)
+            if (m.component.id == id) return true;
+        return false;
+    };
+    std::vector<ModuleRegistration> out;
+    for (const ModuleRegistration& r : *lent)
+        if (r.descriptor && !r.descriptor->id.empty() && named(r.descriptor->id)) out.push_back(r);
+    if (out.empty()) return {};
+    if (out.size() == lent->size()) return lent;
+    return std::make_shared<const std::vector<ModuleRegistration>>(std::move(out));
 }
 
 }  // namespace caw

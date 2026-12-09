@@ -198,7 +198,9 @@ class AppState extends ChangeNotifier implements StressHost {
   set engine(Engine? e) {
     if (identical(e, _engine)) return;
     _engine = e;
-    e?.lendComponentsToRenders();  // renders play the C++ components it loaded (the export gap, API 58)
+    // Renders play the C++ components it loaded (the export gap, API 58): those the user's trust still allows for the
+    // project's current sources, asked at each render's submit.
+    e?.lendComponentsToRenders(allowed: () => exportableComponents(project));
     aheadIntent.resend();
   }
 

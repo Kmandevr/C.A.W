@@ -97,9 +97,10 @@ public:
                                          const std::string& legacySha256 = {});
     bool unloadNativeComponent(const std::string& id);
     // Export gap (API 58): an offline render's Engine is made from the project JSON alone, so it borrows the live
-    // engine's loaded components (ModuleRegistry::lend: Trusted and Isolated, under the trust the user chose; never
-    // reopened, and hosted plug-ins left out) before setProjectOffline. Any thread.
-    LentComponents lendLoadedComponents();
+    // engine's loaded components named in `ids` (the app's allow-list: what it counts as loaded and trusted for this
+    // project; ModuleRegistry::lend, under the trust the user chose, never reopened, hosted plug-ins left out) before
+    // setProjectOffline. Any thread.
+    LentComponents lendLoadedComponents(const std::vector<std::string>& ids);
     void borrowComponents(const LentComponents& lent);
     // A foreign component (ModuleRegistry::addForeign: a hosted plug-in's processor, made by its loader), registered
     // and removed under the same lock as a loaded library's; a project names it by id like any component. The C API

@@ -555,7 +555,7 @@ int32_t cawRenderLent(const char* project_json, const CawRenderOptions* o, const
     opts.frames = o->frames;
     if (o->target) opts.target = o->target;
     if (o->param) opts.param = o->param;
-    opts.components = lent;
+    opts.components = lentNamedBy(p, lent);  // only what this project names
     // Streams loop and free exports to the file, so a long song needs no more memory than a short one (F7.2).
     if (!renderExportToWav(p, opts, out_path, o->float32 != 0, err, progress, cancel)) {
         copyError(err, error, error_len);
@@ -899,7 +899,7 @@ char* cawRenderSongLent(const char* project_json, const char* request_json, int3
     caw::SongRenderRequest req;
     if (!caw::parseProject(project_json, p, r.error) || !caw::parseSongRenderRequest(request_json, req, r.error))
         return dup(caw::songRenderResultJson(r));
-    req.components = lent;
+    req.components = caw::lentNamedBy(p, lent);  // only what this project names
     caw::renderSong(p, req, r, progress, cancel);
     return dup(caw::songRenderResultJson(r));
 } catch (const std::bad_alloc&) {

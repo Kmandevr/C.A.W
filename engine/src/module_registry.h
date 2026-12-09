@@ -30,6 +30,15 @@ public:
     virtual void setInitialParameters(const double* values, uint32_t count) noexcept = 0;
 };
 
+// A foreign instance (ForeignCreate) that shows the owner copy it holds, so create checks directly that it holds the
+// registration's owner (the same control block) instead of comparing use_count() before and after, which another
+// thread copying or releasing the owner meanwhile would upset. An Isolated instance has it. Engine-internal.
+class HeldForeignOwner {
+public:
+    virtual ~HeldForeignOwner() = default;
+    virtual const std::shared_ptr<void>& heldForeignOwner() const noexcept = 0;
+};
+
 enum class NativeModuleTrust : uint8_t {
     Blocked = 0,
     Isolated = 1,
@@ -143,14 +152,15 @@ public:
     // created processor holds it.
     bool unload(std::string_view id);
 
-    // The loaded libraries' components, Trusted and Isolated, under the trust they were loaded with: for an offline
-    // render of this engine's project (an export, stems, freeze) to borrow. Hosted plug-ins' foreign registrations are
-    // left out (their loader's thread and latency updates belong to its own engine). While the result lives, unload
-    // of a lent id is refused, as while an instance of it lives. Null when nothing is loaded.
-    LentComponents lend() const;
+    // The loaded libraries' components named in `ids`, Trusted and Isolated, under the trust they were loaded with: for
+    // an offline render of this engine's project (an export, stems, freeze) to borrow. A Trusted entry is shared by
+    // reference (its library stays loaded while the result lives, and unload of it is refused meanwhile); an Isolated
+    // one is lent as a description of its own (isolation::copyIsolatedComponent: its own load timeout, never the live
+    // entry's owner). Hosted plug-ins' foreign registrations are never lent (their loader's thread and latency
+    // updates belong to its own engine). Null when nothing is lent.
+    LentComponents lend(const std::vector<std::string>& ids) const;
     // Adds what another registry lent (lend()): nothing is opened or loaded again, and the trust stays the one the
-    // user chose. An id this registry already has is skipped. A borrowed Isolated entry gets this registry's own
-    // reference to its description, so this registry counts only its own instances (each still has its own host).
+    // user chose. An id this registry already has is skipped.
     void borrow(const LentComponents& lent);
 
     const ModuleDescriptor* find(std::string_view id) const noexcept;

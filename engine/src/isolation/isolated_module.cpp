@@ -36,6 +36,9 @@ IsolatedLimits gLimits;
 
 std::atomic<bool> gTestFaults{false};
 std::atomic<uint32_t> gLiveHosts{0};
+std::atomic<uint32_t> gOfflineHosts{0};  // offline renders' hosts (export, stems): a cap of their own
+// This thread's last activate refused for the offline renders' cap (takeOfflineHostCapRefusal).
+thread_local bool tOfflineCapRefused = false;
 std::mutex gLiveMutex;
 std::vector<IsolatedModuleProcessor*> gLive;
 
@@ -119,6 +122,13 @@ void setIsolatedHostModeForTest(const std::string& mode) {
 }
 
 uint32_t liveIsolatedHosts() noexcept { return gLiveHosts.load(std::memory_order_relaxed); }
+uint32_t offlineIsolatedHosts() noexcept { return gOfflineHosts.load(std::memory_order_relaxed); }
+
+bool takeOfflineHostCapRefusal() noexcept {
+    const bool was = tOfflineCapRefused;
+    tOfflineCapRefused = false;
+    return was;
+}
 
 IsolatedStartBudget::IsolatedStartBudget() noexcept : outer_(!tBudgetSet) {
     if (!outer_) return;
@@ -128,6 +138,49 @@ IsolatedStartBudget::IsolatedStartBudget() noexcept : outer_(!tBudgetSet) {
 
 IsolatedStartBudget::~IsolatedStartBudget() {
     if (outer_) tBudgetSet = false;
+}
+
+// The engine's descriptor from the description (`described`), its strings viewing the description's (both live as
+// long as the component). False when it is invalid.
+static bool fillDescriptor(IsolatedComponent& c) {
+    IsolatedComponent* component = &c;
+    const IsolatedDescriptor& d = c.described;
+    const auto role = static_cast<ModuleRole>(d.role);
+    if (d.inputChannels) component->ports.push_back(stereoInput("in"));
+    component->ports.push_back(stereoOutput("out"));
+    component->parameters.reserve(d.parameters.size());
+    for (const DescribedParameter& q : d.parameters) {
+        ParameterDescriptor p;
+        p.id = q.id;
+        p.name = q.name;
+        p.unit = q.unit;
+        p.minimum = q.minimum;
+        p.maximum = q.maximum;
+        p.defaultValue = q.defaultValue;
+        p.step = q.step;
+        p.curve = q.curve == 1 ? ParameterCurve::Exponential : ParameterCurve::Linear;
+        p.smoothingFrames = 0;  // the host smooths with the component's own
+        p.automatable = (q.flags & kDescribedAutomatable) != 0;
+        p.modulatable = (q.flags & kDescribedModulatable) != 0;
+        p.midiMappable = (q.flags & kDescribedMidiMappable) != 0;
+        component->parameters.push_back(p);
+    }
+    ModuleDescriptor& m = component->descriptor;
+    m.id = d.id;
+    m.name = d.name;
+    m.apiVersion = 1;
+    m.version = d.version;
+    m.role = role;
+    m.ports = component->ports.data();
+    m.portCount = static_cast<uint32_t>(component->ports.size());
+    m.parameters = component->parameters.empty() ? nullptr : component->parameters.data();
+    m.parameterCount = static_cast<uint32_t>(component->parameters.size());
+    m.latencyFrames = d.latencyFrames + kIsolatedLatencyFrames;  // described latency is at most 2^24
+    m.tailFrames = d.tailFrames;
+    m.maxStateBytes = d.maxStateBytes;
+    m.domains = kDomainWhole;
+    m.capabilities = 0;
+    return validateModuleDescriptor(m) == ModuleValidation::Ok;
 }
 
 std::shared_ptr<IsolatedComponent> describeIsolatedComponent(const std::string& path, std::string_view expectedId,
@@ -179,44 +232,19 @@ std::shared_ptr<IsolatedComponent> describeIsolatedComponent(const std::string& 
                     "Isolated runs components with a stereo output and a stereo input or none, for now (no notes or "
                     "MIDI reach the isolated host yet); choose Trusted to run this one.");
 
-    // The engine's descriptor, its strings viewing the description's (both live as long as the component).
-    if (d.inputChannels) component->ports.push_back(stereoInput("in"));
-    component->ports.push_back(stereoOutput("out"));
-    component->parameters.reserve(d.parameters.size());
-    for (const DescribedParameter& q : d.parameters) {
-        ParameterDescriptor p;
-        p.id = q.id;
-        p.name = q.name;
-        p.unit = q.unit;
-        p.minimum = q.minimum;
-        p.maximum = q.maximum;
-        p.defaultValue = q.defaultValue;
-        p.step = q.step;
-        p.curve = q.curve == 1 ? ParameterCurve::Exponential : ParameterCurve::Linear;
-        p.smoothingFrames = 0;  // the host smooths with the component's own
-        p.automatable = (q.flags & kDescribedAutomatable) != 0;
-        p.modulatable = (q.flags & kDescribedModulatable) != 0;
-        p.midiMappable = (q.flags & kDescribedMidiMappable) != 0;
-        component->parameters.push_back(p);
-    }
-    ModuleDescriptor& m = component->descriptor;
-    m.id = d.id;
-    m.name = d.name;
-    m.apiVersion = 1;
-    m.version = d.version;
-    m.role = role;
-    m.ports = component->ports.data();
-    m.portCount = static_cast<uint32_t>(component->ports.size());
-    m.parameters = component->parameters.empty() ? nullptr : component->parameters.data();
-    m.parameterCount = static_cast<uint32_t>(component->parameters.size());
-    m.latencyFrames = d.latencyFrames + kIsolatedLatencyFrames;  // described latency is at most 2^24
-    m.tailFrames = d.tailFrames;
-    m.maxStateBytes = d.maxStateBytes;
-    m.domains = kDomainWhole;
-    m.capabilities = 0;
-    if (validateModuleDescriptor(m) != ModuleValidation::Ok)
+    if (!fillDescriptor(*component))
         return fail(ModuleLoadError::InvalidDescriptor, "The component's description is invalid.");
     return component;
+}
+
+std::shared_ptr<IsolatedComponent> copyIsolatedComponent(const IsolatedComponent& from) {
+    auto copy = std::make_shared<IsolatedComponent>();
+    copy->libraryPath = from.libraryPath;
+    copy->hostPath = from.hostPath;
+    copy->sha256 = from.sha256;
+    copy->described = from.described;
+    if (!fillDescriptor(*copy)) return {};
+    return copy;
 }
 
 std::unique_ptr<ModuleProcessor> createIsolatedModule(const std::shared_ptr<void>& owner) noexcept {
@@ -259,13 +287,17 @@ bool IsolatedModuleProcessor::activate(double sampleRate, uint32_t maxFrames) no
     if (maxFrames == 0 || maxFrames > kMaxBlock) return false;  // the events list is sized for the chain's blocks
     IsolatedComponent& component = *static_cast<IsolatedComponent*>(owner_.get());
     if (component.loadTimedOut.load(std::memory_order_relaxed)) return false;  // another instance's start timed out
-    // A place among the live hosts.
+    // A place among the live hosts, or among the offline renders' (an export never takes playback's places).
     const IsolatedLimits l = limits();
-    if (gLiveHosts.fetch_add(1, std::memory_order_relaxed) >= l.maxLiveHosts) {
-        gLiveHosts.fetch_sub(1, std::memory_order_relaxed);
+    const bool offline = buildingOffline();
+    std::atomic<uint32_t>& hosts = offline ? gOfflineHosts : gLiveHosts;
+    if (hosts.fetch_add(1, std::memory_order_relaxed) >= (offline ? l.maxOfflineHosts : l.maxLiveHosts)) {
+        hosts.fetch_sub(1, std::memory_order_relaxed);
+        if (offline) tOfflineCapRefused = true;
         return false;
     }
     counted_ = true;
+    countedOffline_ = offline;
     try {
         IsolatedConfig config = baseConfig(component, component.descriptor.id, sampleRate);
         config.initialParameters = initial_;
@@ -318,7 +350,7 @@ void IsolatedModuleProcessor::deactivate() noexcept {
         host_.reset();
     }
     if (counted_) {
-        gLiveHosts.fetch_sub(1, std::memory_order_relaxed);
+        (countedOffline_ ? gOfflineHosts : gLiveHosts).fetch_sub(1, std::memory_order_relaxed);
         counted_ = false;
     }
 }

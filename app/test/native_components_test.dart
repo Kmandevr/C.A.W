@@ -140,6 +140,38 @@ void main() {
     expect(loads.last.reload, isTrue);
   });
 
+  // The export gap's allow-list (API 58): an export borrows from the live engine only what the user's trust allows for
+  // the project's current sources, so a component Blocked since it loaded (still in the engine) is never lent, and
+  // the export JSON leaves it out as playback does.
+  test('exports may borrow only components loaded and trusted for their current sources', () async {
+    final theirs = component('fuzz', 'int b;'), mine = component('delay', 'int a;');
+    final fp = NativeTrustStore.sourceFingerprint(theirs);
+    trust.remember('org.me.fuzz', fp, NativeComponentTrust.trusted);
+    trust.markAuthored(mine);
+    final project = ProjectDoc(id: 'p', name: 'P', bpm: 120, cppComponents: [theirs, mine], layers: [
+      LayerDoc(id: 'l', name: 'L', color: 0, components: [ComponentUseDoc('org.me.fuzz'), ComponentUseDoc('org.me.delay')]),
+    ]);
+    expect(manager.exportable(project), isEmpty, reason: 'nothing loaded yet');
+    await manager.prepare(project);
+    expect(manager.exportable(project), {'org.me.fuzz', 'org.me.delay'});
+    final state = AppState(settings: Settings());
+    addTearDown(state.dispose);
+    state.project = project;
+    state.nativeComponents = manager;
+    expect(state.exportableComponents(project), {'org.me.fuzz', 'org.me.delay'});
+    expect(state.exportJsonOf(project), contains('org.me.fuzz'));
+
+    // Blocked: at once off the allow-list, before any pass unloads it.
+    trust.remember('org.me.fuzz', fp, NativeComponentTrust.blocked);
+    expect(manager.exportable(project), {'org.me.delay'});
+    await manager.prepare(project);
+    expect(manager.exportable(project), {'org.me.delay'});
+    expect(state.exportJsonOf(project), isNot(contains('org.me.fuzz')), reason: "playback's filter");
+    // Its sources edited since the load: not the code the user trusted.
+    final edited = component('delay', 'int a2;');
+    expect(manager.exportable(ProjectDoc(id: 'p', name: 'P', bpm: 120, cppComponents: [edited])), isEmpty);
+  });
+
   test('an unchanged component reuses its build; an edit rebuilds and reloads', () async {
     final mine = component('delay', 'int a;');
     trust.markAuthored(mine);
