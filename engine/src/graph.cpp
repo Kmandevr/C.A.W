@@ -1091,10 +1091,11 @@ bool GraphExecutor::processValidated(const ConstChannelBufferView& input, const 
         for (uint32_t l = 0; l < levelCount_; ++l) {
             uint32_t tasks = 0, failed = UINT32_MAX;
             const uint32_t first = levelStart_[l], end = levelStart_[l + 1];
-            if (end - first >= 2)
+            const uint32_t least = std::max<uint32_t>(1, runner_->minTasks());  // 1: the little-core offload
+            if (end - first >= least)
                 for (uint32_t k = first; k < end; ++k)
                     if (parallelNode(order_[k])) levelTasks_[tasks++] = k;
-            if (tasks < 2) tasks = 0;
+            if (tasks < least) tasks = 0;
             if (tasks != 0) {
                 const uint32_t* cost = nodeCost_.data();
                 const uint32_t* order = order_.data();

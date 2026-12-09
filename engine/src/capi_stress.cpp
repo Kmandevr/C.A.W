@@ -130,6 +130,8 @@ std::string resultJson(const Job& j) {
                     ",\"mix_active_workers\":" + std::to_string(r.mixActive) +
                     // The timed callbacks that ran a level on the pool (Auto on, and a level with two busy nodes).
                     ",\"mix_pooled_pct\":" + num(r.mixPooledPct) +
+                    // ... of them, those the little-core offload handed to the workers (2026-12-09, additive).
+                    ",\"offload_pct\":" + num(r.offloadPct) +
                     // Play-ahead (API 49): tracks ahead at the end, underruns, the ahead thread's µs per second played.
                     ",\"ahead_tracks\":" + std::to_string(r.aheadTracks) +
                     ",\"ahead_underruns\":" + std::to_string(r.aheadUnderruns) + ",\"ahead_load\":" + num(r.aheadLoadUs) +
@@ -242,7 +244,8 @@ RunResult runLive(Job& j) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     const int32_t xrunsFrom = cawAudioXruns(e);
     const int64_t from = meter->written.load(std::memory_order_acquire);
-    const uint64_t pooledFrom = e->engine->mixPooledCallbacks();
+    const uint64_t pooledFrom = e->engine->mixPooledCallbacks(), offloadFrom = e->engine->mixOffloadCallbacks();
+    const uint64_t callsFrom = e->engine->processCalls();
     // Play-ahead over the timed span (the live job never read it before 1.1.3-alpha.11: every live step reported 0).
     const AheadMark aheadFrom = aheadMark(*e->engine);
     int64_t usedFrom = meter->usedNs.load(std::memory_order_relaxed), budgetFrom = meter->budgetNs.load(std::memory_order_relaxed);
@@ -334,8 +337,11 @@ RunResult runLive(Job& j) {
     out.mixWorkers = e->engine->mixWorkers();
     out.mixActive = e->engine->mixActiveWorkers();
     {
-        const int64_t timed = meter->written.load(std::memory_order_acquire) - from;
-        out.mixPooledPct = timed > 0 ? 100.0 * static_cast<double>(e->engine->mixPooledCallbacks() - pooledFrom) / static_cast<double>(timed) : 0.0;
+        // Against the engine's process() calls, not the device's callbacks: a 1024-frame callback renders two
+        // 512-frame chunks (BlockFifo), which read as 200 % before 2026-12-09.
+        const double timed = static_cast<double>(e->engine->processCalls() - callsFrom);
+        out.mixPooledPct = timed > 0 ? 100.0 * static_cast<double>(e->engine->mixPooledCallbacks() - pooledFrom) / timed : 0.0;
+        out.offloadPct = timed > 0 ? 100.0 * static_cast<double>(e->engine->mixOffloadCallbacks() - offloadFrom) / timed : 0.0;
     }
     // Live: the callback's scheduling and the performance hint as they were at the timed span's end (#234).
     out.audioThreads = e->engine->audioThreadsJson();

@@ -976,12 +976,15 @@ CAW_API char* caw_audio_status(CawEngine* e);
    per-device offset on top. Takes the device lock: call it off the audio thread. Free with caw_free. */
 CAW_API char* caw_audio_latency(CawEngine* e);
 /* The audio thread and the mix pool (API 24; free with caw_free), JSON: "callback_cpu" (the core the callback ran on,
-   sampled every 32 callbacks; -1 unknown or no device), "core_kind" ("big", "little", "other" when every core is one
+   sampled each callback since 2026-12-09, every 32 before; -1 unknown or no device), "core_kind" ("big", "little", "other" when every core is one
    kind, "unknown"), "clock_khz" and "max_khz" (that core's clock now and its top, -1 where unreadable),
    "hint" (an Android performance hint session covers the callback and the workers), "mmcss" (the callback is in
    MMCSS "Pro Audio", Windows), "callback_tuning" and "worker_tuning" (what the platform granted: "priority",
    "realtime", "fast_cores", "mmcss", "no_power_throttling"), "workers", "active_workers" (those Auto lets take
-   work), "wait_share" (the callback's averaged wait for workers, as a share of its budget), "cores", "fast_cores",
+   work), "wait_share" (the callback's averaged wait for workers, as a share of its budget), "offload" (2026-12-09,
+   additive: the little-core offload, docs/engine.md "Audio threads": "state" "off", "trial", "on" or "wait",
+   "callbacks", "trials", "kept", "stops", "steals", "gain", "little_share", "worker_fast_share", "serial_load"),
+   "cores", "fast_cores",
    "hybrid" and "core_source" ("cpu_capacity", "cpuinfo_max_freq", "EfficiencyClass", "none"), and "ahead" (play-ahead's
    thread: "mode" "throughput", "callback" or "fast", "running", then "policy", "priority", "nice", "tuning", "cpu",
    "core_kind", "clock_khz", "max_khz", "batches", "fast_share"). Reads the clock from
@@ -1362,8 +1365,11 @@ typedef struct CawStressRequest {
    (tracks taken off their rings until the next event), "staged" (edits a track ahead with stages took at the device), "causes" {only those seen}, "leads", "hand_backs", "underruns", "discarded_frames", "tracks_before",
    "tracks_after", "worst_us", "worst_pct", "worst_after_ms" (the worst callback in the second after it), "live_after" {why: tracks}
    (additive, 2026-12-02: the tracks live at the window's end by their aheadReasons word)}],
-   "mix_pooled_pct" (the timed callbacks that
-   ran a mix level on the pool, %), "warmup_xruns",
+   "mix_pooled_pct" (the timed engine
+   callbacks that ran a mix level on the pool, %; live, since 2026-12-09 per engine process() call, as a device
+   callback over 512 frames makes several: before, per device callback, it read up to 200 %), "offload_pct"
+   (2026-12-09, additive: of the same, those whose levels the little-core offload handed to the workers, %),
+   "warmup_xruns",
    "device_sizes", "budget_basis", "costs": [{"id", "ns", "pct", "ran_pct", "instances", "modulator"}]}. After Play an untimed
    warm-up (0.5 s; 1.7 s with the mix pool, Auto's decision and settle) comes before the timed span; "worst_at_s"
    counts from Play. A cancelled job's error is "cancelled".

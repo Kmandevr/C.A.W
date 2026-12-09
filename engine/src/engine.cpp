@@ -2476,7 +2476,7 @@ int Engine::processChunk(float* l, float* r, int maxFrames) noexcept {
     // this thread (the serial lane: such code may not be safe to run twice at once; docs/decisions.md), and so does
     // one with nothing to run this chunk (silent or idle: it only writes zeros), so a level with one busy node isn't
     // handed to the pool for nothing.
-    if (mixParallel_) {
+    if (mixParallel_ || offloadNow_) {
         const PartScope pool(parts(), Part::MixPool);
         MixGraph& g = *mixGraph_;
         for (int k = 0; k < liveCount_; ++k) {
@@ -3735,15 +3735,30 @@ void Engine::process(float* left, float* right, int frames) noexcept {
         peakOffAgo_ = 1e9;
         mixByPeaks_ = false;
         tailPool_ = tailPoolWeight_ = tailSerial_ = tailSerialWeight_ = tailPoolSeconds_ = tailOverSeconds_ = 0;
+        offload_->reset();
     }
     // The Benchmark's profile: serial (setProfile), by the profile this call read, so a profile set or cleared
     // meanwhile never has workers filling it.
     mixParallel_ = wantsMixPool() && !chunkProfile_;
     mixOn_.store(mixParallel_, std::memory_order_relaxed);
+    // The little-core offload (mix_pool.h OffloadRule, decided in reportLoad; on Auto): every level with a parallel
+    // node goes to the workers while the callback spins. A stall of 5% of the callback (0.1 to 1 ms) with no task
+    // claimed and it claims one itself. Tests (setMixOffloadForTest): every other callback of a pool on Always.
+    offloadNow_ = false;
+    if (pool_ && pool_->workers() != 0 && !chunkProfile_) {
+        const auto mode = static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed));
+        if (offloadFlip_ != 0 && mode == MixParallel::Always) offloadNow_ = (++offloadFlip_ & 1u) == 0;
+        else offloadNow_ = mode == MixParallel::Auto && offload_->on();
+    }
+    if (pool_) {
+        const auto stall = static_cast<int64_t>(5e7 * static_cast<double>(std::max(frames, 0)) / sr_);
+        pool_->setOffload(offloadNow_, std::clamp<int64_t>(stall, 100'000, 1'000'000));
+    }
+    const bool useRunner = mixParallel_ || offloadNow_;
     if (pool_) {
         const PartScope pool(parts(), Part::MixPool);
         // (A scheduled start's silent wait, API 56, is idle too: it may last minutes.)
-        const bool idle = !mixParallel_ || paused_ || (!playing_ && !previewing_ && (countInLeft_ == 0 || !countInClicks_));
+        const bool idle = !useRunner || paused_ || (!playing_ && !previewing_ && (countInLeft_ == 0 || !countInClicks_));
         pool_->park(idle);
         // Only when the last callback handed the pool a level: a project whose levels have one busy node each
         // (one heavy instrument) never has idle workers spinning beside the callback (on a hyperthreaded core they
@@ -3883,6 +3898,8 @@ void Engine::process(float* left, float* right, int frames) noexcept {
         processNs_ += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - processStart).count();
     }
     if (poolUsed_) pooledCallbacks_.fetch_add(1, std::memory_order_relaxed);  // one writer: the audio thread
+    if (poolUsed_ && offloadNow_) offloadCallbacks_.fetch_add(1, std::memory_order_relaxed);
+    processCalls_.store(processCalls_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     poolUsedLast_ = poolUsed_;
     poolUsed_ = false;
     if (PartProfile* p = parts()) p->end();
@@ -3968,6 +3985,17 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
     waitAvg_ = loadKeep_ * waitAvg_ + (1.0 - loadKeep_) * waitShare;
     workAvg_ = loadKeep_ * workAvg_ + (1.0 - loadKeep_) * workShare;
     waitShare_.store(static_cast<float>(waitAvg_), std::memory_order_relaxed);
+    // The little-core offload's decision (mix_pool.h OffloadRule), on Auto with workers: the callback's core and
+    // load, and what the workers did with the levels it handed them. Starting, it holds shedding off as Auto does.
+    const bool autoOn = static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed)) == MixParallel::Auto;
+    if (pool_) {
+        const MixPool::OffloadStats offloaded = pool_->takeOffloadStats();
+        if (autoOn && pool_->workers() != 0) {
+            const bool was = offload_->on();
+            offload_->update({measured, loadAvg_, dt, pool_->callbackKind(), offloaded});
+            if (!was && offload_->on()) mixSettleSeconds_ = std::max(mixSettleSeconds_, OffloadRule::kSettleSeconds);
+        }
+    }
     // The pool's Auto mode (speed phase 5c), with hysteresis: on after a while above kMixParallelLoad, off only
     // after longer below kMixSerialLoad (the load measured while parallel is lower: it must not flip straight back).
     // The off test leaves out the wait (time the callback spun for workers, not work of its own).
@@ -4022,7 +4050,9 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
     }
     // The tail guard's samples: this callback used the pool (it handed a level to the workers) or ran serial.
     const double late = raw >= kMixTailLoad ? 1.0 : 0.0;
-    if (poolUsedLast_ && mixParallel_) {
+    if (offloadNow_) {
+        // Offloaded: neither the pool's tail nor serial's (the callback waits by design).
+    } else if (poolUsedLast_ && mixParallel_) {
         if (!settling) {
             tailPool_ = tailKeep_ * tailPool_ + (1.0 - tailKeep_) * late;
             tailPoolWeight_ = tailKeep_ * tailPoolWeight_ + (1.0 - tailKeep_);
@@ -4033,8 +4063,7 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
         tailSerialWeight_ = tailKeep_ * tailSerialWeight_ + (1.0 - tailKeep_);
     }
     // Auto's workers: one fewer while the pool costs the callback more than it gives, one more while it waits little.
-    const bool autoOn = static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed)) == MixParallel::Auto;
-    if (pool_ && autoOn && mixAuto_ && mixParallel_) {
+    if (pool_ && autoOn && mixAuto_ && mixParallel_ && !offloadNow_) {
         const uint32_t all = pool_->workers();
         // The tail guard: late callbacks more often on the pool than serial, for a while: one thread again.
         const bool tailWorse = tailPoolSeconds_ >= kMixTailSeconds - kSlackSeconds && tailSerialWeight_ > 0 &&
@@ -4074,7 +4103,11 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
             mixLosingSeconds_ = mixGrowSeconds_ = 0;
         }
     }
-    if (pool_) pool_->setActive(autoOn ? mixActive_ : pool_->workers());
+    // Offloading next: as many workers as a level had tasks lately (the rest sleep rather than spin).
+    if (pool_)
+        pool_->setActive(autoOn && offload_->on() ? offload_->workers(pool_->workers())
+                         : autoOn                  ? mixActive_
+                                                   : pool_->workers());
     if (offline_.load(std::memory_order_relaxed)) return;  // an export renders as fast as it can: it never sheds
     // While the pool's Auto settles, its callbacks' cost is the pool starting, not the song: they don't count
     // toward the over-budget share, and nothing is shed. A callback is over when its load per frame rendered
@@ -4095,7 +4128,7 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
     // And over now (1.1.2: the meter's ~0.1 s average over kRestoreCeiling): a layer never goes for load that has
     // already passed.
     if (!settling && overShare_ > kOverShare && loadAvg_ > kRestoreCeiling && coolSeconds_ <= kSlackSeconds) {
-        if (pool_ && autoOn && mixAuto_ && waitAvg_ > kMixWaitShare) {
+        if (pool_ && autoOn && mixAuto_ && waitAvg_ > kMixWaitShare && !offload_->on()) {
             // The pool itself may be the overload (the callback waiting on its workers): one thread first, for
             // kMixRetrySeconds, and the share starts again; a song still over on one thread then sheds.
             mixAuto_ = false;

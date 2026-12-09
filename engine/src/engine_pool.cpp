@@ -12,6 +12,7 @@ constexpr int kPendingSlack = 126;
 constexpr int kLayerCeiling = 1 << 20;
 
 std::atomic<int> gTestMixThreads{-1};  // tests: every new Engine's pool (setMixThreadsForTest)
+std::atomic<bool> gTestMixOffload{false};  // tests: every new Engine offloads every other callback (setMixOffloadForTest)
 
 }  // namespace
 
@@ -94,6 +95,24 @@ std::string Engine::audioThreadsJson() const {
              ",\"workers_util_min\":" + std::to_string(wk.utilMin) + "}";
     }
     j += ",\"wait_share\":" + std::to_string(waitShare_.load(std::memory_order_relaxed));
+    // The little-core offload (mix_pool.h OffloadRule; 2026-12-09): its state ("off", "trial", "on", "wait"), the
+    // callbacks so far that offloaded a level, trials started and kept, stops (a trial not kept, or the workers on
+    // slow cores), tasks the callback took back after a stall, the trial's gain (offloaded load over serial), the
+    // averaged share of callbacks on a little core and of offloaded tasks on a fast one, and the serial load it weighs.
+    {
+        const OffloadRule::Report& o = offload_->report();
+        j += ",\"offload\":{\"state\":\"" +
+             std::string(OffloadRule::stateName(static_cast<OffloadRule::State>(o.state.load(std::memory_order_relaxed)))) +
+             "\",\"callbacks\":" + std::to_string(mixOffloadCallbacks()) +
+             ",\"trials\":" + std::to_string(o.trials.load(std::memory_order_relaxed)) +
+             ",\"kept\":" + std::to_string(o.kept.load(std::memory_order_relaxed)) +
+             ",\"stops\":" + std::to_string(o.stops.load(std::memory_order_relaxed)) +
+             ",\"steals\":" + std::to_string(o.steals.load(std::memory_order_relaxed)) +
+             ",\"gain\":" + std::to_string(o.gain.load(std::memory_order_relaxed)) +
+             ",\"little_share\":" + std::to_string(o.littleShare.load(std::memory_order_relaxed)) +
+             ",\"worker_fast_share\":" + std::to_string(o.fastShare.load(std::memory_order_relaxed)) +
+             ",\"serial_load\":" + std::to_string(o.serialLoad.load(std::memory_order_relaxed)) + "}";
+    }
     // The callback's synthetic load (load_stabilizer.h; Android, no hint session): "off", "idle" or "on", and the
     // smoothed share of each period it kept the core busy beyond the callback's own work, and the smoothed share
     // that work took (it idles while that is too small for the clock to matter).
@@ -178,6 +197,8 @@ bool Engine::useBenchmarkMixPool() {
 
 int Engine::mixThreadsForTest() noexcept { return gTestMixThreads.load(std::memory_order_relaxed); }
 
+void Engine::setMixOffloadForTest(bool alternate) noexcept { gTestMixOffload.store(alternate, std::memory_order_relaxed); }
+
 void Engine::setMixThreadsForTest(int workers) noexcept {
     gTestMixThreads.store(std::min(workers, static_cast<int>(MixPool::kMaxWorkers)), std::memory_order_relaxed);
 }
@@ -203,6 +224,8 @@ Engine::Engine(double sampleRate, EngineResourceBudget resourceBudget)
       retired_(new Spsc<Retired, 1024>()),
       masterScope_(new std::atomic<float>[kScopeSize]),
       loudness_(std::make_unique<LoudnessMeter>()) {
+    offload_ = std::make_unique<OffloadRule>();
+    if (gTestMixOffload.load(std::memory_order_relaxed)) offloadFlip_ = 1;  // odd: alternate (process)
     samplePreview_ = std::make_unique<SamplePreview>(sampleRate);
     for (int i = 0; i < kScopeSize; ++i) masterScope_[i].store(0);
     midiPending_.reset(new PendingMidi[Midi2InputQueue::kCapacity]);

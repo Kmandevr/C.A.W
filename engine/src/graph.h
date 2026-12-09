@@ -44,6 +44,9 @@ public:
     using Task = void (*)(void* context, uint32_t index) noexcept;
     virtual void begin(Task task, void* context, uint32_t count) noexcept = 0;
     virtual void finish() noexcept = 0;
+    // The fewest parallel nodes a level needs to go to begin(): 2, so a level with one runs on the caller as before;
+    // 1 while MixPool offloads a little-core callback's work to the workers (mix_pool.h, OffloadRule).
+    virtual uint32_t minTasks() const noexcept { return 2; }
     void run(Task task, void* context, uint32_t count) noexcept {
         begin(task, context, count);
         finish();
@@ -253,7 +256,7 @@ public:
     // Tests only, from the next setRouting() on: false runs the order as given, as one level (the old serial order).
     void setLevelOrderForTest(bool on) noexcept { levelOrder_ = on; }
     // Parallel levels (speed phases 5c, 5d). Audio thread, between process() calls. With a runner, each level with
-    // at least two nodes that may run in parallel hands them to it as one run, longest first (each node's time in
+    // at least two nodes that may run in parallel (the runner's minTasks()) hands them to it as one run, longest first (each node's time in
     // the last chunk it ran on the runner); the level's other nodes run on the calling thread once the run is
     // published, before it claims any. With or without a runner, every node of a level runs before a failure in it
     // is reported (the first in level order), and a failure stops the graph after that level (a graph without

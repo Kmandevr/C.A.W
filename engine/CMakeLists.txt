@@ -566,7 +566,8 @@ target_include_directories(caw_cli PRIVATE src)
   endif()
   math(EXPR CAW_TEST_LAST_SHARD "${CAW_TEST_SHARDS} - 1")
   # Each shard runs the mix graph on one thread and writes every reference render's raw-bit digest; the parallel
-  # shards run the same tests with every Engine's mix graph on 3 workers (speed phase 5c), and
+  # shards run the same tests with every Engine's mix graph on 3 workers (speed phase 5c), every other callback
+  # offloaded to them even for one node (--mix-offload 1: the little-core offload, mix_pool.h), and
   # caw_parallel_identity checks that every render has the same bits both ways.
   set(CAW_DIGEST_DIR "${CMAKE_CURRENT_BINARY_DIR}/render_digests")
   foreach(shard RANGE 0 ${CAW_TEST_LAST_SHARD})
@@ -577,7 +578,7 @@ target_include_directories(caw_cli PRIVATE src)
     add_test(NAME caw_tests_parallel_shard_${shard}
       COMMAND ${CMAKE_COMMAND} -E env "CAW_TEST_COMPONENT_PATH=$<TARGET_FILE:caw_test_component>"
         "CAW_RENDER_DIGEST=${CAW_DIGEST_DIR}/parallel_${shard}.txt"
-        "$<TARGET_FILE:caw_tests>" --shard-index ${shard} --shard-count ${CAW_TEST_SHARDS} --mix-threads 3)
+        "$<TARGET_FILE:caw_tests>" --shard-index ${shard} --shard-count ${CAW_TEST_SHARDS} --mix-threads 3 --mix-offload 1)
     # Play-ahead: every untouched track rendered ahead, its ring filled on the callback (caw_play_ahead_identity).
     add_test(NAME caw_tests_ahead_shard_${shard}
       COMMAND ${CMAKE_COMMAND} -E env "CAW_TEST_COMPONENT_PATH=$<TARGET_FILE:caw_test_component>"
@@ -590,6 +591,10 @@ target_include_directories(caw_cli PRIVATE src)
     COMMAND ${CMAKE_COMMAND} -DDIGEST_DIR=${CAW_DIGEST_DIR} -DSHARD_COUNT=${CAW_TEST_SHARDS} -DOTHER=ahead
       -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CompareDigests.cmake")
   set_tests_properties(caw_play_ahead_identity PROPERTIES FIXTURES_REQUIRED caw_render_digests)
+  # The little-core offload's measured trial (mix_pool_test.cpp): timing, so alone (the shards skip its slow case).
+  add_test(NAME caw_offload_timing
+    COMMAND ${CMAKE_COMMAND} -E env CAW_TIMING_TESTS=1 "$<TARGET_FILE:caw_tests>" mix_pool_engine_offload_pays)
+  set_tests_properties(caw_offload_timing PROPERTIES RUN_SERIAL TRUE)
   add_test(NAME caw_parallel_identity
     COMMAND ${CMAKE_COMMAND} -DDIGEST_DIR=${CAW_DIGEST_DIR} -DSHARD_COUNT=${CAW_TEST_SHARDS}
       -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CompareDigests.cmake")

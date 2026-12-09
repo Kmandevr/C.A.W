@@ -36,6 +36,7 @@ namespace {
 
 // `caw_tests --mix-threads N` (test_main.cpp): every Engine made from then on runs its graph with N workers.
 const bool kHookSet = (cawtest::mixThreadsHook = [](int workers) { Engine::setMixThreadsForTest(workers); }, true);
+const bool kOffloadHookSet = (cawtest::mixOffloadHook = [](int on) { Engine::setMixOffloadForTest(on != 0); }, true);
 
 bool ok(const std::string& result) { return result.find("\"ok\":true") != std::string::npos; }
 
@@ -1278,4 +1279,301 @@ TEST(mix_pool_stress_random_graphs_with_changes_while_playing) {
         }
         CHECK(sameBits(outs[0], outs[1]));
     }
+}
+
+// ---- the little-core offload (2026-12-09; mix_pool.h OffloadRule) ----
+
+// The pool's side: offloading, one task goes to a worker (the caller claims none), every task runs once, and a caller
+// whose workers don't claim within the stall takes the task back itself; with no active worker nothing is handed.
+TEST(mix_pool_offload_hands_even_one_task_to_a_worker_and_takes_it_back_after_a_stall) {
+    MixPool pool;
+    CHECK(pool.start(2));
+    CHECK_EQ(pool.minTasks(), 2u);
+    pool.setOffload(true, 1'000'000'000);  // a stall of 1 s: the workers take everything
+    CHECK_EQ(pool.minTasks(), 1u);
+    uint32_t offCaller = 0;
+    for (int run = 0; run < 200; ++run) {
+        const uint32_t n = 1 + static_cast<uint32_t>(run % 3);
+        Tally t(n);
+        t.caller = std::this_thread::get_id();
+        pool.run(&tallyTask, &t, n);
+        bool once = true;
+        for (uint32_t i = 0; i < n; ++i) once = once && t.hits[i].load() == 1;
+        CHECK(once);
+        offCaller += t.offCaller.load();
+    }
+    CHECK_EQ(offCaller, 399u);  // 67 runs of 1 task, 67 of 2, 66 of 3: every one on a worker
+    MixPool::OffloadStats st = pool.takeOffloadStats();
+    CHECK_EQ(st.tasks, 399u);
+    CHECK_EQ(st.fastTasks, 399u);  // this machine's cores are one kind (Other) or the workers' are fast
+    CHECK_EQ(st.maxTasks, 3u);
+    CHECK_EQ(st.steals, 0u);
+    CHECK(st.waitNs > 0);
+    int64_t waitNs = 0, workerNs = 0;
+    pool.takeTimes(waitNs, workerNs);
+    CHECK_EQ(waitNs, 0);  // Auto's wait and work leave offloaded runs out
+    CHECK_EQ(workerNs, 0);
+    // A worker that reports a little core counts as slow.
+    pool.setWorkerKindForTest(tuning::CoreKind::Little);
+    {
+        Tally t(1);
+        t.caller = std::this_thread::get_id();
+        pool.run(&tallyTask, &t, 1);
+    }
+    st = pool.takeOffloadStats();
+    CHECK_EQ(st.tasks, 1u);
+    CHECK_EQ(st.fastTasks, 0u);
+    pool.setWorkerKindForTest(tuning::CoreKind::Unknown);
+    // Workers slow to claim (a delay before each claim of up to 3 ms) and a stall of 0.1 ms: the caller takes tasks.
+    pool.setDelayForTest(3000);
+    pool.setOffload(true, 100'000);
+    uint32_t onCaller = 0;
+    for (int run = 0; run < 100; ++run) {
+        Tally t(2);
+        t.caller = std::this_thread::get_id();
+        pool.run(&tallyTask, &t, 2);
+        CHECK(t.hits[0].load() == 1 && t.hits[1].load() == 1);
+        onCaller += 2 - t.offCaller.load();
+    }
+    st = pool.takeOffloadStats();
+    CHECK(st.steals > 0);
+    CHECK_EQ(st.steals, onCaller);
+    pool.setDelayForTest(0);
+    // No worker taking tasks: everything runs here, nothing is offloaded.
+    pool.setActive(0);
+    {
+        Tally t(1);
+        t.caller = std::this_thread::get_id();
+        pool.run(&tallyTask, &t, 1);
+        CHECK_EQ(t.offCaller.load(), 0u);
+    }
+    CHECK_EQ(pool.takeOffloadStats().tasks, 0u);
+    pool.setActive(2);
+    pool.setOffload(false, 0);
+    CHECK_EQ(pool.minTasks(), 2u);
+}
+
+// The decision alone, fed callbacks of 1024 frames at 48 kHz: on only for a heavy callback on a little core, kept when
+// the trial pays, off when the callback moves to a fast core or the song lightens, a longer wait after each trial that
+// doesn't pay, and a stop when the workers land on slow cores too.
+TEST(mix_pool_offload_rule_engages_keeps_what_pays_and_backs_off) {
+    using Rule = OffloadRule;
+    using tuning::CoreKind;
+    Rule rule;
+    constexpr double dt = 1024.0 / 48000.0;
+    double avg = 0;
+    // `seconds` of callbacks; `offloaded`: the load while offloading (the trial measures it), else `load`.
+    auto run = [&](double seconds, CoreKind kind, double load, double offloaded, CoreKind worker = CoreKind::Big) {
+        for (int k = 0; k < static_cast<int>(seconds / dt); ++k) {
+            const double now = rule.on() ? offloaded : load;
+            avg = 0.9 * avg + 0.1 * now;
+            Rule::Sample s;
+            s.load = now, s.loadAvg = avg, s.dt = dt, s.kind = kind;
+            if (rule.on()) s.stats.tasks = 16, s.stats.fastTasks = worker == CoreKind::Little ? 0 : 16, s.stats.maxTasks = 1;
+            rule.update(s);
+        }
+    };
+    run(3.0, CoreKind::Little, 0.4, 0.4);
+    CHECK(rule.state() == Rule::State::Off);  // light enough for the little core
+    run(3.0, CoreKind::Big, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::Off);  // heavy, but on a big core: nothing to gain
+    run(0.6, CoreKind::Little, 0.95, 0.4);
+    CHECK(!rule.on());  // the little share and the load have to stay up a while
+    run(0.8, CoreKind::Little, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::Trial);
+    run(1.5, CoreKind::Little, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::On);  // 0.4 against 0.95: kept
+    CHECK(rule.report().gain.load() < 0.5f);
+    CHECK_EQ(rule.workers(3), 1u);  // one task a level: one worker spins, the others sleep
+    run(10.0, CoreKind::Little, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::On);
+    run(2.0, CoreKind::Big, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::Off);  // the callback moved to a big core
+    // Back on a little core: on again; then the song lightens until the little core could take it: off.
+    run(3.0, CoreKind::Little, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::On);
+    run(3.0, CoreKind::Little, 0.25, 0.1);
+    CHECK(rule.state() == Rule::State::On);  // not before kOffSeconds
+    run(4.0, CoreKind::Little, 0.25, 0.1);
+    CHECK(rule.state() == Rule::State::Off);
+    // A trial that doesn't pay (the offloaded load as high as the serial one): a wait of kRetrySeconds, then
+    // twice that after the next.
+    const uint32_t stops = rule.report().stops.load();
+    run(2.5, CoreKind::Little, 0.95, 0.9);
+    CHECK(rule.state() == Rule::State::Wait);
+    CHECK_EQ(rule.report().stops.load(), stops + 1);
+    auto waited = [&] {  // seconds until the wait ends
+        double t = 0;
+        while (rule.state() == Rule::State::Wait && t < 200) {
+            run(dt, CoreKind::Little, 0.95, 0.9);
+            t += dt;
+        }
+        return t;
+    };
+    const double first = waited();
+    CHECK(first > Rule::kRetrySeconds - 1.5 && first <= Rule::kRetrySeconds);
+    run(2.0, CoreKind::Little, 0.95, 0.9);  // off, a trial, not kept again
+    CHECK(rule.state() == Rule::State::Wait);
+    CHECK_EQ(rule.report().stops.load(), stops + 2);
+    const double second = waited();
+    CHECK(second > 2 * Rule::kRetrySeconds - 1.5 && second <= 2 * Rule::kRetrySeconds);  // the wait doubled
+    // Peaks alone (a mean under kOnLoad, three callbacks over kPeakLoad within a second) start a trial too.
+    rule.reset();
+    avg = 0;
+    run(2.0, CoreKind::Little, 0.3, 0.3);
+    CHECK(rule.state() == Rule::State::Off);
+    for (int k = 0; k < 4; ++k) {
+        run(dt, CoreKind::Little, 0.9, 0.9);
+        run(0.1, CoreKind::Little, 0.3, 0.3);
+    }
+    CHECK(rule.state() == Rule::State::Trial);
+    // On, then the workers report little cores: stop and wait.
+    rule.reset();
+    avg = 0;
+    run(3.0, CoreKind::Little, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::On);
+    run(2.0, CoreKind::Little, 0.95, 0.4, CoreKind::Little);
+    CHECK(rule.state() == Rule::State::Wait);
+}
+
+namespace {
+
+// One track holding a note through a saturator: each chunk's graph has one busy node a level (the pool never had it).
+ProjectSpec oneHeavyTrack() {
+    ProjectSpec p;
+    p.bpm = 120;
+    p.loopBars = 1;
+    p.modules.push_back({"held", "---\nkind: pattern\nlength: 16\n---\n0 C3 8 1\n8 G3 8 0.8\n"});
+    LayerSpec t = cawtest::testSignalNotesLayer("t0", Shape::Saw, "held", {{"level", 0.3}});
+    t.components.push_back({"org.caw.saturator", {}});
+    t.components.push_back({"org.caw.eq", {}});
+    p.layers.push_back(t);
+    return p;
+}
+
+}  // namespace
+
+// The Engine's side, with the callback taken for one on a little core (the test hook) and each callback's load
+// given: Auto's offload starts on the one heavy track, the worker runs its levels, the output keeps every bit of the
+// serial mix through the switches, and it stops once the callback is on a big core.
+TEST(mix_pool_engine_offloads_one_heavy_track_from_a_little_core_with_the_same_bits) {
+    const ProjectSpec p = oneHeavyTrack();
+    constexpr int kFrames = 256;
+    constexpr int kCalls = static_cast<int>(12.0 * 48000 / kFrames);
+    std::vector<float> outs[2];
+    uint64_t offloaded = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        Engine e(48000);
+        if (pass == 1) {
+            CHECK(e.startMixPool(2));
+            e.setMixParallel(Engine::MixParallel::Auto);
+            e.mixPoolForTest()->setCallbackKindForTest(tuning::CoreKind::Little);
+        } else {
+            e.setMixParallel(Engine::MixParallel::Never);
+        }
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        float l[kFrames], r[kFrames];
+        bool sawOn = false, sawOff = false;
+        uint64_t workerTasksOn = 0;
+        for (int k = 0; k < kCalls; ++k) {
+            if (pass == 1 && k == kCalls * 3 / 4) e.mixPoolForTest()->setCallbackKindForTest(tuning::CoreKind::Big);
+            e.process(l, r, kFrames);
+            outs[pass].insert(outs[pass].end(), l, l + kFrames);
+            outs[pass].insert(outs[pass].end(), r, r + kFrames);
+            if (pass == 0) continue;
+            // 0.8 serial (under the 0.85 at which the engine sheds a layer), 0.3 offloaded: it pays.
+            e.reportLoad(e.mixOffloadForTest() ? 0.3 : 0.8, kFrames);
+            if (k == kCalls / 2) {
+                sawOn = e.mixOffloadForTest() && e.mixOffloadRule().state() == OffloadRule::State::On;
+                workerTasksOn = e.mixPoolForTest()->workerTasksForTest();
+            }
+            if (k == kCalls - 1) sawOff = !e.mixOffloadForTest() && e.mixOffloadRule().state() == OffloadRule::State::Off;
+        }
+        if (pass == 1) {
+            CHECK(sawOn);
+            CHECK(workerTasksOn > 0);  // the one track's node and the master's, on the worker (when not stalled)
+            CHECK(sawOff);
+            offloaded = e.mixOffloadCallbacks();
+            CHECK(offloaded > static_cast<uint64_t>(kCalls / 3));
+            CHECK_EQ(e.mixOffloadRule().report().kept.load(), 1u);
+            CHECK(e.audioThreadsJson().find("\"offload\":{\"state\":\"off\",\"callbacks\":" + std::to_string(offloaded)) !=
+                  std::string::npos);
+        }
+    }
+    CHECK(sameBits(outs[0], outs[1]));
+}
+
+// The Engine's side, measured: a callback made three times slower than the workers (the pool's test hook spins
+// twice its own time at its end) with each callback's real time reported, as a device's. The offload starts, keeps
+// its trial (the work runs at full speed on the worker) and the callback's load drops; with a callback as fast as the
+// workers the trial doesn't pay, and the engine goes back to one thread. A timing test: the slow case is checked only
+// with CAW_TIMING_TESTS=1, which ctest's RUN_SERIAL caw_offload_timing sets (beside the shards, a worker preempted by
+// the other shards' threads takes the offload's gain away: it failed so on a 4-core box), with three tries; the fast
+// case (never kept) is checked everywhere, as contention only makes the offload worse.
+TEST(mix_pool_engine_offload_pays_on_a_slow_callback_and_backs_off_on_a_fast_one) {
+    ProjectSpec p = oneHeavyTrack();
+    for (int i = 0; i < 6; ++i) p.layers[0].components.push_back({"org.caw.saturator", {}});  // more work for the node
+    constexpr int kFrames = 512;
+    struct Outcome {
+        uint32_t trials = 0, kept = 0;
+        OffloadRule::State state = OffloadRule::State::Off;
+        double serialUs = 0, offloadUs = 0;
+    };
+    auto play = [&](double slow) {
+        Engine e(48000);
+        CHECK(e.startMixPool(1));
+        e.setMixParallel(Engine::MixParallel::Auto);
+        MixPool& pool = *e.mixPoolForTest();
+        pool.setCallbackKindForTest(tuning::CoreKind::Little);
+        pool.setCallbackSlowForTest(slow);
+        CHECK(ok(e.setProject(p)));
+        e.play();
+        float l[kFrames], r[kFrames];
+        double serialNs = 0, offloadNs = 0;
+        int serialN = 0, offloadN = 0;
+        // The load each callback reports: its time against a budget set so the serial load is about 0.75 (heavy,
+        // under shedding's 0.85), from the first second's mean.
+        double scale = 0;
+        const int calls = static_cast<int>(8.0 * 48000 / kFrames);
+        for (int k = 0; k < calls; ++k) {
+            const auto t0 = std::chrono::steady_clock::now();
+            e.process(l, r, kFrames);
+            const double ns = static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - t0).count());
+            (e.mixOffloadForTest() ? offloadNs : serialNs) += ns;
+            ++(e.mixOffloadForTest() ? offloadN : serialN);
+            if (k < 48000 / kFrames) {  // the first second: serial, measuring
+                scale += ns;
+                continue;
+            }
+            if (k == 48000 / kFrames) scale = 0.75 * static_cast<double>(48000 / kFrames) / scale;
+            e.reportLoad(std::min(0.84, ns * scale), kFrames);
+        }
+        Outcome o;
+        o.trials = e.mixOffloadRule().report().trials.load();
+        o.kept = e.mixOffloadRule().report().kept.load();
+        o.state = e.mixOffloadRule().state();
+        o.serialUs = serialN ? serialNs / serialN / 1000 : 0;
+        o.offloadUs = offloadN ? offloadNs / offloadN / 1000 : 0;
+        return o;
+    };
+    const char* timing = std::getenv("CAW_TIMING_TESTS");
+    if (timing && std::strcmp(timing, "1") == 0) {
+    Outcome slow;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        slow = play(3.0);
+        if (slow.kept == 1 && slow.state == OffloadRule::State::On && slow.offloadUs > 0 &&
+            slow.offloadUs < 0.8 * slow.serialUs)
+            break;
+    }
+    CHECK(slow.trials >= 1u);
+    CHECK_EQ(slow.kept, 1u);  // three times slower: the worker's run pays
+    CHECK(slow.state == OffloadRule::State::On);
+    CHECK(slow.offloadUs > 0 && slow.offloadUs < 0.8 * slow.serialUs);
+    }
+    const Outcome fast = play(1.0);
+    CHECK(fast.trials >= 1u);
+    CHECK_EQ(fast.kept, 0u);  // as fast as the worker: it doesn't pay, and the engine waits
+    CHECK(fast.state == OffloadRule::State::Wait);
 }

@@ -34,7 +34,8 @@ inline PartProfile* TrackClock::parts() const noexcept { return profile ? &profi
 
 class SamplePreview;  // sample_preview.h: the sample browser's preview voice (API 33)
 
-class MixPool;  // mix_pool.h
+class MixPool;      // mix_pool.h
+class OffloadRule;  // mix_pool.h
 
 constexpr int kBlock = 64;  // frames the mixer runs at most at once (a chunk); component chains run in these blocks
 constexpr int kScopeSize = 1024;
@@ -588,6 +589,18 @@ public:
     // Tests only, between process() calls: whether the last callback ran the graph with the pool.
     bool mixParallelForTest() const noexcept { return mixParallel_; }
     MixPool* mixPoolForTest() noexcept { return pool_.get(); }
+    // The little-core offload (mix_pool.h OffloadRule; on Auto, with a pool): whether the last callback offloaded
+    // (tests, between process() calls), and the callbacks so far that handed it a level (any thread: the Benchmark's
+    // offload_pct).
+    bool mixOffloadForTest() const noexcept { return offloadNow_; }
+    uint64_t mixOffloadCallbacks() const noexcept { return offloadCallbacks_.load(std::memory_order_relaxed); }
+    // Any thread: process() calls so far (a device callback of more than 512 frames makes several: BlockFifo's
+    // chunks), the denominator of the Benchmark's mix_pooled_pct and offload_pct.
+    uint64_t processCalls() const noexcept { return processCalls_.load(std::memory_order_relaxed); }
+    const OffloadRule& mixOffloadRule() const noexcept { return *offload_; }
+    // Tests only, before Engines are made (caw_tests --mix-offload 1): every Engine with a pool on Always offloads
+    // every other callback whatever its core and load, so the parallel shards check the offload's bits as well.
+    static void setMixOffloadForTest(bool alternate) noexcept;
     // Tests only, between process() calls: whether the layer's node ran in the serial lane at the last parallel
     // callback, and the levels the last chunk handed to the pool.
     bool mixLayerSerialForTest(const std::string& layerId) const;
@@ -1298,6 +1311,12 @@ private:
     bool liveDevice_ = false;  // control thread: startLiveMixPool counted this Engine in liveDevices()
     bool offlinePool_ = false; // useOfflineMixPool's: serial while any live device runs (checked each callback)
     std::unique_ptr<MixPool> pool_;
+    // The little-core offload (audio thread): its decision, this callback's use of it, the tests' alternation.
+    std::unique_ptr<OffloadRule> offload_;
+    bool offloadNow_ = false;
+    uint32_t offloadFlip_ = 0;
+    std::atomic<uint64_t> offloadCallbacks_{0};
+    std::atomic<uint64_t> processCalls_{0};  // one writer: the audio thread
 };
 
 }  // namespace caw

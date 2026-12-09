@@ -21,6 +21,7 @@ const char* argv0 = nullptr;
 bool updateGolden = false;
 void (*mixThreadsHook)(int workers) = nullptr;
 void (*playAheadHook)(int extraFrames) = nullptr;
+void (*mixOffloadHook)(int on) = nullptr;
 static int failures = 0;
 static const char* current = "";
 
@@ -82,6 +83,14 @@ int main(int argc, char** argv) {
                 return 2;
             }
             cawtest::mixThreadsHook(static_cast<int>(std::strtol(argv[++i], nullptr, 10)));
+        } else if (std::strcmp(argv[i], "--mix-offload") == 0 && i + 1 < argc) {
+            // Every Engine with a pool hands every other callback's levels to its workers, even single nodes (the
+            // little-core offload, mix_pool.h); caw_parallel_identity then checks the offload's bits too.
+            if (!cawtest::mixOffloadHook) {
+                std::fprintf(stderr, "--mix-offload: this test binary has no engine\n");
+                return 2;
+            }
+            cawtest::mixOffloadHook(static_cast<int>(std::strtol(argv[++i], nullptr, 10)));
         } else {
             only = argv[i];
         }
