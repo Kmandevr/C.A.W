@@ -328,8 +328,12 @@ abstract interface class ChatLink {
   /// Whether the session's host relays chat (an older host doesn't).
   bool get chatAvailable;
 
-  /// Why the host refused this device's last message, until the next one.
+  /// Why the host refused this device's last message, until the next one (its AI agents' refusals are kept apart:
+  /// [agentChatProblem]).
   String? get chatProblem;
+
+  /// Why the host refused this device's AI agent [agent]'s latest message, until its next one.
+  String? agentChatProblem(String agent);
 
   /// Sends [text] as this member, or as its AI agent [as]; returns why it can't go, or null when it went.
   String? sendChat(String text, {String? as});

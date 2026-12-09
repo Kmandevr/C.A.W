@@ -427,7 +427,10 @@ class CawAgentTools implements McpToolHost {
     if (category != null && !polling) {
       final Gate g;
       try {
-        g = await book.gate(category, name, agent, client: caller.label, label: _gateLabel(name, a));
+        // A chat message is shown in the prompt (never saved) and a one-time allow holds for that text alone.
+        final chatText = name == chatSendTool.name && a['text'] is String ? a['text'] as String : null;
+        g = await book.gate(category, name, agent, client: caller.label, label: _gateLabel(name, a),
+            detail: chatText, binding: chatText == null ? null : chatBinding(chatText));
       } on EditRefused catch (e) {
         return ToolResult.error(e.message);
       }

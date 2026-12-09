@@ -1063,7 +1063,8 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
                           ? 'In a session: chat, members and leaving'
                           : 'Host this song on your Wi-Fi, or join someone\'s',
                   style: const TextStyle(color: Neon.dim)),
-              trailing: collab.chatUnread > 0 ? ChatUnreadBadge(count: collab.chatUnread) : null,
+              trailing: ListenableBuilder(
+                  listenable: collab, builder: (_, _) => ChatUnreadBadge(count: collab.chatUnread)),
               onTap: () {
                 Navigator.pop(context);
                 if (outer.mounted) openSessionSheet(outer, s);

@@ -39,6 +39,8 @@ class ChatFakeLink extends FakeLink implements ChatLink {
   bool get chatAvailable => hostChats;
   @override
   String? get chatProblem => log.problem;
+  @override
+  String? agentChatProblem(String agent) => log.agentProblem(agent);
 
   @override
   String? sendChat(String text, {String? as}) {
@@ -155,6 +157,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('chat-unavailable')), findsOneWidget);
     expect(find.byKey(const ValueKey('chat-field')), findsNothing);
+  });
+
+  testWidgets('closing the chat brings the badge back for what comes next, without waiting for another change',
+      (tester) async {
+    final open = ValueNotifier(true);
+    addTearDown(open.dispose);
+    await pumpAt(
+        tester,
+        SingleChildScrollView(
+          child: Column(children: [
+            PresenceStrip(session: session),
+            ValueListenableBuilder<bool>(
+                valueListenable: open, builder: (_, o, _) => o ? ChatCard(session: session) : const SizedBox.shrink()),
+          ]),
+        ),
+        const Size(360, 800));
+    link.hear(kimId, 'While you look', name: 'Kim');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chat-unread')), findsNothing, reason: 'read while on screen');
+    link.log.apply(ChatNotice(epoch: 1, entries: const [ChatEntry(id: 'z-1', member: kimId, text: 'quiet', at: 0)]));
+    open.value = false;
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chat-unread')), findsOneWidget, reason: 'the strip heard the card go');
+  });
+
+  testWidgets('with an AI member in the session, the card says its owner\'s AI service can read the chat', (tester) async {
+    await pumpAt(tester, SingleChildScrollView(child: ChatCard(session: session)), const Size(360, 800));
+    expect(find.byKey(const ValueKey('chat-ai-note')), findsNothing);
+    link.members = [...link.members, const SessionMember(id: 'agabc', name: 'Claude', agentOwner: kimId, ownerName: 'Kim')];
+    link.changed();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chat-ai-note')), findsOneWidget);
   });
 
   testWidgets('a link without chat shows no chat card', (tester) async {

@@ -1,7 +1,7 @@
 // The live session's text chat (owner: text only, fit the theme, hide no setting, stay digestible): a card in the
 // session sheet with the messages, each under its sender's authenticated handle and chosen name in the host-given
 // colour, the time and a 48 dp Send beside the field (Enter sends on a keyboard, Shift+Enter breaks the line). The
-// chat is in memory only; the card says so when it is empty.
+// chat is in memory only; the card says so when it is empty, and says when an AI member can read it.
 import 'package:caw_collab/caw_collab.dart' show ChatEntry, maxChatChars;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -173,6 +173,14 @@ class _ChatCardState extends State<ChatCard> {
                   child: problem == null
                       ? const SizedBox(width: double.infinity, key: ValueKey('chat-ok'))
                       : CardNote(problem, key: const ValueKey('chat-problem'), color: Neon.pink, icon: Icons.error_outline),
+                ),
+                // An AI member reads the chat through its owner's connector, so what is written here leaves C.A.W.
+                AnimatedSwitcher(
+                  duration: Motion.fade(Motion.standard, level),
+                  child: s.link.members.any((m) => m.isAgent)
+                      ? const CardNote('An AI is in this session: its owner\'s AI service can read this chat.',
+                          key: ValueKey('chat-ai-note'), icon: Icons.smart_toy_outlined)
+                      : const SizedBox(width: double.infinity, key: ValueKey('chat-no-ai')),
                 ),
               ],
             ],

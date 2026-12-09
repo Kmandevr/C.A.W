@@ -290,6 +290,8 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink, Ch
   bool get chatAvailable => _client?.hostSupportsChat ?? false;
   @override
   String? get chatProblem => _chat.problem;
+  @override
+  String? agentChatProblem(String agent) => _chat.agentProblem(agent);
 
   @override
   String? sendChat(String text, {String? as}) {

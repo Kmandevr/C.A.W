@@ -121,11 +121,21 @@ class CollabSession extends ChangeNotifier implements SessionCopyGate {
   void watchChat() {
     _chatWatchers++;
     _chatLink?.markChatRead();
+    _notifySoon();
   }
 
   void unwatchChat() {
     if (_chatWatchers > 0) _chatWatchers--;
+    _notifySoon();
   }
+
+  bool _disposed = false;
+
+  // Watching starts in a widget's initState and ends in its dispose, both while the tree is being built: the badge
+  // and the menu hear of it once that is over.
+  void _notifySoon() => scheduleMicrotask(() {
+        if (!_disposed) notifyListeners();
+      });
 
   /// Who sent [e], as the members list shows them now ("Kim @3f9a-c21b", an AI as "Claude (Kim's AI)"), or by the
   /// name it had when it wrote, beside its authenticated handle, once it has left.
@@ -397,6 +407,7 @@ class CollabSession extends ChangeNotifier implements SessionCopyGate {
 
   @override
   void dispose() {
+    _disposed = true;
     _sub.cancel();
     _clearPending();
     final d = onDispose;

@@ -13,28 +13,65 @@ import 'presence.dart' show cleanAvatarName, maxAvatarName;
 /// The longest message, in characters (Unicode code points), after trimming.
 const int maxChatChars = 2000;
 
+/// The most lines one message may have, so a message can't draw what looks like another member's under it.
+const int maxChatLines = 20;
+
 /// The most messages the host keeps for joiners, and a member keeps on screen.
 const int maxChatHistory = 200;
 
 /// [text] as a member sends it: line breaks made `\n`, trimmed.
 String normalizeChatText(String text) => text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').trim();
 
+/// Whether [r] is a control character (other than a line break), a lone surrogate, a format character (Unicode
+/// general category Cf: zero-width and direction marks, overrides and isolates, word joiners and invisible
+/// operators, the Arabic letter mark, the tag block U+E0000-E007F, soft hyphen...) or a variation selector: all
+/// either invisible or able to make text read differently from what it is, so they could hide words (for an AI
+/// reading the chat) or disguise them.
+bool isHiddenChatRune(int r) =>
+    (r < 0x20 && r != 0x0a) || (r >= 0x7f && r < 0xa0) || (r >= 0xd800 && r <= 0xdfff) || _isFormat(r) ||
+    (r >= 0xfe00 && r <= 0xfe0f) || (r >= 0xe0100 && r <= 0xe01ef);
+
+// Unicode 15.1's general category Cf, and the whole tag block.
+bool _isFormat(int r) =>
+    r == 0xad || (r >= 0x600 && r <= 0x605) || r == 0x61c || r == 0x6dd || r == 0x70f || (r >= 0x890 && r <= 0x891) ||
+    r == 0x8e2 || r == 0x180e || (r >= 0x200b && r <= 0x200f) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2060 && r <= 0x2064) ||
+    (r >= 0x2066 && r <= 0x206f) || r == 0xfeff || (r >= 0xfff9 && r <= 0xfffb) || r == 0x110bd || r == 0x110cd ||
+    (r >= 0x13430 && r <= 0x1343f) || (r >= 0x1bca0 && r <= 0x1bca3) || (r >= 0x1d173 && r <= 0x1d17a) ||
+    (r >= 0xe0000 && r <= 0xe007f);
+
+/// The one use of a hidden character a message keeps: an emoji's zero-width joiner (U+200D) or text/emoji
+/// presentation selector (U+FE0E, U+FE0F) right after a visible character above Latin-1 (an emoji, say), and a
+/// joiner only before another such character. They can't carry words: everything else in [isHiddenChatRune] is
+/// refused.
+bool _emojiJoin(List<int> runes, int i) {
+  final r = runes[i];
+  if (r != 0x200d && r != 0xfe0e && r != 0xfe0f) return false;
+  if (i == 0 || runes[i - 1] < 0xa9 || (isHiddenChatRune(runes[i - 1]) && runes[i - 1] != 0xfe0f)) return false;
+  if (r == 0x200d) return i + 1 < runes.length && runes[i + 1] >= 0xa9 && !isHiddenChatRune(runes[i + 1]);
+  return true;
+}
+
 /// Why [text] (already [normalizeChatText]ed) can't be a chat message, or null when it can: empty, over
-/// [maxChatChars], or holding a control character other than a line break, a lone surrogate, or a bidirectional
-/// override or isolate (which could make a message read differently from what it is).
+/// [maxChatChars] or [maxChatLines], or holding a hidden character ([isHiddenChatRune]) other than an emoji's
+/// joiner or presentation selector.
 String? chatTextProblem(String text) {
   if (text.trim().isEmpty) return 'Write something first.';
   if (text != text.trim()) return 'A message is trimmed before it is sent.';
-  var n = 0;
-  for (final r in text.runes) {
-    if (++n > maxChatChars) return 'A message is at most $maxChatChars characters.';
-    if ((r < 0x20 && r != 0x0a) || (r >= 0x7f && r < 0xa0) || (r >= 0xd800 && r <= 0xdfff) || (r >= 0x202a && r <= 0x202e) ||
-        (r >= 0x2066 && r <= 0x2069) || r == 0xfeff) {
-      return 'A message can\'t hold control or direction characters.';
+  final runes = text.runes.toList();
+  if (runes.length > maxChatChars) return 'A message is at most $maxChatChars characters.';
+  if ('\n'.allMatches(text).length >= maxChatLines) return 'A message is at most $maxChatLines lines.';
+  for (var i = 0; i < runes.length; i++) {
+    if (isHiddenChatRune(runes[i]) && !_emojiJoin(runes, i)) {
+      return 'A message can\'t hold control, invisible or direction characters.';
     }
   }
   return null;
 }
+
+/// [text] without any hidden character ([isHiddenChatRune], line breaks kept): a second guard where chat reaches
+/// an AI.
+String stripHiddenChatText(String text) =>
+    String.fromCharCodes(text.runes.where((r) => r == 0x0a || !isHiddenChatRune(r)));
 
 final _chatId = RegExp(r'^[0-9a-z]{1,12}-[0-9]{1,15}$');
 
@@ -114,20 +151,22 @@ class ChatHub {
   /// The messages kept, oldest first.
   List<ChatEntry> get history => List.unmodifiable(_history);
 
-  /// [member]'s message (it may chat: the host core checked), named [name] as its presence shows it now.
-  ChatOut post(int epoch, String member, ChatSend m, int now, {String? name}) {
+  /// [member]'s message (it may chat: the host core checked), named [name] as its presence shows it now. The rate is
+  /// counted against [rateKey] (default [member]): an agent's against its owner, so a member's AIs share its rate.
+  ChatOut post(int epoch, String member, ChatSend m, int now, {String? name, String? rateKey}) {
+    final key = rateKey ?? member;
     ChatOut refuse(String reason, String message) =>
         ChatOut(refused: ChatRefused(epoch: epoch, counter: m.counter, reason: reason, message: message));
     final problem = chatTextProblem(m.text);
     if (problem != null) return refuse(ChatRefused.invalid, problem);
-    final r = _rates[member];
+    final r = _rates[key];
     var tokens = settings.burst.toDouble();
     if (r != null) tokens = min(tokens, r.$1 + (now - r.$2) * settings.perSecond / 1000);
     if (tokens < 1) {
-      _rates[member] = (tokens, now);
+      _rates[key] = (tokens, now);
       return refuse(ChatRefused.rate, 'You are sending messages too fast: wait a moment.');
     }
-    _rates[member] = (tokens - 1, now);
+    _rates[key] = (tokens - 1, now);
     final e = ChatEntry(id: '$series-${++_n}', member: member, name: name, text: m.text, at: now);
     _history.addLast(e);
     while (_history.length > settings.history) {
@@ -178,14 +217,15 @@ class ChatLog {
   List<ChatEntry> get entries => List.unmodifiable(_entries);
   int get unread => _unread;
 
-  /// Takes a notice: messages not seen yet go at the end, in order; returns whether any did.
+  /// Takes a notice: messages not seen yet go at the end, in order; returns whether any did. A history (what was
+  /// said before this member joined or came back) never counts as unread.
   bool apply(ChatNotice n) {
     var added = false;
     for (final e in n.entries.take(maxChatHistory)) {
       if (!_ids.add(e.id)) continue;
       _entries.addLast(e);
       added = true;
-      if (e.member != self && !ownAgents(e.member)) _unread++;
+      if (!n.history && e.member != self && !ownAgents(e.member)) _unread++;
     }
     while (_entries.length > max) {
       _ids.remove(_entries.removeFirst().id);
@@ -195,16 +235,38 @@ class ChatLog {
     return added;
   }
 
-  /// The host's refusal of one of this member's messages.
+  // Which recent messages went as an agent (counter -> agent id), so the host's refusal reaches that agent.
+  final _sentAs = <int, String>{};
+  final _agentProblems = <String, String>{};
+
+  /// Why the host refused agent [agent]'s latest message, until its next one goes.
+  String? agentProblem(String agent) => _agentProblems[agent];
+
+  /// The host's refusal of one of this member's messages: an agent's goes to that agent ([agentProblem]), never to
+  /// this member's own [problem].
   void refused(ChatRefused r) {
-    problem = r.message;
+    final as = _sentAs.remove(r.counter);
+    if (as != null) {
+      _agentProblems[as] = r.message;
+    } else {
+      problem = r.message;
+    }
     onChange?.call();
   }
 
   /// The message to send for [text] (already checked), as this member or its agent [as].
   ChatSend send(int epoch, String text, {String? as}) {
-    problem = null;
-    return ChatSend(epoch: epoch, counter: ++_sent, text: text, as: as);
+    final n = ++_sent;
+    if (as == null) {
+      problem = null;
+    } else {
+      _agentProblems.remove(as);
+      _sentAs[n] = as;
+      while (_sentAs.length > 64) {
+        _sentAs.remove(_sentAs.keys.first);
+      }
+    }
+    return ChatSend(epoch: epoch, counter: n, text: text, as: as);
   }
 
   void markRead() => _unread = 0;
@@ -215,5 +277,7 @@ class ChatLog {
     _ids.clear();
     _unread = 0;
     problem = null;
+    _sentAs.clear();
+    _agentProblems.clear();
   }
 }

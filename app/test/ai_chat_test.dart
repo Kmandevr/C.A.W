@@ -18,6 +18,10 @@ class FakeChat implements AgentChat {
   @override
   List<AgentChatLine>? recent(AgentIdentity agent) => inSession ? List.of(lines) : null;
 
+  String? refusal;
+  @override
+  String? lastRefusal(AgentIdentity agent) => refusal;
+
   @override
   void send(String text, AgentIdentity agent) {
     if (!inSession) throw StateError('No live session is open to chat in');
@@ -77,6 +81,38 @@ void main() {
     final kept = jsonEncode([for (final q in book.all) q.toStorage()]);
     expect(kept.contains('secret lyric'), isFalse);
     expect(book.pending.single.label, chatSendLabel);
+  });
+
+  test('the approval shows the text, and allowing it once lets that text alone through', () async {
+    settings = ConnectorSettings(approvalWaitSeconds: 0, autoAllow: AutoAllow.reads);
+    await tools.call('caw_chat_send', const {'text': 'Bass from bar 9?'}, caller);
+    final r = book.pending.single;
+    expect(r.lines, ['Bass from bar 9?'], reason: 'the prompt shows what will be sent');
+    expect(jsonEncode(r.toStorage()).contains('Bass from'), isFalse);
+    book.allowOnce(r.id);
+    // Another text is not what the user allowed: it asks again.
+    final other = await tools.call('caw_chat_send', const {'text': 'Something else entirely'}, caller);
+    expect(other.structured!['status'], 'pending');
+    expect(chat.sent, isEmpty);
+    final same = await tools.call('caw_chat_send', const {'text': 'Bass from bar 9?'}, caller);
+    expect(same.isError, isFalse);
+    expect(chat.sent.single.$1, 'Bass from bar 9?');
+  });
+
+  test('a send says the host may still refuse it, and a refusal shows on the next read', () async {
+    final r = await tools.call('caw_chat_send', const {'text': 'hi'}, caller);
+    expect(r.text, contains('may still refuse'));
+    chat.refusal = 'You are sending messages too fast: wait a moment.';
+    final read = await tools.call('caw_chat_read', const {}, caller);
+    expect(read.structured!['your_last_message_refused'], contains('too fast'));
+  });
+
+  test('hidden characters never reach the AI, whatever the host let through', () async {
+    chat.lines.add(AgentChatLine(
+        id: 'a-4', from: 'kim', label: 'Kim\u2060', text: 'ok${String.fromCharCodes([0xe0001, 0xe0069, 0xe007f])}\u200b!', at: 3000));
+    final r = await tools.call('caw_chat_read', const {'after': 'a-3'}, caller);
+    final m = (r.structured!['messages'] as List).single as Map;
+    expect([m['text'], m['name']], ['ok!', 'Kim']);
   });
 
   test('a send outside a session or with bad text fails plainly', () async {

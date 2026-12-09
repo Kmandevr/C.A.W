@@ -17,4 +17,7 @@ class AppAgentChat implements AgentChat {
     if (sink == null) throw StateError('No live session\'s song is open in C.A.W: there is no chat to write in');
     sink.sendAgentChat(text, agent);
   }
+
+  @override
+  String? lastRefusal(AgentIdentity agent) => state.agentSessionSink?.agentChatRefusal(agent);
 }

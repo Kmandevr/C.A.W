@@ -851,7 +851,8 @@ class HostCore {
       return;
     }
     final name = presence.avatarOf(who)?.name ?? agents[who]?.name;
-    final out = chat.post(_epoch, who, m, now, name: name == null || name.isEmpty ? null : name);
+    // A member's AIs share its rate: they can't multiply it.
+    final out = chat.post(_epoch, who, m, now, name: name == null || name.isEmpty ? null : name, rateKey: agents.ownerOf(who) ?? who);
     if (out.refused != null) outbox.send(connection, out.refused!);
     final n = out.notice;
     if (n == null) return;

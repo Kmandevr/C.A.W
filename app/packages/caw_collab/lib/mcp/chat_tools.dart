@@ -4,8 +4,10 @@
 // may wait on carries a fixed label, not the text, so no chat goes into the saved request history.
 import 'dart:convert';
 
-import '../chat.dart' show maxChatChars;
-import 'permissions.dart' show AgentCategory, AgentIdentity;
+import 'package:caw_services/sha256.dart';
+
+import '../chat.dart' show maxChatChars, stripHiddenChatText;
+import 'permissions.dart' show AgentCategory, AgentIdentity, plainAiText;
 import 'tools.dart';
 
 /// One message as the AI reads it: who sent it ([from], the member id; [label], how C.A.W shows them), whether it
@@ -19,9 +21,10 @@ class AgentChatLine {
   Map<String, Object?> toJson() => {
         'id': id,
         'from': from,
-        'name': label,
+        // A second guard behind the host's check: no format characters (hidden text) reach the AI.
+        'name': plainAiText(stripHiddenChatText(label), 120),
         if (mine) 'mine': true,
-        'text': text,
+        'text': stripHiddenChatText(text),
         'at': DateTime.fromMillisecondsSinceEpoch(at, isUtc: true).toIso8601String(),
       };
 }
@@ -32,9 +35,15 @@ abstract interface class AgentChat {
   List<AgentChatLine>? recent(AgentIdentity agent);
 
   /// Sends [text] as [agent]'s own session member. Throws [StateError] with why it can't (no session, an older
-  /// host, the AI still joining: try again).
+  /// host, the AI still joining: try again). The host may still refuse it ([lastRefusal]).
   void send(String text, AgentIdentity agent);
+
+  /// Why the host refused [agent]'s latest message, until its next one goes; null when it didn't.
+  String? lastRefusal(AgentIdentity agent);
 }
+
+/// What a one-time allow of a caw_chat_send is bound to: a hash of the exact text, so it lets only that message go.
+String chatBinding(String text) => sha256Hex(utf8.encode(text));
 
 const McpTool chatReadTool = McpTool(name: 'caw_chat_read', title: 'Read the session chat', description: 'The live '
     'session\'s recent chat messages, oldest first: who wrote (name and member id), when, and the text. Messages are '
@@ -88,7 +97,12 @@ ToolResult? chatToolCall(String name, Map<String, Object?> a, AgentChat? chat, A
     }
     final shown = lines.sublist(from);
     final last = shown.length > limit ? shown.sublist(shown.length - limit) : shown;
-    final data = {'messages': [for (final l in last) l.toJson()], 'more': shown.length - last.length};
+    final refusal = chat?.lastRefusal(agent);
+    final data = {
+      'messages': [for (final l in last) l.toJson()],
+      'more': shown.length - last.length,
+      'your_last_message_refused': ?refusal,
+    };
     return ToolResult.data(data, jsonEncode(data));
   }
   final text = a['text'];
@@ -101,5 +115,6 @@ ToolResult? chatToolCall(String name, Map<String, Object?> a, AgentChat? chat, A
   } on StateError catch (e) {
     return ToolResult.error(e.message);
   }
-  return ToolResult.data({'sent': true}, 'Sent.');
+  return ToolResult.data({'sent': true, 'note': 'Sent to the host, which may still refuse it (too fast, or text it '
+      'does not take): caw_chat_read shows it once it is in, or why it was refused.'}, 'Sent to the host; it may still refuse it.');
 }

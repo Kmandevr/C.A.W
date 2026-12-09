@@ -55,6 +55,9 @@ abstract interface class AgentSessionSink {
   /// can't: no chat, an older host, or the AI still joining (it is brought in, so a retry in a moment goes).
   void sendAgentChat(String text, AgentIdentity agent);
 
+  /// Why the host refused [agent]'s latest chat message, until its next one goes.
+  String? agentChatRefusal(AgentIdentity agent);
+
   /// Undoes [author]'s recent confirmed ops [seqs] (the session's owner or a member who manages access may undo
   /// anyone's; others only their own and their AIs').
   Future<UndoOutcome> undoByAuthor(String author, List<int> seqs);
