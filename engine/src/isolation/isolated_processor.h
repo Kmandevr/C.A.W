@@ -52,6 +52,9 @@ struct IsolatedConfig {
     std::string librarySha256;
     double sampleRate = 48000.0;
     uint32_t maxFrames = 512;      // the most frames a process() call carries (the ring's block size)
+    // The most frames the component is activated for (Load's latency probe and Prepare): the engine's block, as the
+    // in-process path activates with; 0: maxFrames.
+    uint32_t processFrames = 0;
     uint32_t channels = 2;         // in and out
     uint32_t latencyFrames = 0;    // 0: maxFrames (one block late)
     uint32_t ringSlots = 4;        // blocks each ring holds (a power of two, 2 to 16): blocks in flight within the latency
@@ -140,6 +143,9 @@ public:
     // a refusal is a failed restart). False with no host to give it to (stopped, failed).
     bool loadState(const uint8_t* data, std::size_t size, uint32_t version, std::string* error,
                    bool* pending = nullptr);
+    // Off the audio thread, while the host runs: the component's latency now (Latency), within `timeoutMs`. A host
+    // whose channel went out of step is killed (and restarted as after a crash).
+    bool latency(uint32_t* frames, std::string* error, uint32_t timeoutMs);
     // The last parameter value process() sent for parameter `index` (the default before any), for tests and a UI.
     float parameterValue(uint32_t index) const noexcept {
         return index < paramCount_ ? paramValues_[index].load(std::memory_order_relaxed) : 0.0f;

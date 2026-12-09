@@ -761,7 +761,7 @@ TEST(isolation_process_describe_pages_are_bounded) {
 
 // The real host describes the component it loaded, as its descriptor says.
 // A plug-in file's listing (List) is bounded both ways: the encoder refuses what is over a limit, the decoder fails
-// closed on counts, empty ids, over-long strings and bytes left over.
+// closed on counts, empty or duplicate ids, NUL bytes, over-long strings and bytes left over.
 TEST(isolation_process_plugin_listing_is_bounded) {
     const std::vector<ListedPlugin> two{{"org.example.a", "A"}, {"vst3.0123456789ABCDEF0123456789ABCDEF", "B"}};
     ControlWriter w;
@@ -805,6 +805,37 @@ TEST(isolation_process_plugin_listing_is_bounded) {
     ControlWriter leftOver = w;
     leftOver.u32(7);
     CHECK(refused(leftOver));
+    // A NUL byte anywhere (written raw, as a hostile host could) and an id listed twice fail the whole listing.
+    auto rawString = [](ControlWriter& out, const std::string& s) {
+        out.u16(static_cast<uint16_t>(s.size()));
+        out.raw(s.data(), s.size());
+    };
+    const std::string withNul("org.example\0x", 13);
+    ControlWriter nulId;
+    nulId.u32(1);
+    rawString(nulId, withNul);
+    nulId.str("x", kMaxDescribedName);
+    nulId.u32(0);
+    CHECK(refused(nulId));
+    ControlWriter nulName;
+    nulName.u32(1);
+    nulName.str("id", kMaxControlId);
+    rawString(nulName, withNul);
+    nulName.u32(0);
+    CHECK(refused(nulName));
+    ControlWriter nulSkipped;
+    nulSkipped.u32(0);
+    nulSkipped.u32(1);
+    rawString(nulSkipped, withNul);
+    CHECK(refused(nulSkipped));
+    ControlWriter twice;
+    twice.u32(2);
+    for (int i = 0; i < 2; ++i) {
+        twice.str("org.example.same", kMaxControlId);
+        twice.str("Same", kMaxDescribedName);
+    }
+    twice.u32(0);
+    CHECK(refused(twice));
     // The encoder: no empty or over-long id, no more than the limits.
     ControlWriter out;
     CHECK(!encodeList({{"", "x"}}, {}, &out));

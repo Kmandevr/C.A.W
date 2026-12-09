@@ -261,7 +261,7 @@ bool IsolatedProcessor::launch(bool restart, std::string* error) {
     load.str(config_.librarySha256, kMaxControlSha256);
     load.u32(static_cast<uint32_t>(config_.format));
     load.f64(config_.sampleRate);
-    load.u32(config_.maxFrames);
+    load.u32(config_.processFrames ? config_.processFrames : config_.maxFrames);
     if (!request(ControlType::Load, load, nullptr, error, config_.loadTimeoutMs, true)) return false;
     IsolatedDescriptor described;
     if (!describe(&described, error)) return false;
@@ -283,7 +283,7 @@ bool IsolatedProcessor::launch(bool restart, std::string* error) {
     }
     ControlWriter prepare;
     prepare.f64(config_.sampleRate);
-    prepare.u32(config_.maxFrames);
+    prepare.u32(config_.processFrames ? config_.processFrames : config_.maxFrames);
     prepare.u32(config_.channels);
     if (!request(ControlType::Prepare, prepare, nullptr, error, config_.controlTimeoutMs, true)) return false;
     std::lock_guard<std::mutex> lock(statusMutex_);
@@ -450,6 +450,20 @@ void IsolatedProcessor::dropOutOfStepHost() {
     // The supervisor sees the host exit at its next tick and restarts it as after a crash (the state kept here and
     // the parameters go to the new one).
     if (channelBroken_ && host_) host_->kill();
+}
+
+bool IsolatedProcessor::latency(uint32_t* frames, std::string* error, uint32_t timeoutMs) {
+    std::lock_guard<std::mutex> lock(controlMutex_);
+    if (state() != HostState::Running || !channel_.valid() || channelBroken_)
+        return fail(error, "isolated: no running host");
+    uint64_t value = 0;
+    if (!request(ControlType::Latency, ControlWriter{}, &value, error, timeoutMs, true)) {
+        dropOutOfStepHost();
+        return false;
+    }
+    if (value > kMaxDescribedLatency) return fail(error, "isolated: a latency over the limit");
+    *frames = static_cast<uint32_t>(value);
+    return true;
 }
 
 bool IsolatedProcessor::saveState(std::vector<uint8_t>* out, uint32_t* version, std::string* error) {

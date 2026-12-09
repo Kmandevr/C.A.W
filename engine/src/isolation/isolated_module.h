@@ -52,6 +52,8 @@ inline constexpr uint32_t kIsolatedLoadTimeoutMs = 10000;
 inline constexpr uint32_t kIsolatedStartBudgetMs = 30000;
 // An offline render's (export, stems) wait for a block's answer before it plays dry (processWaiting).
 inline constexpr uint32_t kIsolatedOfflineWaitUs = 2000000;
+// The pump's wait for one host's latency (a host that does not answer in time is killed and restarted as hung).
+inline constexpr uint32_t kIsolatedLatencyPollMs = 500;
 
 // The host program new isolated instances start: caw_plugin_host beside the engine's binary (or the test override);
 // empty when there is none there or it resolves outside that directory.
@@ -110,12 +112,12 @@ struct IsolatedComponent {
 // the host runs), ComponentIdMismatch.
 // A plug-in (`format` Clap or Vst3: the plug-in loader's Isolated path, plugin_loader.h) is probed at `sampleRate`,
 // the rate its latency is described at; an instance whose host describes another latency at its own rate fails to
-// activate.
+// activate. `timeoutMs` (0: the limits') bounds the probe's waits (the plug-in loader's deadline for a whole file).
 std::shared_ptr<IsolatedComponent> describeIsolatedComponent(const std::string& path, std::string_view expectedId,
                                                              const std::string& sha256, ModuleLoadError* code,
                                                              std::string* error,
                                                              LoadFormat format = LoadFormat::Component,
-                                                             double sampleRate = 48000.0);
+                                                             double sampleRate = 48000.0, uint32_t timeoutMs = 0);
 // A description of its own for an offline render's registry (ModuleRegistry::lend): the same library, file hash and
 // description, and loadTimedOut as `from` has it now (a library that timed out live fails the render's instances at
 // once), set apart from then on, so a host that times out in an export never stops playback's instances, and the
@@ -147,7 +149,9 @@ public:
     ~IsolatedModuleProcessor() override;
     const std::shared_ptr<void>& heldForeignOwner() const noexcept override { return owner_; }
 
-    const ModuleDescriptor& descriptor() const noexcept override { return component_->descriptor; }
+    // The registered descriptor, with this instance's latency: the plug-in's as its host reports it now (after a
+    // state loads, or a change the host's idle work found; refreshLatency) plus kIsolatedLatencyFrames.
+    const ModuleDescriptor& descriptor() const noexcept override { return descriptor_; }
     bool activate(double sampleRate, uint32_t maxFrames) noexcept override;
     void deactivate() noexcept override;
     using ModuleProcessor::process;
@@ -157,6 +161,14 @@ public:
     bool saveState(uint8_t* destination, uint32_t capacity, uint32_t& written) const noexcept override;
     bool loadState(const uint8_t* source, uint32_t size, uint32_t version) noexcept override;
     void setInitialParameters(const double* values, uint32_t count) noexcept override;
+
+    // The plug-in loader's pump (PluginLoader::idle), for the live instances of the components `owners` names (each an
+    // IsolatedComponent, as the registry's owner pointer): pollLatencies, without the engine's control lock, asks each
+    // running host for its latency (at most kIsolatedLatencyPollMs each) and says whether any differs from its
+    // descriptor's; refreshLatencies, under the control lock (Engine::idleForeignComponents), sets the descriptors'
+    // and counts the changed ones.
+    static bool pollLatencies(const std::vector<const void*>& owners);
+    static uint32_t refreshLatencies(const std::vector<const void*>& owners);
 
     // The running host's processor (null before activate); tests and a later status UI.
     IsolatedProcessor* host() noexcept { return host_.get(); }
@@ -170,8 +182,15 @@ public:
     static bool waitForHostsForTest(uint32_t timeoutMs);
 
 private:
+    // The host's latency now, plus the exchange's (descriptor_ takes it, off the audio thread).
+    void takeLatency(IsolatedProcessor& host) noexcept;
+
     std::shared_ptr<void> owner_;  // first: destroyed last, so the registry entry outlives everything below
     const IsolatedComponent* component_ = nullptr;
+    ModuleDescriptor descriptor_;  // the component's, with this instance's latency
+    std::atomic<uint32_t> applied_{0};   // descriptor_.latencyFrames, for the pump's comparison
+    std::atomic<uint32_t> reported_{0};  // the latency the pump last read (plus the exchange's)
+    std::mutex hostMutex_;  // host_ replaced (activate, deactivate) or asked by the pump
     std::unique_ptr<IsolatedProcessor> host_;
     std::vector<float> lastSent_;           // the value the host was last sent, per parameter (audio thread)
     std::vector<BlockEvent> events_;        // a block's Parameter events, kEventsPerParameter per parameter at most

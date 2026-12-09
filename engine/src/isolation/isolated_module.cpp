@@ -68,6 +68,7 @@ IsolatedConfig baseConfig(const IsolatedComponent& c, std::string_view id, doubl
     config.maxFrames = kIsolatedLatencyFrames;  // the ring's block: a whole device callback's span
     config.channels = kChannels;
     config.latencyFrames = kIsolatedLatencyFrames;
+    config.processFrames = kMaxBlock;  // the component activated for the engine's blocks, as in-process
     config.ringSlots = 16;  // blocks in flight within the delay: up to 512 / 64 + 1
     config.missPolicy = MissPolicy::Dry;
     config.loadTimeoutMs = limits().loadTimeoutMs;
@@ -232,7 +233,7 @@ bool listIsolatedPlugins(const std::string& path, LoadFormat format, const std::
 std::shared_ptr<IsolatedComponent> describeIsolatedComponent(const std::string& path, std::string_view expectedId,
                                                              const std::string& sha256, ModuleLoadError* code,
                                                              std::string* error, LoadFormat format,
-                                                             double sampleRate) {
+                                                             double sampleRate, uint32_t timeoutMs) {
     auto fail = [&](ModuleLoadError c, std::string why) {
         *code = c;
         *error = std::move(why);
@@ -252,7 +253,12 @@ std::shared_ptr<IsolatedComponent> describeIsolatedComponent(const std::string& 
     {
         IsolatedProcessor probe;
         std::string why;
-        if (!probe.start(baseConfig(*component, expectedId, sampleRate), &why))
+        IsolatedConfig config = baseConfig(*component, expectedId, sampleRate);
+        if (timeoutMs) {
+            config.loadTimeoutMs = std::min(config.loadTimeoutMs, timeoutMs);
+            config.controlTimeoutMs = std::min(config.controlTimeoutMs, timeoutMs);
+        }
+        if (!probe.start(config, &why))
             return fail(ModuleLoadError::LoadFailed, std::string("The isolated host could not run the ") + what + ": " + why);
         component->described = probe.descriptor();
         probe.stop();
@@ -304,8 +310,11 @@ std::unique_ptr<ModuleProcessor> createIsolatedModule(const std::shared_ptr<void
 }
 
 IsolatedModuleProcessor::IsolatedModuleProcessor(std::shared_ptr<void> owner)
-    : owner_(std::move(owner)), component_(static_cast<const IsolatedComponent*>(owner_.get())) {
+    : owner_(std::move(owner)), component_(static_cast<const IsolatedComponent*>(owner_.get())),
+      descriptor_(component_->descriptor) {
     const ModuleDescriptor& d = component_->descriptor;
+    applied_.store(d.latencyFrames, std::memory_order_relaxed);
+    reported_.store(d.latencyFrames, std::memory_order_relaxed);
     lastSent_.resize(d.parameterCount);
     for (uint32_t k = 0; k < d.parameterCount; ++k) lastSent_[k] = static_cast<float>(d.parameters[k].defaultValue);
     events_.resize(std::size_t{d.parameterCount} * kEventsPerParameter);
@@ -382,7 +391,9 @@ bool IsolatedModuleProcessor::activate(double sampleRate, uint32_t maxFrames) no
         }
         // What the host holds now: the first block sends only what differs from it.
         for (uint32_t k = 0; k < lastSent_.size(); ++k) lastSent_[k] = host->parameterValue(k);
+        takeLatency(*host);  // the latency at this rate with that state, before the compensation reads it
         offline_ = buildingOffline();
+        std::lock_guard<std::mutex> lock(hostMutex_);
         host_ = std::move(host);
         return true;
     } catch (...) {
@@ -393,10 +404,12 @@ bool IsolatedModuleProcessor::activate(double sampleRate, uint32_t maxFrames) no
 }
 
 void IsolatedModuleProcessor::deactivate() noexcept {
-    if (host_) {
-        host_->stop();
-        host_.reset();
+    std::unique_ptr<IsolatedProcessor> host;
+    {
+        std::lock_guard<std::mutex> lock(hostMutex_);
+        host = std::move(host_);
     }
+    if (host) host->stop();
     if (counted_) {
         (countedOffline_ ? gOfflineHosts : gLiveHosts).fetch_sub(1, std::memory_order_relaxed);
         counted_ = false;
@@ -469,6 +482,7 @@ bool IsolatedModuleProcessor::loadState(const uint8_t* source, uint32_t size, ui
     try {
         std::string error;
         if (!host_->loadState(source, size, version, &error)) return false;
+        takeLatency(*host_);  // a latency the state sets (a project's state, loaded right after activate)
         std::lock_guard<std::mutex> lock(stateMutex_);
         state_.assign(source, source + size);
         stateVersion_ = version;
@@ -477,6 +491,51 @@ bool IsolatedModuleProcessor::loadState(const uint8_t* source, uint32_t size, ui
     } catch (...) {
         return false;
     }
+}
+
+void IsolatedModuleProcessor::takeLatency(IsolatedProcessor& host) noexcept {
+    uint32_t frames = 0;
+    std::string error;
+    try {
+        if (!host.latency(&frames, &error, kIsolatedLatencyPollMs)) return;
+    } catch (...) {
+        return;
+    }
+    const uint32_t total = frames + kIsolatedLatencyFrames;  // frames is at most kMaxDescribedLatency
+    descriptor_.latencyFrames = total;
+    applied_.store(total, std::memory_order_relaxed);
+    reported_.store(total, std::memory_order_relaxed);
+}
+
+bool IsolatedModuleProcessor::pollLatencies(const std::vector<const void*>& owners) {
+    bool changed = false;
+    std::lock_guard<std::mutex> live(gLiveMutex);
+    for (IsolatedModuleProcessor* p : gLive) {
+        if (std::find(owners.begin(), owners.end(), p->owner_.get()) == owners.end()) continue;
+        std::lock_guard<std::mutex> lock(p->hostMutex_);
+        if (!p->host_ || p->host_->state() != HostState::Running) continue;
+        uint32_t frames = 0;
+        std::string error;
+        if (!p->host_->latency(&frames, &error, kIsolatedLatencyPollMs)) continue;
+        const uint32_t total = frames + kIsolatedLatencyFrames;
+        p->reported_.store(total, std::memory_order_relaxed);
+        if (total != p->applied_.load(std::memory_order_relaxed)) changed = true;
+    }
+    return changed;
+}
+
+uint32_t IsolatedModuleProcessor::refreshLatencies(const std::vector<const void*>& owners) {
+    uint32_t changed = 0;
+    std::lock_guard<std::mutex> live(gLiveMutex);
+    for (IsolatedModuleProcessor* p : gLive) {
+        if (std::find(owners.begin(), owners.end(), p->owner_.get()) == owners.end()) continue;
+        const uint32_t total = p->reported_.load(std::memory_order_relaxed);
+        if (total == p->applied_.load(std::memory_order_relaxed)) continue;
+        p->descriptor_.latencyFrames = total;
+        p->applied_.store(total, std::memory_order_relaxed);
+        ++changed;
+    }
+    return changed;
 }
 
 void IsolatedModuleProcessor::allowTestFaultsForTest(bool on) noexcept { gTestFaults.store(on, std::memory_order_relaxed); }

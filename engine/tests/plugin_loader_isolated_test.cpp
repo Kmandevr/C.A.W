@@ -14,6 +14,7 @@
 #include "json.h"
 #include "plugin_loader.h"
 #include "project.h"
+#include "scan/sha256.h"
 #include "test.h"
 #include "test_signal.h"
 
@@ -66,6 +67,12 @@ double worstAgainst(const std::vector<float>& tl, const std::vector<float>& tr, 
         worst = std::max({worst, static_cast<double>(std::fabs(il[i + late] - tl[i])),
                           static_cast<double>(std::fabs(ir[i + late] - tr[i]))});
     return worst;
+}
+
+std::string fileSha256(const char* path) {
+    std::ifstream in(path, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return caw::scan::sha256Hex(bytes);
 }
 
 IsolatedModuleProcessor* lastLive() {
@@ -335,8 +342,16 @@ TEST(plugin_loader_isolated_refuses_a_file_whole_and_names_the_problem) {
     std::vector<std::string> skipped;
     CHECK(!wrong.list(c, &listed, &skipped, &error));
     CHECK(error.find("SHA-256") != std::string::npos && listed.empty());
+    // For a plug-in the host never opens a file without the check: an empty or malformed SHA-256 is refused.
+    for (const std::string& bad : {std::string(), std::string(63, 'a'), std::string(64, 'g')}) {
+        c.librarySha256 = bad;
+        CHECK(!wrong.start(c, &error));
+        CHECK(error.find("SHA-256") != std::string::npos);
+        CHECK(!wrong.list(c, &listed, &skipped, &error));
+        CHECK(error.find("SHA-256") != std::string::npos);
+    }
     // Asked for a plug-in the file does not hold: refused by the host.
-    c.librarySha256.clear();
+    c.librarySha256 = fileSha256(CAW_LOADER_FIXTURE);
     c.componentId = "org.example.caw-loader.missing";
     CHECK(!wrong.start(c, &error));
     CHECK(error.find("org.example.caw-loader.missing") != std::string::npos);
@@ -371,5 +386,202 @@ TEST(plugin_loader_isolated_vst3_nulls_against_the_trusted_render) {
     float peak = 0.0f;
     for (float v : il) peak = std::max(peak, std::fabs(v));
     CHECK(peak > 0.1f);  // it played
+}
+#endif
+
+#ifdef CAW_LOADER_DELAY
+namespace {
+
+constexpr const char* kDelay = "org.example.caw-loader.delay";  // state: its delay (and latency); "7" a gain 0..4
+
+ComponentSpec delayWithState(uint32_t frames, std::vector<std::pair<std::string, double>> params = {}) {
+    ComponentSpec c{kDelay, std::move(params)};
+    c.hasState = true;
+    c.stateVersion = 1;
+    c.state = {static_cast<uint8_t>(frames), static_cast<uint8_t>(frames >> 8), static_cast<uint8_t>(frames >> 16),
+               static_cast<uint8_t>(frames >> 24)};
+    return c;
+}
+
+// Runs the loader's pump (as the app's timer would, off the audio thread) until the track's latency is `want`.
+bool pumpUntil(Engine& e, PluginLoader& loader, int64_t want) {
+    for (int tries = 0; tries < 200; ++tries) {
+        loader.idle();
+        if (e.layerLatency("a") == want) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    std::fprintf(stderr, "latency %lld, wanted %lld\n", static_cast<long long>(e.layerLatency("a")),
+                 static_cast<long long>(want));
+    return false;
+}
+
+}  // namespace
+
+// A1: the latency a plug-in's state sets is compensated, Isolated as Trusted: the project's state when it is built,
+// a state loaded while it plays (the loader's pump asks the host), and the same after a host restart.
+TEST(plugin_loader_isolated_state_sets_the_latency_and_the_engine_compensates) {
+    IsolatedModuleProcessor::allowTestFaultsForTest(true);
+    Engine trusted(48000), isolated(48000);
+    PluginLoader inProcess(trusted), host(isolated);
+    CHECK(inProcess.load(CAW_LOADER_DELAY, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    const PluginLoadResult r = host.load(CAW_LOADER_DELAY, PluginFormat::Clap, NativeModuleTrust::Isolated);
+    if (!r.ok) std::fprintf(stderr, "isolated load: %s\n", r.message.c_str());
+    CHECK(r.ok);
+    for (Engine* e : {&trusted, &isolated}) {
+        e->setMasterBypass(true);
+        CHECK(ok(e->setProject(twoTracks({delayWithState(300)}))));
+    }
+    // The isolated instance asked its host at build, after the state: compensated from the first block.
+    CHECK_EQ(isolated.layerLatency("a"), int64_t(300 + kIsolatedLatencyFrames));
+    CHECK(pumpUntil(trusted, inProcess, 300));
+    CHECK_EQ(host.idle(), 0u);  // nothing new for the pump
+    // Compensated alike, the two renders null the exchange's delay apart (the plain track "b" waits for "a" in both),
+    // before and after a gain change.
+    for (Engine* e : {&trusted, &isolated}) e->play();
+    std::vector<float> tl, tr, il, ir;
+    run(trusted, 40, tl, tr, false);
+    run(isolated, 40, il, ir);
+    for (Engine* e : {&trusted, &isolated}) CHECK(e->setComponentParam("a", 0, "7", 2.5));  // between blocks
+    run(trusted, 40, tl, tr, false);
+    run(isolated, 40 + static_cast<int>(kIsolatedLatencyFrames) / kTestBlock, il, ir);
+    const double worst = worstAgainst(tl, tr, il, ir, kIsolatedLatencyFrames);
+    if (worst > 1e-6) std::fprintf(stderr, "isolated delay null: worst %g\n", worst);
+    CHECK(worst <= 1e-6);
+    // A state loaded while it plays: the host loads it without stopping, the pump finds the new latency.
+    const ComponentSpec shorter = delayWithState(100);
+    for (Engine* e : {&trusted, &isolated})
+        CHECK(e->setComponentState("a", 0, shorter.state.data(), shorter.state.size(), 1));
+    CHECK(pumpUntil(trusted, inProcess, 100));
+    CHECK(pumpUntil(isolated, host, 100 + kIsolatedLatencyFrames));
+    CHECK_EQ(isolated.midiOutDelayFrames(), int64_t(100 + kIsolatedLatencyFrames));
+    // A restarted host gets the state back: the same latency, nothing for the pump to change.
+    IsolatedModuleProcessor* p = lastLive();
+    CHECK(p && p->host());
+    if (!p || !p->host()) return;
+    std::string error;
+    const bool faulted = p->host()->sendTestFault(caw::isolation::ControlFault::Crash, 0, &error);
+    if (!faulted) std::fprintf(stderr, "fault: %s\n", error.c_str());
+    CHECK(faulted);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < until &&
+           !(p->host()->status().crashes >= 1 && p->host()->state() == caw::isolation::HostState::Running)) {
+        run(isolated, 1, il, ir, false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    IsolatedModuleProcessor::allowTestFaultsForTest(false);
+    CHECK(p->host()->state() == caw::isolation::HostState::Running);
+    CHECK_EQ(host.idle(), 0u);
+    CHECK_EQ(isolated.layerLatency("a"), int64_t(100 + kIsolatedLatencyFrames));
+}
+
+// A4: a stateful plug-in (a delay and a low-pass carried across blocks) on a sine, its gain moved by a lane (a ramp),
+// plays as in process, the exchange's delay later. The host runs the same block size
+// as the engine's chain (kMaxBlock), so the plug-in sees the same blocks.
+TEST(plugin_loader_isolated_stateful_plugin_follows_automation_as_trusted) {
+    ProjectSpec p = twoTracks({delayWithState(37)});
+    ProjectAutomationLaneSpec lane;
+    lane.targetType = "component";
+    lane.moduleId = "a";
+    lane.component = 0;
+    lane.target = "7";
+    lane.points = {{0, 0.0}, {2, 4.0}};  // over two 16ths: 12000 frames at 120 bpm
+    p.automation.push_back(lane);
+    Engine trusted(48000), isolated(48000);
+    PluginLoader inProcess(trusted), host(isolated);
+    CHECK(inProcess.load(CAW_LOADER_DELAY, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    CHECK(host.load(CAW_LOADER_DELAY, PluginFormat::Clap, NativeModuleTrust::Isolated).ok);
+    for (Engine* e : {&trusted, &isolated}) {
+        e->setMasterBypass(true);
+        CHECK(ok(e->setProject(p)));
+    }
+    CHECK(pumpUntil(trusted, inProcess, 37));
+    CHECK_EQ(isolated.layerLatency("a"), int64_t(37 + kIsolatedLatencyFrames));
+    for (Engine* e : {&trusted, &isolated}) e->play();
+    std::vector<float> tl, tr, il, ir;
+    run(trusted, 250, tl, tr, false);
+    run(isolated, 250, il, ir);
+    const double worst = worstAgainst(tl, tr, il, ir, kIsolatedLatencyFrames);
+    // The CLAP adapter hands a plug-in each parameter's value at the block's first frame, in process and in the host
+    // alike (the host's events every 8 frames resolve to the same value there), so the ramp nulls exactly.
+    if (worst > 1e-6) std::fprintf(stderr, "isolated stateful ramp: worst %g\n", worst);
+    CHECK(worst <= 1e-6);
+    float peak = 0.0f;
+    for (std::size_t i = tl.size() - 4000; i < tl.size(); ++i) peak = std::max(peak, std::fabs(tl[i]));
+    CHECK(peak > 0.5f);  // it ramped up: gain 4 on a 0.5 sine through the low-pass
+    CHECK_EQ(misses(lastLive()), 0u);
+}
+
+// A latency the plug-in changes while it plays (the fixture's "9", reported from its main thread in the host): the
+// loader's pump asks the host and the engine recompensates, as for Trusted.
+TEST(plugin_loader_isolated_pump_recompensates_a_latency_change) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    PluginLoader loader(e);
+    CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Isolated).ok);
+    CHECK(ok(e.setProject(twoTracks({{kGain, {}}}))));
+    e.play();
+    std::vector<float> l, r;
+    run(e, 8, l, r);
+    CHECK_EQ(loader.idle(), 0u);
+    CHECK_EQ(e.layerLatency("a"), int64_t(kIsolatedLatencyFrames));
+    CHECK(e.setComponentParam("a", 0, "9", 256.0));
+    bool changed = false;
+    for (int tries = 0; tries < 200 && !changed; ++tries) {
+        run(e, 1, l, r);
+        changed = loader.idle() > 0;
+        if (!changed) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(changed);
+    CHECK_EQ(e.layerLatency("a"), int64_t(256 + kIsolatedLatencyFrames));
+    CHECK_EQ(loader.idle(), 0u);  // nothing new
+    CHECK_EQ(misses(lastLive()), 0u);
+}
+
+// A5: an offline render (setProjectOffline on the offline mix pool, as an export's engine renders, 512-frame chunks as
+// fast as they go) with an Isolated plug-in waits for each answer: no misses, the Trusted render's sound the exchange's
+// delay later, and the same samples on a second pass. (caw_render's own engine has no plug-ins registered at all:
+// docs/engine.md "Isolated plug-ins".)
+TEST(plugin_loader_isolated_offline_render_waits_and_repeats_exactly) {
+    auto render = [](Engine& e, int chunks, std::vector<float>& l, std::vector<float>& r) {
+        constexpr int kChunk = 512;
+        float bl[kChunk], br[kChunk];
+        for (int c = 0; c < chunks; ++c) {
+            e.process(bl, br, kChunk);
+            l.insert(l.end(), bl, bl + kChunk);
+            r.insert(r.end(), br, br + kChunk);
+        }
+    };
+    const ProjectSpec p = twoTracks({delayWithState(37, {{"7", 2.0}})});
+    Engine trusted(48000);
+    PluginLoader inProcess(trusted);
+    CHECK(inProcess.load(CAW_LOADER_DELAY, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    trusted.setMasterBypass(true);
+    CHECK(ok(trusted.setProject(p)));
+    CHECK(pumpUntil(trusted, inProcess, 37));
+    trusted.play();
+    std::vector<float> tl, tr;
+    render(trusted, 60, tl, tr);
+    std::vector<float> first;
+    for (int pass = 0; pass < 2; ++pass) {
+        Engine e(48000);
+        PluginLoader host(e);
+        CHECK(host.load(CAW_LOADER_DELAY, PluginFormat::Clap, NativeModuleTrust::Isolated).ok);
+        e.useOfflineMixPool();
+        e.setMasterBypass(true);
+        CHECK(ok(e.setProjectOffline(p)));
+        CHECK_EQ(e.layerLatency("a"), int64_t(37 + kIsolatedLatencyFrames));
+        e.play();
+        std::vector<float> il, ir;
+        render(e, 61, il, ir);
+        CHECK_EQ(misses(lastLive()), 0u);
+        const double worst = worstAgainst(tl, tr, il, ir, kIsolatedLatencyFrames);
+        if (worst > 1e-6) std::fprintf(stderr, "isolated offline: worst %g\n", worst);
+        CHECK(worst <= 1e-6);
+        float peak = 0.0f;
+        for (float v : il) peak = std::max(peak, std::fabs(v));
+        CHECK(peak > 0.1f);
+        if (pass == 0) first = il;
+        else CHECK(il == first);
+    }
 }
 #endif

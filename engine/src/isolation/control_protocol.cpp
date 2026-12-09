@@ -352,15 +352,17 @@ bool decodeList(ControlReader& r, std::vector<ListedPlugin>* plugins, std::vecto
     for (uint32_t i = 0; i < count; ++i) {
         ListedPlugin p;
         p.id = r.str(kMaxControlId);
-        p.name = r.str(kMaxDescribedName);
+        p.name = safeReplyText(r.str(kMaxDescribedName), kMaxDescribedName);
         if (!r.ok()) return refuse("a malformed plug-in");
         if (p.id.empty()) return refuse("a plug-in with no id");
+        for (const ListedPlugin& q : *plugins)
+            if (q.id == p.id) return refuse("a plug-in id listed twice");
         plugins->push_back(std::move(p));
     }
     const uint32_t skips = r.u32();
     if (!r.ok() || skips > kMaxListedSkipped) return refuse("a skipped count over the limit");
     for (uint32_t i = 0; i < skips; ++i) {
-        skipped->push_back(r.str(kMaxReplyText));
+        skipped->push_back(safeReplyText(r.str(kMaxReplyText)));
         if (!r.ok()) return refuse("a malformed skipped reason");
     }
     if (!r.done()) return refuse("bytes left over");

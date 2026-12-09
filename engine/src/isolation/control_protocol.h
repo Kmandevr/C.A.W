@@ -22,7 +22,8 @@ namespace caw::isolation {
 inline constexpr uint32_t kControlMagic = 0x43574143u;  // "CAWC" in little-endian byte order
 inline constexpr uint16_t kControlVersion = 4;  // 2: Describe, the state requests, SetParameters, Reply bodies;
                                                 // 3: Load carries the scanned file's SHA-256;
-                                                // 4: Load carries the file's format and a rate; List (plug-in files)
+                                                // 4: Load carries the file's format and a rate; List (plug-in
+                                                // files); Latency
 inline constexpr std::size_t kControlHeaderBytes = 16;
 inline constexpr uint32_t kMaxControlPayload = 65536;
 inline constexpr std::size_t kMaxControlPath = 2048;  // a component file's path, in bytes
@@ -61,8 +62,15 @@ enum class ControlType : uint16_t {
     // engine: u32 first index, u32 count, count f32 plain values; before Prepare only (a restarted host's parameters).
     SetParameters = 13,
     // engine: string path, string SHA-256 (as Load's), u32 format (Clap or Vst3) | reply value: the plug-in count;
-    // body: the file's plug-ins (encodeList). Before any Load; the host opens the file as Load does and keeps it.
+    // body: the file's plug-ins (encodeList). Before any Load; the host opens the file as Load does, lists it and
+    // closes it. For Clap and Vst3, Load's and List's SHA-256 is required (64 hex digits): the host never opens a
+    // plug-in file unchecked.
     List = 14,
+    // engine: (nothing) | reply value: the loaded component's latency now, in frames (at most kMaxDescribedLatency).
+    // A plug-in's is read again after a state loads and after its main-thread work (idle) reports a change, so it can
+    // differ from the described one (Load's, with the plug-in's default state); the engine's pump asks for it and
+    // compensates the difference (isolated_module.h).
+    Latency = 15,
     Reply = 100,    // host: u32 status (ControlStatus), u64 value, string text, then the request's body (if any)
 };
 
@@ -218,8 +226,9 @@ bool decodeDescribePage(ControlReader& r, uint32_t first, IsolatedDescriptor* he
 // kMaxReplyText bytes each). False when a list is over its limit, an id empty or over kMaxControlId, or the whole
 // over kMaxReplyBody (names and reasons are made safe and cut here, ids never: a long id is the caller's to skip).
 bool encodeList(const std::vector<ListedPlugin>& plugins, const std::vector<std::string>& skipped, ControlWriter* w);
-// Reads one, failing closed (with the reason) on a count over its limit, an empty or over-long id, a string with a NUL
-// byte or over its limit, or bytes left over (both lists then empty).
+// Reads one, failing closed (with the reason) on a count over its limit, an empty, over-long or duplicate id, a string
+// with a NUL byte or over its limit, or bytes left over (both lists then empty). Names and reasons are made safe again
+// here (safeReplyText), whatever the host sent.
 bool decodeList(ControlReader& r, std::vector<ListedPlugin>* plugins, std::vector<std::string>* skipped,
                 std::string* error);
 // The whole description's own checks: no empty or duplicate parameter id.

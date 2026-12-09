@@ -46,6 +46,9 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr uint32_t kProbeFrames = 1024;  // the block size a plug-in is activated with once, to read its latency
+// Isolated: the most plug-ins of one file probed, and the time all the probes of a file get together.
+constexpr std::size_t kMaxIsolatedProbes = 64;
+constexpr uint32_t kIsolatedProbeBudgetMs = 60000;
 constexpr auto kIdleEvery = std::chrono::milliseconds(50);
 constexpr std::size_t kMaxFolderEntries = 4096;  // a folder listed for the change check, at most
 
@@ -884,6 +887,7 @@ struct PluginLoader::Impl {
     struct Loaded {
         std::string path, sha256;
         std::vector<Registered> entries;
+        bool isolated = false;  // entries owned by IsolatedComponents
     };
     std::vector<Loaded> loaded;
 
@@ -1067,9 +1071,22 @@ PluginLoadResult PluginLoader::Impl::loadIsolated(const std::string& path, Plugi
         return refuse(error, std::move(message));
     // 3. Each plug-in in a probe host of its own: described at the engine's rate, its ports within what the host runs.
     // One that can't run isolated refuses the whole file.
+    // The probes share one deadline, and a file has at most kMaxIsolatedProbes plug-ins: a shell of many classes
+    // can't hold the loader for minutes.
+    if (listed.size() > kMaxIsolatedProbes)
+        return refuse(PluginLoadError::LoadFailed, "The file lists " + std::to_string(listed.size()) +
+                                                       " plug-ins; Isolated runs files of at most " +
+                                                       std::to_string(kMaxIsolatedProbes) + ".");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kIsolatedProbeBudgetMs);
     std::vector<std::shared_ptr<isolation::IsolatedComponent>> components;
     for (const Listed& l : listed) {
-        auto c = isolation::describeIsolatedComponent(path, l.id, result.sha256, &code, &why, kind, engine.sampleRate());
+        const auto left =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0)
+            return refuse(PluginLoadError::LoadFailed, "The file's plug-ins were not all described within " +
+                                                           std::to_string(kIsolatedProbeBudgetMs / 1000) + " s.");
+        auto c = isolation::describeIsolatedComponent(path, l.id, result.sha256, &code, &why, kind, engine.sampleRate(),
+                                                      static_cast<uint32_t>(left));
         if (!c) return refuse(codeOf(code), "The plug-in " + l.id + " can't run Isolated: " + why);
         LoadedPlugin p;
         p.id = l.id;
@@ -1086,7 +1103,7 @@ PluginLoadResult PluginLoader::Impl::loadIsolated(const std::string& path, Plugi
     for (const auto& c : components) registrations.push_back({&c->descriptor, c, &isolation::createIsolatedModule});
     if (auto [error, message] = registerAll(registrations); error != PluginLoadError::None)
         return refuse(error, std::move(message));
-    loaded.push_back({path, result.sha256, std::move(registrations)});
+    loaded.push_back({path, result.sha256, std::move(registrations), true});
     result.ok = true;
     return result;
 #else
@@ -1155,26 +1172,39 @@ PluginUnloadResult PluginLoader::unload(const std::string& pathOrSha256) try {
 uint32_t PluginLoader::idle() {
     Impl& s = *impl_;
     std::lock_guard<std::mutex> lock(s.m);
-    if (!s.thread) return 0;
     // The plug-ins' own idle work, without the engine's control lock (it may take as long as a plug-in takes).
     bool pending = false;
-    s.thread->run([&] {
-        for (HostedProcessor* p : s.thread->live)
-            if (p->pluginIdle()) pending = true;
-    });
+    if (s.thread)
+        s.thread->run([&] {
+            for (HostedProcessor* p : s.thread->live)
+                if (p->pluginIdle()) pending = true;
+        });
+    // Isolated plug-ins: each running host's latency (its host does the idle work itself).
+    std::vector<const void*> isolated;
+    for (const Impl::Loaded& l : s.loaded)
+        if (l.isolated)
+            for (const Impl::Registered& r : l.entries) isolated.push_back(r.owner.get());
+#if CAW_ISOLATED_HOST
+    if (!isolated.empty() && isolation::IsolatedModuleProcessor::pollLatencies(isolated)) pending = true;
+#endif
     if (!pending) return 0;
     // A latency changed: the descriptors take it, and the compensation follows, under the control lock.
     struct Context {
         PluginThread* thread;
+        const std::vector<const void*>* isolated;
         uint32_t changed = 0;
-    } context{s.thread.get()};
+    } context{s.thread.get(), &isolated};
     s.engine.idleForeignComponents(
         [](void* c) {
             auto& ctx = *static_cast<Context*>(c);
-            ctx.thread->run([&] {
-                for (HostedProcessor* p : ctx.thread->live)
-                    if (p->refreshLatency()) ++ctx.changed;
-            });
+            if (ctx.thread)
+                ctx.thread->run([&] {
+                    for (HostedProcessor* p : ctx.thread->live)
+                        if (p->refreshLatency()) ++ctx.changed;
+                });
+#if CAW_ISOLATED_HOST
+            if (!ctx.isolated->empty()) ctx.changed += isolation::IsolatedModuleProcessor::refreshLatencies(*ctx.isolated);
+#endif
             return ctx.changed > 0;
         },
         &context);
