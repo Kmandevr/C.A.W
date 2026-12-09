@@ -21,6 +21,7 @@
 #include "isolation/wake.h"
 #include "module_registry.h"
 #include "isolation/host_parameters.h"
+#include "thread_tuning.h"
 
 namespace caw::isolation {
 
@@ -520,6 +521,13 @@ uint32_t PluginHost::processBlock(const BlockView& in, const SlotWriter& out) {
 }
 
 void PluginHost::audioLoop() {
+    // The loop's naps: a high-resolution waitable timer on Windows, where a 100 µs sleep_for would last the system
+    // timer's tick (about 15.6 ms) and miss blocks the engine plays 512 frames (10.7 ms) later; sleep_for elsewhere.
+    struct Nap {
+        tuning::Napper* napper = tuning::napOpen();
+        ~Nap() { tuning::napClose(napper); }
+    } nap;
+    side_.waiter().setNapper(nap.napper);
     side_.waiter().setPolling(64, 100);
     // An idle host (no block for 50 ms: the engine is not calling) backs off to sleeps of up to 2 ms.
     side_.waiter().setIdleBackoff(50000, 2000);
@@ -547,8 +555,9 @@ void PluginHost::audioLoop() {
         });
         if (step == HostSide::Step::Processed) side_.waiter().blockArrived();
         else if (step == HostSide::Step::Idle) side_.waiter().wait(token, 2000);
-        else if (step == HostSide::Step::Busy) std::this_thread::sleep_for(std::chrono::microseconds(100));
+        else if (step == HostSide::Step::Busy) tuning::nap(nap.napper, 100000);
     }
+    side_.waiter().setNapper(nullptr);
 }
 
 int PluginHost::run(int argc, char** argv) {

@@ -11,7 +11,9 @@
 
 // Two modes, chosen per side at run time:
 // - Poll (the default): the audio side does nothing at all; the host checks its ring, spins briefly and then sleeps a
-//   short while (Waiter::wait). It costs the host some CPU and up to one sleep of latency.
+//   short while (Waiter::wait). It costs the host some CPU and up to one sleep of latency. The sleeps are
+//   tuning::nap's (thread_tuning.h), with a napper the host thread opens (setNapper): on Windows a plain sleep_for
+//   ends on the system timer's tick (about 15.6 ms), longer than the host has to answer a block.
 // - Signal (off unless turned on): the audio side bumps the ring's wake word and, only when the host has said it is
 //   sleeping, makes one non-blocking system call: a futex wake on Linux and Android (on the wake word in the shared
 //   region, so no handle is passed), SetEvent on Windows (an auto-reset event the host inherits). Elsewhere it falls
@@ -19,6 +21,10 @@
 // OPEN (owner): whether the audio callback may make that one non-blocking system call. The engine's rule forbids I/O
 // in the callback, so Signal stays off by default until the owner decides; polling needs no exception to the rule.
 // The sides need not agree: a host that waits for a signal the audio side never sends wakes at its timeout.
+namespace caw::tuning {
+struct Napper;
+}
+
 namespace caw::isolation {
 
 enum class WakeMode : uint8_t { Poll = 0, Signal = 1 };
@@ -98,6 +104,12 @@ public:
         backoffAfterUs_ = afterUs;
         backoffMaxUs_ = maxSleepUs;
     }
+    // Poll mode's sleeps go through tuning::nap with this napper (null: tuning::nap's fallback, sleep_for). Opened by
+    // the waiting thread itself (tuning::napOpen), which also closes it.
+    void setNapper(tuning::Napper* napper) noexcept { napper_ = napper; }
+    // Tests: every Poll sleep ends on the next tick of a `tickUs` grid on the steady clock, as a sleep_for does on
+    // Windows at the system timer's default period (15625 µs); 0 (the default) sleeps as asked.
+    void setSleepTickForTest(uint32_t tickUs) noexcept { tickUs_ = tickUs; }
     void blockArrived() noexcept {
         idle_ = false;
         backoffUs_ = 0;
@@ -107,8 +119,12 @@ public:
     void wait(uint32_t token, uint32_t timeoutUs) noexcept;
 
 private:
+    void sleep(uint32_t us) noexcept;
+
     RingControl* control_ = nullptr;
     WakeEvent* event_ = nullptr;
+    tuning::Napper* napper_ = nullptr;
+    uint32_t tickUs_ = 0;
     WakeMode mode_ = WakeMode::Poll;
     uint32_t spins_ = 64;
     uint32_t sleepUs_ = 100;

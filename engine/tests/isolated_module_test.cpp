@@ -20,6 +20,7 @@
 #include "project.h"
 #include "test.h"
 #include "test_signal.h"
+#include "thread_tuning.h"
 
 using namespace caw;
 using caw::isolation::IsolatedModuleProcessor;
@@ -77,15 +78,24 @@ void run(Engine& e, int blocks, std::vector<float>& l, std::vector<float>& r, bo
 }
 
 // Device callbacks of `period` frames, the engine never waiting. `paced`: at the device's pace (a callback every
-// period / 48000 s); `answered`: each once the hosts have answered every block of the callback before it (a host that
-// keeps up, however busy the machine running the test is).
+// period / 48000 s), on time: through tuning::nap, since on Windows sleep_until ends on the system timer's tick
+// (about 15.6 ms) and would call back in bursts of two or three no device makes, the last of which needs answers to
+// blocks sent microseconds before; `answered`: each once the hosts have answered every block of the callback before
+// it (a host that keeps up, however busy the machine running the test is).
 void callbacks(Engine& e, int period, int count, std::vector<float>& l, std::vector<float>& r, bool paced,
                bool answered = false) {
     std::vector<float> bl(period), br(period);
+    struct Nap {
+        tuning::Napper* napper = tuning::napOpen();
+        ~Nap() { tuning::napClose(napper); }
+    } nap;
     const auto start = std::chrono::steady_clock::now();
     for (int k = 0; k < count; ++k) {
-        if (paced)
-            std::this_thread::sleep_until(start + std::chrono::microseconds(static_cast<int64_t>(k) * period * 1000000 / 48000));
+        if (paced) {
+            const auto due = start + std::chrono::microseconds(static_cast<int64_t>(k) * period * 1000000 / 48000);
+            const auto now = std::chrono::steady_clock::now();
+            if (due > now) tuning::nap(nap.napper, std::chrono::duration_cast<std::chrono::nanoseconds>(due - now).count());
+        }
         e.process(bl.data(), br.data(), period);
         l.insert(l.end(), bl.begin(), bl.end());
         r.insert(r.end(), br.begin(), br.end());
