@@ -1,4 +1,4 @@
-// Native module registry: static factories, and components loaded through the C interface (caw_component.h).
+// Native module registry: static factories, components loaded through the C interface (caw_component.h), foreign ones.
 #include "module_registry.h"
 
 #include <cctype>
@@ -26,84 +26,13 @@
 #endif
 
 #include "caw_component.h"
+#include "component_file.h"
 #include "component_profile.h"
 #include "json.h"
 #include "library_warm.h"
 #include "scan/scan_file.h"
 
 namespace caw {
-
-// A component file opened once: the scan reads its bytes from this handle and the system loader loads the same
-// file through it, so the file can't be swapped between the scan and the load. Regular files only.
-struct ComponentFile {
-#ifdef _WIN32
-    HANDLE handle = INVALID_HANDLE_VALUE;
-    ~ComponentFile() {
-        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
-    }
-#else
-    int fd = -1;
-    ~ComponentFile() {
-        if (fd >= 0) close(fd);
-    }
-#endif
-
-    // Opens the file; on Windows no one else may write, rename or delete it while it is open.
-    bool open(const std::string& path, std::string& error) {
-#ifdef _WIN32
-        const std::filesystem::path nativePath = std::filesystem::u8path(path);
-        handle = CreateFileW(nativePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                             FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (handle == INVALID_HANDLE_VALUE) {
-            error = "the file could not be opened (Windows error " + std::to_string(GetLastError()) + ")";
-            return false;
-        }
-        if (GetFileType(handle) != FILE_TYPE_DISK) {
-            error = "it is not a regular file";
-            return false;
-        }
-#else
-        fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd < 0) {
-            error = "the file could not be opened";
-            return false;
-        }
-        struct stat st {};
-        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-            error = "it is not a regular file";
-            return false;
-        }
-#endif
-        return true;
-    }
-
-    // Its bytes up to cap + 1 (more: tooLarge).
-    bool read(uint64_t cap, std::vector<uint8_t>& bytes, bool& tooLarge, std::string& error) {
-        std::vector<uint8_t> chunk(1 << 16);
-        tooLarge = false;
-        for (;;) {
-#ifdef _WIN32
-            DWORD got = 0;
-            if (!ReadFile(handle, chunk.data(), static_cast<DWORD>(chunk.size()), &got, nullptr)) {
-                error = "the file could not be read";
-                return false;
-            }
-#else
-            const ssize_t got = ::read(fd, chunk.data(), chunk.size());
-            if (got < 0) {
-                error = "the file could not be read";
-                return false;
-            }
-#endif
-            if (got == 0) return true;
-            bytes.insert(bytes.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(got));
-            if (bytes.size() > cap) {
-                tooLarge = true;
-                return true;
-            }
-        }
-    }
-};
 
 static std::mutex gLastWarmMutex;
 static LibraryWarmStats gLastWarm;
@@ -565,7 +494,7 @@ bool ModuleRegistry::replaceBuiltin(const ModuleDescriptor& descriptor, ModuleFa
     if (!factory || validateModuleDescriptor(descriptor) != ModuleValidation::Ok) return false;
     for (ModuleRegistration& registration : registrations_)
         if (registration.descriptor && registration.descriptor->id == descriptor.id) {
-            if (registration.component || registration.internal) return false;
+            if (registration.component || registration.foreignCreate || registration.internal) return false;
             registration.descriptor = &descriptor;
             registration.factory = factory;
             registration.destroy = &destroyWithDelete;
@@ -577,7 +506,7 @@ bool ModuleRegistry::replaceBuiltin(const ModuleDescriptor& descriptor, ModuleFa
 bool ModuleRegistry::retireBuiltin(std::string_view id) {
     for (auto it = registrations_.begin(); it != registrations_.end(); ++it)
         if (it->descriptor && it->descriptor->id == id) {
-            if (it->component || it->internal) return false;
+            if (it->component || it->foreignCreate || it->internal) return false;
             retired_.push_back(std::move(*it));
             registrations_.erase(it);
             return true;
@@ -736,11 +665,44 @@ ModuleLoadResult ModuleRegistry::openScanned(const std::string& path, ComponentF
     }
 }
 
+ModuleLoadResult ModuleRegistry::addForeign(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner,
+                                            ForeignCreate create) {
+    const std::string id(descriptor.id);
+    if (!owner || !create)
+        return {false, ModuleLoadError::InvalidArgument, id, "A foreign component needs an owner and a create function."};
+    if (validateModuleDescriptor(descriptor) != ModuleValidation::Ok)
+        return {false, ModuleLoadError::InvalidDescriptor, id, "The foreign component's descriptor is invalid."};
+    if (descriptor.id.substr(0, 8) == "org.caw.")
+        return {false, ModuleLoadError::InvalidDescriptor, id,
+                "The org.caw. namespace is reserved for C.A.W's own components."};
+    if (find(descriptor.id))
+        return {false, ModuleLoadError::DuplicateId, id, "A component with this stable ID is already registered."};
+    try {
+        // The registry's own reference: a holder of the loader's owner, aliased to it, so use_count() counts only
+        // the registration and its instances (the loader may keep its own references without blocking an unload).
+        auto holder = std::make_shared<std::shared_ptr<void>>(std::move(owner));
+        ModuleRegistration registration;
+        registration.descriptor = &descriptor;
+        registration.foreignOwner = std::shared_ptr<void>(holder, holder->get());
+        registration.foreignCreate = create;
+        registrations_.push_back(std::move(registration));
+    } catch (const std::bad_alloc&) {
+        return {false, ModuleLoadError::LoadFailed, id, "Out of memory while registering the foreign component."};
+    }
+    return {true, ModuleLoadError::None, id, {}};
+}
+
+bool ModuleRegistry::removeForeign(std::string_view id) {
+    for (const ModuleRegistration& r : registrations_)
+        if (r.descriptor && r.descriptor->id == id) return r.foreignCreate && unload(id);
+    return false;
+}
+
 bool ModuleRegistry::unload(std::string_view id) {
     for (auto it = registrations_.begin(); it != registrations_.end(); ++it) {
-        if (!it->descriptor || it->descriptor->id != id || !it->component) continue;
+        if (!it->descriptor || it->descriptor->id != id || !(it->component || it->foreignCreate)) continue;
         // The registration's own reference is the only one: no instance still uses the component.
-        if (it->component.use_count() != 1) return false;
+        if (it->component ? it->component.use_count() != 1 : it->foreignOwner.use_count() != 1) return false;
         registrations_.erase(it);
         return true;
     }
@@ -757,7 +719,7 @@ const ModuleDescriptor* ModuleRegistry::find(std::string_view id) const noexcept
 bool ModuleRegistry::isLoadedComponent(std::string_view id) const noexcept {
     for (const ModuleRegistration& registration : registrations_) {  // the registration create(id) uses
         if (!registration.descriptor || registration.descriptor->id != id) continue;
-        if (registration.component) return true;
+        if (registration.component || registration.foreignCreate) return true;
         if (registration.factory) return false;
     }
     return false;
@@ -765,21 +727,24 @@ bool ModuleRegistry::isLoadedComponent(std::string_view id) const noexcept {
 
 bool ModuleRegistry::isBuiltin(std::string_view id) const noexcept {
     for (const ModuleRegistration& registration : registrations_)
-        if (registration.descriptor && registration.descriptor->id == id) return !registration.component;
+        if (registration.descriptor && registration.descriptor->id == id)
+            return !registration.component && !registration.foreignCreate;
     return false;
 }
 
 std::vector<const ModuleDescriptor*> ModuleRegistry::loadedComponents() const {
     std::vector<const ModuleDescriptor*> out;
     for (const ModuleRegistration& registration : registrations_)
-        if (registration.component && registration.descriptor) out.push_back(registration.descriptor);
+        if ((registration.component || registration.foreignCreate) && registration.descriptor)
+            out.push_back(registration.descriptor);
     return out;
 }
 
 std::vector<const ModuleDescriptor*> ModuleRegistry::builtinComponents() const {
     std::vector<const ModuleDescriptor*> out;
     for (const ModuleRegistration& registration : registrations_)
-        if (!registration.component && !registration.internal && registration.factory && registration.descriptor)
+        if (!registration.component && !registration.foreignCreate && !registration.internal && registration.factory &&
+            registration.descriptor)
             out.push_back(registration.descriptor);
     return out;
 }
@@ -938,6 +903,12 @@ std::unique_ptr<ModuleProcessor> ModuleRegistry::create(std::string_view id) con
                 c.table->destroy(instance);
                 return {};
             }
+        }
+        if (registration.foreignCreate) {
+            // The loader's instance holds a copy of foreignOwner, so the entry can't unload under it.
+            std::unique_ptr<ModuleProcessor> processor = registration.foreignCreate(registration.foreignOwner);
+            if (!processor || !moduleDescriptorsMatch(processor->descriptor(), *registration.descriptor)) return {};
+            return processor;
         }
         if (!registration.factory) continue;
         ModuleProcessor* processor = registration.factory();
