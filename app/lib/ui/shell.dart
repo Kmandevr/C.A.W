@@ -55,6 +55,7 @@ import 'frame/record_tools.dart';
 import 'frame/sections.dart';
 import 'frame/strain.dart';
 import 'adaptive_sheet.dart';
+import 'collab/chat_card.dart' show ChatUnreadBadge;
 import 'collab/collab_scope.dart';
 import 'collab/session_entry.dart';
 import '../model/collab/rights.dart' show sessionOnlyReason;
@@ -1057,11 +1058,13 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
               title: const Text('Live session…'),
               subtitle: Text(
                   collab.isHosting
-                      ? 'Hosting: invites, the door and members'
+                      ? 'Hosting: invites, the door, chat and members'
                       : collab.inSession
-                          ? 'In a session: members and leaving'
+                          ? 'In a session: chat, members and leaving'
                           : 'Host this song on your Wi-Fi, or join someone\'s',
                   style: const TextStyle(color: Neon.dim)),
+              trailing: ListenableBuilder(
+                  listenable: collab, builder: (_, _) => ChatUnreadBadge(count: collab.chatUnread)),
               onTap: () {
                 Navigator.pop(context);
                 if (outer.mounted) openSessionSheet(outer, s);

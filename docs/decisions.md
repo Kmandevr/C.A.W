@@ -6,6 +6,14 @@ updated: 2026-12-09
 
 # Decisions
 
+## 2026-12-09: Session text chat
+
+- **Owner:** live collaboration's switch-on includes text chat only (no voice or video), in the existing theme with the control kit; chat is treated like the song (2026-12-03 privacy: only the host and those given a copy keep the song; telemetry collects nothing about it): memory only, cleared when the session ends or you leave.
+- **Chosen:** protocol 1.2, an additive minor: `chat` both ways and `chat_refused`, sent only to and from peers that said 1.2. The host stamps the member it admitted (and the name its presence shows), so the wire carries no sender to forge; ids are the host's random series and a counter, so a device that hears a successor or a recovered host never mixes their messages.
+- **Chosen:** no chat capability in the grants: everyone admitted may chat, viewers included. A new capability would change the grant wire format older peers decode, and removing a member already ends its chat. The host keeps the last 200 in memory for joiners (a host can't be set to keep more, since members take no more); 1 message a second with a burst of 5 per member, its AI agents sharing its bucket; 2,000 characters and 20 lines (Claude's choices, **[Assumption]**: a person typing never meets them, a flood does).
+- **Chosen (security review):** no format characters (Unicode Cf, the tag block) or variation selectors, so no hidden words can reach an AI reading the chat; the one exception is an emoji's zero-width joiner or presentation selector right after a visible character above Latin-1, which can't carry words. The AI's read strips them again.
+- **Chosen:** the AI reads chat as a read (`caw_chat_read`) and writes as a plain edit (`caw_chat_send`): the least surprising category for something people see that changes nothing in the song, as `caw_cue` is. A waiting request shows the text in memory only (its saved label is fixed, so no chat is kept in the connector's history), and its one-time allow is bound to a hash of that text, so approving one message never lets another through.
+
 ## 2026-12-09: Local project branches (owner's decision; the details are Claude's choices)
 
 - **Owner (2026-12-09):** "local branches that can be merged back so you can do experimentation without accidentally breaking something": a project can have branches on the device, each a full copy of the song; create, switch, merge into main, discard; `caw_branch` for the AI, whose guide says to branch before big or experimental changes; a minimal Branches… sheet in the project menu.

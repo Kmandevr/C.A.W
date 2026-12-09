@@ -1,5 +1,5 @@
 // Who is here, in the project's own screens: a member's avatar in its host-given colour, the strip of everyone in
-// the session, a track header's marks (selecting, recording, holding the lock) and the "downloading" chip for sounds
+// the session (with the chat's unread count), a track header's marks (selecting, recording, holding the lock) and the "downloading" chip for sounds
 // still on their way. Each shows the member's authenticated handle with the name it chose.
 import 'package:flutter/material.dart';
 
@@ -7,6 +7,7 @@ import '../../model/collab/link.dart';
 import '../../model/collab/session.dart';
 import '../motion.dart';
 import '../theme.dart';
+import 'chat_card.dart' show ChatUnreadBadge;
 
 /// The colour the host gives a member (one of the 16 `presenceColorOf` gives, spread over the theme's track colours
 /// and their lighter shades, so every theme draws them).
@@ -55,7 +56,8 @@ class MemberAvatar extends StatelessWidget {
   }
 }
 
-/// Everyone in the session as overlapping avatars, this device first; tapping opens the session sheet.
+/// Everyone in the session as overlapping avatars, this device first, with the unread chat count; tapping opens the
+/// session sheet.
 class PresenceStrip extends StatelessWidget {
   const PresenceStrip({super.key, required this.session, this.onTap, this.max = 5});
   final CollabSession session;
@@ -91,6 +93,10 @@ class PresenceStrip extends StatelessWidget {
                         padding: const EdgeInsets.only(left: 4),
                         child: Text('+$more', style: const TextStyle(fontSize: 11, color: Neon.dim)),
                       ),
+                      if (session.chatUnread > 0) ...[
+                        const SizedBox(width: 6),
+                        ChatUnreadBadge(count: session.chatUnread),
+                      ],
                       if (session.downloading case (final n, final p)?) ...[
                         const SizedBox(width: 6),
                         DownloadingChip(count: n, progress: p),

@@ -348,7 +348,7 @@ void main() {
         'caw_list_templates', 'caw_list_components', 'caw_propose_edit', 'caw_edit_status', 'caw_list_edits', 'caw_analyse',
         'caw_context', 'caw_read_notes', 'caw_harmony', 'caw_help', 'caw_list_presets', 'caw_component_params', 'caw_device_params',
         'caw_mix_check', 'caw_note', 'caw_music_guide', 'caw_context_files', 'caw_list_projects', 'caw_audition',
-        'caw_compare'];
+        'caw_compare', 'caw_chat_read'];
       const destructive = ['caw_apply_edit', 'caw_write_pattern', 'caw_undo_edit', 'caw_edit_notes',
         'caw_set_automation', 'caw_set_track', 'caw_set_song', 'caw_delete', 'caw_level', 'caw_master', 'caw_batch',
         'caw_arrange', 'caw_modulate', 'caw_branch'];

@@ -205,7 +205,7 @@ class TestMember implements MemoryEndpoint {
         successors = m.successors;
         if (m.state != null) state = m.state;
       case Refused():
-      case PresenceNotice() || LockAnswer() || BlobStatus() || BlobData() || BlobError() || AgentNotice() || AgentAnswer() || UndoAnswer():
+      case PresenceNotice() || LockAnswer() || BlobStatus() || BlobData() || BlobError() || AgentNotice() || AgentAnswer() || UndoAnswer() || ChatNotice() || ChatRefused():
         side.add(m);
         onSide?.call(m);
     }

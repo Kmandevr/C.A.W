@@ -16,7 +16,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:caw_collab/caw_collab.dart';
-import 'package:caw_collab/mcp.dart' show AgentIdentity;
+import 'package:caw_collab/mcp.dart' show AgentChatLine, AgentIdentity;
 import 'package:caw_services/sha256.dart';
 import 'package:flutter/foundation.dart';
 
@@ -376,6 +376,44 @@ class SongBridge extends ChangeNotifier implements AgentSessionSink {
   @override
   void dropAgent(AgentIdentity agent) => agents?.leave(agent.id);
 
+  /// [agent] as a member of the session, joined; else it is brought in (its join's failure, a name that cleans to
+  /// nothing say, is caught here and shows on its next try) and [StateError] says to try again, or why not.
+  LocalAgent _joinedAgent(AgentMembers a, AgentIdentity agent) {
+    final me = a.mine[agent.id];
+    if (me != null && me.status == AgentStatus.joined) return me;
+    if (me?.status == AgentStatus.refused) throw StateError('The host refused the AI as a member: ${me!.message ?? me.reason}');
+    unawaited(a.bring(agent.id, agent.name, grants: me?.grants).then<void>((_) {}, onError: (Object e) {
+      debugPrint('The AI could not join the session: $e');
+    }));
+    throw StateError('The AI is joining the session as its own member: try again in a moment');
+  }
+
+  @override
+  String? agentChatRefusal(AgentIdentity agent) {
+    final l = session.link, id = agents?.mine[agent.id]?.id;
+    return l is ChatLink && id != null ? (l as ChatLink).agentChatProblem(id) : null;
+  }
+
+  @override
+  List<AgentChatLine>? agentChat(AgentIdentity agent) {
+    if (!bridging || !session.hasChat) return null;
+    final mine = agents?.mine[agent.id]?.id;
+    return [
+      for (final e in session.chat)
+        AgentChatLine(id: e.id, from: e.member, label: session.chatSender(e).label, text: e.text, at: e.at, mine: e.member == mine),
+    ];
+  }
+
+  @override
+  void sendAgentChat(String text, AgentIdentity agent) {
+    final l = session.link, a = agents, c = _client;
+    if (!bridging || l is! ChatLink || a == null || c == null) throw StateError('No live session is open to chat in');
+    if (!c.hostSupportsChat) throw StateError('The session\'s host runs an older C.A.W without chat');
+    final me = _joinedAgent(a, agent);
+    final why = (l as ChatLink).sendChat(text, as: me.id);
+    if (why != null) throw StateError(why);
+  }
+
   @override
   void pushAgentEdit(ProjectDoc next, AgentIdentity agent) {
     final c = _client, a = agents;
@@ -383,12 +421,7 @@ class SongBridge extends ChangeNotifier implements AgentSessionSink {
     if (!c.hostSupportsAgents) {
       throw StateError('The session\'s host runs an older C.A.W that can\'t take AI members: the edit was not sent');
     }
-    final me = a.mine[agent.id];
-    if (me == null || me.status != AgentStatus.joined) {
-      if (me?.status == AgentStatus.refused) throw StateError('The host refused the AI as a member: ${me!.message ?? me.reason}');
-      unawaited(a.bring(agent.id, agent.name, grants: me?.grants));
-      throw StateError('The AI is joining the session as its own member: try again in a moment');
-    }
+    final me = _joinedAgent(a, agent);
     // This user's own edits go up first, as theirs, so none of them rides in the AI's.
     if (_dirty || _pushTimer != null) _push();
     // The AI's edit is what [next] has beyond the open project it was made on, not beyond the view: a change that

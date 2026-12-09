@@ -170,6 +170,14 @@ class AgentRequest {
   final EditPreview? preview;
   RequestStatus status = RequestStatus.pending;
 
+  /// What a call other than an edit will send, for the approval prompt (a chat message's text, cleaned and cut):
+  /// in memory only, never in [toJson] or [toStorage], so it is never saved with the request.
+  String? detail;
+
+  /// What a one-time allow of this request is bound to (a hash of [detail]'s full text): the next call is let
+  /// through only when it carries the same.
+  String? binding;
+
   /// Why it was denied, failed or couldn't be undone.
   String? reason;
 
@@ -182,7 +190,7 @@ class AgentRequest {
   final _settled = Completer<void>();
 
   bool get isEdit => preview != null;
-  List<String> get lines => preview?.lines ?? const [];
+  List<String> get lines => preview?.lines ?? (detail == null ? const [] : [detail!]);
 
   /// The native source changes, each with its whole text and a line diff, for the approval prompt.
   List<Map<String, Object?>> get nativeChanges => [
@@ -276,14 +284,20 @@ class AgentEditBook {
 
   /// Whether [agent] may run [tool] ([category]) now: the level or a rule lets it through, a one-time allow given
   /// after an earlier call timed out is used up, or the user is asked and the call waits for the answer.
-  Future<Gate> gate(AgentCategory category, String tool, AgentIdentity agent, {required String client, required String label}) async {
+  ///
+  /// [detail] is shown in the prompt and never saved ([AgentRequest.detail]); with [binding] a one-time allow lets
+  /// through only a call with the same binding (the same message, say), not any later call of the tool.
+  Future<Gate> gate(AgentCategory category, String tool, AgentIdentity agent,
+      {required String client, required String label, String? detail, String? binding}) async {
     if (settings().allows(category, tool, agent)) return const Gate._(true, null);
-    final key = _onceKey(category, tool, agent);
+    final key = _onceKey(category, tool, agent, binding);
     if (_once.remove(key)) return Gate._(true, _onceRequests.remove(key));
     _expire();
     if (pending.length >= maxPending) throw const EditRefused('Too many requests are waiting for the user: wait for answers');
     final r = AgentRequest._(_newId(), plainAiText(label), tool, category, agent, plainAiText(client, 64), _clock(),
-        workspace.projectId, null);
+        workspace.projectId, null)
+      ..detail = detail == null ? null : plainAiText(detail, 280)
+      ..binding = binding;
     _remember(r);
     _changes.add(r);
     await waitFor(r, Duration(seconds: settings().approvalWaitSeconds));
@@ -295,7 +309,8 @@ class AgentEditBook {
     return Gate._(false, r);
   }
 
-  static String _onceKey(AgentCategory c, String tool, AgentIdentity a) => '${a.id}/${c.wire}/$tool';
+  static String _onceKey(AgentCategory c, String tool, AgentIdentity a, [String? binding]) =>
+      '${a.id}/${c.wire}/$tool${binding == null ? '' : '/$binding'}';
 
   // ---------------------------------------------------------------------------------------------------------------
   // Checking
@@ -618,8 +633,8 @@ class AgentEditBook {
     if (r.isEdit) {
       _commit(r, fresh: true);
     } else {
-      _once.add(_onceKey(r.category, r.tool, r.agent));
-      _onceRequests[_onceKey(r.category, r.tool, r.agent)] = r;
+      _once.add(_onceKey(r.category, r.tool, r.agent, r.binding));
+      _onceRequests[_onceKey(r.category, r.tool, r.agent, r.binding)] = r;
       _settle(r, RequestStatus.allowed, null);
     }
     return r;
