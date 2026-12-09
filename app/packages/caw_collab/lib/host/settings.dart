@@ -2,6 +2,7 @@
 import '../blobs.dart';
 import '../limits.dart';
 import '../chat.dart' show ChatSettings, maxChatHistory;
+import '../play.dart' show PlaySettings;
 import '../presence.dart';
 import 'password.dart';
 import 'permissions.dart';
@@ -62,6 +63,7 @@ class HostSettings {
     this.limits = CollabLimits.standard,
     this.presence = const PresenceSettings(),
     this.chat = const ChatSettings(),
+    this.play = const PlaySettings(),
     this.blobTransfer = const BlobTransferSettings(),
   });
 
@@ -166,6 +168,9 @@ class HostSettings {
   /// Chat's rate and how many recent messages the host keeps in memory.
   final ChatSettings chat;
 
+  /// Play together's rates, how long a request waits and how far a start may be scheduled.
+  final PlaySettings play;
+
   /// Blob transfer's rate, unfinished uploads and send backlog.
   final BlobTransferSettings blobTransfer;
 
@@ -189,6 +194,8 @@ class HostSettings {
     if (chat.perSecond <= 0 || chat.burst < 1 || chat.history < 0 || chat.history > maxChatHistory) {
       return 'a chat setting is out of range (history at most $maxChatHistory, which members take)';
     }
+    final pp = play.problem;
+    if (pp != null) return pp;
     if (b.bytesPerSecond < 1 || b.burstBytes < blobChunkBytes || b.maxPartials < 1 || b.maxBacklogBytes < 0) {
       return 'a blob transfer setting is out of range (the burst must hold one chunk of $blobChunkBytes bytes)';
     }

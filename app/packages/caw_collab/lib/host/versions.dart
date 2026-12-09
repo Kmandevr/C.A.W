@@ -31,14 +31,18 @@ class ProtocolVersion {
 /// members (`agent_join`, `agent_leave`, `undo` and their answers, a presence's `as`, the welcome's `protocol`):
 /// additive, so 1.0 and 1.1 still admit each other, and neither side sends them to the other unless it said 1.1.
 /// 1.2 adds text chat (`chat` both ways, `chat_refused`; chat.dart), additive the same way: chat goes only to and
-/// from peers that said 1.2.
-const ProtocolVersion collabProtocol = ProtocolVersion(1, 2);
+/// from peers that said 1.2. 1.3 adds play together (`play`, `play_cmd` and `clock` both ways, `play_refused`;
+/// play.dart), additive the same way: its messages go only to and from peers that said 1.3.
+const ProtocolVersion collabProtocol = ProtocolVersion(1, 3);
 
 /// Whether a peer speaking [p] understands agent members and undo by author (1.1 and later).
 bool supportsAgents(ProtocolVersion? p) => p != null && (p.major > 1 || (p.major == 1 && p.minor >= 1));
 
 /// Whether a peer speaking [p] understands text chat (1.2 and later).
 bool supportsChat(ProtocolVersion? p) => p != null && (p.major > 1 || (p.major == 1 && p.minor >= 2));
+
+/// Whether a peer speaking [p] understands play together and clock pings (1.3 and later).
+bool supportsPlay(ProtocolVersion? p) => p != null && (p.major > 1 || (p.major == 1 && p.minor >= 3));
 
 /// A project format: the app's project `fileVersion` and the shared tree's schema hash.
 class ProjectFormat {

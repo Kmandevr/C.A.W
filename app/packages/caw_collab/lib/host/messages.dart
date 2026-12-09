@@ -9,6 +9,7 @@ import '../codec.dart';
 import '../ids.dart';
 import '../limits.dart';
 import '../ops.dart';
+import '../play.dart';
 import '../presence.dart';
 import 'agents.dart';
 import 'permissions.dart';
@@ -244,6 +245,47 @@ final class ChatSend extends ClientMessage {
   String get type => 'chat';
   @override
   Map<String, Object?> body() => {'n': counter, 'text': text, if (as != null) 'as': as};
+}
+
+/// Play together (protocol 1.3; play.dart): a request or an answer. [leader] names the member whose request an
+/// accept or decline answers; [rtt] is the sender's round trip to the host (µs) for the leader's start margin. The
+/// host stamps the member it admitted; there is no `as`, so an AI agent never leads or answers.
+final class PlaySend extends ClientMessage {
+  const PlaySend({required int epoch, required this.counter, required this.kind, this.leader, this.rtt}) : super(epoch);
+  final int counter;
+  final PlayAsk kind;
+  final String? leader;
+  final int? rtt;
+  @override
+  String get type => 'play';
+  @override
+  Map<String, Object?> body() => {'n': counter, 'k': kind.name, if (leader != null) 'leader': leader, if (rtt != null) 'rtt': rtt};
+}
+
+/// The leader's transport command (protocol 1.3): [step] in sixteenth steps, and for a start the host-clock time
+/// [at] (µs) it plays at; [join] marks a start only for followers not playing yet.
+final class PlayCommandSend extends ClientMessage {
+  const PlayCommandSend({required int epoch, required this.counter, required this.kind, required this.step, this.at, this.join = false})
+      : super(epoch);
+  final int counter;
+  final PlayCue kind;
+  final double step;
+  final int? at;
+  final bool join;
+  @override
+  String get type => 'play_cmd';
+  @override
+  Map<String, Object?> body() => {'n': counter, 'k': kind.name, 'step': step, if (at != null) 'at': at, if (join) 'join': true};
+}
+
+/// A clock ping (protocol 1.3): the host answers at once with its steady clock ([ClockPong]).
+final class ClockPing extends ClientMessage {
+  const ClockPing({required int epoch, required this.counter}) : super(epoch);
+  final int counter;
+  @override
+  String get type => 'clock';
+  @override
+  Map<String, Object?> body() => {'n': counter};
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -627,6 +669,75 @@ final class ChatRefused extends HostMessage {
   Map<String, Object?> body() => {'n': counter, 'reason': reason, 'message': message};
 }
 
+/// Play together's state (protocol 1.3), sent to every member who said 1.3 whenever it changes, and after a welcome
+/// while it is active; [why] names why it ended or a request closed ([PlayWhy]).
+final class PlayNotice extends HostMessage {
+  const PlayNotice({required int epoch, required this.state, this.why}) : super(epoch);
+  final PlayState state;
+  final String? why;
+  @override
+  String get type => 'play';
+  @override
+  Map<String, Object?> body() => {'state': state.toJson(), if (why != null) 'why': why};
+}
+
+/// The leader's command (protocol 1.3), stamped by the host with the leader it admitted ([from]), sent to its
+/// followers only.
+final class PlayCommandNotice extends HostMessage {
+  const PlayCommandNotice({required int epoch, required this.from, required this.kind, required this.step, this.at, this.join = false})
+      : super(epoch);
+  final String from;
+  final PlayCue kind;
+  final double step;
+  final int? at;
+  final bool join;
+  @override
+  String get type => 'play_cmd';
+  @override
+  Map<String, Object?> body() => {'from': from, 'k': kind.name, 'step': step, if (at != null) 'at': at, if (join) 'join': true};
+}
+
+/// The host refused this member's play-together message [counter]: [reason] is one of the constants below.
+final class PlayRefused extends HostMessage {
+  const PlayRefused({required int epoch, required this.counter, required this.reason, required this.message}) : super(epoch);
+  final int counter;
+  final String reason, message;
+
+  /// Faster than [PlaySettings] allow.
+  static const rate = 'rate';
+
+  /// Someone else leads or asks now.
+  static const busy = 'busy';
+
+  /// Nobody else connected can follow.
+  static const alone = 'alone';
+
+  /// The request answered is over.
+  static const stale = 'stale';
+
+  /// A command from a member who doesn't lead.
+  static const notLeader = 'not_leader';
+
+  /// A start too far from the host's clock.
+  static const invalid = 'invalid';
+
+  @override
+  String get type => 'play_refused';
+  @override
+  Map<String, Object?> body() => {'n': counter, 'reason': reason, 'message': message};
+}
+
+/// The host's answer to [ClockPing] [counter]: its steady clock [at] (µs) when it answered.
+final class ClockPong extends HostMessage {
+  const ClockPong({required int epoch, required this.counter, required this.at}) : super(epoch);
+  final int counter;
+  final int at;
+  @override
+  String get type => 'clock';
+  @override
+  Map<String, Object?> body() => {'n': counter, 'at': at};
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Codec
 
@@ -817,6 +928,20 @@ ClientMessage _client(Object? v, CollabLimits limits) {
       final text = _f<String>(v, 'text');
       if (text.length > maxChatChars * 2 + 64) _bad('a chat message is too long');
       return ChatSend(epoch: epoch, counter: _seqField(v, 'n'), text: text, as: _agentField(v, 'as'));
+    case 'play':
+      final kind = PlayAsk.byWire(_f<String>(v, 'k'));
+      if (kind == null) _bad('unknown play kind');
+      final leader = _opt<String>(v, 'leader');
+      if (leader != null && !AuthorIds.isValid(leader)) _bad('leader is not an author id');
+      if ((kind == PlayAsk.accept || kind == PlayAsk.decline) && leader == null) _bad('an answer names no leader');
+      final rtt = _opt<int>(v, 'rtt');
+      if (rtt != null && (rtt < 0 || rtt > maxPlayRttUs)) _bad('rtt is out of range');
+      return PlaySend(epoch: epoch, counter: _seqField(v, 'n'), kind: kind, leader: leader, rtt: rtt);
+    case 'play_cmd':
+      final (kind, step, at, join) = _playCue(v);
+      return PlayCommandSend(epoch: epoch, counter: _seqField(v, 'n'), kind: kind, step: step, at: at, join: join);
+    case 'clock':
+      return ClockPing(epoch: epoch, counter: _seqField(v, 'n'));
     default:
       _bad('unknown message ${v['t']}');
   }
@@ -921,7 +1046,35 @@ HostMessage _host(Object? v, CollabLimits limits) {
       final reason = _f<String>(v, 'reason'), message = _f<String>(v, 'message');
       if (reason.length > 64 || message.length > 1024) _bad('a chat refusal is too long');
       return ChatRefused(epoch: epoch, counter: _seqField(v, 'n'), reason: reason, message: message);
+    case 'play':
+      final why = _opt<String>(v, 'why');
+      if (why != null && !PlayWhy.all.contains(why)) _bad('unknown play why');
+      return PlayNotice(epoch: epoch, state: PlayState.fromJson(v['state']), why: why);
+    case 'play_cmd':
+      final from = _f<String>(v, 'from');
+      if (!AuthorIds.isValid(from)) _bad('from is not an author id');
+      final (kind, step, at, join) = _playCue(v);
+      return PlayCommandNotice(epoch: epoch, from: from, kind: kind, step: step, at: at, join: join);
+    case 'play_refused':
+      final reason = _f<String>(v, 'reason'), message = _f<String>(v, 'message');
+      if (reason.length > 64 || message.length > 1024) _bad('a play refusal is too long');
+      return PlayRefused(epoch: epoch, counter: _seqField(v, 'n'), reason: reason, message: message);
+    case 'clock':
+      final at = _f<int>(v, 'at');
+      if (at < 0 || at > maxPlayClockUs) _bad('a clock answer is out of range');
+      return ClockPong(epoch: epoch, counter: _seqField(v, 'n'), at: at);
     default:
       _bad('unknown message ${v['t']}');
   }
+}
+
+/// A transport command's kind, step, time and join flag, checked: a start needs a time (µs, at least 0).
+(PlayCue, double, int?, bool) _playCue(Map v) {
+  final kind = PlayCue.byWire(_f<String>(v, 'k'));
+  if (kind == null) _bad('unknown play command');
+  final step = _f<num>(v, 'step').toDouble();
+  if (!isPlayStep(step)) _bad('step is out of range');
+  final at = _opt<int>(v, 'at');
+  if (kind == PlayCue.start && (at == null || at < 0 || at > maxPlayClockUs)) _bad('a start names no time in range');
+  return (kind, step, kind == PlayCue.start ? at : null, _opt<bool>(v, 'join') ?? false);
 }

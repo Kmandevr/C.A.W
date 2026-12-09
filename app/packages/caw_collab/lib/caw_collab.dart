@@ -39,6 +39,7 @@ export 'net/path_switch.dart';
 export 'net/stun.dart';
 export 'net/websocket.dart' show WsClose;
 export 'ops.dart';
+export 'play.dart';
 export 'presence.dart';
 export 'schema.dart';
 export 'tree.dart';

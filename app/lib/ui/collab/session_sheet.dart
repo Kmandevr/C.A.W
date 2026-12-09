@@ -1,5 +1,5 @@
 // The live session sheet (behind the collaboration flag): host or join when in no session; while hosting the door,
-// invites, the chat and members; as a member the chat, the members and this device's copy rule; and leaving or
+// invites, the chat, play together and members; as a member the chat, play together, the members and this device's copy rule; and leaving or
 // ending, each a glass card of its own.
 import 'package:caw_collab/caw_collab.dart' show MemberCopies;
 import 'package:flutter/material.dart';
@@ -19,6 +19,7 @@ import 'hosting_status.dart';
 import 'invites_card.dart';
 import 'join_card.dart';
 import 'members_card.dart';
+import 'play_together_card.dart';
 import 'session_card.dart';
 
 /// Opens the session sheet for [session]; [tracks] are the project's tracks the host may assign.
@@ -83,6 +84,7 @@ class SessionSheet extends StatelessWidget {
       KnocksCard(session: session),
       InvitesCard(session: session),
       if (session.hasChat) ChatCard(session: session),
+      if (session.hasPlay) PlayTogetherCard(session: session),
       MembersCard(session: session, tracks: tracks),
       _leaveButton(context, hosting: true),
     ]);
@@ -110,6 +112,7 @@ class SessionSheet extends StatelessWidget {
         ],
       ),
       if (session.hasChat) ChatCard(session: session),
+      if (session.hasPlay) PlayTogetherCard(session: session),
       MembersCard(session: session, tracks: tracks),
       _leaveButton(context, hosting: false),
     ]);

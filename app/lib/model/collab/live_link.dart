@@ -72,7 +72,7 @@ class ReconnectBackoff {
       reason == Refused.wrongPassword ? 'The password is wrong.' : 'The session ended, or the host removed you.';
 }
 
-class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink, ChatLink {
+class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink, ChatLink, PlayLink {
   LiveCollabLink({
     required this.hosting,
     required this.discovery,
@@ -158,6 +158,7 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink, Ch
   PresenceView _presence = PresenceView();
   final _sender = PresenceSender();
   ChatLog _chat = ChatLog();
+  PlayClient? _play;
   CollabAssets? _assets;
   BlobUploader? _uploader;
   AgentMembers? _agents;
@@ -304,6 +305,34 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink, Ch
     if (!c.sendSide((epoch) => _chat.send(epoch, t, as: as))) return 'Not connected to the host right now: try again in a moment.';
     _changed();
     return null;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Play together (memory only)
+
+  static final _steady = Stopwatch()..start();
+
+  @override
+  int Function() playClockUs = () => _steady.elapsedMicroseconds;
+
+  @override
+  void Function(PlayCommandNotice command)? onPlayCommand;
+
+  @override
+  PlayClient? get playClient => (_phase == SessionPhase.hosting || _phase == SessionPhase.joined) && (_client?.hostSupportsPlay ?? false)
+      ? _play
+      : null;
+
+  @override
+  bool get playKnown => _client?.hostProtocol != null || _phase == SessionPhase.hosting;
+
+  @override
+  bool sendPlay(ClientMessage Function(int epoch) build) {
+    final c = _client;
+    if (c == null || !c.hostSupportsPlay) return false;
+    final sent = c.sendSide(build);
+    if (sent) _changed();
+    return sent;
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -608,6 +637,9 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink, Ch
     _presence = PresenceView(self: id.memberId);
     _presence.onChange = (_) => _changed();
     _chat = ChatLog(self: id.memberId)..onChange = _changed;
+    _play = PlayClient(self: id.memberId, nowUs: () => playClockUs())
+      ..onChange = _changed
+      ..onCommand = (c) => onPlayCommand?.call(c);
     _agents?.close();
     final agents = _agents = AgentMembers(client: client, key: id.deviceKey)..onChange = _changed;
     _chat.ownAgents = (m) => agents.ownerOf(m) == id.memberId;
@@ -617,6 +649,7 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink, Ch
       if (_myName.isNotEmpty) _sender.setAvatar(_myName);
       // Back after a dropped connection: what was made meanwhile goes up, transfers pick up where they were.
       if (client.drafts.any((d) => d.reason == null)) client.publishDrafts();
+      _play?.reset(); // the host sends its own state after the welcome; a new host has another clock
       _assets?.fetcher.connected();
       _uploader?.connected();
       unawaited(_agents?.joined());
@@ -628,6 +661,7 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink, Ch
       if (m is LockAnswer) _sender.answer(m);
       if (m is ChatNotice) _chat.apply(m);
       if (m is ChatRefused) _chat.refused(m);
+      _play?.receive(m);
       _agents?.receive(m);
       _assets?.fetcher.receive(m);
       _uploader?.receive(m);
@@ -937,6 +971,7 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink, Ch
     _assets = null;
     _presence.clear();
     _chat.clear();
+    _play = null;
     _invites.clear();
     _sessionId = null;
     _ownerId = null;
