@@ -11,6 +11,8 @@ import '../comping.dart' show midiCompAt;
 import '../pattern_doc.dart';
 import '../project.dart';
 import 'ai_music.dart';
+import '../swing.dart' show resolveSwing;
+import 'ai_swing.dart';
 
 /// What the user is looking at and where the playhead is: the app's state outside the project.
 class AgentView {
@@ -88,7 +90,8 @@ Map<String, Object?> agentContext(ProjectDoc p, CollabTree tree, AgentView view)
     for (final c in l.clips) {
       if (!view.selectedClips.contains(c.id)) continue;
       clips.add({'id': node('clip', c.id), 'kind': 'clip', 'track': node('track', l.id), 'pattern': node('pattern', c.patternId),
-        'start': agentPosition(p, c.startSteps.toDouble()), 'lengthBeats': c.lengthSteps / 4, ...clipTimes(p, c)});
+        'start': agentPosition(p, c.startSteps.toDouble()), 'lengthBeats': c.lengthSteps / 4, ...clipTimes(p, c),
+        'swing': swingReport(clipSwing(p, l, c))});
     }
     for (final c in l.audioClips) {
       if (!view.selectedClips.contains(c.id)) continue;
@@ -106,6 +109,24 @@ Map<String, Object?> agentContext(ProjectDoc p, CollabTree tree, AgentView view)
       if (p.tempoMap.length > 1) 'map': [for (final t in p.tempoMap) t.toJson()],
     },
     'timeSignature': {'num': sig.num, 'den': sig.den},
+    // Swing (a playback setting: the notes keep their written places): the song's, and every part with its own.
+    'swing': {
+      'song': swingReport(p.swing),
+      'tracks': [
+        for (final l in p.layers)
+          if (l.swing != null) {'id': node('track', l.id), 'name': l.name, 'swing': swingSettingReport(l.swing)},
+      ],
+      'patterns': [
+        for (final m in p.modules)
+          if (m.swing != null) {'id': node('pattern', m.id), 'name': m.name, 'swing': swingSettingReport(m.swing)},
+      ],
+      'clips': [
+        for (final l in p.layers)
+          for (final c in l.clips)
+            if (c.swing != null) {'id': node('clip', c.id), 'track': node('track', l.id), 'swing': swingSettingReport(c.swing)},
+      ],
+      'note': 'nearest first: clip, pattern, track, song; caw_set_swing changes it',
+    },
     if (p.timeSignatures.length > 1)
       'timeSignatures': [for (final s in p.timeSignatures) {'bar': s.bar + 1, 'num': s.num, 'den': s.den}],
     'loop': p.hasLoopRange
@@ -124,7 +145,8 @@ Map<String, Object?> agentContext(ProjectDoc p, CollabTree tree, AgentView view)
     },
     'warnings': loopWarnings(p),
     'selection': {
-      'tracks': [if (track != null) {'id': node('track', track.id), 'name': track.name}],
+      'tracks': [if (track != null) {'id': node('track', track.id), 'name': track.name,
+        'swing': swingReport(resolveSwing([track.swing, p.swing]))}],
       'clips': clips,
       'notes': notes == null
           ? null

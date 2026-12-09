@@ -188,6 +188,7 @@ class RollToolbar extends StatelessWidget {
             rollMenuHead('Notes'),
             const PopupMenuItem(value: 'note', child: Text('Note extras… (I, or hold a note)')),
             const PopupMenuItem(value: 'run:roll.notes.quantizeSheet', child: Text('Quantize…')),
+            const PopupMenuItem(value: 'swing', child: Text('Swing…')),
             const PopupMenuItem(value: 'run:roll.gen.tremolo', child: Text('Tremolo…')),
             const PopupMenuItem(value: 'run:roll.gen.vibrato', child: Text('Vibrato…')),
             rollMenuHead('Tools'),

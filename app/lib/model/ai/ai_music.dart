@@ -14,6 +14,7 @@ import '../device_names.dart';
 import '../pattern_doc.dart';
 import '../project.dart';
 import 'ai_actions.dart';
+import 'ai_swing.dart';
 import 'music_theory.dart';
 
 double _r(double v, [int places = 3]) {
@@ -340,8 +341,11 @@ Map<String, Object?>? readNotes(ProjectDoc p, CollabTree t, String node) {
     'played_by': [
       for (final (l, c) in _clips(p))
         if (c.patternId == m.id) {'clip': nodeOf('clip', c.id), 'track': nodeOf('track', l.id), 'track_name': l.name,
-          ...clipTimes(p, c)},
+          ...clipTimes(p, c), 'swing': swingReport(clipSwing(p, l, c))},
     ],
+    // The pattern's own swing; each clip in played_by gives the swing it plays with. The notes above are where they
+    // are written: swing moves the off-beats late as they play.
+    'swing': swingSettingReport(m.swing),
   };
 }
 

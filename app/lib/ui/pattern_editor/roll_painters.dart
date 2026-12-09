@@ -368,7 +368,12 @@ class _RollPainter extends CustomPainter {
     this.lengthOf,
     this.ghost,
     this.motion,
+    this.swing = Swing.straight,
   }) : super(repaint: motion?.anim);
+
+  /// The swing the notes play with (the clip's, pattern's, track's or song's): each note whose played place differs
+  /// from its written one gets a thin outline there, which follows the Swing slider as it moves.
+  final Swing swing;
   final _RollMotion? motion; // an edit animation under way
   // A stretch in progress: the notes' edge (end 1, start -1) is drawn [lag] px past its snapped place.
   final double lag;
@@ -470,6 +475,23 @@ class _RollPainter extends CustomPainter {
         canvas.drawRRect(r, Paint()..color = Neon.blue.withValues(alpha: 0.13));
         canvas.drawRRect(r, Paint()..color = Neon.blue.withValues(alpha: 0.35)
           ..style = PaintingStyle.stroke..strokeWidth = 0.8);
+      }
+    }
+    // Swing: where each note plays, outlined, before the notes (which stay where they are written, to edit).
+    if (swing.on) {
+      final played = swungNotes([for (final n in doc.notes) (at: n.at.toDouble(), len: n.len.toDouble(), pitch: n.pitch, slideTo: -1)],
+          swing, limit: doc.lengthSteps(beatsPerBar).toDouble());
+      final outline = Paint()
+        ..color = color.withValues(alpha: 0.75)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2;
+      for (var i = 0; i < doc.notes.length; i++) {
+        final n = doc.notes[i], q = played[i];
+        if (q.at == n.at.toDouble() && q.len == n.len.toDouble()) continue;
+        final x = q.at * pxPerStep - scrollX, nw = math.max(3.0, q.len * pxPerStep - 1);
+        final y = (127 - n.pitch.round()) * rowH - scrollY;
+        if (x > w || x + nw < 0 || y > h || y + rowH < 0) continue;
+        canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x, y + 2, nw, rowH - 4), const Radius.circular(3)), outline);
       }
     }
     // Notes: layer colour, brighter when louder; white outline when selected; a dot when it has extras.
@@ -687,6 +709,7 @@ class _RollPainter extends CustomPainter {
   @override
   bool shouldRepaint(_RollPainter o) =>
       !identical(o.doc, doc) ||
+      o.swing != swing ||
       o.length != length ||
       o.bars != bars ||
       o.origin != origin ||

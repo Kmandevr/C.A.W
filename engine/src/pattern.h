@@ -71,6 +71,9 @@ struct Pattern {
     std::vector<PatternNote> notes;    // sorted by start; same start keeps the written order
     std::vector<PatternEvent> events;  // sorted by step, starts before ends at the same step
     std::vector<NoteExpression> expressions;  // notes with bend, press, timbre or vib point here (PatternNote::extra)
+    // The swing its notes were moved by (swing.h; 0 straight): an arrangement carries its track's (the track's own,
+    // else the song's). The instrument's transport reports it, so Rook finds a swung note's straight 16th.
+    int swingAmount = 0, swingGrid = 16;
 
     // The pattern's length in steps for a meter of `beatsPerBar` beats.
     int steps(int beatsPerBar) const;

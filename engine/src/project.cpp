@@ -364,6 +364,10 @@ bool parseProject(std::string_view text, ProjectSpec& out, std::string& error) {
     };
     out.seed = static_cast<uint32_t>(clampd(root.number("seed", 0), 0, 4294967295.0));
     out.master = clampd(root.number("master", 0.7), 0, kMaxMixGain);
+    if (!readSwing(root.get("swing"), out.swing, error)) {
+        error = "project: " + error;
+        return false;
+    }
 
     if (const Json* deps = root.get("dependencies"); deps && deps->type == Json::Type::Array) {
         if (deps->arr.size() > 4096) {
@@ -412,6 +416,10 @@ bool parseProject(std::string_view text, ProjectSpec& out, std::string& error) {
             ModuleSpec spec;
             spec.id = m.string("id");
             spec.source = m.string("source");
+            if (!readSwing(m.get("swing"), spec.swing, error)) {
+                error = "module '" + spec.id + "': " + error;
+                return false;
+            }
             // Ids with control characters are left out: the engine names its internal modules with them.
             bool control = false;
             for (unsigned char ch : spec.id) control = control || ch < 0x20;
@@ -512,6 +520,10 @@ bool parseProject(std::string_view text, ProjectSpec& out, std::string& error) {
             }
             spec.pattern = l.string("pattern");
             spec.parentId = l.string("parent");
+            if (!readSwing(l.get("swing"), spec.swing, error)) {
+                error = layerName + ": " + error;
+                return false;
+            }
             if (const Json* output = l.get("output"); output && output->type != Json::Type::Null) {
                 if (output->type != Json::Type::String) {
                     error = layerName + ": output must be a bus folder's id, \"@master\", or \"\" for its folder's bus (or the master)";
@@ -583,6 +595,10 @@ bool parseProject(std::string_view text, ProjectSpec& out, std::string& error) {
                     }
                     clip.loop = c.boolean("loop", true);
                     clip.mute = c.boolean("mute", false);
+                    if (!readSwing(c.get("swing"), clip.swing, error)) {
+                        error = clipName + ": " + error;
+                        return false;
+                    }
                     if (!clip.pattern.empty()) spec.clips.push_back(std::move(clip));
                 }
             }

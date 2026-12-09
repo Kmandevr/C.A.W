@@ -133,7 +133,15 @@
         long step = -1;
         if (grid) {
             sixteenth = 15.0 / tr->tempo;
-            const double pos = (tr->beat + at / sr_ * tr->tempo / 60.0) * 4.0;
+            double pos = (tr->beat + at / sr_ * tr->tempo / 60.0) * 4.0;
+            // The track's swing (the project's, the track's own) moved the note late: its straight 16th is where the
+            // pad's own swing, groove and accents start from, so they add to the project swing (docs/engine.md).
+            if (tr->swingAmount > 0) {
+                Swing swing;
+                swing.amount = static_cast<int>(tr->swingAmount > 100 ? 100 : tr->swingAmount);
+                swing.grid = tr->swingGrid == 8 ? 8 : 16;
+                pos = unswingStep(pos, swing);
+            }
             const double nearest = std::floor(pos + 0.5);
             if (std::fabs(pos - nearest) < 0.15) step = static_cast<long>(nearest);
         }

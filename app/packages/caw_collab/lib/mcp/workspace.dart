@@ -167,8 +167,11 @@ const double agentMaxTrackGain = 3.9810717055349722;
 /// `master` or `default` (its folder's bus, else the master); [sends] add, change or remove its sends.
 class SetTrackAction extends AgentAction {
   const SetTrackAction({required this.track, this.name, this.volume, this.pan, this.mute, this.solo, this.color,
-      this.output, this.sends = const [], this.parent, this.index, this.lengthBeats});
+      this.output, this.sends = const [], this.parent, this.index, this.lengthBeats, this.swing});
   final String track;
+
+  /// The track's swing: its own, straight ("off") or the song's ("follow").
+  final AgentSwing? swing;
 
   /// Its place among the tracks of its folder (or of the song), 0 first; past the end: last.
   final int? index;
@@ -553,8 +556,11 @@ class AgentMarker {
 /// [loopEnd]; [clearLoop] removes it) and [markers].
 class SetSongAction extends AgentAction {
   const SetSongAction({this.key, this.masterVolume, this.loopOn, this.loopStart, this.loopEnd, this.clearLoop = false,
-      this.markers = const [], this.aiNote});
+      this.markers = const [], this.aiNote, this.swing});
   final String? key;
+
+  /// The song's swing, which every pattern clip plays with unless its track, pattern or clip has its own.
+  final AgentSwing? swing;
 
   /// The project's AI note, whole ('' clears it).
   final String? aiNote;
@@ -581,6 +587,53 @@ class DuplicatePatternAction extends AgentAction {
 
   /// The range in the pattern's bars (1-based, both included), when given instead of steps.
   final int? fromBar, toBar;
+/// A swing setting an AI gives: [follow] (the part follows the next scope out: clip, pattern, track, song), [off]
+/// (straight), or its own [amount] 0..100 % (100 a full triplet feel) on [grid] 8 or 16 with [offGrid] "snap",
+/// "proportional" or null (auto: snap for 1/8 at 50 % and over). A playback setting: no note moves in a pattern.
+class AgentSwing {
+  const AgentSwing({this.follow = false, this.off = false, this.amount = 0, this.grid = 16, this.offGrid});
+  final bool follow, off;
+  final int amount, grid;
+  final String? offGrid;
+
+  /// The JSON schema of a swing argument.
+  static const Map<String, Object?> schema = {
+    'description': '"off" (straight), "follow" (the next scope out: clip, pattern, track, song) or '
+        '{amount 0-100 %: 100 is a full triplet feel, grid "1/8" or "1/16", offgrid "snap" or "proportional"}',
+    'anyOf': [
+      {'type': 'string', 'enum': ['off', 'follow']},
+      {'type': 'object', 'properties': {
+        'amount': {'type': 'integer', 'minimum': 0, 'maximum': 100},
+        'grid': {'type': 'string', 'enum': ['1/8', '1/16']},
+        'offgrid': {'type': 'string', 'enum': ['snap', 'proportional', 'auto']},
+      }, 'required': ['amount'], 'additionalProperties': false},
+    ],
+  };
+
+  static AgentSwing parse(Object? v) {
+    if (v == 'off') return const AgentSwing(off: true);
+    if (v == 'follow') return const AgentSwing(follow: true);
+    if (v is! Map) throw ArgumentError('swing is "off", "follow" or {amount, grid?, offgrid?}');
+    final a = v['amount'], g = v['grid'] ?? '1/16', o = v['offgrid'];
+    if (a is! num || !a.isFinite || a != a.roundToDouble() || a < 0 || a > 100) {
+      throw ArgumentError('swing amount is a whole number from 0 to 100 (%; 100 is a full triplet feel)');
+    }
+    if (g != '1/8' && g != '1/16') throw ArgumentError('swing grid is "1/8" or "1/16"');
+    if (o != null && o != 'snap' && o != 'proportional' && o != 'auto') {
+      throw ArgumentError('swing offgrid is "snap", "proportional" or "auto"');
+    }
+    return AgentSwing(amount: a.toInt(), grid: g == '1/8' ? 8 : 16, offGrid: o == 'auto' ? null : o as String?);
+  }
+
+  String get label => follow ? 'follow' : off ? 'straight' : '$amount % ${grid == 8 ? '1/8' : '1/16'}';
+}
+
+/// Sets the swing of the song ([project]) and of parts by node id ([ids]: tracks, clips or patterns), in one edit.
+class SetSwingAction extends AgentAction {
+  const SetSwingAction({this.project = false, this.ids = const [], required this.swing});
+  final bool project;
+  final List<String> ids;
+  final AgentSwing swing;
 }
 
 /// Deletes nodes by id: tracks (those inside a folder move up), clips, audio clips, devices, patterns no clip plays,

@@ -31,6 +31,7 @@ import 'ai_bounce.dart' show applyBounce;
 import 'ai_edits.dart';
 import 'ai_mix.dart' show applyLevel, applyMasterChain;
 import 'ai_native.dart';
+import 'ai_swing.dart';
 import 'ai_music.dart' as music;
 import 'ai_render.dart';
 import 'ai_studio.dart';
@@ -839,6 +840,7 @@ class AppAgentWorkspace implements AgentWorkspace, AgentTransport, AgentProjectL
             ..color = color
             ..ownColor = true;
         }
+        if (action.swing case final s?) l.swing = swingSetting(s);
         if (action.parent case final parent?) _moveTrack(copy, current, l, parent);
         applyRouting(copy, current, l, action);
         applyTrackPlace(copy, l, action);
@@ -905,6 +907,8 @@ class AppAgentWorkspace implements AgentWorkspace, AgentTransport, AgentProjectL
         applySetClip(copy, current, action, host.view);
       case SetSongAction():
         applySetSong(copy, action, host.view);
+      case SetSwingAction():
+        applySetSwing(copy, current, action);
       case DeleteAction():
         applyDelete(copy, current, action);
       case DuplicatePatternAction():
