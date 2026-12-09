@@ -688,7 +688,7 @@ In a live session every remote edit re-sends the whole project through `caw_engi
 
 **Where it runs [Fact, app code, 2026-12-09]:** the app's `Engine.setProject` hands the JSON to the native worker pool (`NativeEngineWorkPool.submitProject`, `engine/src/worker_api.cpp`), one call at a time. So `caw_engine_set_project` blocks a native worker, not the UI isolate. On the UI isolate is only the JSON encode (`_engineJson`, `app/lib/model/app_state/engine_sync.dart`), which this mode does not time.
 
-**The mode:** `caw_bench SECONDS 603 [--frames N] [--runs N] [--rate EDITS_PER_SECOND] [--same-thread on] [--label TEXT] [--md PATH]` (`engine/bench/set_project_cost.cpp`; defaults 256 frames, 3 runs, 20 edits a second).
+**The mode:** `caw_bench SECONDS 603 [--frames N] [--runs N] [--rate EDITS_PER_SECOND] [--same-thread on] [--hash on] [--label TEXT] [--md PATH]` (`engine/bench/set_project_cost.cpp`; defaults 256 frames, 3 runs, 20 edits a second; `--hash on` prints a hash of every output sample per row, for a change that must not move one).
 - **Projects.**
   - Small: `three_tracks` with two volume lanes and one effect lane (3 tracks, 8 components, 4 KB of JSON).
   - Typical: `song16` with a volume lane on every track and eight effect lanes (16 tracks, two buses, 65 components, 24 lanes, 20 KB).
@@ -701,35 +701,31 @@ In a live session every remote edit re-sends the whole project through `caw_engi
   - *Control* is each set_project. It runs on its own thread, as in the app, while the audio loop spins: on the audio loop's own core (`--same-thread on`) it would empty that core's caches before the swap. *Swap* is the callback right after it.
 - The mix graph runs serially.
 
-**[Fact] Linux x64 VM (4 vCPUs, Intel Xeon 2.1 GHz, shared and noisy), GCC 13.3 Release, 2026-12-09, `caw_bench 3 603 --runs 3`.** Times in µs: median / max (callbacks: median / p99 / max). The budget is 5,333 µs.
+**[Fact] Linux x64 VM (4 vCPUs, Intel Xeon 2.1 GHz, shared and noisy), GCC 13.3 Release, 2026-12-09, `caw_bench 3 603 --runs 3`.** *Before* is `552c571`, where every project update marked every kept component. *After* is the change below, where an update marks only the components it changes. Times in µs, median / max; the budget is 5,333 µs. The no-edit callback median is the baseline each swap callback is compared with (before / after).
 
-| Project | Parse | Cold load | Edit | Control | Swap callback | Callbacks |
-|---|---:|---:|---|---:|---:|---:|
-| small | 124 | 25,937 / 31,936 | none | - | - | 280 / 648 / 1,543 |
-| | | | unchanged | 626 / 6,911 | 882 / 5,470 | 297 / 1,402 / 5,470 |
-| | | | knob | 681 / 7,947 | 1,101 / 2,720 | 322 / 1,416 / 5,479 |
-| | | | note | 792 / 3,801 | 1,238 / 3,599 | 342 / 1,568 / 3,599 |
-| | | | device | 1,097 / 3,026 | 683 / 8,597 | 248 / 899 / 8,597 |
-| typical | 577 | 76,282 / 81,657 | none | - | - | 1,458 / 2,551 / 25,462 |
-| | | | unchanged | 2,523 / 8,816 | 4,182 / 7,935 | 1,420 / 6,021 / 7,935 |
-| | | | knob | 3,141 / 6,919 | 5,860 / 11,835 | 2,087 / 7,730 / 11,835 |
-| | | | note | 3,392 / 7,044 | 6,793 / 9,568 | 2,278 / 8,119 / 9,568 |
-| | | | device | 3,655 / 9,712 | 6,234 / 10,724 | 2,210 / 8,111 / 10,724 |
-| large | 1,514 | 260,190 / 310,555 | none | - | - | 7,496 / 12,365 / 15,386 |
-| | | | unchanged | 9,471 / 22,582 | 26,843 / 38,108 | 9,208 / 34,017 / 38,108 |
-| | | | knob | 9,878 / 20,500 | 25,744 / 41,138 | 8,600 / 32,183 / 41,138 |
-| | | | note | 10,114 / 18,544 | 23,952 / 38,431 | 8,274 / 30,954 / 38,431 |
-| | | | device | 11,034 / 22,450 | 23,736 / 36,825 | 8,167 / 30,881 / 36,825 |
+| Project | Edit | Control before | Control after | Swap callback before | Swap callback after |
+|---|---|---:|---:|---:|---:|
+| small (no edits: 280 / 290) | unchanged | 626 / 6,911 | 533 / 5,514 | 882 / 5,470 | 378 / 1,176 |
+| | knob | 681 / 7,947 | 524 / 1,247 | 1,101 / 2,720 | 314 / 1,139 |
+| | note | 792 / 3,801 | 581 / 3,867 | 1,238 / 3,599 | 290 / 729 |
+| | device | 1,097 / 3,026 | 1,016 / 3,669 | 683 / 8,597 | 322 / 1,236 |
+| typical (no edits: 1,458 / 1,826) | unchanged | 2,523 / 8,816 | 2,325 / 10,095 | 4,182 / 7,935 | 1,670 / 3,640 |
+| | knob | 3,141 / 6,919 | 2,519 / 12,028 | 5,860 / 11,835 | 1,911 / 4,921 |
+| | note | 3,392 / 7,044 | 2,864 / 9,297 | 6,793 / 9,568 | 2,316 / 4,475 |
+| | device | 3,655 / 9,712 | 3,069 / 10,751 | 6,234 / 10,724 | 2,030 / 5,727 |
+| large (no edits: 7,496 / 7,807) | unchanged | 9,471 / 22,582 | 7,937 / 23,011 | 26,843 / 38,108 | 7,941 / 13,795 |
+| | knob | 9,878 / 20,500 | 8,272 / 13,813 | 25,744 / 41,138 | 7,727 / 15,538 |
+| | note | 10,114 / 18,544 | 7,969 / 17,074 | 23,952 / 38,431 | 7,596 / 20,574 |
+| | device | 11,034 / 22,450 | 7,626 / 18,345 | 23,736 / 36,825 | 6,487 / 13,528 |
 
-A cold load's first callback is cheap (small 19 µs, typical 48, large 176): chains are built and reset on the control thread. The large project is over the budget serially even without edits; it is in the table for scale.
+The change leaves these the same: parse (small 124-146 µs, typical 489-577, large about 1,520) and cold load (small 26-27 ms, typical 76-80 ms, large 260-267 ms). A cold load's first callback is cheap (small about 18 µs, typical about 50, large 163-176): chains are built and reset on the control thread. The large project is over the budget serially even without edits; it is in the table for scale. The maxima move a lot between runs on this shared VM (typical with no edits read 25 ms and 19 ms once), so compare medians.
 
-**Findings.**
-- **Control thread.** A typical edit costs 2.5–3.7 ms (median by kind) and up to about 10 ms. Parsing is about 0.6 ms of that. **[Inference, perf flat profile, x86-64, edits every callback]** most of the rest re-checks every kept chain's values: `firstValueChange`, then `setValues`, each parameter of every component looked up and constrained twice.
-- **Audio thread: every edit costs a spike, even an unchanged resend.** The swap callback is 3–5 times a normal one: typical 4.2–6.8 ms against a 1.46 ms median, so over the budget for knob, note and device edits on this box; large 24–27 ms against 7.5 ms.
-  - **[Fact, source and perf]** The cause: `Engine::setProjectImpl` calls `ComponentChain::setValues` on every kept chain. That bumps every entry's generation even when no value changed, so the next callback's `resolveEntry` re-resolves every parameter of every component in the project (`ParameterResolver::resolve` was 19 % of all samples).
-  - **[Fact, an experiment on this box, not committed, 1 s × 1 run]** With `setValues` skipping entries that have nothing new, the swap callback fell to typical 1.7–2.3 ms against 1.9 ms without edits, and large 5.7–6.5 ms against 5.5 ms.
+**What the audio thread paid, and the change.**
+- **Before.** The swap callback was 3 to 5 times a normal one, for every edit, even an unchanged resend: typical 4.2–6.8 ms, over the budget for knob, note and device edits; large 24–27 ms. **[Fact, source and perf]** `Engine::setProjectImpl` calls `ComponentChain::setValues` on every chain it keeps, and `setValues` marked every component (bumped the generation the audio thread checks) even when no value changed. So the next callback's `resolveEntry` re-resolved every parameter of every component in the project. `ParameterResolver::resolve` was 19 % of all samples.
+- **After (2026-12-09, [decisions](decisions.md)).** `setValues` stores and marks only a component whose values or host data changed. `planValues` works each value out once, replacing the separate `firstValueChange` and `setValues` passes. The swap callback is now within this box's noise of a normal one: typical 1.7–2.3 ms against a 1.8 ms median, large 6.5–7.9 ms against 7.8 ms.
+- **Nothing heard changed [Fact].** `caw_bench 603 --hash on` hashes every output sample of each project and edit kind. All 15 rows hash the same before and after (1 s × 2 runs and 3 s × 1 run). The full ctest, with its reference renders and compat tables, passes with no file changed. `engine/tests/chain_values_test.cpp` checks three things: a resend marks nothing; a changed knob ramps with no step, and resends before or during its ramp change no sample; and an engine with a volume lane, an effect lane and an LFO link plays the same samples whether its project is resent every third callback or not.
 
-**Against the 3 ms threshold.** A typical project's knob, note and device edits cost 3.1–3.7 ms (median) on the control thread here, over the threshold. **[Assumption]** The S22+'s cores are slower, so the phone pays more. CI's Android arm64 row will give an Arm figure. By the rule, `caw_engine_set_layer` is indicated.
-- **[Proposal]** First, `setValues` should store and bump only the entries whose values changed (the experiment above). It removes the audio-thread spike that a listener would hear at every remote edit, whether or not `caw_engine_set_layer` is built. It needs an audio review for the touch and ramp rules in `resolveEntry`.
-- **[Proposal]** Then decide on `caw_engine_set_layer` from the control-thread numbers (this box and CI's Arm rows). Applying one layer's spec would skip the per-chain re-check of the others, which is most of the control cost.
-- Not built in this change.
+**Control thread.** A typical edit now costs 2.3–3.1 ms (median by kind) and up to about 12 ms. Parsing is about 0.5 ms of that. **[Inference, perf flat profile, x86-64, before the change]** most of the rest goes on re-checking every kept chain's values and rebuilding the per-layer state that `setProjectImpl` diffs.
+
+**Against the 3 ms threshold.** On this box a typical project's knob and note edits are now under 3 ms (2.5 and 2.9 ms), and device edits are at it (3.1 ms). **[Assumption]** The S22+'s cores are slower, so the phone pays more; CI's Android arm64 row gives an Arm figure. The audible part is fixed. What remains is control-thread time on the native worker, which blocks neither the UI isolate nor the audio thread: 20 edits a second at 3 ms is about 6 % of one core.
+- **[Proposal, not built]** `caw_engine_set_layer` would skip re-checking the other layers, which is most of the remaining control cost. Decide it from CI's Arm numbers, as a control-thread saving, not a sound fix: the rule's 3 ms is passed only by device edits here.

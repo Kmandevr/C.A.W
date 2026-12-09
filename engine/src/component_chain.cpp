@@ -491,21 +491,27 @@ std::unique_ptr<ComponentChain> ComponentChain::make(const ModuleRegistry& regis
     return chain;
 }
 
-bool ComponentChain::valuesChange(const std::vector<ComponentSpec>& specs) const noexcept {
-    return firstValueChange(specs) != -1;
+bool ComponentChain::sameComponents(const std::vector<ComponentSpec>& specs, double sampleRate) const noexcept {
+    if (specs.size() != entries_.size() || sampleRate != sampleRate_) return false;
+    for (std::size_t i = 0; i < specs.size(); ++i)
+        if (specs[i].id != entries_[i]->id || componentStructure(specs[i]) != entries_[i]->structure) return false;
+    return true;
 }
 
-int ComponentChain::firstValueChange(const std::vector<ComponentSpec>& specs) const noexcept {
-    int first = -1;
-    for (std::size_t i = 0; i < specs.size() && i < entries_.size(); ++i) {
-        if (entries_[i]->hostSig != hostSignature(specs[i])) return -2;  // samples or host data: the whole chain
-        if (first >= 0) continue;
-        const Entry& e = *entries_[i];
-        const ModuleDescriptor& d = e.processor->descriptor();
-        try {  // each value as setValues would store it (the last one named wins)
-            std::vector<double> values(d.parameterCount);
+ComponentChain::ValuesPlan ComponentChain::planValues(const std::vector<ComponentSpec>& specs) const noexcept {
+    ValuesPlan plan;
+    try {
+        const std::size_t n = std::min(specs.size(), entries_.size());
+        plan.bits.resize(n);
+        plan.hostSigs.resize(n);
+        plan.first = -1;
+        std::vector<double> values;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Entry& e = *entries_[i];
+            const ModuleDescriptor& d = e.processor->descriptor();
+            values.assign(d.parameterCount, 0.0);
             for (uint32_t k = 0; k < d.parameterCount; ++k) values[k] = d.parameters[k].defaultValue;
-            for (const auto& [name, v] : specs[i].params) {
+            for (const auto& [name, v] : specs[i].params) {  // the last one named wins
                 if (!e.index.empty()) {
                     const auto it = e.index.find(std::string_view(name));
                     if (it != e.index.end()) values[static_cast<size_t>(it->second)] = v;
@@ -514,61 +520,63 @@ int ComponentChain::firstValueChange(const std::vector<ComponentSpec>& specs) co
                         if (d.parameters[k].id == name) values[k] = v;
                 }
             }
-            for (uint32_t k = 0; k < d.parameterCount && first < 0; ++k)
-                if (e.held[k].load(std::memory_order_relaxed) != toBits(constrainParameter(d.parameters[k], values[k])))
-                    first = static_cast<int>(i);
-        } catch (...) {
-            return -2;
+            std::vector<uint64_t>& bits = plan.bits[i];
+            bits.resize(d.parameterCount);
+            bool differs = false;
+            for (uint32_t k = 0; k < d.parameterCount; ++k) {
+                bits[k] = toBits(constrainParameter(d.parameters[k], values[k]));
+                differs = differs || e.held[k].load(std::memory_order_relaxed) != bits[k];
+            }
+            plan.hostSigs[i] = hostSignature(specs[i]);
+            if (plan.hostSigs[i] != e.hostSig) plan.first = -2;  // samples or host data: the whole chain
+            else if (plan.first == -1 && (differs || e.bypass.load(std::memory_order_relaxed) != specs[i].bypass ||
+                                          e.autoGain.load(std::memory_order_relaxed) != (specs[i].autoGain && effectChain())))
+                plan.first = static_cast<int>(i);
         }
-        if (e.bypass.load(std::memory_order_relaxed) != specs[i].bypass ||
-            e.autoGain.load(std::memory_order_relaxed) != (specs[i].autoGain && effectChain()))
-            first = static_cast<int>(i);
+        plan.ok = true;
+    } catch (...) {
+        plan = ValuesPlan{};
     }
-    return first;
+    return plan;
 }
 
-bool ComponentChain::sameComponents(const std::vector<ComponentSpec>& specs, double sampleRate) const noexcept {
-    if (specs.size() != entries_.size() || sampleRate != sampleRate_) return false;
-    for (std::size_t i = 0; i < specs.size(); ++i)
-        if (specs[i].id != entries_[i]->id || componentStructure(specs[i]) != entries_[i]->structure) return false;
-    return true;
+void ComponentChain::storeValues(Entry& e, const ComponentSpec& spec) noexcept {
+    const ModuleDescriptor& d = e.processor->descriptor();
+    for (uint32_t k = 0; k < d.parameterCount; ++k) {
+        double value = d.parameters[k].defaultValue;
+        for (const auto& [name, v] : spec.params)
+            if (d.parameters[k].id == name) value = v;
+        e.held[k].store(toBits(constrainParameter(d.parameters[k], value)), std::memory_order_relaxed);
+    }
 }
 
-void ComponentChain::setValues(const std::vector<ComponentSpec>& specs) noexcept {
+void ComponentChain::setValues(const std::vector<ComponentSpec>& specs, const ValuesPlan& plan) noexcept {
     for (std::size_t i = 0; i < specs.size() && i < entries_.size(); ++i) {
         Entry& e = *entries_[i];
-        const ModuleDescriptor& d = e.processor->descriptor();
-        bool done = false;
-        if (!e.index.empty()) {  // a long list: each named value looked up once (every value stored once, no flicker)
-            try {
-                std::vector<double> values(d.parameterCount);
-                for (uint32_t k = 0; k < d.parameterCount; ++k) values[k] = d.parameters[k].defaultValue;
-                for (const auto& [name, v] : specs[i].params) {
-                    const auto it = e.index.find(std::string_view(name));
-                    if (it != e.index.end()) values[static_cast<size_t>(it->second)] = v;
-                }
-                for (uint32_t k = 0; k < d.parameterCount; ++k)
-                    e.held[k].store(toBits(constrainParameter(d.parameters[k], values[k])), std::memory_order_relaxed);
-                done = true;
-            } catch (...) {
-            }
+        const uint32_t count = e.processor->descriptor().parameterCount;
+        const bool planned = plan.ok && i < plan.bits.size() && plan.bits[i].size() == count && i < plan.hostSigs.size();
+        bool changed = !planned;
+        if (planned) {
+            // Against what is held now, not when the plan was made: a knob moved since is restored too.
+            const std::vector<uint64_t>& bits = plan.bits[i];
+            for (uint32_t k = 0; k < count && !changed; ++k) changed = e.held[k].load(std::memory_order_relaxed) != bits[k];
+            if (changed)
+                for (uint32_t k = 0; k < count; ++k) e.held[k].store(bits[k], std::memory_order_relaxed);
+        } else {
+            storeValues(e, specs[i]);
         }
-        if (!done) {
-            for (uint32_t k = 0; k < d.parameterCount; ++k) {
-                double value = d.parameters[k].defaultValue;
-                for (const auto& [name, v] : specs[i].params)
-                    if (d.parameters[k].id == name) value = v;
-                e.held[k].store(toBits(constrainParameter(d.parameters[k], value)), std::memory_order_relaxed);
-            }
-        }
-        e.hostSig = hostSignature(specs[i]);
+        const uint64_t sig = planned ? plan.hostSigs[i] : hostSignature(specs[i]);
+        changed = changed || sig != e.hostSig;
+        e.hostSig = sig;
         try {  // samples named or no longer named (loading off the audio thread; a file that fails empties its slot)
             std::string ignored;
             applyComponentSamples(*e.processor, specs[i].samples, sampleRate_, ignored);
             applyComponentHostData(*e.processor, specs[i], sampleRate_);
         } catch (...) {
         }
-        e.generation.fetch_add(1, std::memory_order_release);  // after the values
+        // After the values; nothing new, nothing marked: the audio thread keeps last block's values (resolveEntry),
+        // which are what resolving the same values again would give.
+        if (changed) e.generation.fetch_add(1, std::memory_order_release);
         e.bypass.store(specs[i].bypass, std::memory_order_relaxed);
         e.autoGain.store(specs[i].autoGain && effectChain(), std::memory_order_relaxed);
     }

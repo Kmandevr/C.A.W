@@ -381,6 +381,7 @@ target_include_directories(caw_cli PRIVATE src)
   target_sources(caw_tests PRIVATE tests/engine_transport_test.cpp tests/engine_overload_test.cpp
     tests/engine_arrangement_test.cpp tests/engine_capacity_test.cpp)  # the mixer tests beside engine_test.cpp
   target_sources(caw_tests PRIVATE tests/play_at_time_test.cpp)  # a scheduled play start (API 56)
+  target_sources(caw_tests PRIVATE tests/chain_values_test.cpp)  # a kept chain marks only the components a project update changes
   target_sources(caw_tests PRIVATE tests/swing_test.cpp)  # swing (swing.h)
   target_sources(caw_tests PRIVATE tests/vca_test.cpp)  # VCA groups (vca.h)
   target_sources(caw_tests PRIVATE tests/tolerance.cpp tests/tolerance_test.cpp)  # reference renders, their comparators

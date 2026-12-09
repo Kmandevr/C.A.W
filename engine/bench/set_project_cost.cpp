@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -542,11 +543,13 @@ private:
 
 }  // namespace
 
-// `caw_bench SECONDS 603 [--frames N] [--runs N] [--rate EDITS_PER_SECOND] [--same-thread on|off] [--label TEXT] [--md PATH]`.
+// `caw_bench SECONDS 603 [--frames N] [--runs N] [--rate EDITS_PER_SECOND] [--same-thread on|off] [--hash on|off]
+// [--label TEXT] [--md PATH]`.
 int setProjectCost(double secs, int argc, char** argv) {
     int frames = 256, runs = 3;
     double rate = 20;
-    bool sameThread = false;  // --same-thread on: set_project on the audio loop's thread (a cold-cache swap callback)
+    bool sameThread = false;
+    bool hash = false;  // --hash on: one FNV-1a hash of every output sample per row (a change that must not move a sample)  // --same-thread on: set_project on the audio loop's thread (a cold-cache swap callback)
     std::string label = "this machine", mdPath;
     for (int a = 3; a < argc; ++a) {
         const std::string k = argv[a];
@@ -558,6 +561,7 @@ int setProjectCost(double secs, int argc, char** argv) {
         else if (k == "--label") label = v;
         else if (k == "--md") mdPath = v;
         else if (k == "--same-thread") sameThread = std::string(v) == "on";
+        else if (k == "--hash") hash = std::string(v) == "on";
         else { std::fprintf(stderr, "unknown option %s\n", k.c_str()); return 2; }
         ++a;
     }
@@ -625,6 +629,7 @@ int setProjectCost(double secs, int argc, char** argv) {
         bool first = true;
         for (Edit kind : {Edit::None, Edit::Same, Edit::Knob, Edit::Note, Edit::Device}) {
             Row row{sz.id, editName(kind), {}, {}, {}};
+            uint64_t h = 1469598103934665603ull;
             for (int run = 0; run < runs; ++run) {
                 Engine e(kRate);
                 e.setMixParallel(Engine::MixParallel::Never);
@@ -658,12 +663,18 @@ int setProjectCost(double secs, int argc, char** argv) {
                     const auto t0 = Clock::now();
                     e.process(l.data(), r.data(), frames);
                     const double us = usSince(t0);
+                    if (hash)
+                        for (const std::vector<float>* ch : {&l, &r}) {
+                            const auto* b = reinterpret_cast<const unsigned char*>(ch->data());
+                            for (size_t i = 0; i < ch->size() * sizeof(float); ++i) h = (h ^ b[i]) * 1099511628211ull;
+                        }
                     row.callbackUs.push_back(us);
                     if (swap) row.swapUs.push_back(us);
                     swap = false;
                     played += frames;
                 }
             }
+            if (hash) std::printf("  %-10s hash %016llx\n", row.kind.c_str(), static_cast<unsigned long long>(h));
             char line[512];
             if (kind == Edit::None) {
                 std::printf("  %-10s callbacks %.0f / %.0f / %.0f us (median / p99 / max)\n", row.kind.c_str(), pct(row.callbackUs, 0.5),
