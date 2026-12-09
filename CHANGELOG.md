@@ -60,6 +60,8 @@ Versions keep the `-alpha.N` suffix until the official release.
 - **AI connector, undo:** an AI can undo a track it added between other tracks (inside a folder, or a bounce's new track); it used to be refused as changed.
 - **Smoother screen while an AI edits:** the AI connector's edits are gathered into one update every 100 ms and the project is encoded off the UI thread, so the arranger no longer stutters or jumps while an AI works.
 - **Faster fader moves with play-ahead:** moving a track's or bus's fader no longer renders the whole song again; only the tracks that fader feeds come back to live, so big songs keep playing smoothly while you mix.
+- **Clips that changed length by themselves:** a pinch zoom with a finger on a clip's edge no longer resizes the clip; only a one-finger edge drag does, and it undoes in one step.
+- **Undo history kept whole:** opening or backing up a project while its latest edits were still being written could cut a few of those edits from its revision log; they are now always kept.
 
 ## 1.1.4-alpha.5 (2026-12-08)
 
