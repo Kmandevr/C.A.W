@@ -36,6 +36,15 @@ class FakeAgentHost implements AgentProjectHost {
     this.agent = agent;
   }
 
+  /// What caw_duplicate_project asked for.
+  final duplicated = <({String? name, bool open})>[];
+
+  @override
+  Future<({String id, String name})> duplicateProject({String? name, required bool open}) async {
+    duplicated.add((name: name, open: open));
+    return (id: 'pcopy', name: name ?? '${project.name} copy');
+  }
+
   @override
   NativeComponentTrust? trustFor(String componentId, String fingerprint) => trust;
 

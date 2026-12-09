@@ -159,6 +159,9 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_set_automation': ToolHelp('Points of a volume, pan or parameter lane.',
       '{"action": "set", "track": "l0k3x9q2a", "target": "volume", "points": [{"at": {"bar": 9}, "value": 0.5}]}',
       'A volume lane is relative: the track\'s fader trims it (1 plays at the fader). Clearing a whole lane asks the user.'),
+  'caw_duplicate_project': ToolHelp('A copy of the open project to try something bigger on (Duplicate in the app); '
+      'open: true switches to it.', '{"name": "Song B (darker mix)", "open": true}',
+      'Asks the user like a new track. After open: true every node id is the copy\'s: read caw_context again.'),
   'caw_set_song': ToolHelp('The song\'s key label, master volume, loop range, markers and sections, and the AI note.',
       '{"loop": {"start": {"bar": 9}, "end": {"bar": 17}}, "markers": [{"at": {"bar": 9}, "end": {"bar": 17}, "name": "Chorus"}]}',
       'Sections never overlap; removing a marker asks. ai_note replaces the whole note: rewrite it, keeping what still '

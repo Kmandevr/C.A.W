@@ -62,6 +62,10 @@ abstract interface class AgentWorkspace {
   /// for an unknown device.
   Map<String, Object?>? deviceParams(String device, {String? prefix, bool all = false});
 
+  /// `caw_duplicate_project`: copies the open project as the app's Duplicate does ([name], else "`<name>` copy"),
+  /// opening the copy when [open]: `{id, name, opened}`. Throws [EditRefused] where this host can't.
+  Future<Map<String, Object?>> duplicateProject({String? name, required bool open});
+
   /// What a read shows beside the tree (the stopped playhead, the selection) as text, so a revision moves with it;
   /// '' when nothing.
   String get viewKey;

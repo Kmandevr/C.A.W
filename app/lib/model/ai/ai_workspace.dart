@@ -70,6 +70,10 @@ abstract interface class AgentProjectHost {
 
   /// The playhead and what the user has selected ([AgentWorkspace.context], and "playhead" positions).
   AgentView get view;
+
+  /// Copies the open project as the app's Duplicate does (a new id, [name] or "`<name>` copy"), saved; [open] opens
+  /// the copy. Throws [EditRefused] where the project may not be kept.
+  Future<({String id, String name})> duplicateProject({String? name, required bool open});
 }
 
 /// Parameters that repeat per slot (`a1_body_decay` ... `d16_body_decay`): the slots, the names after the slot,
@@ -527,6 +531,12 @@ class AppAgentWorkspace implements AgentWorkspace {
             },
         ],
     };
+  }
+
+  @override
+  Future<Map<String, Object?>> duplicateProject({String? name, required bool open}) async {
+    final c = await host.duplicateProject(name: name, open: open);
+    return {'id': c.id, 'name': c.name, 'opened': open};
   }
 
   @override
@@ -1006,6 +1016,14 @@ class AppStateAgentHost implements AgentProjectHost, AgentRenderHost {
 
   @override
   void assetAdded(AudioAssetDoc asset) => state.hashAsset(asset).ignore();
+
+  @override
+  Future<({String id, String name})> duplicateProject({String? name, required bool open}) async {
+    if (!state.mayKeepProject) throw const EditRefused(sessionOnlyReason);
+    final copy = await state.duplicateProject(name: name, open: open);
+    if (copy == null) throw const EditRefused('C.A.W could not copy the project');
+    return (id: copy.id, name: copy.name);
+  }
 
   @override
   AgentView get view => AgentView(

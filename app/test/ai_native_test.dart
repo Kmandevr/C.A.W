@@ -248,4 +248,19 @@ void main() {
     await call('caw_set_song', {'ai_note': ''});
     expect(host.project.aiNote, isNull, reason: '"" clears it');
   });
+
+  test('caw_duplicate_project copies the project as the app does: it asks first, then copies, opening it when asked', () async {
+    final r = await tools.call('caw_duplicate_project', {'name': 'Darker'}, caller);
+    expect(r.structured?['status'], 'pending', reason: 'a structural change asks at the default level: ${r.text}');
+    expect(host.duplicated, isEmpty);
+    settings.autoAllow = AutoAllow.editsAndDeletes;
+    final kept = await tools.call('caw_duplicate_project', {'name': 'Darker'}, caller);
+    expect(kept.isError, false, reason: kept.text);
+    expect(kept.structured, {'id': 'pcopy', 'name': 'Darker', 'opened': false});
+    final opened = await tools.call('caw_duplicate_project', {'open': true}, caller);
+    expect(opened.structured!['opened'], true);
+    expect(opened.structured!['next'], contains('caw_context'));
+    expect(host.duplicated, [(name: 'Darker', open: false), (name: null, open: true)]);
+    await expectLater(tools.call('caw_duplicate_project', {'name': '   '}, caller), throwsArgumentError);
+  });
 }

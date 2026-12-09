@@ -460,4 +460,7 @@ class _RenderOnlyHost implements AgentProjectHost {
   get userPresets => const [];
   @override
   get components => const [];
+  @override
+  Future<({String id, String name})> duplicateProject({String? name, required bool open}) =>
+      throw const EditRefused('not here');
 }

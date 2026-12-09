@@ -501,11 +501,20 @@ extension AppStateProjects on AppState {
     return _switchTo(copy);
   }
 
-  Future<void> duplicateProject() async {
-    if (!mayKeepProject) return;
+  /// The project menu's Duplicate: a copy under a new id ([name], else "`<name>` copy"), opened; with [open] false
+  /// (an AI's caw_duplicate_project) it is only saved, and the open project stays. Null when it may not be kept.
+  Future<ProjectDoc?> duplicateProject({String? name, bool open = true}) async {
+    if (!mayKeepProject) return null;
     final copy = ProjectDoc.fromJson(project.toJson()..['id'] = newId('p'))..created = null;
-    copy.name = '${project.name} copy';
-    await _switchTo(copy);
+    copy.name = name ?? '${project.name} copy';
+    if (open) {
+      await _switchTo(copy);
+    } else {
+      await flush();
+      copy.created = DateTime.now().toUtc();
+      await _storage?.save(copy);
+    }
+    return copy;
   }
 
   Future<void> deleteProject(String id) async {

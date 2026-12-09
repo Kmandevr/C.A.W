@@ -84,6 +84,10 @@ class ServerWorkspace implements AgentWorkspace {
   String get viewKey => '';
 
   @override
+  Future<Map<String, Object?>> duplicateProject({String? name, required bool open}) async =>
+      throw const EditRefused('This host can\'t copy projects');
+
+  @override
   List<String> warningsFor(Set<String> nodes) => const [];
 
   @override

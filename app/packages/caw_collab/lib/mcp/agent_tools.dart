@@ -274,6 +274,10 @@ class CawAgentTools implements McpToolHost {
           'and measures it: peak, RMS, crest, stereo, LUFS, octave bands, onsets, a phone-speaker view, pitch classes '
           'per beat, root and key. Default span: the loop range, else the song, cut to 20 s; keep spans short.',
           inputSchema: _analyseSchema, readOnly: true, idempotent: true), AgentCategory.read),
+      (McpTool(name: 'caw_duplicate_project', title: 'Duplicate the project', description: 'Copies the open project '
+          'as the app\'s Duplicate does, under name (default "<name> copy"); open: true makes the copy the open project.',
+          inputSchema: _obj({'name': {'type': 'string', 'minLength': 1, 'maxLength': 120}, 'open': {'type': 'boolean'}})),
+          AgentCategory.structure),
       (const McpTool(name: 'caw_help', title: 'Guide', description: 'The full guide: the workflow, the facts about '
           'C.A.W\'s projects (pattern text, MPE bends, loop range, clip loops, what asks the user, render limits) and '
           'every tool with an example call and its pitfalls.', inputSchema: _empty, readOnly: true, idempotent: true), null),
@@ -415,6 +419,7 @@ class CawAgentTools implements McpToolHost {
     return switch (tool) {
       'caw_read_node' || 'caw_read_code' || 'caw_read_notes' => id is String ? 'Read $id' : 'Read the patterns',
       'caw_harmony' => 'Read the harmony',
+      'caw_duplicate_project' => 'Duplicate the project${a['open'] == true ? ' and open the copy' : ''}',
       'caw_render' => 'Render audio',
       'caw_analyse' => 'Analyse audio',
       _ => 'Read: $tool',
@@ -647,6 +652,12 @@ class CawAgentTools implements McpToolHost {
       case 'caw_context':
         final c = workspace.context();
         return c == null ? ToolResult.error('No project is open in C.A.W') : _data(c);
+      case 'caw_duplicate_project':
+        final copyName = _text(a, 'name', required: false)?.trim();
+        if (copyName != null && (copyName.isEmpty || copyName.length > 120)) throw ArgumentError('name must be 1-120 characters');
+        final open = _flag(a, 'open') ?? false;
+        final c = await workspace.duplicateProject(name: copyName == null ? null : plainAiText(copyName, 120), open: open);
+        return _data({...c, if (open) 'next': 'The copy is now the open project: read caw_context again.'});
       case 'caw_note':
         final kind = AgentMessageKind.byWire(a['kind']), text = a['text'];
         if (kind == null) throw ArgumentError('kind must be plan, reply or question');
