@@ -1,6 +1,7 @@
 // The generic shared tree: nodes with ids, kinds, fields and ordered child lists, tombstones for deletes, and
 // apply(op), which checks an op against the tree, the schema and the limits, applies it, and returns its inverse.
 import 'dart:collection';
+import 'dart:convert';
 
 import 'codec.dart';
 import 'fractional_key.dart';
@@ -77,6 +78,43 @@ class CollabTree {
   // parent id -> list name -> child ids (tombstoned ones included).
   final _children = <String, Map<String, Set<String>>>{};
   final _blobs = <String, BlobOp>{};
+  String? _snapshotText;
+  int _changes = 0;
+
+  /// How many ops have been applied to this tree (a trial's included): a cheap way to tell it changed.
+  int get changes => _changes;
+
+  /// An independent copy, for a caller to change: either can change without the other seeing it. Field values are
+  /// frozen ([freezeValue]), so the copy shares them; it costs a walk of the nodes, not a rebuild through ops.
+  CollabTree copy() {
+    final t = CollabTree(schema, limits: limits, opLimits: opLimits);
+    for (final n in _nodes.values) {
+      t._nodes[n.id] = TreeNode._(n.id, n.kind, n._parent, n._list, n._key, Map.of(n._fields)).._deleted = n._deleted;
+    }
+    for (final e in _children.entries) {
+      t._children[e.key] = {for (final l in e.value.entries) l.key: {...l.value}};
+    }
+    t._blobs.addAll(_blobs);
+    t._snapshotText = _snapshotText;
+    t._origin = this;
+    t._originChanges = _changes;
+    return t;
+  }
+
+  // The tree this one was copied from, while neither has changed: its snapshot text is this one's.
+  CollabTree? _origin;
+  int _originChanges = 0;
+
+  /// [snapshot] as JSON text, kept until the tree next changes (and shared with the tree it was a [copy] of while
+  /// both are unchanged): a cheap way to tell whether two reads saw the same tree.
+  String snapshotText() {
+    final kept = _snapshotText;
+    if (kept != null) return kept;
+    final o = _origin;
+    if (o != null && _changes == 0 && o._changes == _originChanges) return _snapshotText = o.snapshotText();
+    _origin = null;
+    return _snapshotText = jsonEncode(snapshot());
+  }
 
   /// The node with [id], tombstoned or not.
   TreeNode? node(String id) => _nodes[id];
@@ -153,6 +191,8 @@ class CollabTree {
 
   // [undo], when given, gets what puts back exactly what the op changed (a trial's roll-back).
   Op? _apply(Op op, List<void Function()>? undo) {
+    _snapshotText = null;
+    _changes++;
     final problem = opProblem(op, opLimits);
     if (problem != null) throw OpRejected(OpRejected.invalid, problem);
     Op inv(Op o) => o.withHeader(author: op.author, clientSeq: 0, baseSeq: 0);

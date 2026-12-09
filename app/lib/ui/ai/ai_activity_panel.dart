@@ -343,6 +343,7 @@ class _NoteView extends StatelessWidget {
       AgentMessageKind.plan => ('Plan', Neon.blue),
       AgentMessageKind.reply => ('Reply', Neon.green),
       AgentMessageKind.question => ('Question for you', Neon.yellow),
+      AgentMessageKind.notes => ('Your AI notes', Neon.violet),
     };
     return Container(
       key: ValueKey('ai-note-${note.id}'),

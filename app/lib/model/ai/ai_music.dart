@@ -59,10 +59,27 @@ String _num(double v) => v == v.roundToDouble() ? '${v.round()}' : '$v';
 /// A pattern's text and doc (what the piano roll's Text view shows: the project stores it as MIDI and reads it back
 /// as this text), or null when [m] has none that parses.
 ({String text, PatternDoc doc})? patternOf(ModuleDoc m) {
-  final doc = PatternDoc.parse(m.source).doc;
+  final doc = _parsed(m.source);
   if (doc != null) return (text: m.source, doc: doc);
-  final run = PatternDoc.parse(m.runSource).doc;
+  final run = _parsed(m.runSource);
   return run == null ? null : (text: m.runSource, doc: run);
+}
+
+/// Pattern texts parsed lately, by text: a read parses each clip's pattern, and a song plays one pattern from many
+/// clips, read after read (a parsed [PatternDoc] never changes). Bounded in entries and characters.
+final _parsedTexts = <String, PatternDoc?>{};
+var _parsedChars = 0;
+
+PatternDoc? _parsed(String text) {
+  if (_parsedTexts.containsKey(text)) return _parsedTexts[text];
+  final doc = PatternDoc.parse(text).doc;
+  if (text.length > 256 << 10) return doc;
+  if (_parsedTexts.length >= 512 || _parsedChars + text.length > 8 << 20) {
+    _parsedTexts.clear();
+    _parsedChars = 0;
+  }
+  _parsedChars += text.length;
+  return _parsedTexts[text] = doc;
 }
 
 /// The module node [node] names: a pattern node, or a clip node's pattern.
@@ -359,12 +376,23 @@ const maxHarmonySteps = 512;
 Map<String, Object?> soundingKey(ProjectDoc p, List<SoundingNote> notes, double from, double to) {
   final pcs = List<double>.filled(12, 0), bass = List<double>.filled(12, 0);
   int? firstBass;
-  // Every sixteenth: the weight of each pitch class, and the lowest pitch for the bass.
-  for (var s = from; s < to; s += 1) {
-    final mid = s + 0.5;
+  // Every sixteenth: the weight of each pitch class, and the lowest pitch for the bass. The notes sounding at each
+  // are found by bucket, in their own order (the sums come out exactly as a scan of every note would give them).
+  final count = to > from ? (to - from).ceil() : 0;
+  final at = List<List<SoundingNote>?>.filled(count, null);
+  for (final n in notes) {
+    // The sixteenths k whose middle from + k + 0.5 lies in [start, end].
+    final first = math.max(0, (n.start - from - 0.5).ceil());
+    final last = math.min(count - 1, (n.end - from - 0.5).ceil() - 1);
+    for (var k = first; k <= last; k++) {
+      (at[k] ??= []).add(n);
+    }
+  }
+  for (var k = 0; k < count; k++) {
+    final mid = from + k + 0.5;
     double? lowest;
     var lowW = 0.0;
-    for (final n in notes) {
+    for (final n in at[k] ?? const <SoundingNote>[]) {
       if (n.start > mid || n.end <= mid) continue;
       final pitch = n.pitchAt(mid);
       pcs[pitch.round() % 12] += n.weight;
