@@ -5,6 +5,7 @@
 #include "drums_acoustic.h"
 #include "quality.h"
 #include "recorded_bank.h"
+#include "swing.h"
 
 #include <algorithm>
 #include <cmath>

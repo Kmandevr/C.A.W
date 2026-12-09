@@ -36,6 +36,9 @@ class _TimelineClipState extends State<_TimelineClip> {
   double _scroll0 = 0;
   bool _ignored = false;
 
+  /// The edge drag in progress does nothing: it began as a pinch's finger, or a pinch took it over (#349).
+  bool _edgeIgnored = false;
+
   /// The drag began with a long press (owner, 2026-11-11): the clip is picked up whole, edges included, and a
   /// resting second finger frees it from the grid.
   bool _lifted = false;
@@ -275,6 +278,9 @@ class _TimelineClipState extends State<_TimelineClip> {
       // A long press on an edge picks the whole clip up too: it never stretches.
       onLongPressStart: _lift,
       onHorizontalDragStart: (_) {
+        // A finger of a pinch never trims (#349), as the body never moves during one.
+        _edgeIgnored = _drag?.pinching ?? false;
+        if (_edgeIgnored) return;
         setState(() {
           if (left) { trimming = true; trimDx = 0; } else { resizing = true; resizeDx = 0; }
           _lastSnap = null;
@@ -282,6 +288,9 @@ class _TimelineClipState extends State<_TimelineClip> {
         _trimGuides();
       },
       onHorizontalDragUpdate: (d) {
+        if (_edgeIgnored) return;
+        // A second finger landing turns the gesture into a pinch: the edge lets go and the clip keeps its size.
+        if (_drag?.pinching ?? false) return _dropEdge();
         setState(() {
           final c = widget.clip;
           if (left) {
@@ -295,22 +304,30 @@ class _TimelineClipState extends State<_TimelineClip> {
         });
         _trimGuides();
       },
-      onHorizontalDragCancel: () {
-        _clearGuides();
-        if (mounted) setState(() { resizing = trimming = false; resizeDx = trimDx = 0; _lastSnap = null; });
-      },
+      onHorizontalDragCancel: _dropEdge,
       onHorizontalDragEnd: (_) {
+        if (_edgeIgnored || !(resizing || trimming)) return _dropEdge();
         _clearGuides();
         directClipEdits.add(widget.clip.id); // drawn at its new size already: no glide
+        // One trim is one undo step of its own, as a move is.
+        widget.state.endUndoStep();
         if (left) {
           widget.state.trimClipStart(widget.layer, widget.clip, _trimTarget());
         } else {
           widget.state.resizeClip(widget.layer, widget.clip, _resizedLength());
         }
+        widget.state.endUndoStep();
         setState(() { resizing = trimming = false; resizeDx = trimDx = 0; _lastSnap = null; });
       },
       child: Center(child: Container(key: ValueKey('clip-${left ? 'start' : 'end'}-${widget.clip.id}'),
         width: 2, height: 22, color: widget.color)))));
+
+  /// The edge lets go without a change: a cancelled drag, or one a pinch took over.
+  void _dropEdge() {
+    _edgeIgnored = true;
+    _clearGuides();
+    if (mounted) setState(() { resizing = trimming = false; resizeDx = trimDx = 0; _lastSnap = null; });
+  }
 
   /// Where a left-edge trim shows the clip starting (kept inside its notes and before its end).
   int _trimStart() {

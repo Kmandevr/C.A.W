@@ -195,8 +195,8 @@ class McpServer {
     if (caps is! Map) throw const RpcError(RpcCodes.invalidParams, '_meta is missing io.modelcontextprotocol/clientCapabilities');
     final info = meta[_metaClientInfo];
     final caller = McpCaller(
-      clientName: info is Map && info['name'] is String ? _short(info['name'] as String) : null,
-      clientVersion: info is Map && info['version'] is String ? _short(info['version'] as String) : null,
+      clientName: _clientText(info, 'name'),
+      clientVersion: _clientText(info, 'version'),
       protocolVersion: version,
     );
     Map<String, Object?> done(Map<String, Object?> r) => {
@@ -241,8 +241,11 @@ class McpServer {
     }
     final version = requested is String && McpVersions.legacy.contains(requested) ? requested : McpVersions.legacy.first;
     final info = p['clientInfo'];
-    final caller = McpCaller(
-        clientName: info is Map && info['name'] is String ? _short(info['name'] as String) : null, protocolVersion: version);
+    final caller = McpCaller(clientName: _clientText(info, 'name'), clientVersion: _clientText(info, 'version'),
+        protocolVersion: version);
+    // The later requests of these revisions carry no clientInfo and, served statelessly, no session: they go by the
+    // name the last initialize gave. [Assumption] one AI client at a time; a second one's initialize renames both.
+    _legacyClient = caller;
     _note(caller, 'initialize', null, 'ok');
     return McpReply.result(id, {
       'protocolVersion': version,
@@ -261,7 +264,8 @@ class McpServer {
       throw RpcError(RpcCodes.unsupportedProtocolVersion, 'Unsupported protocol version',
           data: {'supported': supportedVersions, 'requested': _short(version)});
     }
-    final caller = McpCaller(protocolVersion: version);
+    final known = _legacyClient;
+    final caller = McpCaller(clientName: known?.clientName, clientVersion: known?.clientVersion, protocolVersion: version);
     switch (method) {
       case 'ping':
         return McpReply.result(id, const {});
@@ -317,6 +321,16 @@ class McpServer {
       log.add(ActivityEntry(at: DateTime.now(), client: caller.label, method: method, tool: tool, outcome: outcome));
 
   static String _short(String s, [int max = 64]) => s.length <= max ? s : '${s.substring(0, max)}…';
+
+  /// The client's own [key] from its clientInfo, cleaned of control and invisible characters and cut to 40.
+  static String? _clientText(Object? info, String key) {
+    final v = info is Map ? info[key] : null;
+    if (v is! String) return null;
+    final clean = plainAiText(v, 40).trim();
+    return clean.isEmpty ? null : clean;
+  }
+
+  McpCaller? _legacyClient;
 }
 
 /// An `Mcp-Name` or `Mcp-Param-*` header value as text: the value itself, or the UTF-8 inside the

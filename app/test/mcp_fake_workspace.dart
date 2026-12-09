@@ -77,6 +77,11 @@ class FakeWorkspace implements AgentWorkspace {
     return switch (action) {
       SetTrackAction(:final track, :final name?) when current.node(track) != null => [set(track, 'name', name)],
       WritePatternAction(:final id?, :final source) when current.node(id) != null => [set(id, 'source', source)],
+      BatchAction() => () {
+          final out = <Op>[];
+          runBatchSteps(action, (s) => out.addAll(opsFor(s, current)));
+          return out;
+        }(),
       _ => throw ArgumentError('Not in this fake'),
     };
   }
@@ -85,13 +90,49 @@ class FakeWorkspace implements AgentWorkspace {
   List<Map<String, Object?>> trackTemplates() => const [{'id': 'tpl1', 'name': 'Kick', 'summary': 'A kick'}];
 
   @override
-  List<Map<String, Object?>> components() => const [];
+  List<Map<String, Object?>> components({String? role, List<String>? ids}) => const [];
+
+  @override
+  Map<String, Object?>? componentParams(String component, {String? prefix, String? group, List<String>? ids, String? search}) =>
+      null;
+
+  @override
+  Map<String, Object?>? deviceParams(String device, {String? prefix, bool all = false}) => null;
+
+  @override
+  String get viewKey => '';
+
+  @override
+  Future<Map<String, Object?>> duplicateProject({String? name, required bool open}) async =>
+      throw const EditRefused('This host can\'t copy projects');
+
+  @override
+  List<String> warningsFor(Set<String> nodes) => const [];
+
+  @override
+  List<Map<String, Object?>> presets({String? component, String? kind}) => const [{'preset': 'Init', 'name': 'Init', 'kind': 'device', 'source': 'built-in', 'component': 'org.caw.flagship'}];
 
   /// What caw_context answers.
   Map<String, Object?> contextData = const {'playhead': {'bar': 1, 'beat': 1.0}};
 
   @override
   Map<String, Object?>? context() => contextData;
+
+  @override
+  String? patternText(String pattern) => null;
+
+  @override
+  Map<String, Object?>? readNotes(String node) =>
+      tree.node(node)?.kind == 'pattern' ? {'id': node, 'text': tree.node(node)!.fields['source'], 'notes': const []} : null;
+
+  /// What caw_harmony answers (null: no project).
+  Map<String, Object?>? harmonyData = const {'bars': []};
+
+  @override
+  Map<String, Object?>? harmony(Map<String, Object?> args) => harmonyData;
+
+  @override
+  Map<String, Object?>? clipTimes(String node) => tree.node(node)?.kind == 'clip' ? const {'range': 'bar 1'} : null;
 
   /// The renderer the tools see.
   AgentRenderer render = const UnavailableRenderer();

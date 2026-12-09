@@ -394,10 +394,10 @@ extension ClipAutomationProject on ProjectDoc {
     return clip.loopLength(doc?.lengthSteps(beatsPerBar) ?? stepsPerBar);
   }
 
-  /// The value a target holds without automation: the track's fader or pan, or the parameter's stored value. Null
-  /// when the project doesn't store it (a parameter at its default).
+  /// The value a target holds without automation: unity for a track's volume (its fader trims the lane), the
+  /// track's pan, or the parameter's stored value. Null when the project doesn't store it (a parameter at its default).
   double? controlValue(LayerDoc layer, String targetType, String target, int? component) => switch (targetType) {
-        'track' => target == 'volume' ? layer.volume : layer.pan,
+        'track' => target == 'volume' ? 1.0 : layer.pan,
         'instrument' => layer.instrument?.params[target],
         'component' when component != null && component >= 0 && component < layer.components.length =>
           layer.components[component].params[target],

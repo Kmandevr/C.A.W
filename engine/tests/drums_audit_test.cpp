@@ -49,7 +49,8 @@ std::unique_ptr<SampleBuffer> testSample() {
 
 // Plays `events` (stereo, interleaved) with the values over the descriptor's defaults, in blocks of 64.
 std::vector<float> render(int quality, const Values& values, const std::vector<Event>& events, uint32_t frames,
-                          bool sample, bool playing, uint32_t kBlock = 64, bool* quietAtEnd = nullptr) {
+                          bool sample, bool playing, uint32_t kBlock = 64, bool* quietAtEnd = nullptr,
+                          uint32_t swingAmount = 0, uint32_t swingGrid = 16) {
     std::unique_ptr<ModuleProcessor> p = makeAt(quality);
     if (!p) return {};
     if (sample) {
@@ -70,6 +71,8 @@ std::vector<float> render(int quality, const Values& values, const std::vector<E
     const ChannelBufferView audio{channels, 2, kBlock};
     Transport transport;
     transport.playing = true;
+    transport.swingAmount = swingAmount;  // the track's swing, as the engine reports it (swing.h)
+    transport.swingGrid = swingGrid;
     size_t next = 0;
     for (uint32_t start = 0; start < frames; start += kBlock) {
         std::vector<Event> in;
@@ -420,6 +423,14 @@ TEST(drums_groove_moves_hits_by_the_grid_seeded_and_the_same_at_any_block_size) 
     const std::vector<float> swung = render(kQualityNormal, with(click, {{"a1_swing", 1}}), two, 9000, false, true);
     CHECK_EQ(onset(swung, 0), onset(straight, 0));
     CHECK_EQ(onset(swung, 1000), onset(straight, 1000) + 1500);
+    // Under the project's swing (1/16 at 50 %: the off 16th arrives 7/6 of a 16th in, frame 3500), the pad's swing
+    // still finds the straight off 16th and adds its half 16th on top: the project swing is the base.
+    const std::vector<Event> swungTwo = {notes::noteOn(0, 1, 60, 0.8), notes::noteOn(3500, 2, 60, 0.8)};
+    const std::vector<float> base = render(kQualityNormal, click, swungTwo, 9000, false, true, 64, nullptr, 50, 16);
+    const std::vector<float> onTop =
+        render(kQualityNormal, with(click, {{"a1_swing", 1}}), swungTwo, 9000, false, true, 64, nullptr, 50, 16);
+    CHECK_EQ(onset(onTop, 0), onset(base, 0));
+    CHECK_EQ(onset(onTop, 1000), onset(base, 1000) + 1500);
     // Without a playing transport (a preview) nothing moves.
     const std::vector<float> still = render(kQualityNormal, with(click, {{"a1_swing", 1}}), two, 9000, false, false);
     CHECK_EQ(onset(still, 1000), onset(straight, 1000));

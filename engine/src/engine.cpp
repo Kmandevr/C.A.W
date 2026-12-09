@@ -295,6 +295,7 @@ void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp)
             Slot& s = slotAt(live_[k]);
             s.aheadQuiet = 0;  // play-ahead: tracks go ahead a quiet stretch after Play, not all in its first callback
             s.aheadQuietNeed = 0;  // ... the short one, even after notes played into it before
+            s.aheadRejoinNeed = 0;
             s.stopKept = false;    // what a Stop kept running rings on into the new pass
             if (s.ahead < 0) {  // a track gone ahead: its producer owns the fade count (runInstrument) and carries it on
                 s.playFadeLen = playRampLen_;
@@ -303,7 +304,7 @@ void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp)
             if (!s.active) continue;
             if (s.ahead >= 0) {  // play-ahead: playing on from its history (aheadRewind); its producer owns its chains
                 const double target = slotTarget(s);
-                s.gain = target > 0.0 ? (s.automation ? automationValue(s.automation->volume, 0.0, target) : target) : 0.0;
+                s.gain = target > 0.0 ? (s.automation ? target * automationValue(s.automation->volume, 0.0, 1.0) : target) : 0.0;
                 continue;
             }
             s.playTailLen = s.playTailAt = 0;
@@ -334,7 +335,7 @@ void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp)
             s.epoch = -1;
             const double target = slotTarget(s);
             s.gain = target > 0.0
-                ? (s.automation ? automationValue(s.automation->volume, 0.0, target) : target)
+                ? (s.automation ? target * automationValue(s.automation->volume, 0.0, 1.0) : target)
                 : 0.0;
         }
     }
@@ -768,7 +769,7 @@ void Engine::applyCommand(Cmd& c) noexcept {
                     s.resetVca();
                     updateSolo();
                     const double initialTarget = slotTarget(s);
-                    s.gain = initialTarget > 0.0 && s.automation && !s.automation->volume.empty() ? s.automation->volume.front().value : initialTarget;
+                    s.gain = initialTarget > 0.0 && s.automation && !s.automation->volume.empty() ? initialTarget * s.automation->volume.front().value : initialTarget;
                 }
                 break;
             }
@@ -788,7 +789,7 @@ void Engine::applyCommand(Cmd& c) noexcept {
                 if (c.flag && s.bus) {
                     const double initialTarget = slotTarget(s);
                     s.gain = initialTarget > 0.0 && s.automation && !s.automation->volume.empty()
-                        ? s.automation->volume.front().value : initialTarget;
+                        ? initialTarget * s.automation->volume.front().value : initialTarget;
                 }
                 break;
             }
@@ -1239,13 +1240,19 @@ void Engine::applyCommand(Cmd& c) noexcept {
     }
 }
 
+bool Engine::slotOpen(const Slot& s) const noexcept {
+    if (s.removing || s.overloaded) return false;
+    if (auditionOnly_) return s.index == auditionSlot_;
+    if (s.index == auditionSlot_) return false;
+    if (s.mute.load(std::memory_order_relaxed) || s.vcaMute) return false;  // its own mute, or a VCA group's
+    if (anySolo_ && !s.solo.load(std::memory_order_relaxed) && !s.vcaSolo) return false;
+    return true;
+}
+
 double Engine::slotTarget(const Slot& s) const noexcept {
-    if (s.removing || s.overloaded) return 0.0;
-    if (auditionOnly_) return s.index == auditionSlot_ ? bitsToDouble(s.vol.load(std::memory_order_relaxed)) : 0.0;
-    if (s.index == auditionSlot_) return 0.0;
-    if (s.mute.load(std::memory_order_relaxed) || s.vcaMute) return 0.0;  // its own mute, or a VCA group's
-    if (anySolo_ && !s.solo.load(std::memory_order_relaxed) && !s.vcaSolo) return 0.0;
-    return s.automation && !s.automation->volume.empty() ? 1.0 : bitsToDouble(s.vol.load(std::memory_order_relaxed));
+    if (!slotOpen(s)) return 0.0;
+    // The fader trims a volume lane (owner, 2026-12-08): it multiplies the lane's value where one plays.
+    return bitsToDouble(s.vol.load(std::memory_order_relaxed));
 }
 
 void Engine::updateSolo() noexcept {
@@ -2026,6 +2033,7 @@ void Engine::runInstrument(Slot& s, int m, const TrackClock& c) noexcept {
     ChainTime time{c.g, c.stepLen, c.touchEpoch, c.bpm, static_cast<uint32_t>(c.beatsPerBar), c.playing && !c.previewChunk};
     time.song = c.song;  // the tempo map at the playhead (1.0.3)
     time.steps = c.timeConstant ? nullptr : c.steps;  // the chunk's song steps (from c.g)
+    if (s.pat) time.swingAmount = s.pat->swingAmount, time.swingGrid = s.pat->swingGrid;
     // The track clock's loop (an audio track pre-rolls the loop's start by it) and whether it renders ahead (no device
     // input then): live, what the Engine sets its LiveAudio to for the chunk; ahead, the producer's own.
     time.loopKnown = true;
@@ -2697,7 +2705,7 @@ void Engine::runRoutes(Slot& s, const float* preL, const float* preR, const floa
         gains(pan, pl, pr);
         for (int i = 0; i < m; ++i) {
             const double step = songStep(g_ + i);
-            double v = volumeLane ? automationValue(s.automation->volume, step, 1.0) : vol;
+            double v = volumeLane ? vol * automationValue(s.automation->volume, step, 1.0) : vol;  // the fader trims the lane
             if (s.vcaOn) v *= s.vca[i];  // its VCA groups scale its post keys as they scale its fader
             if (panLane) gains(automationValue(s.automation->pan, step, pan), pl, pr);
             faderL[i] = v * pl;
@@ -3053,7 +3061,7 @@ void Engine::runTrackNode(int slot, float* outL, float* outR, int m) noexcept {
     for (int i = 0; i < m; ++i) {
         const double step = volumeAutomated || panAutomated ? songStep(g_ + i) : 0.0;
         const double desired = target > 0.0
-            ? (volumeAutomated ? automationValue(s.automation->volume, step, target) : target) : 0.0;
+            ? (volumeAutomated ? target * automationValue(s.automation->volume, step, 1.0) : target) : 0.0;
         if (volumeAutomated) {
             // The interpolated automation curve is already continuous; don't add lag on top.
             s.gain = desired;
@@ -3183,7 +3191,7 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
         const double step = songStep(g_ + j);
         const bool volumeAutomated = s.automation && !s.automation->volume.empty();
         const double desired = target > 0.0
-            ? (volumeAutomated ? automationValue(s.automation->volume, step, target) : target) : 0.0;
+            ? (volumeAutomated ? target * automationValue(s.automation->volume, step, 1.0) : target) : 0.0;
         if (volumeAutomated) {
             s.gain = desired;
         } else if (s.gain != desired) {

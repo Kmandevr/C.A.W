@@ -117,6 +117,10 @@ extension _TrackMenus on _ArrangerScreenState {
         if (s.canRenderTrack(layer))
           const MenuAction('bounce', 'Bounce to audio', Icons.graphic_eq_rounded, section: render),
       ],
+      // Under More, after Render, so the long track menu keeps its earlier rows where they were.
+      if (!layer.isFolder && !layer.isAudio)
+        MenuAction('swing', 'Swing · ${layer.swing == null ? 'song' : layer.swing!.label}', Icons.timer_outlined,
+            section: more),
       MenuAction('template', layer.isFolder ? 'Save folder as track template…' : 'Save as track template…',
           Icons.bookmark_add_outlined, section: more),
       const MenuAction('delete', 'Delete', Icons.delete_outline, danger: true, section: more),
@@ -153,6 +157,18 @@ extension _TrackMenus on _ArrangerScreenState {
     if (v == 'audio-track') s.addAudioTrack(after: layer);
     if (v == 'instrument') {
       await pickInstrument(context, s, layer);
+      return;
+    }
+    if (v == 'swing') {
+      final id = layer.id;
+      await showSwingSheet(context, s, title: 'Swing · ${layer.name}',
+          read: (p) => p.layers.where((l) => l.id == id).firstOrNull?.swing,
+          inherited: (p) => p.swing,
+          write: (p, value) {
+            for (final l in p.layers) {
+              if (l.id == id) l.swing = value;
+            }
+          });
       return;
     }
     if (v.startsWith('clip:')) s.addClip(layer, v.substring(5));
@@ -323,6 +339,8 @@ extension _TrackMenus on _ArrangerScreenState {
       style: s.settings.longPressMenu, actions: [
         const MenuAction('notes', 'Edit notes', Icons.piano, section: clipSection),
         const MenuAction('properties', 'Properties…', Icons.tune, section: clipSection),
+        MenuAction('swing', 'Swing · ${clip.swing == null ? 'follows' : clip.swing!.label}', Icons.timer_outlined,
+            section: clipSection),
         // The phone's way to select several (docs/ui.md): this clip joins the selection and Select mode turns on.
         if (!s.selectedClipIds.contains(clip.id) || !_selectMode)
           const MenuAction('select', 'Select several', Icons.checklist, section: clipSection)
@@ -377,6 +395,22 @@ extension _TrackMenus on _ArrangerScreenState {
       setState(() => _selectMode = true);
       if (adding && !s.selectedClipIds.contains(clip.id)) s.toggleClipSelection(layer, clip);
       if (!adding) s.toggleClipSelection(layer, clip);
+    }
+    if (v == 'swing') {
+      // The selected clips together when this one is among them, else this one.
+      final ids = s.selectedClipIds.contains(clip.id) ? {...s.selectedClipIds} : {clip.id};
+      final patternId = clip.patternId, layerId = layer.id;
+      await showSwingSheet(context, s, title: ids.length == 1 ? 'Swing · ${s.clipName(clip)}' : 'Swing · ${ids.length} clips',
+          inheritedLabel: 'its track',
+          read: (p) => p.layers.expand((l) => l.clips).where((c) => c.id == clip.id).firstOrNull?.swing,
+          inherited: (p) => resolveSwing([p.module(patternId)?.swing,
+            p.layers.where((l) => l.id == layerId).firstOrNull?.swing, p.swing]),
+          write: (p, value) {
+            for (final c in p.layers.expand((l) => l.clips)) {
+              if (ids.contains(c.id)) c.swing = value;
+            }
+          });
+      return;
     }
     if (v == 'properties') {
       if (!s.selectedClipIds.contains(clip.id)) s.selectClip(layer, clip);

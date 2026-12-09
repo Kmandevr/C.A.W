@@ -852,9 +852,10 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
             case Cmd::ConfigureBus:
                 own = !c.flag && s.bus && c.parentSlot == s.parentSlot;
                 break;
-            case Cmd::SetSendLevel: {
+            case Cmd::SetSendLevel: {  // (one into a member split off: that member is live, aheadGroupSplit)
                 own = true;
-                for (int j = 0; j < p.routes; ++j) own = own && p.route[j].k != c.order;
+                for (int j = 0; j < p.routes; ++j)
+                    own = own && (p.route[j].k != c.order || aheadPlan(*t.member[p.route[j].dest]).live);
                 break;
             }
             case Cmd::SetAutomation:
@@ -1319,7 +1320,7 @@ void Engine::aheadBegin(int frames) noexcept {
                 why = held ? kWhyHeld : aheadBaseBlock(s);
                 if (why == kWhyModulated) modWanted = true;  // it could go ahead but for its modulation
                 if (why == kWhyOk && (s.aheadBanLeft > 0 || s.aheadStageMiss)) why = kWhyBanned;
-                if (why == kWhyOk && s.aheadQuiet < s.aheadQuietNeed) why = kWhyQuiet;
+                if (why == kWhyOk && s.aheadQuiet < std::max(s.aheadQuietNeed, s.aheadRejoinNeed)) why = kWhyQuiet;
                 // Eligible but still live (its start comes later: aheadForm): never "ahead" while it plays live.
                 if (why == kWhyOk) why = kWhyStarting;
             }
@@ -1706,9 +1707,15 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
     if (!t.drain.load(std::memory_order_relaxed) || !t.underrun) {
         bool fast = false;
         const int why = aheadGroupCheck(t, fast);
-        // A change heard at once live (a mute, a fader, a new input) is heard at once here: the fast way back.
+        // A change heard at once live (a mute, a new input) is heard at once here: the fast way back.
         if (why >= 0 && (fast || !t.drain.load(std::memory_order_relaxed))) aheadRequestDrain(t, fast, why);
     }
+    // Members a fader move split off (aheadGroupSplit), their rings faded out: live from this chunk (this one too, if
+    // it is one: planned live below, as any slot).
+    // While the group drains too (its rings playing out): one that waited for the drain's end would stay silent until it.
+    bool left = false;
+    if (!t.underrun) left = aheadGroupDetach(t, s);
+    else t.detachWants.store(false, std::memory_order_release);  // all of it comes back: nothing to wait for
     const bool sync = !a.threaded();
     if (sync && t.drain.load(std::memory_order_relaxed)) a.serviceSync(t, 0);
     int st = t.state.load(std::memory_order_acquire);
@@ -1722,7 +1729,8 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
     if (sync && st == AheadTrack::Worker && !a.stallForTest.load(std::memory_order_relaxed))
         a.serviceSync(t, m + std::max(0, aheadSyncExtra_));
     if (t.staged)  // automation tables the producer swapped out
-        for (int k = 0; k < t.members; ++k) aheadAutomationBack(*t.member[k], st == AheadTrack::Released);
+        for (int k = 0; k < t.members; ++k)
+            if (!aheadPlan(*t.member[k]).live) aheadAutomationBack(*t.member[k], st == AheadTrack::Released);
     int64_t fill = t.fill();
     if (st == AheadTrack::Released) {
         if (t.dropped || (t.underrun && t.fadeLeft == 0)) {
@@ -1849,11 +1857,12 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
         }
     }
     for (int k = 0; k < t.members; ++k) {
+        if (aheadPlan(*t.member[k]).live) continue;
         Slot& u = slotAt(t.member[k]->slot);
         u.target = slotTarget(u);
         u.mode = Slot::Mode::Ahead;
     }
-    return true;
+    return !left;
 }
 
 // processChunk, once the chunk's length is known and before the graph runs: the frames each group member's node takes
@@ -1867,6 +1876,10 @@ void Engine::aheadPreGraph(int m) noexcept {
         t.take = std::min<int64_t>(m, t.fill());
         t.fadeStart = t.fadeLeft;
         t.xfadeStart = t.xfadeLeft;
+        for (int k = 0; k < t.members; ++k) {  // a member leaving alone (aheadGroupSplit): its own fade out
+            AheadMember& p = aheadPlan(*t.member[k]);
+            p.fadeStart = p.leaving && !p.silent && !p.cut ? p.fadeLeft : -1;
+        }
     }
 }
 
@@ -1893,16 +1906,21 @@ void Engine::aheadPostGraph(int m) noexcept {
         } else if (take > heard) {
             aheadDiscarded_.fetch_add(static_cast<uint64_t>(take - heard), std::memory_order_relaxed);
         }
+        for (int k = 0; k < t.members; ++k)
+            if (AheadMember& p = aheadPlan(*t.member[k]); p.fadeStart >= 0)
+                p.fadeLeft -= static_cast<int>(std::min<int64_t>(heard, p.fadeLeft));
         if (take > 0) {
             const int64_t rd = t.read.load(std::memory_order_relaxed);
             for (int k = 0; k < t.members; ++k) {
                 AheadTrack& e = *t.member[k];
+                if (aheadPlan(e).live) continue;  // (its ring is no longer written)
                 int64_t n0 = 0;
                 double len = 1;
                 e.metaRead.store(e.peekMeta(rd + take - 1, n0, len), std::memory_order_release);
             }
             t.read.store(rd + take, std::memory_order_release);
-            for (int k = 0; k < t.members; ++k) t.member[k]->keepUpTo(rd + take);
+            for (int k = 0; k < t.members; ++k)
+                if (!aheadPlan(*t.member[k]).live) t.member[k]->keepUpTo(rd + take);
         }
         t.unheard = audible > 0 ? m - audible : t.unheard + m;
         t.pos += m;
@@ -1948,6 +1966,15 @@ void Engine::aheadPullMember(Slot& s, int m, int64_t& n0Last, double& layerLen) 
         }
     else
         i = heard;
+    if (const AheadMember& p = aheadPlan(e); p.fadeStart >= 0) {  // leaving alone: its own fade out, then silence
+        int j = 0;
+        for (int left = p.fadeStart; j < i && left > 0; ++j, --left) {
+            const float w = static_cast<float>(left) / static_cast<float>(p.fadeLen + 1);
+            s.insL[j] *= w;
+            s.insR[j] *= w;
+        }
+        i = j;
+    }
     std::fill(s.insL + i, s.insL + m, 0.0f);
     std::fill(s.insR + i, s.insR + m, 0.0f);
 }
@@ -1961,7 +1988,7 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
     if (!canRetire(need)) return false;
     if (t.staged)
         for (int k = 0; k < t.members; ++k)
-            if (!aheadAutomationBack(*t.member[k], true)) return false;
+            if (!aheadPlan(*t.member[k]).live && !aheadAutomationBack(*t.member[k], true)) return false;
     const int64_t written = t.written.load(std::memory_order_acquire);
     const bool stopBack = t.stopBack;
     const bool stopExact = stopBack && t.pos == written;  // (aheadHandBack)
@@ -1970,13 +1997,27 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
     const bool forget = !aligned && aheadRanAhead(t) > 0;  // what its members hold would be heard twice
     const int n = t.members;
     int slots[AheadTrack::kMembers];
+    bool wasLive[AheadTrack::kMembers] = {};
+    int back = 0;  // members coming back now (one split off is live already: aheadGroupDetach)
     double liveSum = 0;  // the members' live costs now: each takes its share of the group's thread cost by them
     for (int k = 0; k < n; ++k) liveSum += slotAt(t.member[k]->slot).aheadCost;
     for (int k = 0; k < n; ++k) {
         AheadTrack& e = *t.member[k];
         Slot& s = slotAt(e.slot);
-        aheadKeepThreadShare(t, s, liveSum > 0 ? s.aheadCost / liveSum : 1.0 / n);
         slots[k] = e.slot;
+        wasLive[k] = aheadPlan(e).live;
+        if (AheadMember& p = aheadPlan(e); p.live) {
+            p.live = false;
+            s.aheadRejoinNeed = 0;  // nothing ahead left to rejoin
+            e.slot = -1;
+            e.slotRef = nullptr;
+            e.state.store(AheadTrack::Free, std::memory_order_release);
+            continue;
+        }
+        ++back;
+        // Split off but still fading (or faded) out: back from silence, so in over 5 ms whatever the hand-back.
+        const bool faded = aheadPlan(e).leaving && aheadPlan(e).fadeStart >= 0;
+        aheadKeepThreadShare(t, s, liveSum > 0 ? s.aheadCost / liveSum : 1.0 / n);
         s.aheadOwned.store(false, std::memory_order_seq_cst);
         s.aheadStaged.store(false, std::memory_order_seq_cst);
         s.ahead = -1;
@@ -1987,6 +2028,7 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
             if (!aligned) s.epoch = -1;  // planTrack starts the pass over at the playhead: held notes go, the rest chased
             if (fade) s.aheadFadeLen = s.aheadFadeIn = std::max(1, static_cast<int>(std::llround(kAheadFadeSeconds * sr_)));
         }
+        if (faded) s.aheadFadeLen = s.aheadFadeIn = std::max(1, static_cast<int>(std::llround(kAheadFadeSeconds * sr_)));
         if (k > 0) {
             e.slot = -1;
             e.slotRef = nullptr;
@@ -2001,8 +2043,8 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
     t.group = false;
     t.plannedAhead = false;
     t.state.store(AheadTrack::Free, std::memory_order_release);
-    aheadTracks_.fetch_sub(n, std::memory_order_relaxed);
-    aheadHandBacks_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
+    aheadTracks_.fetch_sub(back, std::memory_order_relaxed);
+    aheadHandBacks_.fetch_add(static_cast<uint64_t>(back), std::memory_order_relaxed);
     --aheadGroups_;
     if (t.heavyBack) aheadPoolSlot_ = slots[0];
     t.heavyBack = false;
@@ -2015,6 +2057,7 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
     updateSolo();
     if (stopBack && !playing_) {
         for (int k = 0; k < n; ++k) {  // as endPlayback did for the live tracks; the tails come in as the rings went out
+            if (wasLive[k]) continue;  // (one split off was one of them)
             Slot& s = slotAt(slots[k]);
             endSlotPlayback(s);
             if (!stopExact && !silentEnd_)

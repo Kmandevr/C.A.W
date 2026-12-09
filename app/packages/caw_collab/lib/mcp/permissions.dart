@@ -39,7 +39,8 @@ enum AgentCategory {
 
 /// How far the user lets AI clients act without asking (owner, 2026-12-08: from nothing to everything).
 enum AutoAllow {
-  nothing('nothing', 'Nothing: ask for everything'),
+  /// Every change asks; reads never do (owner, 2026-12-08: "reads must never need permission").
+  nothing('nothing', 'Reads only: every change asks'),
   reads('reads', 'Reads only'),
   /// Plain edits land at once; new tracks and deletes ask (the default, owner 2026-12-08).
   edits('edits', 'Reads and edits; new tracks and deletes ask'),
@@ -55,8 +56,7 @@ enum AutoAllow {
 
   /// Whether this level lets [c] through without asking.
   bool allows(AgentCategory c) => switch (this) {
-        AutoAllow.nothing => false,
-        AutoAllow.reads => c == AgentCategory.read,
+        AutoAllow.nothing || AutoAllow.reads => c == AgentCategory.read,
         AutoAllow.edits => c.index <= AgentCategory.edit.index,
         AutoAllow.editsAndDeletes => c.index <= AgentCategory.destructive.index,
         AutoAllow.allButNative => c != AgentCategory.native,

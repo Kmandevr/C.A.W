@@ -164,8 +164,9 @@ Invites made by an admin let the invitee straight in at the knock, since nobody 
 
 With `mcp.enabled`, the server runs C.A.W's AI connector ([AI connector](ai-connector.md)) over the session named
 in `mcp.session`. It listens on 127.0.0.1, or on the local network with TLS and a pinned fingerprint
-(`mcp.bind: lan`). **[Fact]** It is **read-only** on the server: tools read the session's document, edits answer
-that the server can't make them yet, and nothing renders. `mcp.info` gives an admin the address, the token
+(`mcp.bind: lan`). **[Fact]** It is **read-only** on the server: tools read the session's document (with revisions and
+`if_changed_since`; device values, view and warnings are the app's only), edits answer that the server can't make them
+yet, and nothing renders. `mcp.info` gives an admin the address, the token
 (`regenerateToken` replaces it) and the fingerprint.
 
 **Secret link for ChatGPT** (`mcp.linkAccess`, off by default; [AI connector](ai-connector.md#chatgpt-secret-link)):

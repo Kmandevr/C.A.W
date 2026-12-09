@@ -3,6 +3,7 @@
 // the user's Allow once, Allow always or Deny, which only the app can give. Applied edits keep their inverses so an AI
 // can undo its own edit while nothing has changed or been put inside what it changed. Kept across restarts (bounded).
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import '../codec.dart' show opFromJson, opFromJsonBody;
@@ -24,6 +25,9 @@ enum RequestStatus {
   /// A call other than an edit the user let through once.
   allowed('allowed'),
   applied('applied'),
+
+  /// A call other than an edit that ran after the user allowed it.
+  done('done'),
   denied('denied'),
   expired('expired'),
   failed('failed'),
@@ -42,10 +46,10 @@ enum RequestStatus {
 
 /// The node-id prefix for a kind, as the app's project tree uses them (lib/model/collab/project_tree.dart).
 const Map<String, String> kindPrefixes = {
-  'track': 't',
+  'track': 'l',
   'clip': 'c',
   'audio_clip': 'ac',
-  'pattern': 'p',
+  'pattern': 'm',
   'device': 'd',
   'send': 's',
   'lane': 'al',
@@ -88,14 +92,6 @@ String summarizeChanges(List<Map<String, Object?>> changes) {
           '${[for (final k in valueNodes.entries) '${k.value.length} ${plural(k.key, k.value.length)}'].join(', ')}',
   ];
   return parts.join('; ');
-}
-
-/// Why an edit was refused before anything changed; the tool sends [message] back to the AI.
-class EditRefused implements Exception {
-  const EditRefused(this.message);
-  final String message;
-  @override
-  String toString() => message;
 }
 
 /// An edit checked on a copy of the project. Once it is settled what only the check needed is dropped
@@ -253,6 +249,9 @@ class AgentEditBook {
 
   final _requests = <String, AgentRequest>{};
   final _once = <String>{};
+
+  /// The allowed request each [_once] entry came from, so the call it lets through can finish it.
+  final _onceRequests = <String, AgentRequest>{};
   final _changes = StreamController<AgentRequest>.broadcast(sync: true);
 
   /// Each request when it is added or changes status: the app's approval prompt and history store listen.
@@ -279,7 +278,8 @@ class AgentEditBook {
   /// after an earlier call timed out is used up, or the user is asked and the call waits for the answer.
   Future<Gate> gate(AgentCategory category, String tool, AgentIdentity agent, {required String client, required String label}) async {
     if (settings().allows(category, tool, agent)) return const Gate._(true, null);
-    if (_once.remove(_onceKey(category, tool, agent))) return const Gate._(true, null);
+    final key = _onceKey(category, tool, agent);
+    if (_once.remove(key)) return Gate._(true, _onceRequests.remove(key));
     _expire();
     if (pending.length >= maxPending) throw const EditRefused('Too many requests are waiting for the user: wait for answers');
     final r = AgentRequest._(_newId(), plainAiText(label), tool, category, agent, plainAiText(client, 64), _clock(),
@@ -288,7 +288,8 @@ class AgentEditBook {
     _changes.add(r);
     await waitFor(r, Duration(seconds: settings().approvalWaitSeconds));
     if (r.status == RequestStatus.allowed) {
-      _once.remove(_onceKey(category, tool, agent));
+      _once.remove(key);
+      _onceRequests.remove(key);
       return Gate._(true, r);
     }
     return Gate._(false, r);
@@ -347,6 +348,8 @@ class AgentEditBook {
       } on EditRefused catch (e) {
         throw EditRefused('op $i: ${e.message}');
       }
+      final wrong = _wrongType(op, tree);
+      if (wrong != null) throw EditRefused('op $i: $wrong');
       final change = _describe(op, tree);
       if (workspace.isNative(op, tree) && (workspace.liveSession || !workspace.nativeTrusted(op, tree))) {
         category = AgentCategory.native;
@@ -426,6 +429,43 @@ class AgentEditBook {
     };
   }
 
+  /// Why [op] gives a field a value of another JSON type than the project holds there (the field's value before a
+  /// set, or the same field of a sibling of that kind for an insert), naming the field; null when it fits.
+  static String? _wrongType(Op op, CollabTree before) {
+    String? kindOf(Object? v) => switch (v) {
+          null => null,
+          bool() => 'true or false',
+          num() => 'a number',
+          String() => 'a string',
+          List() => 'a list',
+          Map() => 'an object',
+          _ => null,
+        };
+    String? clash(String kind, String field, Object? had, Object? value) {
+      final want = kindOf(had), got = kindOf(value);
+      if (want == null || got == null || want == got) return null;
+      return '$kind field "$field" takes $want, not $got (${jsonEncode(value)})';
+    }
+    switch (op) {
+      case SetOp(:final node, :final field, :final value):
+        final n = before.node(node);
+        return n == null ? null : clash(n.kind, field, n.fields[field], value);
+      case InsertOp(:final parent, :final list, :final kind, :final fields):
+        final like = [
+          for (final id in before.children(parent, list).take(32))
+            if (before.node(id)!.kind == kind) before.node(id)!,
+        ];
+        for (final MapEntry(:key, :value) in fields.entries) {
+          final had = like.map((n) => n.fields[key]).where((v) => v != null).firstOrNull;
+          final c = clash(kind, key, had, value);
+          if (c != null) return c;
+        }
+        return null;
+      default:
+        return null;
+    }
+  }
+
   /// Whether [op] (already applied to [after]) adds a track: an insert of one, or bringing one back.
   static bool _addsTrack(Op op, CollabTree after) =>
       (op is InsertOp && op.kind == 'track') || (op is ReviveOp && after.node(op.node)?.kind == 'track');
@@ -436,10 +476,20 @@ class AgentEditBook {
         _ => rootId,
       };
 
+  /// A node's state for an undo's "changed since": by ids (its parent, list and fields), not its position key. The
+  /// app's tree is rebuilt from the project on each read, giving every node after an inserted one a new key, so a
+  /// key would read as a change (an AI couldn't undo a track it added between others, 2026-12-09).
   static String _state(CollabTree t, String id) {
     final n = t.node(id);
     if (n == null) return 'null';
-    return canonicalJson({'kind': n.kind, 'parent': n.parent, 'list': n.list, 'key': n.key, 'deleted': n.deleted, 'fields': n.fields});
+    return canonicalJson({'kind': n.kind, 'parent': n.parent, 'list': n.list, 'deleted': n.deleted, 'fields': n.fields});
+  }
+
+  /// A stored state from before states left out the position key (edits kept across a restart), without it.
+  static String _withoutKey(String state) {
+    if (!state.contains('"key"')) return state;
+    final j = jsonDecode(state);
+    return j is Map<String, dynamic> ? canonicalJson(j..remove('key')) : state;
   }
 
   /// Every visible node under [id].
@@ -501,15 +551,27 @@ class AgentEditBook {
 
   /// An edit: applied at once when the level or a rule lets its category through for [tool], else queued for the
   /// user. Throws [EditRefused] when it can't be applied or queued.
-  AgentRequest submit(EditPreview p, {required String label, required String tool, required AgentIdentity agent, required String client}) =>
-      _submit(p, label, tool, agent, client);
+  /// [preAllowed]: the user already let the call through (a render's file going into the project).
+  AgentRequest submit(EditPreview p, {required String label, required String tool, required AgentIdentity agent, required String client,
+      bool preAllowed = false}) =>
+      _submit(p, label, tool, agent, client, preAllowed: preAllowed);
 
   AgentRequest _submit(EditPreview p, String label, String tool, AgentIdentity agent, String client,
-      {String? undoOf, String? Function(CollabTree)? guard}) {
+      {String? undoOf, String? Function(CollabTree)? guard, bool preAllowed = false}) {
     _expire();
     // In a live session native code always waits for the user: no level, rule or earlier trust lets it through.
     final askNative = p.category == AgentCategory.native && workspace.liveSession;
-    final direct = !askNative && (settings().allows(p.category, tool, agent) || _once.remove(_onceKey(p.category, tool, agent)));
+    final direct = !askNative &&
+        (preAllowed || settings().allows(p.category, tool, agent) || _once.remove(_onceKey(p.category, tool, agent)));
+    if (!direct) {
+      // A retry after a lost reply (a 502 through the tunnel) asks again for what is already waiting: the same
+      // client, tool, label and changes get the waiting request back, not a second one. An edit that inserts makes
+      // new ids each time, so it differs: request_key covers those (CawAgentTools).
+      final cleaned = plainAiText(label.trim().isEmpty ? 'AI edit' : label), from = plainAiText(client, 64);
+      final same = pending.where((r) => r.agent == agent && r.client == from && r.tool == tool && r.label == cleaned &&
+          r.projectId == workspace.projectId && r.undoOf == undoOf && _sameLines(r.lines, p.lines)).firstOrNull;
+      if (same != null) return same;
+    }
     if (!direct && pending.length >= maxPending) {
       throw const EditRefused('Too many requests are waiting for the user: wait for answers (caw_edit_status)');
     }
@@ -524,6 +586,20 @@ class AgentEditBook {
       _changes.add(r);
     }
     return r;
+  }
+
+  static bool _sameLines(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// The call request [r] let through has run: done, or failed with [failure]. Every request ends in a final state.
+  void finished(AgentRequest r, {String? failure}) {
+    if (r.status != RequestStatus.allowed) return;
+    _settle(r, failure == null ? RequestStatus.done : RequestStatus.failed, failure == null ? null : plainAiText(failure, 200));
   }
 
   /// Waits up to [wait] for [r] to leave pending.
@@ -543,6 +619,7 @@ class AgentEditBook {
       _commit(r, fresh: true);
     } else {
       _once.add(_onceKey(r.category, r.tool, r.agent));
+      _onceRequests[_onceKey(r.category, r.tool, r.agent)] = r;
       _settle(r, RequestStatus.allowed, null);
     }
     return r;
@@ -631,7 +708,7 @@ class AgentEditBook {
   /// Why undoing [e] on [tree] would overwrite something, or null when it wouldn't.
   String? _undoProblem(AgentRequest e, CollabTree tree) {
     final p = e.preview!;
-    final changed = [for (final n in p.after.entries) if (_state(tree, n.key) != n.value) n.key];
+    final changed = [for (final n in p.after.entries) if (_state(tree, n.key) != _withoutKey(n.value)) n.key];
     if (changed.isNotEmpty) {
       return 'Changed since edit ${e.id}: ${changed.take(8).map((n) => _name(tree, n)).join(', ')}'
           '${changed.length > 8 ? ' and ${changed.length - 8} more' : ''}. Undo would overwrite those changes';

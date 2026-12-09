@@ -232,6 +232,11 @@ struct Transport {
     double beat = 0.0;         // song position of the block's first frame, in beats
     uint32_t beatsPerBar = 4;
     bool playing = false;
+    // The engine's built-ins only (a native module always sees 0 and 16; CawTransport has no such fields): the swing
+    // the track's notes arrive with, 0..100 % on a 1/8 (8) or 1/16 (16) grid, so a drum machine's own groove can
+    // read a note's straight 16th (docs/engine.md, "Swing").
+    uint32_t swingAmount = 0;
+    uint32_t swingGrid = 16;
 };
 struct AudioProcessBlock {
     ConstChannelBufferView input;

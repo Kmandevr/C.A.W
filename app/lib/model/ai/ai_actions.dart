@@ -6,9 +6,13 @@ import 'dart:math' as math;
 import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_collab/mcp.dart';
 
+import '../clip_automation.dart' show ClipAutomationProject;
 import '../comping.dart' show midiCompAt;
 import '../pattern_doc.dart';
 import '../project.dart';
+import 'ai_music.dart';
+import '../swing.dart' show resolveSwing;
+import 'ai_swing.dart';
 
 /// What the user is looking at and where the playhead is: the app's state outside the project.
 class AgentView {
@@ -86,12 +90,13 @@ Map<String, Object?> agentContext(ProjectDoc p, CollabTree tree, AgentView view)
     for (final c in l.clips) {
       if (!view.selectedClips.contains(c.id)) continue;
       clips.add({'id': node('clip', c.id), 'kind': 'clip', 'track': node('track', l.id), 'pattern': node('pattern', c.patternId),
-        'start': agentPosition(p, c.startSteps.toDouble()), 'lengthBeats': c.lengthSteps / 4});
+        'start': agentPosition(p, c.startSteps.toDouble()), 'lengthBeats': c.lengthSteps / 4, ...clipTimes(p, c),
+        'swing': swingReport(clipSwing(p, l, c))});
     }
     for (final c in l.audioClips) {
       if (!view.selectedClips.contains(c.id)) continue;
       clips.add({'id': node('audio_clip', c.id), 'kind': 'audio_clip', 'track': node('track', l.id),
-        'start': agentPosition(p, c.startSteps), 'lengthSeconds': c.lengthSeconds});
+        'start': agentPosition(p, c.startSteps), 'lengthSeconds': c.lengthSeconds, ...audioClipTimes(p, c)});
     }
   }
   final track = view.selectedTrack == null ? null : p.layers.where((l) => l.id == view.selectedTrack).firstOrNull;
@@ -104,17 +109,44 @@ Map<String, Object?> agentContext(ProjectDoc p, CollabTree tree, AgentView view)
       if (p.tempoMap.length > 1) 'map': [for (final t in p.tempoMap) t.toJson()],
     },
     'timeSignature': {'num': sig.num, 'den': sig.den},
+    // Swing (a playback setting: the notes keep their written places): the song's, and every part with its own.
+    'swing': {
+      'song': swingReport(p.swing),
+      'tracks': [
+        for (final l in p.layers)
+          if (l.swing != null) {'id': node('track', l.id), 'name': l.name, 'swing': swingSettingReport(l.swing)},
+      ],
+      'patterns': [
+        for (final m in p.modules)
+          if (m.swing != null) {'id': node('pattern', m.id), 'name': m.name, 'swing': swingSettingReport(m.swing)},
+      ],
+      'clips': [
+        for (final l in p.layers)
+          for (final c in l.clips)
+            if (c.swing != null) {'id': node('clip', c.id), 'track': node('track', l.id), 'swing': swingSettingReport(c.swing)},
+      ],
+      'note': 'nearest first: clip, pattern, track, song; caw_set_swing changes it',
+    },
     if (p.timeSignatures.length > 1)
       'timeSignatures': [for (final s in p.timeSignatures) {'bar': s.bar + 1, 'num': s.num, 'den': s.den}],
     'loop': p.hasLoopRange
-        ? {'on': p.loopRange, 'start': agentPosition(p, p.loopStartSteps.toDouble()), 'end': agentPosition(p, p.loopEndSteps.toDouble())}
+        ? {
+            'on': p.loopRange,
+            'start': agentPosition(p, p.loopStartSteps.toDouble()),
+            'end': agentPosition(p, p.loopEndSteps.toDouble()),
+            ...barRange(p, p.loopStartSteps.toDouble(), p.loopEndSteps.toDouble()),
+            'clips_sounding': _clipsIn(p, tree, p.loopStartSteps.toDouble(), p.loopEndSteps.toDouble()),
+          }
         : null,
     'timeSelection': switch (view.timeSelection) {
-      (final a, final b) when b > a => {'start': agentPosition(p, a.toDouble()), 'end': agentPosition(p, b.toDouble())},
+      (final a, final b) when b > a => {'start': agentPosition(p, a.toDouble()), 'end': agentPosition(p, b.toDouble()),
+        ...barRange(p, a.toDouble(), b.toDouble())},
       _ => null,
     },
+    'warnings': loopWarnings(p),
     'selection': {
-      'tracks': [if (track != null) {'id': node('track', track.id), 'name': track.name}],
+      'tracks': [if (track != null) {'id': node('track', track.id), 'name': track.name,
+        'swing': swingReport(resolveSwing([track.swing, p.swing]))}],
       'clips': clips,
       'notes': notes == null
           ? null
@@ -124,12 +156,111 @@ Map<String, Object?> agentContext(ProjectDoc p, CollabTree tree, AgentView view)
   };
 }
 
+/// [PlaceAction] with `at: {"loop": true}`: a new clip on [l] filling the loop range exactly, looping at the loop
+/// length the other tracks' clips over the range use (else its pattern's length, or for notes the range's).
+void _placeOverLoop(ProjectDoc copy, CollabTree current, LayerDoc l, PlaceAction a) {
+  if (!copy.hasLoopRange) throw ArgumentError('The song has no loop range: place at a bar instead');
+  final start = copy.loopStartSteps, end = copy.loopEndSteps, length = end - start;
+  final range = barRange(copy, start.toDouble(), end.toDouble())['range'];
+  if (l.clips.any((c) => c.startSteps < end && c.startSteps + c.lengthSteps > start)) {
+    throw ArgumentError('${l.name} already has a clip in the loop range ($range): add to it with caw_edit_notes, or '
+        'move it with caw_set_clip');
+  }
+  final counts = <int, int>{};
+  for (final o in copy.layers) {
+    if (identical(o, l)) continue;
+    for (final c in o.clips) {
+      if (c.mute || !c.loop || c.startSteps >= end || c.startSteps + c.lengthSteps <= start) continue;
+      final k = copy.clipLoopSteps(c);
+      counts[k] = (counts[k] ?? 0) + 1;
+    }
+  }
+  final neighbour = counts.isEmpty ? null : counts.entries.reduce((x, y) => y.value > x.value ? y : x).key;
+  final bpb = copy.beatsPerBar;
+  if (a.pattern != null) {
+    final m = copy.modules.where((m) => m.id == current.node(a.pattern!)?.fields['id']).firstOrNull;
+    if (m == null || current.node(a.pattern!)?.kind != 'pattern') throw ArgumentError('No pattern ${a.pattern}');
+    final doc = PatternDoc.parse(m.runSource).doc ?? PatternDoc.parse(m.source).doc;
+    final own = doc?.lengthSteps(bpb) ?? copy.stepsPerBar;
+    final loop = neighbour ?? own;
+    l.clips.add(ClipDoc(id: newId('c'), patternId: m.id, startSteps: start, lengthSteps: length,
+        loopSteps: loop == own ? null : loop));
+    return;
+  }
+  final loop = neighbour ?? length;
+  final notes = [
+    for (final n in a.notes)
+      PatternNote(id: 0, at: Steps.fromDouble(n.startBeats * 4), len: Steps.fromDouble(n.lengthBeats * 4), pitch: n.pitch,
+          vel: n.velocity),
+  ];
+  final span = notes.map((n) => n.end).reduce(Steps.max);
+  if (span > Steps(loop)) {
+    throw ArgumentError('The notes run past the loop length the clips over the loop use (${loop / 4} beats): keep '
+        'start_beats plus length_beats within it; the clip repeats it over $range');
+  }
+  final name = numberedPatternName(copy, l.name);
+  final text = PatternDoc.blank(name: name, steps: loop).paste(PatternClip(notes, span), Steps.zero).doc.serialize();
+  final module = ModuleDoc(id: newId('m'), name: name, source: text);
+  copy.modules.add(module);
+  l.clips.add(ClipDoc(id: newId('c'), patternId: module.id, startSteps: start, lengthSteps: length));
+}
+
+/// A new pattern's name after its track, numbered past the patterns already named so ("Piano 1", "Piano 2"), as the
+/// piano roll names a track's patterns. A track with no name gives "Pattern N".
+String numberedPatternName(ProjectDoc p, String track) {
+  final base = track.trim().isEmpty ? 'Pattern' : track.trim();
+  var n = 1;
+  while (p.modules.any((m) => m.name == '$base $n')) {
+    n++;
+  }
+  return '$base $n';
+}
+
+/// [name] itself when no pattern has it, else it with the first free number after it ("Bass 2").
+String uniquePatternName(ProjectDoc p, String name) {
+  if (!p.modules.any((m) => m.name == name)) return name;
+  var n = 2;
+  while (p.modules.any((m) => m.name == '$name $n')) {
+    n++;
+  }
+  return '$name $n';
+}
+
+/// The unmuted clips on sounding tracks that play somewhere in [from]..[to], with their bar ranges.
+List<Map<String, Object?>> _clipsIn(ProjectDoc p, CollabTree t, double from, double to) => [
+      for (final l in p.layers)
+        if (!l.isFolder && trackSounds(p, l))
+          for (final c in l.clips)
+            if (!c.mute && c.startSteps < to && c.startSteps + c.lengthSteps > from)
+              {'id': nodeOfProjectId(t, 'clip', c.id), 'track': nodeOfProjectId(t, 'track', l.id), 'track_name': l.name,
+                'name': c.name ?? p.module(c.patternId)?.name, ...clipTimes(p, c)},
+    ];
+
+/// What an AI should know about the loop: `loop_bars` (the song's minimum length) against the loop range, and a loop
+/// range that is drawn but off.
+List<String> loopWarnings(ProjectDoc p) {
+  final out = <String>[];
+  if (p.hasLoopRange) {
+    final range = barRange(p, p.loopStartSteps.toDouble(), p.loopEndSteps.toDouble());
+    final bars = range['length_bars'] as double;
+    if (bars != p.loopBars || p.loopStartSteps != 0) {
+      out.add('loop_bars (${p.loopBars}) is the song\'s minimum length in bars, not the loop range: the loop range is '
+          '${range['range']} (${_n(bars)} bars, steps ${p.loopStartSteps}-${p.loopEndSteps})');
+    }
+    if (!p.loopRange) out.add('The loop range ${range['range']} is drawn but off: playback runs through the song');
+  }
+  return out;
+}
+
+String _n(double v) => v == v.roundToDouble() ? '${v.round()}' : '$v';
+
 /// [PlaceAction] on [copy] (the project the AI's edit is made on), [current] its tree.
 void applyPlace(ProjectDoc copy, CollabTree current, PlaceAction a, AgentView view) {
   final trackId = current.node(a.track)?.fields['id'];
   final l = copy.layers.where((l) => l.id == trackId && current.node(a.track)?.kind == 'track').firstOrNull;
   if (l == null) throw ArgumentError('No track ${a.track}');
   if (l.isFolder) throw ArgumentError('Track ${a.track} is a folder: place on a track inside it');
+  if (a.loop) return _placeOverLoop(copy, current, l, a);
   final at = resolvePosition(copy, a.at, view);
   if (at < 0 || at >= copy.maxArrangementSteps) throw ArgumentError('That position is outside the song');
   final bpb = copy.beatsPerBar;
@@ -196,11 +327,7 @@ void applyPlace(ProjectDoc copy, CollabTree current, PlaceAction a, AgentView vi
     throw ArgumentError('The notes run into the next clip on the track: place them in it, or fewer');
   }
   length = length.clamp(1, copy.maxArrangementSteps - start).toInt();
-  var n = 1;
-  while (copy.modules.any((m) => m.name == 'Pattern $n')) {
-    n++;
-  }
-  final name = 'Pattern $n';
+  final name = numberedPatternName(copy, l.name);
   final offset = Steps.fromDouble(at - start);
   final text = PatternDoc.blank(name: name, steps: length).paste(PatternClip(notes, span), offset).doc.serialize();
   final module = ModuleDoc(id: newId('m'), name: name, source: text);

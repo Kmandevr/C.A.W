@@ -17,6 +17,7 @@ import '../project.dart';
 import '../routing.dart';
 import '../tempo_map.dart';
 import 'ai_actions.dart';
+import 'ai_native.dart' show applyNoteTool;
 
 /// [EditNotesAction] on [copy] (the project the AI's edit is made on), [current] its tree.
 void applyEditNotes(ProjectDoc copy, CollabTree current, EditNotesAction a, AgentView view) {
@@ -70,9 +71,11 @@ void applyEditNotes(ProjectDoc copy, CollabTree current, EditNotesAction a, Agen
   }
   for (final p in a.picks) {
     final at = step(p.startBeats);
+    // Within 1/960 beat (tester, 2026-12-09): a start read back as 3.667 beats is the note at 14.667 steps.
+    final want = origin + p.startBeats * 4;
     final hit = [
       for (final n in doc.notes)
-        if ((n.at - at).toDouble().abs() < 1e-6 && (p.pitch == null || n.pitch.round() == p.pitch!.round())) n.id,
+        if ((n.at.toDouble() - want).abs() <= 4 / 960 + 1e-9 && (p.pitch == null || n.pitch.round() == p.pitch!.round())) n.id,
     ];
     if (hit.isEmpty) {
       throw ArgumentError('No note${p.pitch == null ? '' : ' of pitch ${_n(p.pitch!)}'} starts ${_n(p.startBeats)} '
@@ -96,6 +99,7 @@ void applyEditNotes(ProjectDoc copy, CollabTree current, EditNotesAction a, Agen
     NoteEditKind.invertDown => d.invertDown(sel),
     NoteEditKind.humanize => d.humanize(sel, timing: a.amount ?? 0.1, velocity: a.amount ?? 0.1),
     NoteEditKind.add => d,
+    _ => applyNoteTool(d, sel, a, origin, copy),
   };
   _write(m, doc);
 }
@@ -269,7 +273,7 @@ void applySetAutomation(ProjectDoc copy, CollabTree current, SetAutomationAction
     final target = a.target!;
     AutomationLaneDoc? lane() => l.automation.where((x) => x.target == target).firstOrNull;
     (lo, hi) = target == 'volume' ? (0.0, kMaxMixGain) : (-1.0, 1.0);
-    start = target == 'volume' ? l.volume : l.pan;
+    start = target == 'volume' ? 1.0 : l.pan; // the fader trims a volume lane: unity sounds as the fader does
     what = '$target of track ${a.track}';
     exists = () => lane() != null;
     points = () => lane()!.points;
@@ -312,6 +316,22 @@ void applySetAutomation(ProjectDoc copy, CollabTree current, SetAutomationAction
     remove = () => copy.automation.remove(lane());
   }
 
+  if (a.removeAt.isNotEmpty) {
+    if (!exists()) throw ArgumentError('There is no automation of $what');
+    final left = [for (final p in points()) p.copy()];
+    for (final at in a.removeAt) {
+      final step = resolvePosition(copy, at, view);
+      final i = left.indexWhere((p) => (p.step - step).abs() <= 4 / 960 + 1e-9);
+      if (i < 0) {
+        final b = agentPosition(copy, step);
+        throw ArgumentError('No point of $what at bar ${b['bar']} beat ${b['beat']} (caw_read_node on the lane lists them)');
+      }
+      left.removeAt(i);
+    }
+    if (left.isEmpty) throw ArgumentError('That removes every point: clear the lane instead (it asks)');
+    setPoints(left);
+    return;
+  }
   if (a.clear) {
     if (!exists()) throw ArgumentError('There is no automation of $what');
     if (a.from == null) {

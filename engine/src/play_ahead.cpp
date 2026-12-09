@@ -173,7 +173,7 @@ bool PlayAhead::serveHeld(AheadTrack& t, int64_t target, int64_t minBatch, int64
     while (done < batch && (t.room() || t.stageWork()) && (draining || !t.drain.load(std::memory_order_acquire)) && !t.letGo() &&
            !stallForTest.load(std::memory_order_relaxed)) {
         int idle = 0;
-        if (t.callbackWants.load(std::memory_order_acquire) ||
+        if (t.callbackWants.load(std::memory_order_acquire) || t.detachWants.load(std::memory_order_acquire) ||
             !t.producing.compare_exchange_strong(idle, 1, std::memory_order_acq_rel))
             break;  // the callback renders it
         const auto chunkStart = std::chrono::steady_clock::now();

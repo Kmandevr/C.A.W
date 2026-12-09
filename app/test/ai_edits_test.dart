@@ -75,6 +75,18 @@ void main() {
     expect(notes().last, (12.0, 43.0, 4.0, 0.8));
   });
 
+  test('caw_edit_notes picks a note within 1/960 beat of start_beats, as a start read back rounded', () async {
+    final pat = node('pattern', 'pat');
+    await edit({'action': 'add', 'pattern': pat, 'notes': [{'pitch': 50, 'start_beats': 11 / 3}]});  // step 14.667
+    await edit({'action': 'velocity', 'pattern': pat, 'notes': [{'pitch': 50, 'start_beats': 3.667}], 'velocity': 0.3});
+    expect(notes().firstWhere((n) => n.$2 == 50).$4, 0.3);
+    // Past the tolerance it misses, with the reason.
+    final miss = await tools.call('caw_edit_notes',
+        {'action': 'velocity', 'pattern': pat, 'notes': [{'pitch': 50, 'start_beats': 3.669}], 'velocity': 0.5}, caller);
+    expect(miss.isError, true);
+    expect(miss.text, contains('No note of pitch'));
+  });
+
   test('caw_edit_notes delete is a delete: it asks the user at the default level', () async {
     final r = await tools.call('caw_edit_notes', {'action': 'delete', 'pattern': node('pattern', 'pat'),
       'notes': [{'pitch': 36}]}, caller);
@@ -127,6 +139,49 @@ void main() {
     expect(host.project.layers[1].clips.single.loopSteps, isNull);
     expect((await tools.call('caw_undo_edit', {'id': r['id']}, caller)).structured!['status'], isNot('applied'),
         reason: 'the later edit changed the clip since');
+  });
+
+  test('caw_set_clip reverses, re-pitches, splits and copies an audio clip (chop and stutter a bounce)', () async {
+    final id = node('audio_clip', 'ac1');
+    List<AudioClipDoc> clips() => host.project.layers.last.audioClips;
+    await clip({'clip': id, 'fade_in_seconds': 0.25, 'reverse': true});
+    var c = clips().single;
+    // As the clip tab's Reverse: it reads the end of the 4 s file backwards; the fade given applies to the result.
+    expect((c.reverse, c.offsetSeconds, c.fadeIn, c.fadeOut), (true, 2.0, 0.25, 0.0));
+    // Already reversed: nothing turns, and the call says so.
+    expect((await tools.call('caw_set_clip', {'clip': id, 'reverse': true}, caller)).text, contains('changes nothing'));
+    expect(clips().single.reverse, true);
+    await clip({'clip': id, 'pitch_semitones': -5, 'pitch_cents': 25});
+    expect(clips().single.pitch, closeTo(-4.75, 1e-9));
+    await clip({'clip': id, 'pitch_cents': -10});  // the semitones kept
+    expect(clips().single.pitch, closeTo(-4.1, 1e-9));
+    await clip({'clip': id, 'reverse': false, 'pitch_semitones': 0, 'pitch_cents': 0});
+    c = clips().single;
+    expect((c.reverse, c.pitch, c.offsetSeconds), (false, 0.0, 0.0));
+    // Split at beat 2 (step 4, 0.5 s): the right part reads on from where the left stops.
+    await clip({'clip': id, 'split_at': {'bar': 1, 'beat': 2}});
+    expect([for (final x in clips()) (x.startSteps, x.lengthSeconds, x.offsetSeconds)], [(0.0, 0.5, 0.0), (4.0, 1.5, 0.5)]);
+    // A stutter: the first slice copied twice after it, on the same track.
+    for (final at in [8, 10]) {
+      await clip({'clip': id, 'copy_to': {'steps': at}});
+    }
+    expect([for (final x in clips()) (x.startSteps, x.offsetSeconds, x.assetId)],
+        [(0.0, 0.0, 'a1'), (4.0, 0.5, 'a1'), (8.0, 0.0, 'a1'), (10.0, 0.0, 'a1')]);
+    final bad = [
+      {'clip': id, 'split_at': {'bar': 4}},
+      {'clip': id, 'copy_to': {'steps': 8}, 'copy_track': node('track', 'drums')},
+      {'clip': id, 'pitch_semitones': 24, 'pitch_cents': 50},
+    ];
+    for (final a in bad) {
+      final r = await tools.call('caw_set_clip', a, caller);
+      expect(r.isError, true, reason: '$a: ${r.text}');
+    }
+    for (final a in [
+      {'clip': id, 'copy_track': node('track', 'bass')},
+      {'clip': id, 'split_at': {'steps': 2}, 'reverse': true},
+    ]) {
+      await expectLater(tools.call('caw_set_clip', a, caller), throwsArgumentError, reason: '$a');
+    }
   });
 
   test('caw_set_clip fades, gains and trims an audio clip, within its file and its length', () async {
@@ -191,7 +246,8 @@ void main() {
     ]});
     expect((r['status'], r['category']), ('applied', 'edit'));
     final lane = host.project.layers.first.automation.single;
-    expect([for (final p in lane.points) (p.step, p.value)], [(0.0, 0.8), (16.0, 0.2), (32.0, 1.0)]);
+    // A new volume lane starts at unity before the first point: the fader (0.8) trims it (owner, 2026-12-08).
+    expect([for (final p in lane.points) (p.step, p.value)], [(0.0, 1.0), (16.0, 0.2), (32.0, 1.0)]);
     expect(lane.points.last.curve.json, 's');
     await auto({'action': 'clear', 'track': drums, 'target': 'volume', 'from': {'bar': 2}, 'to': {'bar': 2, 'beat': 4}});
     expect(host.project.layers.first.automation.single.points.map((p) => p.step), [0.0, 32.0]);
@@ -223,6 +279,39 @@ void main() {
     ]) {
       await expectLater(tools.call('caw_set_automation', bad, caller), throwsArgumentError, reason: '$bad');
     }
+  });
+
+  test('caw_set_automation add and remove change single points; caw_read_node gives a lane in bars and beats', () async {
+    Future<Map<String, Object?>> auto(Map<String, Object?> a) async {
+      final r = await tools.call('caw_set_automation', a, caller);
+      expect(r.isError, false, reason: r.text);
+      return r.structured!;
+    }
+    final drums = node('track', 'drums');
+    await auto({'action': 'set', 'track': drums, 'target': 'pan', 'points': [
+      {'at': {'bar': 2}, 'value': -0.5}, {'at': {'bar': 3}, 'value': 0.5},
+    ]});
+    List<(double, double)> pan() =>
+        [for (final p in host.project.layers.first.automation.single.points) (p.step, p.value)];
+    final first = pan().first;
+    // add keeps the other points; one at the same place is replaced.
+    await auto({'action': 'add', 'track': drums, 'target': 'pan', 'points': [
+      {'at': {'bar': 2, 'beat': 3}, 'value': 0.25}, {'at': {'bar': 3}, 'value': 1},
+    ]});
+    expect(pan(), [first, (16.0, -0.5), (24.0, 0.25), (32.0, 1.0)]);
+    // remove takes out the points at those places (1/960 beat either way), nothing else.
+    await auto({'action': 'remove', 'track': drums, 'target': 'pan', 'points': [{'at': {'bar': 2, 'beat': 3.0005}}]});
+    expect(pan(), [first, (16.0, -0.5), (32.0, 1.0)]);
+    final missing = await tools.call('caw_set_automation',
+        {'action': 'remove', 'track': drums, 'target': 'pan', 'points': [{'at': {'bar': 4}}]}, caller);
+    expect(missing.text, contains('No point of pan'));
+    expect(pan(), hasLength(3));
+    // The lane read in bars and beats.
+    final t = ws.readTree()!;
+    final laneId = t.children(drums, 'lanes').single;
+    final read = (await tools.call('caw_read_node', {'id': laneId}, caller)).structured!;
+    final points = ((read['time'] as Map)['points'] as List).cast<Map>();
+    expect([for (final p in points) (p['bar'], p['beat'], p['value'])], [(1, 1.0, first.$2), (2, 1.0, -0.5), (3, 1.0, 1.0)]);
   });
 
   test('caw_set_track routes a track: its colour, output to a bus or the master, and its sends', () async {

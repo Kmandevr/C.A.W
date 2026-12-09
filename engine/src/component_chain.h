@@ -104,6 +104,7 @@ struct ChainTime {
     bool loopKnown = false;
     int64_t wrapAt = 0, landsAt = 0;
     bool ahead = false;
+    int swingAmount = 0, swingGrid = 16;  // the swing the track's notes play with (its pattern's; Transport)
     double stepAt(int64_t frame) const noexcept {
         return song && !song->tempo.constant() ? song->tempo.stepAt(static_cast<double>(frame))
                                                : static_cast<double>(frame) / stepLength;
@@ -113,7 +114,10 @@ struct ChainTime {
         const double beat = stepAt(start) / 4.0;
         const double bpm = song && !song->tempo.constant() ? song->tempo.bpmAtFrame(static_cast<double>(start)) : tempo;
         const uint32_t bar = song ? static_cast<uint32_t>(song->sigs.numAt(beat)) : beatsPerBar;
-        return {bpm, beat, bar, playing};
+        Transport t{bpm, beat, bar, playing};
+        t.swingAmount = static_cast<uint32_t>(swingAmount);
+        t.swingGrid = static_cast<uint32_t>(swingGrid);
+        return t;
     }
 };
 

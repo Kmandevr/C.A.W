@@ -223,11 +223,12 @@ extension AutomationEdits on AppState {
     if (r.length > ProjectDoc.kRecentAutomation) r.removeRange(ProjectDoc.kRecentAutomation, r.length);
   }
 
-  /// The value [t]'s control holds now, or null when [t] names nothing on [layer].
+  /// The value [t]'s lane starts at: what its control holds now (unity for a track's volume, since the fader trims
+  /// the lane), or null when [t] names nothing on [layer].
   double? controlValueOf(LayerDoc layer, AutomationTarget t) {
     switch (t.kind) {
       case 'track':
-        return t.name == 'volume' ? layer.volume : t.name == 'pan' ? layer.pan : null;
+        return t.name == 'volume' ? 1.0 : t.name == 'pan' ? layer.pan : null;
       case 'instrument':
         final use = layer.instrument;
         if (use == null) return null;

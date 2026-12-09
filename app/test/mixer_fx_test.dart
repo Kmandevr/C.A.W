@@ -137,6 +137,21 @@ void main() {
       await settle(tester);
     });
 
+    testWidgets('an automated track\'s fader shows the A badge, which fades in when a volume lane is added', (tester) async {
+      MotionClock.hold = true;
+      addTearDown(() => MotionClock.hold = false);
+      await pump(tester);
+      double opacity() => tester.widget<AnimatedOpacity>(find.descendant(
+          of: find.byKey(const ValueKey('fader-automated-a')), matching: find.byType(AnimatedOpacity))).opacity;
+      expect(opacity(), 0);
+      s.addAutomationLane(layer('a'), 'volume');
+      await tester.pumpAndSettle();
+      expect(opacity(), 1);
+      expect(layer('a').automation.single.points.every((p) => p.value == 1.0), isTrue,
+          reason: 'a new volume lane is flat at unity: the fader trims it, so nothing heard changes');
+      await settle(tester);
+    });
+
     testWidgets('a slot long-pressed and dragged onto the master strip copies it there', (tester) async {
       await pump(tester);
       final slot = find.descendant(of: find.byType(FxSlot), matching: find.text('Width'));

@@ -1,8 +1,11 @@
-// Arrange's project settings sheet: tempo and tap tempo, time signature, key, seed, master level and loop crossfades.
+// Arrange's project settings sheet: tempo and tap tempo, time signature, key, seed, swing, master level, loop
+// crossfades and the AI note.
 import 'package:flutter/material.dart';
 
 import '../../model/app_state.dart';
+import '../../model/project.dart' show ProjectDoc;
 import '../theme.dart';
+import '../swing_control.dart';
 import '../widgets.dart';
 import '../volume_fader.dart';
 
@@ -58,6 +61,14 @@ class _ProjectSettingsState extends State<ProjectSettingsSheet> {
       final bpm = (60000 / ms).clamp(20.0, 400.0);
       widget.state.editProject((p) => p.bpm = double.parse(bpm.toStringAsFixed(1)));
     }
+  }
+
+  /// The AI note, as text the user can read and change (an undoable project edit).
+  Future<void> _editAiNote(BuildContext context) async {
+    final s = widget.state;
+    final saved = await showDialog<String>(context: context, builder: (c) => _AiNoteDialog(s.project.aiNote ?? ''));
+    if (saved == null || saved == (s.project.aiNote ?? '')) return;
+    s.editProject((p) => p.aiNote = saved.trim().isEmpty ? null : saved);
   }
 
   @override
@@ -130,6 +141,15 @@ class _ProjectSettingsState extends State<ProjectSettingsSheet> {
           ),
           Text('${p.songSeconds.toStringAsFixed(2)} s song', style: const TextStyle(color: Neon.dim)),
         ]),
+        // The song's swing: every pattern clip plays with it unless its track, pattern or clip has its own.
+        SwingControl(
+          key: const ValueKey('project-swing'),
+          value: p.swing,
+          inherited: p.swing,
+          onChangeStart: s.endUndoStep,
+          onChangeEnd: s.endUndoStep,
+          onChanged: (v) => s.editProject((p) => p.swing = v),
+        ),
         Row(children: [
           const SizedBox(width: 56, child: Text('Master', style: TextStyle(color: Neon.dim))),
           Expanded(
@@ -154,6 +174,16 @@ class _ProjectSettingsState extends State<ProjectSettingsSheet> {
           value: p.seamCrossfade,
           onChanged: (v) => s.editProject((p) => p.seamCrossfade = v),
         ),
+        ListTile(
+          key: const ValueKey('project-ai-note'),
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('AI note'),
+          subtitle: Text(p.aiNote ?? 'What a connected AI learns about this song and your style',
+              maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Neon.dim)),
+          trailing: const Icon(Icons.edit_note, color: Neon.dim),
+          onTap: () => _editAiNote(context),
+        ),
       ]),
     );
   }
@@ -169,4 +199,40 @@ class _Labeled extends StatelessWidget {
         Text('$label ', style: const TextStyle(color: Neon.dim)),
         child,
       ]);
+}
+
+class _AiNoteDialog extends StatefulWidget {
+  const _AiNoteDialog(this.note);
+  final String note;
+
+  @override
+  State<_AiNoteDialog> createState() => _AiNoteDialogState();
+}
+
+class _AiNoteDialogState extends State<_AiNoteDialog> {
+  late final _text = TextEditingController(text: widget.note);
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('AI note'),
+        content: TextField(
+          key: const ValueKey('project-ai-note-field'),
+          controller: _text,
+          autofocus: true,
+          minLines: 4,
+          maxLines: 12,
+          maxLength: ProjectDoc.maxAiNoteChars,
+          decoration: const InputDecoration(hintText: 'Every AI you connect reads this first'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, _text.text), child: const Text('Save')),
+        ],
+      );
 }

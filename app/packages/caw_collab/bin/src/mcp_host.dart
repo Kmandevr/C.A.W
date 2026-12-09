@@ -71,7 +71,27 @@ class ServerWorkspace implements AgentWorkspace {
   List<Map<String, Object?>> trackTemplates() => const [];
 
   @override
-  List<Map<String, Object?>> components() => const [];
+  List<Map<String, Object?>> components({String? role, List<String>? ids}) => const [];
+
+  @override
+  Map<String, Object?>? componentParams(String component, {String? prefix, String? group, List<String>? ids, String? search}) =>
+      null;
+
+  @override
+  Map<String, Object?>? deviceParams(String device, {String? prefix, bool all = false}) => null;
+
+  @override
+  String get viewKey => '';
+
+  @override
+  Future<Map<String, Object?>> duplicateProject({String? name, required bool open}) async =>
+      throw const EditRefused('This host can\'t copy projects');
+
+  @override
+  List<String> warningsFor(Set<String> nodes) => const [];
+
+  @override
+  List<Map<String, Object?>> presets({String? component, String? kind}) => const [];
 
   /// The server has no playhead or selection: only the session's tempo and meter.
   @override
@@ -84,6 +104,21 @@ class ServerWorkspace implements AgentWorkspace {
       'note': 'caw-server has no playhead or selection: ask the user where they mean',
     };
   }
+
+  static const _noNotes = 'The server can\'t read notes yet: its patterns are stored MIDI only a C.A.W app decodes. '
+      'Ask through the AI connector of a C.A.W app in the session.';
+
+  @override
+  String? patternText(String pattern) => throw const EditRefused(_noNotes);
+
+  @override
+  Map<String, Object?>? readNotes(String node) => throw const EditRefused(_noNotes);
+
+  @override
+  Map<String, Object?>? harmony(Map<String, Object?> args) => throw const EditRefused(_noNotes);
+
+  @override
+  Map<String, Object?>? clipTimes(String node) => null;
 
   @override
   AgentRenderer get renderer => const UnavailableRenderer('The server has no renderer yet: render in your own tools, or '

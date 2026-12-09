@@ -50,6 +50,7 @@ import 'pattern_templates.dart';
 import 'templates.dart';
 import 'easter_eggs.dart';
 import 'project_names.dart';
+import 'project_branches.dart';
 import 'collab/project_ops.dart';
 import 'collab/agent_sink.dart' show AgentSessionSink;
 import 'collab/rights.dart' show SessionCopyGate, SessionCopyRefused;
@@ -62,6 +63,7 @@ part 'app_state/assets.dart';
 part 'app_state/library.dart';
 part 'app_state/arrange.dart';
 part 'app_state/collab_song.dart';
+part 'app_state/branches.dart';
 
 /// A request to bring the views (Arrange, an open piano roll) back to [step] (sixteenth steps): the transport's ⏮.
 /// [always] (a double tap, Ctrl+Home: the project start) scrolls them there; otherwise (one tap, the loop start) a
@@ -353,6 +355,8 @@ class AppState extends ChangeNotifier implements StressHost {
 
   Timer? _saveTimer;
   Timer? _syncTimer;
+  Future<void>? _syncing; // the engine update being sent ([settleEngine])
+  Timer? _burstTimer;  // an AI's burst of edits: the screens hear of it once ([AppStateSong.applySessionSong])
   Timer? _liveTimer;
   // Meters are read only while something moves; stopped and settled, the app does no work and closes the audio
   // device after a while (Play reopens it).
@@ -404,6 +408,7 @@ class AppState extends ChangeNotifier implements StressHost {
     _liveTimer?.cancel();
     _saveTimer?.cancel();
     _syncTimer?.cancel();
+    _burstTimer?.cancel();
     _historyTimer?.cancel();
     masterValueTick.dispose();
     freezeHint.dispose();

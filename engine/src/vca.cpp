@@ -38,7 +38,7 @@ void VcaTable::advance(const double* steps, int m, double coef) noexcept {
     for (int k = 0; k < count; ++k) {
         Group& g = groups[k];
         if (!g.lane.empty() && steps) {
-            // The lane replaces the fader (as a track's volume lane does), read at every frame.
+            // The lane replaces the group's fader (a track's fader trims its own lane instead), read at every frame.
             for (int i = 0; i < m; ++i) g.frame[i] = automationLaneValue(g.lane.data(), g.lane.size(), steps[i], 1.0);
             if (m > 0) g.gain = g.frame[m - 1];  // a lane taken away later continues from here
             continue;

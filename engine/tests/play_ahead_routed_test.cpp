@@ -124,6 +124,20 @@ ProjectSpec routedSong() {
     return p;
 }
 
+// A sanitizer build runs the callback and the ahead thread several times slower; only there may the preempted-start
+// test accept a cut, and only when a run with no preemption underruns too (the thread cannot keep up at all).
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+static constexpr bool kSanitized = true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+static constexpr bool kSanitized = true;
+#else
+static constexpr bool kSanitized = false;
+#endif
+#else
+static constexpr bool kSanitized = false;
+#endif
+
 // The mix over `calls` callbacks of varied sizes; `at` runs before callback k.
 template <typename At>
 std::vector<float> render(const ProjectSpec& p, int extra, int calls, At at, Engine::AheadStats* most = nullptr) {
@@ -381,7 +395,6 @@ size_t sampleAt(int k) {
     return n;
 }
 
-
 }  // namespace
 
 // A group that does not fit the rings (34 senders into one reverb bus: 35 members, 32 rings) is split: the bus stays
@@ -499,6 +512,152 @@ TEST(play_ahead_routed_mute_of_a_feeding_member_is_heard_at_once) {
     const double el = energy(live, sampleAt(203), sampleAt(260)), ea = energy(ahead, sampleAt(203), sampleAt(260));
     std::printf("     energy after the mute: live %g, ahead %g\n", el, ea);
     CHECK(std::fabs(ea - el) <= 0.25 * el);
+}
+
+// A fader or pan drag on a member that feeds others (the lead: into the "low" folder, a send to the reverb) is heard at
+// once, and only what is downstream of it comes back live (low, its parent "song", the reverb bus: their rings held
+// the old fader's mix); every track keeps its ring, so no instrument is rendered again. The rest of the drag moves
+// nothing more, and the mix sounds as live's.
+TEST(play_ahead_routed_fader_of_a_feeding_member_brings_back_only_what_it_feeds) {
+    const ProjectSpec p = routedSong();
+    Engine::AheadStats before, after;
+    std::vector<int> tracksAt(400, 0);
+    std::map<std::string, std::string> why;
+    auto at = [&](Engine& e, int k) {
+        tracksAt[static_cast<size_t>(k)] = e.aheadStats().tracks;
+        if (k == 200) before = e.aheadStats();
+        if (k >= 200 && k < 240) e.setLayerMix("lead", 0.9 - 0.01 * (k - 200), 0.1 * ((k - 200) % 5), false, false);
+        if (k == 330) {
+            after = e.aheadStats();
+            why = reasons(e);
+        }
+    };
+    const std::vector<float> live = render(p, -1, 400, at);
+    const std::vector<float> ahead = render(p, 3000, 400, at);
+    const auto backs = after.handBacks - before.handBacks;
+    const auto edits = after.causes[Engine::kAheadEdit] - before.causes[Engine::kAheadEdit];
+    std::printf("     %d ahead before, %d after; %llu re-rendered (edit causes %llu)\n", before.tracks, after.tracks,
+                static_cast<unsigned long long>(backs), static_cast<unsigned long long>(edits));
+    for (const auto& [id, w] : why) std::printf("     %s: %s\n", id.c_str(), w.c_str());
+    CHECK_EQ(before.tracks, static_cast<int>(p.layers.size()));
+    CHECK_EQ(backs, uint64_t{3});  // low, song, rev
+    CHECK_EQ(edits, uint64_t{1});  // one split for the whole drag
+    CHECK_EQ(after.tracks, static_cast<int>(p.layers.size()) - 3);
+    for (const char* track : {"pad", "drums", "bass", "lead", "echo"}) CHECK(why[track] == "ahead");
+    int back = -1;
+    for (int k = 201; k < 400 && back < 0; ++k)
+        if (tracksAt[static_cast<size_t>(k)] < static_cast<int>(p.layers.size())) back = k - 200;
+    const size_t frames = back > 0 ? (sampleAt(200 + back) - sampleAt(200)) / 2 : SIZE_MAX;
+    std::printf("     what it feeds back live %d callbacks (%zu frames) after the move\n", back, frames);
+    CHECK(back > 0 && frames <= 960);  // its rings' 5 ms fade and a callback or two (20 ms)
+    const double el = energy(live, sampleAt(203), sampleAt(260)), ea = energy(ahead, sampleAt(203), sampleAt(260));
+    std::printf("     energy after the move: live %g, ahead %g\n", el, ea);
+    CHECK(std::fabs(ea - el) <= 0.25 * el);
+}
+
+// A fader move while the group drains (an edit's drain: its rings play out) splits at once all the same: what the
+// lead feeds comes back within a callback or two, its rings faded out and live faded in, never silent until the drain
+// ends and then back at full level with no fade (a click). The rest still drain and come back at their rings' end.
+TEST(play_ahead_routed_fader_move_during_a_drain_splits_at_once) {
+    const ProjectSpec p = routedSong();
+    std::vector<uint64_t> backsAt(400, 0);
+    auto at = [&](Engine& e, int k) {
+        backsAt[static_cast<size_t>(k)] = e.aheadStats().handBacks;
+        if (k == 200) CHECK(e.playAheadIntent("pad", Engine::AheadIntent::Edit));
+        if (k == 201) e.setLayerMix("lead", 0.6, 0.3, false, false);
+    };
+    const std::vector<float> live = render(p, -1, 400, at);
+    const std::vector<float> ahead = render(p, 3000, 400, at);
+    // The split's 3 (low, song, rev) first, alone; then the drain's 5 at the rings' end.
+    const uint64_t base = backsAt[201];
+    int split = -1, drained = -1;
+    for (int k = 202; k < 400; ++k) {
+        const uint64_t b = backsAt[static_cast<size_t>(k)] - base;
+        if (split < 0 && b > 0) split = b == 3 ? k : 0;
+        if (drained < 0 && b > 3) drained = k;
+    }
+    std::printf("     split at callback %d, the rest drained at %d\n", split, drained);
+    CHECK(split > 0 && (sampleAt(split) - sampleAt(201)) / 2 <= 960);
+    CHECK(drained > split);
+    CHECK_EQ(backsAt[399] - base, uint64_t{8});
+    // No click: the largest step between samples stays near live's.
+    auto step = [&](const std::vector<float>& x) {
+        float most = 0;
+        for (size_t i = sampleAt(201) + 2; i < sampleAt(std::max(drained, 202) + 20); ++i) most = std::max(most, std::fabs(x[i] - x[i - 2]));
+        return most;
+    };
+    const float sl = step(live), sa = step(ahead);
+    std::printf("     largest step: live %g, ahead %g\n", sl, sa);
+    CHECK(sa <= 1.5f * sl);
+    const double el = energy(live, sampleAt(203), sampleAt(260)), ea = energy(ahead, sampleAt(203), sampleAt(260));
+    std::printf("     energy: live %g, ahead %g\n", el, ea);
+    CHECK(std::fabs(ea - el) <= 0.25 * el);
+}
+
+// A folder bus with no inserts only sums its inputs, as live does: split off by a child's fader move, it switches to
+// live on a chunk boundary with no fade, and the mix keeps the live bits throughout.
+TEST(play_ahead_routed_fader_into_a_plain_folder_keeps_the_live_bits) {
+    ProjectSpec p = cawtest::testSignalProject({}, 120, 2);
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n4 D2 1 0.8\n8 C2 1 1\n12 D2 1 0.8\n"});
+    p.layers.push_back(folder("f"));
+    for (const char* id : {"a", "b"}) {
+        LayerSpec t = cawtest::testSignalNotesLayer(id, cawtest::Shape::Saw, "beat", {{"level", 0.2}});
+        t.parentId = "f";
+        p.layers.push_back(t);
+    }
+    Engine::AheadStats before, after;
+    auto at = [&](Engine& e, int k) {
+        if (k == 200) before = e.aheadStats();
+        if (k >= 200 && k < 230) e.setLayerMix("a", 0.9 - 0.02 * (k - 200), 0.0, false, false);
+        if (k == 300) after = e.aheadStats();
+    };
+    const std::vector<float> live = render(p, -1, 400, at);
+    const std::vector<float> ahead = render(p, 3000, 400, at);
+    const size_t d = firstDiff(live, ahead);
+    if (d != SIZE_MAX) std::printf("     first differing sample %zu of %zu\n", d, live.size());
+    CHECK(d == SIZE_MAX);
+    CHECK_EQ(before.tracks, 3);
+    CHECK_EQ(after.handBacks - before.handBacks, uint64_t{1});  // the folder alone
+    CHECK_EQ(after.tracks, 2);
+}
+
+// A feeding member's fader pulled to 0 (no mute): what it feeds comes back at once and the track itself goes silent
+// as live's does (its instrument stops: nothing rendered), every other member keeping its ring; raised again it plays
+// live, as live's, while the rest stay ahead. A folder bus at 0 keeps its ring (live runs its inserts on at 0 too):
+// only what it feeds comes back.
+TEST(play_ahead_routed_fader_at_zero_of_a_feeding_member_keeps_the_others_ahead) {
+    const ProjectSpec p = routedSong();
+    for (const char* moved : {"lead", "low"}) {
+        const bool bus = std::string(moved) == "low";
+        Engine::AheadStats before, down, up;
+        std::map<std::string, std::string> whyDown;
+        auto at = [&](Engine& e, int k) {
+            if (k == 200) {
+                before = e.aheadStats();
+                e.setLayerMix(moved, 0.0, 0.0, false, false);
+            }
+            if (k == 260) {
+                down = e.aheadStats();
+                whyDown = reasons(e);
+                e.setLayerMix(moved, 0.8, 0.0, false, false);
+            }
+            if (k == 330) up = e.aheadStats();
+        };
+        const std::vector<float> live = render(p, -1, 400, at);
+        const std::vector<float> ahead = render(p, 3000, 400, at);
+        std::printf("     %s at 0: %d ahead before, %d at 0, %d raised; %llu re-rendered\n", moved, before.tracks,
+                    down.tracks, up.tracks, static_cast<unsigned long long>(up.handBacks - before.handBacks));
+        for (const auto& [id, w] : whyDown) std::printf("     %s: %s\n", id.c_str(), w.c_str());
+        CHECK_EQ(before.tracks, static_cast<int>(p.layers.size()));
+        // The lead: low, song, rev and the lead itself (silent); the low folder: song.
+        CHECK_EQ(down.handBacks - before.handBacks, uint64_t{bus ? 1u : 4u});
+        CHECK_EQ(up.handBacks, down.handBacks);
+        CHECK(whyDown[moved] == (bus ? "ahead" : "muted"));
+        for (const char* member : {"pad", "drums", "bass", "echo"}) CHECK(whyDown[member] == "ahead");
+        const double el = energy(live, sampleAt(203), sampleAt(330)), ea = energy(ahead, sampleAt(203), sampleAt(330));
+        std::printf("     energy: live %g, ahead %g\n", el, ea);
+        CHECK(std::fabs(ea - el) <= 0.25 * el);
+    }
 }
 
 // A move on a member that feeds no other (its own fader, a project update's volume lane on a top bus) applies at once
@@ -853,9 +1012,14 @@ TEST(play_ahead_modulated_start_forms_its_groups_once) {
         if (causesEnd[c] > 0) std::printf(" %s %llu", Engine::aheadCauseName(c), static_cast<unsigned long long>(causesEnd[c]));
     std::printf("; underruns %llu, catch-up misses %llu\n", static_cast<unsigned long long>(endStats.underruns),
                 static_cast<unsigned long long>(endStats.catchUpMisses));
-    CHECK(first > 0 && first < 60);
+    // The callbacks run back to back, so how many pass before every track is ahead is a race between this thread and
+    // the ahead thread. Measured 2026-12-09: a Release build 6 to 8; a sanitizer build (ASan and UBSan, Debug) 22 to 49
+    // after Play and 18 to 30 after the jump on a 4-core container, 56 and 60 on a CI runner. A sanitizer build gets
+    // twice CI's worst; never going ahead (-1) fails everywhere.
+    const int within = kSanitized ? 120 : 60;
+    CHECK(first > 0 && first < within);
     CHECK(landed - jump <= 8);  // 240 frames: through the callbacks of 1, 1, 64, 64, 13, 13 and 441 frames there
-    CHECK(again > 0 && again < 60);
+    CHECK(again > 0 && again < within);
     CHECK_EQ(projectAt.back(), uint64_t{0});
 }
 
@@ -1327,20 +1491,6 @@ TEST(play_ahead_rejoining_a_group_is_counted_as_regroup) {
     CHECK_EQ(st.tracks, all);
     CHECK_EQ(std::string(Engine::aheadCauseName(Engine::kAheadRegroup)), std::string("regroup"));
 }
-
-// A sanitizer build runs the callback and the ahead thread several times slower; only there may the preempted-start
-// test accept a cut, and only when a run with no preemption underruns too (the thread cannot keep up at all).
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-static constexpr bool kSanitized = true;
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-static constexpr bool kSanitized = true;
-#else
-static constexpr bool kSanitized = false;
-#endif
-#else
-static constexpr bool kSanitized = false;
-#endif
 
 // A group just started, and the thread preempted inside the chunk it starts right after a callback until the next
 // callback has run (one core: it runs while the thread holds `producing`): the ring carries that callback by itself,

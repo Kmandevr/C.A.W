@@ -25,6 +25,9 @@ std::atomic<double> gTestGroupCap{-1.0};  // tests: every new Engine's group cap
 std::atomic<uint32_t> gTestChunkHold{0};  // tests: the ahead thread's next group chunk waits out this many callbacks (once)
 std::atomic<uint32_t> gAheadSlowChunkMs{0};  // tests: the ahead thread's next group chunk takes this long first
 constexpr double kAheadBusyMostShare = 0.7;  // the thread's share of real time past which no group is added (kAheadBusyMost)
+// A member split off: its ring's fade out and its live fade in (engine_ahead.cpp's kAheadFadeSeconds), and how long the
+// mix around it stays still before it may rejoin (kAheadQuietLongSeconds: the next fader move would split it again).
+constexpr double kSplitFadeSeconds = 0.005, kSplitQuietSeconds = 3.0;
 }  // namespace
 
 void Engine::setAheadGroupCapForTest(double cap) noexcept { gTestGroupCap.store(cap, std::memory_order_relaxed); }
@@ -79,6 +82,7 @@ bool Engine::aheadForm(bool groups, bool lead, int64_t quiet) noexcept {
                 why = kWhyHeld;
             if (why == kWhyOk && (s.aheadBanLeft > 0 || s.aheadStageMiss)) why = kWhyBanned;
             if (why == kWhyOk && s.aheadQuiet < (threaded ? std::max(quiet, s.aheadQuietNeed) : quiet)) why = kWhyQuiet;
+            if (why == kWhyOk && s.aheadQuiet < s.aheadRejoinNeed) why = kWhyQuiet;  // split off (aheadGroupSplit)
             if (why == kWhyOk && s.mode != (s.bus ? Slot::Mode::Bus : Slot::Mode::Play)) why = kWhyInactive;
             g.aheadOk[x] = why == kWhyOk;
             any = any || why == kWhyOk;
@@ -330,6 +334,7 @@ bool Engine::aheadFormSingle(Slot& s, bool lead) noexcept {
         return false;
     }
     s.aheadQuietNeed = 0;
+    s.aheadRejoinNeed = 0;
     AheadTrack& t = a.track(free);
     t.clear();
     t.slot = s.index;
@@ -466,6 +471,12 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
                 p.keys = p.keys || r.key >= 0;
             }
         p.shadow = p.parent >= 0 || p.routes > 0;
+        p.leaving = p.silent = p.live = p.cut = false;
+        p.fadeLen = p.fadeLeft = 0;
+        p.fadeStart = -1;
+        p.seenTarget = p.target;
+        p.seenVol = p.vol;
+        p.seenPan = p.pan;
         // Latency compensation on what it feeds: the producer's copies start from the lines' state now (cleared, as
         // the live node will clear them, when they hold audio from before a stop or a silence).
         p.delay = p.parent >= 0 ? s.delay : nullptr;
@@ -507,6 +518,7 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
         s.ahead = rings[0];
         s.aheadMember = k;
         s.aheadQuietNeed = 0;
+        s.aheadRejoinNeed = 0;
         if (k > 0) a.track(rings[k]).state.store(AheadTrack::Member, std::memory_order_release);
     }
     aheadTracks_.fetch_add(count, std::memory_order_relaxed);
@@ -523,15 +535,17 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
 // Every chunk the group plays from its rings: -1 while it may stay ahead, else why it comes back (an AheadCause).
 // What live would hear at once comes back the fast way (`fast`: 5 ms fade, chased): a member muted, soloed out or
 // shed, an audio track that may hear its input (armed or monitoring; checked over every member first, so no slower
-// reason of an earlier member hides it), a mix change of a member feeding another (its fader, pan, a VCA, modulation
-// of them or of a send into the group), a routing change into or inside the group (a track newly routed into a
-// folder, a new send). The rest drains (its rings play out): a member that may not be ahead any more for another
-// reason, a change of the members' order.
+// reason of an earlier member hides it), a routing change into or inside the group (a track newly routed into a
+// folder, a new send). A mix change of a member feeding another (its fader, pan, a VCA, modulation of them or of a
+// send into the group) brings back only what it feeds (aheadGroupSplit), or the whole group where that cannot leave
+// alone. The rest drains (its rings play out): a member that may not be ahead any more for another reason, a change of
+// the members' order. Members split off (live) are live slots: nothing here is theirs.
 int Engine::aheadGroupCheck(AheadTrack& t, bool& fast) noexcept {
     fast = false;
     // An audio track armed or monitoring (a project update): its input heard at once, whatever else blocks another
     // member first (a slow reason found earlier in the members' order would otherwise keep the group draining).
     for (int k = 0; k < t.members; ++k) {
+        if (aheadPlan(*t.member[k]).live) continue;
         const Slot& s = *aheadPlan(*t.member[k]).s;
         if ((!s.bus && s.instrument && s.instrument->liveInput()) || (s.inserts && s.inserts->liveInput())) {
             fast = true;
@@ -547,10 +561,27 @@ int Engine::aheadGroupCheck(AheadTrack& t, bool& fast) noexcept {
         if (routing == 1) return kAheadProject;
         t.routingSeq = routingSeq_;
     }
+    bool anyLive = false;
+    for (int k = 0; k < t.members; ++k) anyLive = anyLive || aheadPlan(*t.member[k]).live || aheadPlan(*t.member[k]).leaving;
     for (int k = 0; k < t.members; ++k) {
-        const AheadMember& p = aheadPlan(*t.member[k]);
+        AheadMember& p = aheadPlan(*t.member[k]);
+        if (p.live) continue;
         const Slot& s = *p.s;
-        const int why = aheadBaseBlock(s);
+        int why = aheadBaseBlock(s);
+        // Its fader at 0 (no mute, solo or shedding): a fader move. What it feeds comes back, and a track live would
+        // plan Silent (no keys out) goes silent once its gain is 0 (aheadGroupDetach); a bus runs on at 0 live too.
+        const bool faderShut = why == kWhyMuted && slotOpen(s);
+        if (faderShut) {
+            why = kWhyOk;
+            if (!p.leaving && !s.bus && !(s.sends && s.sends->keys)) {
+                if (k == 0 || !aheadGroupSplit(t, k, -1, true)) {  // (the leader leaves only with its group)
+                    fast = true;
+                    return kAheadMute;
+                }
+            }
+        } else if (p.leaving && p.silent) {
+            p.leaving = p.silent = false;  // raised again before its gain reached 0: it stays ahead
+        }
         if (why == kWhyMuted || why == kWhyShed) {
             fast = true;
             return kAheadMute;
@@ -570,20 +601,162 @@ int Engine::aheadGroupCheck(AheadTrack& t, bool& fast) noexcept {
             fast = true;
             return kAheadEdit;
         }
+        // A member that feeds one gone live moving its mix: those stay live a while longer (no regroup mid-drag).
+        if (anyLive && (p.parent >= 0 || p.routes > 0)) {
+            const double vol = bitsToDouble(s.vol.load(std::memory_order_relaxed));
+            const double pan = bitsToDouble(s.pan.load(std::memory_order_relaxed));
+            const double target = slotTarget(s);
+            if (target != p.seenTarget || vol != p.seenVol || pan != p.seenPan) {
+                p.seenTarget = target;
+                p.seenVol = vol;
+                p.seenPan = pan;
+                for (int j = 0; j < t.members; ++j)
+                    if (const AheadMember& q = aheadPlan(*t.member[j]); q.live) {
+                        q.s->aheadQuiet = 0;
+                        q.s->aheadRejoinNeed = static_cast<int64_t>(kSplitQuietSeconds * sr_);
+                    }
+            }
+        }
         if (!p.shadow) continue;
-        if (slotTarget(s) != p.target || bitsToDouble(s.vol.load(std::memory_order_relaxed)) != p.vol ||
-            bitsToDouble(s.pan.load(std::memory_order_relaxed)) != p.pan || s.vcaOn || s.vcaOffset != 0.0 ||
-            (vca_ && vca_->bits(p.slot).level != 0) || modulation_->volume(p.slot) || modulation_->pan(p.slot)) {
+        if (aheadMixMoved(p) && !aheadGroupSplit(t, k, -1, false)) {
             fast = true;
-            return p.target != slotTarget(s) && slotTarget(s) == 0.0 ? kAheadMute : kAheadEdit;
+            return faderShut ? kAheadMute : kAheadEdit;
         }
         for (int j = 0; j < p.routes; ++j)
-            if (p.route[j].key < 0 && modulation_->send(p.slot, p.route[j].k)) {
+            if (p.route[j].key < 0 && modulation_->send(p.slot, p.route[j].k) && !aheadGroupSplit(t, k, j, false)) {
                 fast = true;
                 return kAheadEdit;
             }
     }
     return -1;
+}
+
+// Whether a member's mix (its fader, pan, a VCA, modulation of them) is other than the producer works it out from.
+bool Engine::aheadMixMoved(const AheadMember& p) noexcept {
+    const Slot& s = *p.s;
+    return slotTarget(s) != p.target || bitsToDouble(s.vol.load(std::memory_order_relaxed)) != p.vol ||
+           bitsToDouble(s.pan.load(std::memory_order_relaxed)) != p.pan || s.vcaOn || s.vcaOffset != 0.0 ||
+           (vca_ && vca_->bits(p.slot).level != 0) || modulation_->volume(p.slot) || modulation_->pan(p.slot);
+}
+
+// A mix move of member `from` (route >= 0: modulation of that send alone; `silent`: its fader at 0, so it goes silent
+// too): every member downstream of it, through folder buses and sends, leaves the group, the fast way (its ring fades
+// out over 5 ms, then it is live: aheadGroupDetach), and every other member keeps its ring: their pre-fader signals do
+// not depend on it, and their own tails were live already. A route that does not hear the move stays: a pre-fader
+// send or key, unless the fader reached or left 0 (live silences a muted track's sends). False when the move reaches
+// a member that cannot leave alone (the leader, or one a member staying ahead keys: its key notes are worked out on the
+// group's clock only): the whole group comes back.
+bool Engine::aheadGroupSplit(AheadTrack& t, int from, int route, bool silent) noexcept {
+    const int n = t.members;
+    bool out[AheadTrack::kMembers] = {};
+    {
+        const AheadMember& p = aheadPlan(*t.member[from]);
+        const bool shut = (slotTarget(*p.s) > 0.0) != (p.target > 0.0);
+        if (route < 0 && p.parent >= 0) out[p.parent] = true;
+        for (int j = 0; j < p.routes; ++j) {
+            const AheadMember::Route& r = p.route[j];
+            if (route >= 0 ? j == route : !r.pre || (r.key < 0 && shut)) out[r.dest] = true;
+        }
+    }
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (int k = 0; k < n; ++k) {
+            if (!out[k]) continue;
+            const AheadMember& q = aheadPlan(*t.member[k]);
+            auto mark = [&](int d) noexcept {
+                if (d >= 0 && !out[d]) out[d] = grew = true;
+            };
+            mark(q.parent);
+            for (int j = 0; j < q.routes; ++j) mark(q.route[j].dest);
+        }
+    }
+    if (silent) out[from] = true;
+    if (out[0]) return false;
+    for (int k = 0; k < n; ++k) {
+        const AheadMember& q = aheadPlan(*t.member[k]);
+        if (out[k] || q.live) continue;
+        for (int j = 0; j < q.routes; ++j)
+            if (q.route[j].key >= 0 && out[q.route[j].dest]) return false;
+    }
+    bool any = false;
+    const int fade = static_cast<int>(std::min<int64_t>(t.fill(), std::max<int64_t>(1, std::llround(kSplitFadeSeconds * sr_))));
+    for (int k = 0; k < n; ++k) {
+        AheadMember& q = aheadPlan(*t.member[k]);
+        if (!out[k] || q.live || q.leaving) continue;
+        q.leaving = true;
+        q.silent = silent && k == from;
+        q.cut = !q.silent && q.bus && !q.inserts && !q.s->inserts && q.s->insertsFadeLeft == 0;
+        q.fadeLen = q.fadeLeft = q.silent || q.cut ? 0 : fade;  // a silent one: its own fader takes it to 0
+        any = true;
+    }
+    if (any) aheadCount(kAheadEdit);
+    return true;
+}
+
+// The callback, planning the group: members whose fade out ended (a silent one: its gain at 0) leave it, live from
+// this chunk (as aheadHandBackGroup brings a member back), while the producer is in no chunk (`producing` taken: it
+// reads which members are live only between chunks). Their rings stay the group's. True: `planning` left.
+bool Engine::aheadGroupDetach(AheadTrack& t, const Slot& planning) noexcept {
+    auto ready = [&](const AheadMember& q) noexcept {
+        return q.leaving && (q.silent ? q.s->gain == 0.0 : q.fadeLeft == 0 || t.fill() == 0);
+    };
+    bool any = false;
+    for (int k = 0; k < t.members; ++k) any = any || ready(aheadPlan(*t.member[k]));
+    if (!any) return false;
+    int idle = 0;
+    // The thread in a chunk: it starts no other until this has run (detachWants), so the next chunk's try succeeds.
+    if (ahead_->threaded()) {
+        t.detachWants.store(true, std::memory_order_release);
+        if (!t.producing.compare_exchange_strong(idle, 2, std::memory_order_acq_rel)) return false;
+    }
+    // A staged group's automation tables first (as aheadHandBackGroup's): one without room waits a chunk.
+    bool left = false, tables = true;
+    if (t.staged)
+        for (int k = 0; k < t.members; ++k)
+            if (ready(aheadPlan(*t.member[k]))) tables = aheadAutomationBack(*t.member[k], true) && tables;
+    const bool forget = aheadRanAhead(t) > 0;  // what its instrument and effects ran ahead would be heard twice
+    double liveSum = 0;
+    for (int k = 0; k < t.members; ++k) liveSum += aheadPlan(*t.member[k]).s->aheadCost;
+    for (int k = 0; k < t.members && tables; ++k) {
+        AheadMember& q = aheadPlan(*t.member[k]);
+        if (!ready(q)) continue;
+        Slot& s = *q.s;
+        aheadKeepThreadShare(t, s, liveSum > 0 ? s.aheadCost / liveSum : 1.0 / t.members);
+        q.leaving = false;
+        q.live = true;
+        s.aheadOwned.store(false, std::memory_order_seq_cst);
+        s.aheadStaged.store(false, std::memory_order_seq_cst);
+        s.ahead = -1;
+        s.aheadMember = 0;
+        s.mode = s.bus ? Slot::Mode::Bus : Slot::Mode::Play;
+        // It stays live while the mix around it moves (aheadGroupCheck), then may rejoin (a regroup).
+        s.aheadQuiet = 0;
+        s.aheadRejoinNeed = static_cast<int64_t>(kSplitQuietSeconds * sr_);
+        // (a silent one is planned Silent: it starts afresh when raised, as live's; a bus that only sums carries on)
+        if (!q.silent && !q.cut) {
+            if (forget) aheadForgetAhead(s);
+            if (!s.bus) s.epoch = -1;  // planTrack starts its pass over at the playhead: held notes go, the rest chased
+            s.aheadFadeLen = s.aheadFadeIn = std::max(1, static_cast<int>(std::llround(kSplitFadeSeconds * sr_)));
+        }
+        q.silent = q.cut = false;
+        aheadTracks_.fetch_sub(1, std::memory_order_relaxed);
+        aheadHandBacks_.fetch_add(1, std::memory_order_relaxed);
+        left = left || &s == &planning;
+    }
+    // What still feeds a member ahead keeps its shadow; the rest feed live members only (their own tails do that).
+    for (int k = 0; k < t.members; ++k) {
+        AheadMember& q = aheadPlan(*t.member[k]);
+        if (q.live) continue;
+        bool feeds = q.parent >= 0 && !aheadPlan(*t.member[q.parent]).live;
+        for (int j = 0; j < q.routes; ++j) feeds = feeds || !aheadPlan(*t.member[q.route[j].dest]).live;
+        q.shadow = feeds;
+    }
+    if (ahead_->threaded()) {
+        if (tables) t.detachWants.store(false, std::memory_order_release);
+        t.producing.store(0, std::memory_order_release);
+    }
+    routingDirty_ = true;
+    return left;
 }
 
 // After a routing update: 0 when the group's routing is what it was formed on (each member's folder bus and routes
@@ -663,8 +836,10 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
     if (const uint32_t ms = gAheadSlowChunkMs.load(std::memory_order_relaxed); ms > 0)
         t.chunkNsMost.store(static_cast<uint64_t>(ms) * 1000000u, std::memory_order_relaxed);
     // Automation tables handed over (aheadRoute): each member's in before this chunk (its devices read them from here).
+    // (A member split off is live: nothing of it is the producer's, aheadGroupDetach.)
     for (int k = 0; k < n; ++k) {
         AheadTrack& e = *t.member[k];
+        if (aheadPlan(e).live) continue;
         for (int i = 0; i < 2; ++i)
             if (e.autoState[i].load(std::memory_order_acquire) == 1) {
                 Slot& s = *aheadPlan(e).s;
@@ -676,21 +851,24 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
     }
     if (c.aheadMod)  // the modulators run ahead have not reached this chunk yet: wait (the callback keeps them ahead)
         for (int k = 0; k < n; ++k)
-            if (!modulation_->aheadCovers(aheadPlan(*t.member[k]).mod, c.modClock, static_cast<uint32_t>(m))) return 0;
+            if (!aheadPlan(*t.member[k]).live &&
+                !modulation_->aheadCovers(aheadPlan(*t.member[k]).mod, c.modClock, static_cast<uint32_t>(m)))
+                return 0;
     for (int k = 0; k < n; ++k)
-        if (AheadMember& p = aheadPlan(*t.member[k]); !p.bus) planTrack(*p.s, m, c);  // cut at its pass's end
+        if (AheadMember& p = aheadPlan(*t.member[k]); !p.bus && !p.live) planTrack(*p.s, m, c);  // cut at its pass's end
     if (!c.timeConstant) c.song->tempo.stepsAt(c.g, m, t.steps);
     c.chunk = ++t.keyTag;  // this chunk's tag for the keys the members write and read
     for (int k = 0; k < n; ++k) {
         AheadMember& p = aheadPlan(*t.member[k]);
         p.received = false;
-        if (p.bus) {
+        if (p.bus && !p.live) {
             std::fill_n(p.sumL, m, 0.0f);
             std::fill_n(p.sumR, m, 0.0f);
         }
     }
     for (int k = 0; k < n; ++k) {
         AheadMember& p = aheadPlan(*t.member[k]);
+        if (p.live) continue;
         Slot& s = *p.s;
         if (!p.bus) {
             runInstrument(s, m, c);
@@ -719,6 +897,7 @@ int Engine::aheadRenderGroup(AheadTrack& t, int most) noexcept {
     const int64_t w = t.written.load(std::memory_order_relaxed);
     for (int k = 0; k < n; ++k) {
         const AheadMember& p = aheadPlan(*t.member[k]);
+        if (p.live) continue;
         t.member[k]->pushAt(w, p.preL, p.preR, m, p.bus ? 0 : p.s->n0, p.bus ? 1.0 : p.s->layerLen, c.g);
     }
     t.head.store(w + m, std::memory_order_release);
@@ -755,7 +934,7 @@ void Engine::aheadShadow(AheadMember& p, AheadTrack& t, int m, const TrackClock&
     const double coef = trackGainCoef_;
     for (int i = 0; i < m; ++i) {
         const double step = volumeLane || panLane ? stepAt(i) : 0.0;
-        const double desired = target > 0.0 ? (volumeLane ? laneValue(s.automation->volume, step, target) : target) : 0.0;
+        const double desired = target > 0.0 ? (volumeLane ? target * laneValue(s.automation->volume, step, 1.0) : target) : 0.0;
         if (volumeLane) {
             p.gain = desired;
         } else if (p.gain != desired) {
@@ -782,7 +961,9 @@ void Engine::aheadShadow(AheadMember& p, AheadTrack& t, int m, const TrackClock&
         }
     }
     if (p.routes > 0) aheadShadowRoutes(p, t, m, c);  // its sends and keys read its fader's output before the delay
-    if (p.parent >= 0) {  // into its folder bus, in time (runDelay), as the graph's summing input adds its children
+    // Into its folder bus (unless split off: live, it adds its children itself), in time (runDelay), as the graph's
+    // summing input adds its children.
+    if (p.parent >= 0 && !aheadPlan(*t.member[p.parent]).live) {
         if (p.delay) p.delay->twin->run(p.outL, p.outR, m);
         AheadMember& q = aheadPlan(*t.member[p.parent]);
         for (int i = 0; i < m; ++i) {
@@ -821,7 +1002,7 @@ void Engine::aheadShadowRoutes(AheadMember& p, AheadTrack& t, int m, const Track
         gains(p.pan, pl, pr);
         for (int i = 0; i < m; ++i) {
             const double step = stepAt(i);
-            const double v = volumeLane ? laneValue(s.automation->volume, step, 1.0) : p.vol;
+            const double v = volumeLane ? p.vol * laneValue(s.automation->volume, step, 1.0) : p.vol;  // the fader trims the lane
             if (panLane) gains(laneValue(s.automation->pan, step, p.pan), pl, pr);
             faderL[i] = v * pl;
             faderR[i] = v * pr;
@@ -832,6 +1013,7 @@ void Engine::aheadShadowRoutes(AheadMember& p, AheadTrack& t, int m, const Track
     const double most = 1.0 / std::max(1.0, kGainSeconds * sr_);
     for (int k = 0; k < p.routes; ++k) {
         AheadMember::Route& r = p.route[k];
+        if (aheadPlan(*t.member[r.dest]).live) continue;  // split off: the member's own live tail sends it there
         const bool key = r.key >= 0;
         const double want = r.mute || (!key && silenced) ? 0.0 : r.level;
         const double from = r.gain;

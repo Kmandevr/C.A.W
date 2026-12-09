@@ -111,7 +111,8 @@ abstract final class ProjectTree {
     }
 
     for (final e in j.entries) {
-      if (_projectLists.contains(e.key) || viewProjectFields.contains(e.key)) continue;
+      // The local branch (project_branches.dart) is this device's own, never shared.
+      if (_projectLists.contains(e.key) || viewProjectFields.contains(e.key) || e.key == 'branch') continue;
       tree.apply(SetOp(node: rootId, field: e.key, value: e.value, author: author, clientSeq: ++seq, baseSeq: 0));
     }
     for (final m in _maps(j['modules'])) {
@@ -172,12 +173,13 @@ abstract final class ProjectTree {
       return f.length == 1 && f['id'] is String ? f['id']! : f;
     }
 
-    final j = <String, Object?>{...fields(rootId, {..._projectLists, ...viewProjectFields})};
+    final j = <String, Object?>{...fields(rootId, {..._projectLists, ...viewProjectFields, 'branch'})};
     if (id != null) j['id'] = id;
     if (local != null) {
       j['library_folders'] = local.libraryFolders;
       j['saved_library_searches'] = local.savedLibrarySearches;
       if (local.recentAutomation.isNotEmpty) j['recent_automation'] = local.recentAutomation;
+      if (local.branch != null) j['branch'] = local.branch;
       if (local.midiMappings.isNotEmpty) j['midi_mappings'] = [for (final m in local.midiMappings) m.toJson()];
     }
     j['modules'] = [for (final id in tree.children(rootId, 'patterns')) fields(id)];

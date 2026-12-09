@@ -366,6 +366,8 @@ const List<SettingEntry> settingEntries = [
   _E('ai.autoAllow', _C.aiConnector, 'Runs without asking', 'What an AI may do before C.A.W asks you',
       ['ai', 'permission', 'allow', 'ask', 'level']),
   _E('ai.rules', _C.aiAccess, 'Always allowed', 'What you allowed always, with revoke', ['ai', 'rule', 'revoke', 'permission']),
+  _E('ai.context', _C.aiAccess, 'AI context', 'About me, persona, your AI notes and context files for every AI',
+      ['ai', 'context', 'persona', 'about me', 'notes', 'memory', 'files']),
   _E('ai.token', _C.aiAccess, 'Token', 'Make a new token; clients using the old one are refused', ['ai', 'token', 'key', 'secret']),
   _E('ai.log', _C.aiAccess, 'Activity log', 'Keeps which client did what and the AI\'s edits', ['ai', 'history', 'log']),
   _E('collab.portOpening', _C.collabNetwork, 'Open a port on the router',

@@ -191,8 +191,9 @@ extension AppStateArrange on AppState {
     _pushAutomationUndo();
     final end = project.arrangementEndSteps.clamp(1, project.maxArrangementSteps).toInt();
     editLayer(layer, (l) => l.automation.add(AutomationLaneDoc(target: target,
-      points: [AutomationPointDoc(step: 0, value: target == 'volume' ? l.volume : l.pan),
-        AutomationPointDoc(step: end.toDouble(), value: target == 'volume' ? l.volume : l.pan)])));
+      // A new volume lane is flat at unity: the fader trims it, so the track sounds as it did.
+      points: [AutomationPointDoc(step: 0, value: target == 'volume' ? 1.0 : l.pan),
+        AutomationPointDoc(step: end.toDouble(), value: target == 'volume' ? 1.0 : l.pan)])));
   }
 
   void updateProjectAutomationPoint(ProjectAutomationLaneDoc lane, int index, double step, double value) {

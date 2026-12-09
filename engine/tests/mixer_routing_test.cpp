@@ -580,3 +580,44 @@ TEST(a_track_keys_as_many_components_as_the_project_names) {
     // Every keyed track ducks: 40 keyed is quieter than 16 keyed (the other 24 unducked).
     CHECK(std::fabs(all[8000]) + 0.05 < std::fabs(some[8000]));
 }
+
+// The fader trims a volume lane (owner, 2026-12-08): a track or bus with a flat lane at L and its fader at F sounds
+// as one at F * L with no lane, through its own output, a post-fader send and a bus; a live fader move trims at once.
+TEST(the_fader_trims_a_volume_lane_on_tracks_sends_and_buses) {
+    auto make = [](bool lane) {
+        LayerSpec ret = bus("ret"), grp = bus("grp");
+        ret.components = {leftOnly()};
+        LayerSpec a = track("a", 0.5), b = track("b", 0.25);
+        a.sends = {sendTo("ret", 0.75)};  // post fader: it follows the fader and the lane
+        b.parentId = "grp";
+        if (lane) {
+            a.volume = 0.5;
+            a.automation.push_back({"volume", {{0, 0.6}, {16, 0.6}}});
+            grp.volume = 0.25;
+            grp.automation.push_back({"volume", {{0, 2.0}, {16, 2.0}}});
+        } else {
+            a.volume = 0.5 * 0.6;
+            grp.volume = 0.25 * 2.0;
+        }
+        return project({ret, grp, a, b});
+    };
+    for (const int block : {1, 64, 512}) {
+        const auto trimmed = render(make(true), 8192, block), plain = render(make(false), 8192, block);
+        for (const size_t at : {size_t{4096}, size_t{8000}, size_t{8192 + 4096}, size_t{8192 + 8000}})
+            CHECK_NEAR(trimmed[at], plain[at], 1e-6);
+    }
+
+    // Live: the fader moves while the lane plays, and the level follows the product with no lag.
+    ProjectSpec p = make(true);
+    Engine e(48000);
+    e.setMasterBypass(true);
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    std::vector<float> right;
+    run(e, 4096, 64, &right);
+    e.setLayerMix("a", 0.25, 0.0, false, false);
+    const auto left = run(e, 4096, 64, &right);
+    // a alone on the right: the return bus is left only, and grp's b is centred.
+    const double bOut = 0.25 * kCentre * 0.5;
+    CHECK_NEAR(right[1024], 0.5 * 0.25 * 0.6 * kCentre + bOut, 1e-5);
+}

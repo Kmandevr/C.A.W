@@ -8,7 +8,7 @@ const kMaxVcaMembers = 256;
 /// A VCA group: its [volume] (linear, 0..[kMaxMixGain]) multiplies each member's own fader (after the member's
 /// volume lane), and its [mute] and [solo] act on the members beside their own. Members are layer ids (tracks or
 /// folder buses); a bus and its child both in one group scale the child twice, as REAPER does. [automation] is an
-/// optional volume lane that replaces the fader while it has points, as a track's does.
+/// optional volume lane that replaces the group's fader while it has points (a track's fader trims its lane instead).
 class VcaGroupDoc {
   VcaGroupDoc({required this.id, required this.name, this.volume = 1.0, this.mute = false, this.solo = false,
       List<String>? members, this.automation})

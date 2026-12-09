@@ -223,6 +223,8 @@ class AudioClipViewState extends State<AudioClipView> {
 
   void _update(Offset global) {
     if (_ignored || _grab == _Grab.none) return;
+    // A second finger landing turns an edge, fade or gain drag into a pinch: it lets go, changing nothing (#349).
+    if (_grab != _Grab.move && (widget.drag?.pinching ?? false)) return _reset();
     final d = global - _from;
     setState(() {
       final step = d - _delta;

@@ -89,6 +89,21 @@ void main() {
       expect(lane('volume')!.points.length, 5, reason: 'the volume lane is untouched by the pan write');
     });
 
+    test('a volume take is written relative to the fader, which trims it and goes back after the take', () {
+      l1().volume = 0.5; // the fader at -6 dB before the take
+      w.setMode(AutomationMode.touch);
+      w.pointerDown();
+      s.at = 4;
+      s.mixLayer(l1(), volume: 0.25);
+      s.at = 6;
+      s.mixLayer(l1(), volume: 1.0);
+      s.at = 8;
+      w.pointerUp();
+      expect(l1().volume, 0.5, reason: 'the fader goes back to the trim it had');
+      expect(pointsOf(lane('volume')!), [(3.99, 1.0), (4.0, 0.5), (6.0, 2.0), (8.0, 2.0), (8.25, 1.0)],
+          reason: 'fader 0.5 times the lane plays what was heard: 0.25, then 1.0; unity outside the take');
+    });
+
     test('Touch over an existing lane suspends it in the engine while held and keeps the lane around the write', () {
       l1().automation.add(AutomationLaneDoc(target: 'pan', points: [
         AutomationPointDoc(step: 0, value: -1), AutomationPointDoc(step: 16, value: 1)]));
