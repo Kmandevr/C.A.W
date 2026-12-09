@@ -72,6 +72,8 @@ class ProjectStorage {
       // person's view comes from the sidecar when it has one ([ProjectView.merge]: a missing or damaged one changes
       // nothing; an old project's view fields stay in its own file until the next save moves them).
       final path = f.path, viewPath = _viewFile(id).path, logPath = _logFile(id).path;
+      // The log writes queued so far, and whether any is still on its way: a read that overlaps one may be stale.
+      final logBatch = _logQueued == 0 ? _logBatches : -1;
       final (decoded, shared, view, moved, seq, logEnd, recovered) = await Isolate.run(() {
         final pf = File(path);
         final t = pf.readAsStringSync();
@@ -124,7 +126,9 @@ class ProjectStorage {
       // Numbers this run gave never go back (revisions may still be on their way to the log), and while any are,
       // the log's end stays this run's own: what the disk shows may be from before them.
       if (seq > (_revisions[id] ?? 0)) _revisions[id] = seq;
-      if (_logQueued == 0) logEnd == null ? _logEnds.remove(id) : _logEnds[id] = logEnd;
+      // Only when no log write was on its way when the read began or queued since (it may have read the log before
+      // them landed), and none is left.
+      if (_logQueued == 0 && _logBatches == logBatch) logEnd == null ? _logEnds.remove(id) : _logEnds[id] = logEnd;
       return doc;
     } on NewerProjectFormat {
       rethrow; // not damaged: the caller says so and leaves the file alone
@@ -207,11 +211,15 @@ class ProjectStorage {
   Future<void> _logging = Future<void>.value();
   int _logQueued = 0;
 
+  /// Every log write and compaction ever queued this run: a load keeps the log end it read only if none came since.
+  int _logBatches = 0;
+
   /// Queues [work] after the log's earlier writes; its errors are dropped (the log is a safety net, never a
   /// reason for an edit or a save to fail).
   void _queueLog(Future<void> Function() work) {
     final previous = _logQueued == 0 ? Future<void>.value() : _logging;
     _logQueued++;
+    _logBatches++;
     _logging = previous.then((_) => work()).catchError((Object _) {}).whenComplete(() => _logQueued--);
   }
 
