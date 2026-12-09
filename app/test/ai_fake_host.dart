@@ -16,6 +16,10 @@ class FakeAgentHost implements AgentProjectHost {
   @override
   ProjectDoc project;
 
+  /// Null: the tests change [project] in place, so the workspace rebuilds its tree on every read.
+  @override
+  int? get projectGen => null;
+
   @override
   String? editBlocked;
 

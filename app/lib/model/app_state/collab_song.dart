@@ -18,7 +18,11 @@ extension AppStateSong on AppState {
   /// engine and saved (when it may be), with no step of this user's undo. This user's open burst settles first.
   /// [touched] names what they changed (as ops of this project), so this user's own steps skip it
   /// ([ProjectHistory.foreign]). [next] has the open project's id; its stats stay this device's.
-  void applySessionSong(ProjectDoc next, Iterable<ProjectOp> touched) {
+  ///
+  /// [coalesce] (an AI's edit, which comes in bursts): the project, its undo and its revision change now, but the
+  /// screens, the engine and the save hear of a burst once, at most every [burstWindow], instead of once per edit
+  /// (a whole-app rebuild and a whole-project engine send each). Anything else that notifies in between shows it.
+  void applySessionSong(ProjectDoc next, Iterable<ProjectOp> touched, {bool coalesce = false}) {
     _historyTimer?.cancel();
     if (!starting) history.settle(_snapshot(reuse: true));
     assert(next.id == project.id, 'the session\'s song keeps this device\'s id');
@@ -30,7 +34,7 @@ extension AppStateSong on AppState {
     try {
       project = next;
       _reapplyBookkeeping();
-      _afterSessionChange();
+      _afterSessionChange(coalesce: coalesce);
     } finally {
       _restoring = false;
     }
@@ -40,11 +44,37 @@ extension AppStateSong on AppState {
     }
   }
 
+  /// How often an AI's burst of edits reaches the screens, the engine and the save ([applySessionSong]).
+  static const burstWindow = Duration(milliseconds: 100);
+
   /// The screens' state follows a project another member changed: what it removed is unselected, the rest stays.
-  void _afterSessionChange() {
+  void _afterSessionChange({bool coalesce = false}) {
     _lastGoodRunSources.clear();
     _libraryUndo.clear();
     _automationUndo.clear();
+    if (coalesce) {
+      _docGen++;  // caches keyed on the project see the change at once
+      _forgetRemoved();
+      if (_burstTimer?.isActive ?? false) return;
+      final id = project.id;
+      _burstTimer = Timer(burstWindow, () {
+        if (_disposed || project.id != id) return;  // another project opened meanwhile: it announced itself
+        _restoring = true;  // the edits were not this user's: no undo burst of theirs
+        try {
+          _bumpTicks();
+          _changed();
+        } finally {
+          _restoring = false;
+        }
+      });
+      return;
+    }
+    _forgetRemoved();
+    _bumpTicks();
+    _changed();
+  }
+
+  void _bumpTicks() {
     masterValueTick.value++;
     _moduleValueTicks.removeWhere((id, _) => project.module(id) == null);
     _layerValueTicks.removeWhere((id, _) => id != masterLayerId && project.layers.every((l) => l.id != id));
@@ -54,6 +84,9 @@ extension AppStateSong on AppState {
     for (final n in _layerValueTicks.values) {
       n.value++;
     }
+  }
+
+  void _forgetRemoved() {
     if (project.layers.every((l) => l.id != selectedLayerId)) selectedLayerId = null;
     if (project.module(selectedModuleId) == null) {
       selectedModuleId = project.modules.isEmpty ? null : project.modules.first.id;
@@ -61,7 +94,6 @@ extension AppStateSong on AppState {
     final clips = {for (final l in project.layers) ...[for (final c in l.clips) c.id, for (final c in l.audioClips) c.id]};
     if (!clips.contains(selectedClipId)) selectedClipId = null;
     selectedClipIds.removeWhere((id) => !clips.contains(id));
-    _changed();
   }
 
   /// The session's files found on this device (fetched, or held by content): each path [moves] names becomes its

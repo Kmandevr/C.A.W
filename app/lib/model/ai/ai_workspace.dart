@@ -43,6 +43,10 @@ abstract interface class AgentProjectHost {
   /// The open project.
   ProjectDoc get project;
 
+  /// A number that moves whenever [project] changes in place (an edit, a value moved), or null when the host can't
+  /// tell: with it, the workspace keeps the project's tree between reads instead of rebuilding it for each.
+  int? get projectGen;
+
   /// Why the project can't take an edit now, or null.
   String? get editBlocked;
 
@@ -143,8 +147,45 @@ class AppAgentWorkspace implements AgentWorkspace {
   /// Parameters listed per component in `caw_list_components` (the drums have thousands).
   static const maxListedParams = 64;
 
+  /// The tree of the project as it was at ([_treeOf], [_treeGen]), and the project [check] read from tree [_checked]
+  /// (at [_checkedChanges] of its changes) for [commit] to reuse: a call reads the tree several times and an edit
+  /// checks and then commits the same tree, each a whole-project conversion on the UI isolate otherwise.
+  CollabTree? _tree;
+  ProjectDoc? _treeOf, _checkedDoc, _checkedOf;
+  int? _treeGen, _checkedGen;
+  CollabTree? _checked;
+  int _checkedChanges = -1;
+
   @override
-  CollabTree? readTree() => ProjectTree.toTree(host.project, author: AgentIdentity.local.id);
+  CollabTree? readTree() {
+    final p = host.project, gen = host.projectGen;
+    if (gen == null) return ProjectTree.toTree(p, author: AgentIdentity.local.id);
+    if (_tree == null || !identical(_treeOf, p) || _treeGen != gen) {
+      _tree = ProjectTree.toTree(p, author: AgentIdentity.local.id);
+      _treeOf = p;
+      _treeGen = gen;
+    }
+    return _tree!.copy();
+  }
+
+  /// [next] as a project of the open one, reusing what [check] read when nothing changed since.
+  ProjectDoc _fromTree(CollabTree next) {
+    final p = host.project, gen = host.projectGen;
+    final kept = _checkedDoc;
+    if (kept != null && gen != null && identical(_checked, next) && _checkedChanges == next.changes &&
+        identical(_checkedOf, p) && _checkedGen == gen) {
+      return kept;
+    }
+    final doc = ProjectTree.fromTree(next, local: p, id: p.id);
+    if (gen != null) {
+      _checked = next;
+      _checkedChanges = next.changes;
+      _checkedDoc = doc;
+      _checkedOf = p;
+      _checkedGen = gen;
+    }
+    return doc;
+  }
 
   @override
   String? get projectId => host.project.id;
@@ -204,7 +245,7 @@ class AppAgentWorkspace implements AgentWorkspace {
       return 'cpp_components must be a list of components, each with its own non-empty component_id';
     }
     try {
-      ProjectTree.fromTree(next, local: host.project, id: host.project.id);
+      _fromTree(next);
       return null;
     } on TypeError catch (e) {
       // A value inside a field (a lane's points, a device's params) of the wrong JSON type: say so, not a Dart cast.
@@ -233,9 +274,11 @@ class AppAgentWorkspace implements AgentWorkspace {
   void commit(CollabTree next, Set<String> touched, String label, AgentIdentity agent) {
     final ProjectDoc doc;
     try {
-      doc = ProjectTree.fromTree(next, local: host.project, id: host.project.id);
+      doc = _fromTree(next);
     } on Object catch (e) {
       throw StateError('The project reader refused the edit: $e');
+    } finally {
+      _checked = _checkedDoc = _checkedOf = null;  // the doc becomes the project: never handed out twice
     }
     // Conservative: every touched node counts as changed as a whole, so none of the user's own undo steps puts back
     // something the AI changed since.
@@ -931,6 +974,9 @@ class AppStateAgentHost implements AgentProjectHost, AgentRenderHost {
   ProjectDoc get project => state.project;
 
   @override
+  int? get projectGen => state.docGen;
+
+  @override
   String? get editBlocked {
     if (state.starting) return 'C.A.W is still starting';
     if (state.sessionSongWaits) return 'The user is recording or previewing: try again in a moment';
@@ -948,7 +994,7 @@ class AppStateAgentHost implements AgentProjectHost, AgentRenderHost {
     if (sink != null && sink.takesAgentEdits) {
       sink.pushAgentEdit(next, agent);
     } else {
-      state.applySessionSong(next, touched);
+      state.applySessionSong(next, touched, coalesce: true);
     }
   }
 

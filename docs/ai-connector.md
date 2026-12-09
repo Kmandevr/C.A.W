@@ -146,7 +146,8 @@ Levelling, mastering and the mix check (`ai_mix.dart`, `AgentMixer`; owner, 2026
   - Either way, ops apply in order to one copy of the tree, each through the tree's checks. The native check looks at the tree just before each op. The copy must then read back as a project (`ProjectTree.fromTree`, the file's own reader). A repeated or empty C++ `component_id` is refused, and such a component is never trusted.
   - The diff is one line per op.
 - **Applying:** `AppAgentWorkspace.commit` turns the tree into a project and applies it through `AppState.applySessionSong`, the path another author's change takes.
-  - It is one edit, sent to the engine and saved.
+  - It is one edit, sent to the engine and saved. An AI's edits come in bursts, so the project, its undo and its revision change at once but the screens, the engine sync and the save hear of a burst once per 100 ms (`AppStateSong.burstWindow`, `coalesce: true`; 2026-12-09, the owner's report of the UI stuttering while an AI edits).
+  - The workspace keeps the project's tree between reads while `AppState.docGen` stands, hands out copies (`CollabTree.copy`), and reuses the project an edit's check read for its commit; the revision key is the tree's cached snapshot text, and an MCP answer over 32 KB is JSON-encoded on a worker isolate.
   - It is no step of the user's undo, and the user's own steps skip every node it touched (each counted as changed whole).
   - Each edit carries the **agent's identity** (`AgentIdentity`: id, name, owner). For now there is one identity, `agent`; in a live session it is the agent member below.
   - Once settled, a request drops the checked tree and the before/after values of its change lines. An applied edit keeps only what its undo needs.

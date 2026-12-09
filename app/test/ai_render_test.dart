@@ -442,6 +442,8 @@ class _RenderOnlyHost implements AgentProjectHost {
   @override
   ProjectDoc get project => h.project;
   @override
+  int? get projectGen => null;
+  @override
   String? get editBlocked => null;
   @override
   bool get liveSession => h.liveSession;
