@@ -18,6 +18,7 @@ export 'mcp/prompt.dart';
 export 'mcp/rpc.dart';
 export 'mcp/server_core.dart';
 export 'mcp/settings.dart';
+export 'mcp/studio_tools.dart';
 export 'mcp/token.dart';
 export 'mcp/tools.dart';
 export 'mcp/workspace.dart';

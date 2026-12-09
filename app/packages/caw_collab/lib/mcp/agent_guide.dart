@@ -2,6 +2,7 @@
 // its own within 512 characters), the recommended workflow, the one-off facts about C.A.W's projects, and per tool
 // when to use it, an example call and its pitfalls. `instructions` and caw_help both carry all of it. A test checks
 // that every tool has its entry.
+import 'studio_tools.dart' show studioToolHelp;
 
 /// The guide's first paragraph. [Fact] OpenAI's "Add custom MCP server" guide (checked 2026-12-08) advises that the
 /// first 512 characters stand alone.
@@ -204,6 +205,7 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_analyse': ToolHelp('Listen without keeping a file: levels, loudness, octave bands, onsets, and the pitch '
       'classes per beat with the audio\'s root and key.', '{"start": {"bar": 9}, "length_beats": 16}',
       'Renders take time: keep spans short (default at most 20 s) so the reply comes back through the tunnel.'),
+  ...studioToolHelp,
 };
 
 /// The guide: the lead, the workflow, the facts, and one line per tool of [tools] (in that order); [full] adds each

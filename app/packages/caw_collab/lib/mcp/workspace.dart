@@ -5,6 +5,8 @@ import '../ops.dart';
 import '../tree.dart';
 import 'permissions.dart';
 
+part 'studio_actions.dart';
+
 /// The app's side of the connector. Every method runs on the app's own isolate, between frames.
 abstract interface class AgentWorkspace {
   /// A copy of the open project's tree that the caller may change, or null when no project is open.
