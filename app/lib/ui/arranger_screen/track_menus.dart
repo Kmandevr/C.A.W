@@ -26,9 +26,6 @@ extension _TrackMenus on _ArrangerScreenState {
           MenuAction('instrument', 'Instrument · ${s.instrumentName(layer) ?? 'none'}…', Icons.piano, section: track),
       ],
       const MenuAction('rename', 'Rename', Icons.edit_outlined, section: track),
-      if (!layer.isFolder && !layer.isAudio)
-        MenuAction('swing', 'Swing · ${layer.swing == null ? 'song' : layer.swing!.label}', Icons.timer_outlined,
-            section: track),
       MenuAction('color', layer.ownColor || layer.parentId == null ? 'Colour' : 'Own colour', Icons.palette_outlined,
           section: track),
       if (layer.ownColor && layer.parentId != null) const MenuAction('folder-color', "Use the folder's colour",
@@ -120,6 +117,10 @@ extension _TrackMenus on _ArrangerScreenState {
         if (s.canRenderTrack(layer))
           const MenuAction('bounce', 'Bounce to audio', Icons.graphic_eq_rounded, section: render),
       ],
+      // Under More, after Render, so the long track menu keeps its earlier rows where they were.
+      if (!layer.isFolder && !layer.isAudio)
+        MenuAction('swing', 'Swing · ${layer.swing == null ? 'song' : layer.swing!.label}', Icons.timer_outlined,
+            section: more),
       MenuAction('template', layer.isFolder ? 'Save folder as track template…' : 'Save as track template…',
           Icons.bookmark_add_outlined, section: more),
       const MenuAction('delete', 'Delete', Icons.delete_outline, danger: true, section: more),
