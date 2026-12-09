@@ -585,6 +585,7 @@ void ComponentChain::setValues(const std::vector<ComponentSpec>& specs, const Va
         e.bypass.store(specs[i].bypass, std::memory_order_relaxed);
         e.autoGain.store(specs[i].autoGain && effectChain(), std::memory_order_relaxed);
     }
+    changes_.fetch_add(1, std::memory_order_release);  // after them all: a sleeping chain looks again (sleepsThrough)
 }
 
 bool ComponentChain::setValue(std::size_t index, const std::string& parameterId, double value) noexcept {
@@ -599,6 +600,7 @@ bool ComponentChain::setValue(std::size_t index, const std::string& parameterId,
     e.held[k].store(toBits(v), std::memory_order_relaxed);
     e.touches[k].fetch_add(1, std::memory_order_release);  // after the value: the audio thread reads it after this
     e.generation.fetch_add(1, std::memory_order_release);
+    changes_.fetch_add(1, std::memory_order_release);  // a sleeping chain looks again (sleepsThrough)
     return true;
 }
 
@@ -610,18 +612,21 @@ bool ComponentChain::setValueAt(std::size_t index, int parameter, double value) 
     e.held[parameter].store(toBits(v), std::memory_order_relaxed);
     e.touches[parameter].fetch_add(1, std::memory_order_release);
     e.generation.fetch_add(1, std::memory_order_release);
+    changes_.fetch_add(1, std::memory_order_release);  // a sleeping chain looks again (sleepsThrough)
     return true;
 }
 
 bool ComponentChain::setBypass(std::size_t index, bool bypass) noexcept {
     if (index >= entries_.size()) return false;
     entries_[index]->bypass.store(bypass, std::memory_order_relaxed);
+    changes_.fetch_add(1, std::memory_order_release);  // a sleeping chain looks again (sleepsThrough)
     return true;
 }
 
 bool ComponentChain::setAutoGain(std::size_t index, bool on) noexcept {
     if (index >= entries_.size() || !effectChain()) return false;
     entries_[index]->autoGain.store(on, std::memory_order_relaxed);
+    changes_.fetch_add(1, std::memory_order_release);  // a sleeping chain looks again (sleepsThrough)
     return true;
 }
 
@@ -798,6 +803,7 @@ void ComponentChain::reset() noexcept {
         e->processor->reset();
         e->asleep = false;
     }
+    sleep_.valid = false;
     clean_ = true;
 }
 
@@ -1034,17 +1040,6 @@ void ComponentChain::processRange(float* left, float* right, uint32_t m, double 
     }
     const bool playing = time && time->playing;
     if (playing) playEpoch_ = time->playEpoch;
-    Transport transport;  // what each component sees of the song: the tempo always, the position while playing
-    if (time) transport = time->transportAt(playing);
-    InputUserTime inputTime;  // an audio track's place in the song (LiveInputUser::setBlockTime)
-    if (time) {
-        inputTime.song = time->song;
-        inputTime.loopKnown = time->loopKnown;
-        inputTime.wrapAt = time->wrapAt;
-        inputTime.landsAt = time->landsAt;
-        inputTime.ahead = time->ahead;
-    }
-    const double bypassStep = 1.0 / std::max(1.0, kBypassSeconds * sampleRate);
     ChainProfile* const profile = time ? time->profile : nullptr;
     const std::size_t audioEntries = entries_.size() - midiCount_;  // an instrument's MIDI effects ran before
     // Per-slot cost: timed only for kCpuWatchSeconds after a read (readSlotCost), else one relaxed load a block.
@@ -1059,6 +1054,35 @@ void ComponentChain::processRange(float* left, float* right, uint32_t m, double 
         timing = (++cpuPhase_ & 3u) == 0;
         if (timing) cpuFrames_.store(cpuFrames_.load(std::memory_order_relaxed) + m, std::memory_order_relaxed);
     }
+    if (sleepsThrough(left, right, m, time, playing, first, last)) {
+        // Asleep through this block: left/right already hold the silence the loop would leave (an instrument's
+        // cleared above; an effect chain's input, all zero, passes on). Only the cost counters see the block.
+        slept_ = true;
+        for (std::size_t index = first; (timing || profile) && index < audioEntries && index < last; ++index) {
+            Entry& e = *entries_[index];
+            const ProfileScope scope(profile, e.processor.get(), &e.id);
+            if (timing) e.cpuFrames.store(e.cpuFrames.load(std::memory_order_relaxed) + m, std::memory_order_relaxed);
+            const CostScope cost(timing ? &e.cpuNs : nullptr);  // (what its sleep costs, as the loop times it)
+        }
+        if (notes_) notes_->clearEvents();
+        noteEvents_ = nullptr;
+        noteEventCount_ = 0;
+        return;
+    }
+    slept_ = false;
+    // What the loop sees of the control thread's changes from here: a sleep worked out below holds until it moves.
+    const uint32_t changes = changes_.load(std::memory_order_acquire);
+    Transport transport;  // what each component sees of the song: the tempo always, the position while playing
+    if (time) transport = time->transportAt(playing);
+    InputUserTime inputTime;  // an audio track's place in the song (LiveInputUser::setBlockTime)
+    if (time) {
+        inputTime.song = time->song;
+        inputTime.loopKnown = time->loopKnown;
+        inputTime.wrapAt = time->wrapAt;
+        inputTime.landsAt = time->landsAt;
+        inputTime.ahead = time->ahead;
+    }
+    const double bypassStep = 1.0 / std::max(1.0, kBypassSeconds * sampleRate);
     for (std::size_t index = first; index < audioEntries && index < last; ++index) {
         Entry& e = *entries_[index];
         // Each entry's own Play: a range run later than the one before it still sees the Play once (processRange).
@@ -1214,6 +1238,55 @@ void ComponentChain::processRange(float* left, float* right, uint32_t m, double 
     if (notes_) notes_->clearEvents();  // delivered (or dropped while bypassed): the next block starts empty
     noteEvents_ = nullptr;  // per-note FX: set again before each call
     noteEventCount_ = 0;
+    // Whether the next blocks may sleep through (sleepsThrough): only after a run of the whole chain, every entry
+    // asleep (or bypassed and faded out), its values resolved and standing, no auto gain matching.
+    sleep_.valid = first == 0 && last >= audioEntries;
+    sleep_.keys = false;
+    for (std::size_t index = 0; sleep_.valid && index < audioEntries; ++index) {
+        const Entry& e = *entries_[index];
+        const bool bypassed = e.bypass.load(std::memory_order_relaxed);
+        sleep_.valid = (bypassed ? e.mix == 0.0 : e.asleep && e.mix == 1.0) && !e.dynamic &&
+                       e.seenLanes == automationSwaps_ && e.seenPlaying == playing && e.autoGainWas == e.autoGain.load(std::memory_order_relaxed) &&
+                       !e.matcher.active() && (!playing || e.playEpoch == time->playEpoch);
+        sleep_.keys = sleep_.keys || e.key != nullptr;
+    }
+    sleep_.changes = changes;
+    sleep_.lanes = automationSwaps_;
+    sleep_.playing = playing;
+    sleep_.playEpoch = playing ? time->playEpoch : 0;
+}
+
+bool ComponentChain::sleepsThrough(const float* left, const float* right, uint32_t m, const ChainTime* time,
+                                   bool playing, std::size_t first, std::size_t last) const noexcept {
+    if (!idleSkips()) return false;
+    const bool sleeps = sleepsThroughCheck(left, right, m, time, playing, first, last);
+    idleSkipsTakenForTest += sleeps;
+    return sleeps;
+}
+
+bool ComponentChain::sleepsThroughCheck(const float* left, const float* right, uint32_t m, const ChainTime* time,
+                                        bool playing, std::size_t first, std::size_t last) const noexcept {
+    // The loop's checks, per entry, as one: each entry was asleep (or bypassed and faded out) after the last run of
+    // the whole chain, with its values standing; nothing the control thread changes (a value, a touch, a bypass or
+    // auto gain: changes_), no lane swap, Play or play-state change since; then nothing this block that wakes one.
+    const std::size_t audioEntries = entries_.size() - midiCount_;
+    if (!sleep_.valid || first >= audioEntries || first >= last) return false;
+    if (changes_.load(std::memory_order_acquire) != sleep_.changes || automationSwaps_ != sleep_.lanes ||
+        playing != sleep_.playing || (playing && time->playEpoch != sleep_.playEpoch))
+        return false;
+    if ((notes_ && notes_->count() > 0) || voices_ || noteEventCount_ > 0) return false;  // events wake it
+    if (sleep_.keys && time && time->chunk >= 0) {
+        for (std::size_t index = first; index < audioEntries && index < last; ++index) {
+            const KeyInput* key = entries_[index]->key.get();
+            if (key && key->chunk == time->chunk &&
+                (key->count > 0 ||
+                 ((!key->tracked || key->heard) && (peakAbs(key->l, static_cast<int>(m)) != 0.0f || peakAbs(key->r, static_cast<int>(m)) != 0.0f))))
+                return false;  // its key brings notes or sounds
+        }
+    }
+    // An effect chain wakes on input that is not silent (either sign of zero passes on as it is).
+    return notes_ || (time && time->inputSilent) ||
+           (peakAbs(left, static_cast<int>(m)) == 0.0f && peakAbs(right, static_cast<int>(m)) == 0.0f);
 }
 
 bool ComponentChain::liveInput() const noexcept {

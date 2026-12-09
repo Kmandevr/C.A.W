@@ -25,6 +25,7 @@
 #include "engine.h"
 #include "json.h"
 #include "mix_pool.h"
+#include "route_math.h"
 #include "stress_run.h"
 #include "stress_scenarios.h"
 #include "test.h"
@@ -1130,4 +1131,62 @@ TEST(stress_ahead_script_trace) {
             if (us[static_cast<size_t>(c)] > 2 * median || notes[static_cast<size_t>(c)].find("[action]") != std::string::npos)
                 std::printf("     %5.2f s  %6.0f us%s\n", static_cast<double>(c) * frames / rate, us[static_cast<size_t>(c)],
                             notes[static_cast<size_t>(c)].c_str());
+}
+
+// Idle tracks (2026-12-09): sleeping chains, silent nodes and routes, the chorus's and the latency lines' silent runs
+// skip their work. A 16-track song whose notes last a beat, then ring out and fall silent, then come back at the loop
+// (every track woken by a note in the callback it lands in), with a knob turned on a sleeping track's effect and a
+// preview played on a sleeping track, renders to the same bits with the skips off.
+namespace {
+std::vector<float> idleRender(bool skips, uint64_t& taken, const ProjectSpec& p) {
+    idleSkipsOffForTest.store(!skips);
+    Engine e(48000);
+    e.setShedding(false);
+    CHECK(e.setProject(p).find("\"ok\":true") != std::string::npos);
+    constexpr int kFrames = 256;
+    std::vector<float> l(kFrames), r(kFrames), out;
+    for (int c = 0; c < 48000 / 4 / kFrames; ++c) e.process(l.data(), r.data(), kFrames);
+    e.play();
+    const LayerSpec& knob = p.layers[1];
+    const ComponentSpec& fx = knob.components.front();
+    const int calls = 10 * 48000 / kFrames;  // the 8 s loop and 2 s of its second turn
+    const uint64_t before = idleSkipsTakenForTest;
+    for (int c = 0; c < calls; ++c) {
+        if (c == 6 * 48000 / kFrames) CHECK(e.setComponentParam(knob.id, 0, fx.params.front().first, fx.params.front().second * 0.5));
+        if (c == 6 * 48000 / kFrames + 10) CHECK_EQ(e.noteOn(p.layers[0].id, 7, 64, 0.9), 1);
+        if (c == 6 * 48000 / kFrames + 60) CHECK_EQ(e.noteOff(7), 1);
+        e.process(l.data(), r.data(), kFrames);
+        out.insert(out.end(), l.begin(), l.end());
+        out.insert(out.end(), r.begin(), r.end());
+    }
+    taken = idleSkipsTakenForTest - before;
+    idleSkipsOffForTest.store(false);
+    return out;
+}
+}  // namespace
+
+TEST(idle_skips_leave_every_bit_as_the_full_work_does) {
+    ProjectSpec p = bigSong(16, false);
+    p.loopBars = 4;
+    for (LayerSpec& l : p.layers)
+        for (ClipSpec& c : l.clips) {
+            c.lengthSteps = 4;
+            c.loop = false;
+        }
+    CHECK(!p.layers[1].components.empty() && !p.layers[1].components.front().params.empty());
+    uint64_t on = 0, off = 0;
+    const std::vector<float> skipped = idleRender(true, on, p);
+    const std::vector<float> full = idleRender(false, off, p);
+    CHECK_EQ(off, uint64_t{0});
+    CHECK(on > 1000);  // the skips ran: chains slept, outputs were known silent
+    CHECK_EQ(skipped.size(), full.size());
+    size_t differ = 0, first = skipped.size();
+    float loudest = 0;
+    for (size_t i = 0; i < skipped.size(); ++i) {
+        loudest = std::max(loudest, std::fabs(full[i]));
+        if (std::memcmp(&skipped[i], &full[i], sizeof(float)) != 0 && differ++ == 0) first = i;
+    }
+    if (differ) std::printf("  %zu samples differ, the first at %zu\n", differ, first);
+    CHECK_EQ(differ, size_t{0});
+    CHECK(loudest > 0.01f);  // it played
 }

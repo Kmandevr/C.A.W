@@ -1426,6 +1426,7 @@ void Engine::aheadBegin(int frames) noexcept {
     // Lone tracks (aheadForm): one with its lead a callback (the thread's), or all at once (tests: no thread, no
     // lead); groups at the callback's end (aheadEnd).
     if (routingDirty_ || !a->ready()) return;  // the routing tables are a chunk old, or the rings' pages: next callback
+    if (!a->canHandOver(true)) return;  // a producer in its cold sleep: the tracks stay live until it wakes
     aheadForm(false, a->threaded() || aheadLeadForTest_, a->threaded() ? static_cast<int64_t>(kAheadQuietSeconds * sr_) : 0);
     aheadPublishWhy();
 }
@@ -1449,12 +1450,13 @@ void Engine::aheadEnd() noexcept {
     PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
     if (!a) return;
     aheadCallbacksForTest_.store(aheadCallbacksForTest_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
-    a->hot.store(playing_ && !paused_ && aheadOn_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    // Also: no group goes to a producer in its cold sleep (PlayAhead::canHandOver); it wakes within a sleep.
+    const bool awake = a->canHandOver(playing_ && !paused_ && aheadOn_.load(std::memory_order_relaxed));
     if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || paused_ || pauseFade_ > 0 || countInLeft_ > 0 || jumpWait_ ||
         chunkProfile_ ||
         routingDirty_)
         return;
-    if ((a->threaded() && a->busy() > kAheadBusyMost) || !a->ready()) return;
+    if ((a->threaded() && a->busy() > kAheadBusyMost) || !a->ready() || !awake) return;
     aheadForm(true, false, a->threaded() ? static_cast<int64_t>(kAheadQuietSeconds * sr_) : 0);
     aheadPublishWhy();
 }

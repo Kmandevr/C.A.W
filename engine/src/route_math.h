@@ -1,11 +1,19 @@
 // Float routing arithmetic shared by the mixer and graph summing inputs: saturating, never inf or NaN.
 #pragma once
 
+#include <atomic>
 #include <bit>
 #include <cfloat>
 #include <cstdint>
 
 namespace caw {
+
+// Tests: the idle skips off (sleeping chains, silent nodes and routes, the chorus's and latency lines' silent runs;
+// 2026-12-09), so a render can be compared with the full work's, bit for bit (engine_test.cpp).
+inline std::atomic<bool> idleSkipsOffForTest{false};
+inline bool idleSkips() noexcept { return !idleSkipsOffForTest.load(std::memory_order_relaxed); }
+// Tests: chains that slept through a chunk and node outputs known silent, on this thread (no shared line to contend).
+inline thread_local uint64_t idleSkipsTakenForTest = 0;
 
 // One sample entering a float route: NaN becomes 0 and anything beyond float range saturates at
 // +/-FLT_MAX, so a runaway source can't turn into inf (or NaN after a zero gain) and make the master

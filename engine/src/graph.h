@@ -275,6 +275,10 @@ public:
     // at the start of the next process(). False if the executor is not ready, the node or
     // parameter index is out of range, the value is not finite, or the queue is full
     // (kParameterQueueCapacity commands); a false call has no effect.
+    // Audio thread, from inside node `node`'s own process() (a one-in/one-out node): every channel of its output is +0
+    // throughout this block, so summing inputs skip it without a scan (idle tracks, 2026-12-09). Unsaid, a block's
+    // outputs are whatever the node wrote; saying it of output that is not +0 would drop that output from the sums.
+    void markOutputSilent(uint32_t node) noexcept;
     bool queueParameter(uint32_t node, uint32_t parameter, double value) noexcept;
     // The same queue: ends every touch (call when playback starts or restarts), so automation
     // rules again.
@@ -384,6 +388,7 @@ private:
     std::vector<ChannelBufferView> audioOutViews_;
     std::vector<float> channelStorage_;           // every audio and modulation output channel, maxFrames each
     std::vector<float*> outputTable_;             // output channel pointers, concatenated per node
+    std::vector<uint8_t> outputSilent_;           // per outputTable_ entry: its node said it is +0 this block
     std::vector<const float*> inputTable_;        // input channel pointers, concatenated per node
     std::vector<float> controlStorage_;           // control output values, then control input defaults
     std::vector<float*> controlOutTable_;

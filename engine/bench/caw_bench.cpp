@@ -48,6 +48,7 @@ int timberCost(double seconds);  // bench/instrument_cost.cpp: the modelled inst
 int rookCost(double seconds);  // bench/rook_cost.cpp: the drums' 1.1.0 additions (Rook) against their ceilings
 int flockCost(double seconds);  // bench/flock_cost.cpp: Flock (org.caw.flock) against its ceilings
 int setProjectCost(double seconds, int argc, char** argv);  // bench/set_project_cost.cpp: applying a whole project, cold and per edit
+int idleCost(double seconds, int argc, char** argv);  // bench/idle_cost.cpp: many tracks playing nothing
 
 namespace {
 
@@ -1212,6 +1213,7 @@ int main(int argc, char** argv) {
     if (only == bench::mode("drift")) return runDrift(secs, argc, argv);  // `caw_bench SECONDS 601 [options]`: per-track drift (runDrift)
     if (only == bench::mode("spikes")) return runSpikes(secs, argc, argv);  // `caw_bench SECONDS 602 [options]`: the one-off slow callbacks (runSpikes)
     if (only == bench::mode("set_project")) return setProjectCost(secs, argc, argv);  // `caw_bench SECONDS 603 [options]`: applying a whole project (set_project_cost.cpp)
+    if (only == bench::mode("idle_tracks")) return idleCost(secs, argc, argv);  // `caw_bench SECONDS 604 [TRACKS] [PHASE]`: many tracks playing nothing (idle_cost.cpp)
     std::printf("callback %d frames at %d Hz (budget %.0f us); %.0f s per scenario\n", kCallback, kRate,
                 1e6 * kCallback / kRate, secs);
     {

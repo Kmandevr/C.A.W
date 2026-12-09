@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -729,6 +731,25 @@ public:
     // The callback, each callback: the transport plays with play-ahead on. The thread then naps 1 ms when idle (5 ms
     // otherwise), so a group formed at a callback's end has its first frames before the next (Engine::aheadEnd).
     std::atomic<bool> hot{false};
+    // Idle (no track ahead, the transport stopped) for kColdAfterMs, the producers stop napping every 5 ms (200
+    // wake-ups a second each, for as long as the engine exists) and sleep kColdSleepMs at a time instead, or until
+    // rouse(). Callback: before handing a track over, `hot` is set and the thread must be awake (canHandOver): a
+    // track handed to a cold producer would wait up to kColdSleepMs. Every command the control thread sends rouses
+    // them (Engine::send), so a Play finds them awake; a start with no command (a scheduled start, API 56) hands its
+    // tracks over a sleep later and plays them live meanwhile.
+    static constexpr int kColdAfterMs = 1000, kColdSleepMs = 250;
+    // Callback: `hot` as it is now; true when no producer is in its cold sleep (seq_cst both ways with the producer's
+    // check before it sleeps, so one of the two sees the other).
+    bool canHandOver(bool playing) noexcept {
+        hot.store(playing, std::memory_order_seq_cst);
+        return cold_.load(std::memory_order_seq_cst) == 0;
+    }
+    // Control thread (never the callback: it may take a lock and wake a thread): producers in their cold sleep wake.
+    void rouse() noexcept;
+    // Producers in their cold sleep now (tests, the idle bench).
+    int coldForTest() const noexcept { return cold_.load(std::memory_order_relaxed); }
+    // Tests and the idle bench: no cold sleep (the 5 ms naps it replaced), for every PlayAhead.
+    static std::atomic<bool> coldOffForTest;
     std::atomic<bool> stuckForTest{false};           // the thread does nothing at all, not even let go (a stuck producer)
     // Tests: the ahead threads' turns of their loops, a turn counted once every producer has started one since the
     // last (a test tells a starved thread from a slow command; paceAhead's two turns: each thread, one that was in a
@@ -754,6 +775,12 @@ private:
     std::unique_ptr<AheadTrack[]> tracks_;
     std::atomic<bool> quit_{false};
     std::atomic<bool> ready_{false};
+    // Producers in their cold sleep (or deciding to enter it); rouse() wakes them through coldCv_.
+    std::atomic<int> cold_{0};
+    std::atomic<uint32_t> roused_{0};
+    std::mutex coldMu_;
+    std::condition_variable coldCv_;
+    bool coldSleep(int64_t& idleSinceNs, uint32_t& seenRouse) noexcept;
     void prefaultAll() noexcept;
     std::atomic<float> busy_{0};
     std::atomic<int32_t> cbTid_{0}, cbPolicy_{0}, cbPriority_{0}, cbNice_{0};

@@ -2,6 +2,7 @@
 // names and parsing, a real thread tuned and sampled, and caw_audio_threads' "ahead" object.
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <string>
 #include <thread>
 
@@ -153,4 +154,45 @@ TEST(ahead_thread_is_in_the_audio_threads_json) {
     CHECK(j.find("\"ahead\":{\"mode\":\"throughput\",\"running\":false}") != std::string::npos);
     tuning::setAheadMode(tuning::AheadMode::Fast);
     CHECK(e.audioThreadsJson().find("\"ahead\":{\"mode\":\"fast\"") != std::string::npos);
+}
+
+// Idle (2026-12-09): with no track ahead and the transport stopped for a second, the producers stop napping every
+// 5 ms and sleep a quarter second at a time; the callback hands nothing to a sleeping one (canHandOver), a command
+// from the control thread (rouse) wakes them at once, and the callback wanting them (hot) within a sleep.
+namespace {
+int renderNothing(void*, AheadTrack&, int most) noexcept { return most > 0 ? 1 : 0; }
+
+bool waitFor(const std::function<bool()>& done, int ms) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return true;
+}
+}  // namespace
+
+TEST(play_ahead_producers_sleep_while_idle_and_wake_for_work) {
+    PlayAhead a(4800, 1024, true, renderNothing, nullptr, 0, 2);
+    const int producers = a.producers();
+    CHECK(producers >= 1);
+    CHECK(waitFor([&] { return a.ready(); }, 2000));
+    CHECK(a.canHandOver(false));  // awake for its first second
+    CHECK(waitFor([&] { return a.coldForTest() == producers; }, 3000));
+    CHECK(!a.canHandOver(false));  // asleep: nothing is handed over
+    a.rouse();
+    CHECK(waitFor([&] { return a.coldForTest() == 0; }, 100));
+    CHECK(a.canHandOver(false));
+    // Asleep again a second later; the callback's hot wakes them within a sleep (no system call on its side).
+    CHECK(waitFor([&] { return a.coldForTest() == producers; }, 3000));
+    CHECK(!a.canHandOver(true));
+    CHECK(waitFor([&] { return a.canHandOver(true); }, 1000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+    CHECK(a.canHandOver(true));  // hot: never asleep
+    a.canHandOver(false);
+    // The cold sleep off (the bench's "before"): no producer sleeps.
+    PlayAhead::coldOffForTest.store(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    CHECK_EQ(a.coldForTest(), 0);
+    PlayAhead::coldOffForTest.store(false);
 }

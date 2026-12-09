@@ -4,6 +4,7 @@
 
 #include "alloc_counter.h"
 #include "engine.h"
+#include "route_math.h"
 #include "stress_run.h"
 #include "stress_scenarios.h"
 #include "test.h"
@@ -39,3 +40,38 @@ TEST(stress_timed_loop_never_allocates) {
         CHECK(h.written() > 0);
     }
 }
+
+// Idle tracks (2026-12-09): a 16-track song falling silent (chains asleep through whole chunks, silent nodes and routes
+// skipped), a knob turned on a sleeping track and a preview waking one, then the loop's notes waking them all: no
+// allocation or free on the audio thread anywhere in it.
+TEST(idle_skips_and_waking_never_allocate) {
+    ProjectSpec p = bigSong(16, false);
+    p.loopBars = 4;
+    for (LayerSpec& l : p.layers)
+        for (ClipSpec& c : l.clips) {
+            c.lengthSteps = 4;
+            c.loop = false;
+        }
+    Engine e(48000);
+    e.setShedding(false);
+    CHECK(e.setProject(p).find("\"ok\":true") != std::string::npos);
+    constexpr int kFrames = 256;
+    std::vector<float> l(kFrames), r(kFrames);
+    for (int c = 0; c < 48000 / 4 / kFrames; ++c) e.process(l.data(), r.data(), kFrames);
+    e.play();
+    for (int c = 0; c < 48000 / kFrames; ++c) e.process(l.data(), r.data(), kFrames);  // voices and tails started
+    const ComponentSpec& fx = p.layers[1].components.front();
+    const uint64_t before = idleSkipsTakenForTest;
+    size_t count = 0;
+    for (int part = 0; part < 4; ++part) {
+        if (part == 1) e.setComponentParam(p.layers[1].id, 0, fx.params.front().first, fx.params.front().second * 0.5);
+        if (part == 2) e.noteOn(p.layers[0].id, 3, 62, 0.9);
+        if (part == 3) e.noteOff(3);
+        cawtest::AllocationScope scope;
+        for (int c = 0; c < 2 * 48000 / kFrames; ++c) e.process(l.data(), r.data(), kFrames);  // through the loop at 8 s
+        count += scope.count();
+    }
+    CHECK_EQ(count, size_t{0});
+    CHECK(idleSkipsTakenForTest - before > 1000);
+}
+

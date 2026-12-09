@@ -659,17 +659,20 @@ private:
     int64_t passAt(const Slot& s, const TrackClock& c) const noexcept;  // planTrack's turn, with no side effects
     // Graph nodes (audio thread): a track (its instrument, inserts and mix), a folder bus, and the master stage.
     void runTrackNode(int slot, float* outL, float* outR, int m) noexcept;
-    void runDelay(Slot& s, float* outL, float* outR, int m) noexcept;
+    // `silent`: outL/outR are known to be +0 throughout (no scan for it). True when they still are after it.
+    bool runDelay(Slot& s, float* outL, float* outR, int m, bool silent = false) noexcept;
     void runBusNode(int slot, const float* inL, const float* inR, float* outL, float* outR, int m) noexcept;
-    // A slot's native inserts over L/R in place, with the crossfade of a chain change (tracks and buses).
-    void runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c) noexcept;
+    // A slot's native inserts over L/R in place, with the crossfade of a chain change (tracks and buses). `silent`:
+    // L/R come in as +0 throughout. True when they are known to leave as +0 (silent in, and the inserts slept).
+    bool runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c, bool silent = false) noexcept;
     // ... its devices [first, last) only, with no chain crossfade running (play-ahead's stages).
     void runInsertsRange(Slot& s, float* L, float* R, int m, const TrackClock& c, size_t first, size_t last) noexcept;
     // A slot's sends and keys: pre taps after its effects, post taps after volume and pan (before its delay).
     uint32_t keyNotes(const Slot& s, int m, Event* out, uint32_t max) const noexcept;
     uint32_t keyNotesAt(const Slot& s, int m, Event* out, uint32_t max, const TrackClock& c) const noexcept;
+    // `tapsSilent`: every tap is known to be +0 throughout (no scan for it).
     void runRoutes(Slot& s, const float* preL, const float* preR, const float* postL, const float* postR, int m,
-                   bool silenced, bool bus) noexcept;
+                   bool silenced, bool bus, bool tapsSilent = false) noexcept;
     // A destination's sends and keys when it runs, summed from its sources' route outputs; true if a send arrived.
     bool pullRoutes(Slot& d, int m) noexcept;
     void runMasterNode(const float* inL, const float* inR, float* outL, float* outR, int m) noexcept;
@@ -754,8 +757,9 @@ private:
     void updateSolo() noexcept;
     void runVca(int m) noexcept;  // audio thread, once a chunk: each member slot's VCA ramp (Slot::vca)
     // A track's instrument, first in its track node: its pattern notes and note motion as events, then
-    // the instrument (and one it replaced, crossfading out) into the slot's instL/instR.
-    void runInstrument(Slot& s, int m, const TrackClock& c) noexcept;
+    // the instrument (and one it replaced, crossfading out) into the slot's instL/instR. True when they are known
+    // to hold only +0 (its instrument slept through, or there is none, and no tail or crossfade adds to them).
+    bool runInstrument(Slot& s, int m, const TrackClock& c) noexcept;
     void instrumentNotes(Slot& s, NoteEvents& notes, int m, const TrackClock& c) noexcept;
     void chaseNotes(Slot& s, NoteEvents& notes, const Pattern* pat, size_t e, int64_t n0, const TrackClock& c) noexcept;
     // A pattern note's pitch as the instruments get it (#226): bends reach 96 semitones, so it stays within

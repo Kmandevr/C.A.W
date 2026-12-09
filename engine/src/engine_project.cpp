@@ -205,6 +205,8 @@ bool Engine::send(const Cmd& c) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     if (offlineControl_) applyOffline();
+    // Play-ahead's producers in their cold sleep wake now, so a Play's tracks find them awake (PlayAhead::rouse).
+    if (ahead_) ahead_->rouse();
     return true;
 }
 

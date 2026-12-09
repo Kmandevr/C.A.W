@@ -6,6 +6,15 @@ updated: 2026-12-09
 
 # Decisions
 
+## 2026-12-09: Idle projects skip their silent work, and idle threads sleep
+
+- **Asked (owner, 2026-12-09):** "Tracks that are silent should be skipped if we know that they're silent. CPU should be as low as possible and it shouldn't do anything if it's not supposed to be doing anything"; then "My phone kind of does feel like it's going to melt": measure and cut everything C.A.W does on the phone while nothing plays, with no visible change.
+- **Chosen (Claude):** skip only work whose result is known bit for bit, never a sound change and never `--update-golden`. A chain whose entries all slept, with nothing changed since, sleeps through a block in one check; a track or bus that knows it gives +0 tells the graph, which then skips adding it; latency lines and routes holding only +0 are skipped; the chorus only steps its sweep over silence ([engine](engine.md), "Silence costs little"). The skips have a test switch (`idleSkipsOffForTest`), so one test renders a song with them on and off and compares every bit.
+- **Chosen (Claude):** play-ahead's producers stop napping every 5 ms after a second with no track ahead and the transport stopped, and sleep 250 ms at a time; any control-thread command wakes them, and the callback never hands a track to a sleeping producer (it stays live until the producer wakes). This was 200 wake-ups a second per producer for as long as the engine existed, the device closed or not ([performance](engine-performance.md#a13-idle-projects-silent-tracks-and-idle-threads-2026-12-09)).
+- **Chosen (Claude):** in the app, the glass strain check (every 3 s) and Android's thermal headroom read (every 10 s) run only while the app is in front. Nothing visible changes: the glass is not seen behind the app, and the headroom shows only on the Performance page.
+- **Not changed:** the Flagship's wavetable bank worker still wakes every 50 ms (the audio thread asks it for banks and cannot wake it). The meters' 30 Hz reads run only while something moves, and the audio device closes after 30 s stopped and settled; both were already so.
+- **Open question for the owner:** whether to close (or pause) the output stream sooner than 30 s after stopping. While it is open and stopped its callback wakes about 187 times a second at real-time priority, for about 1 µs of engine work each; closing it sooner means more first notes and Plays wait for the device to open again (tens of milliseconds on Android, not measured here). Not changed without the owner.
+
 ## 2026-12-09: Play together
 
 - **Owner (2026-12-09):** play together stays in 1.1.4 and is a request: one member asks to lead, the others accept or decline; while it is on, the leader's Play, Stop and position drive every follower's playback. The look is the owner's choice of designs: a Play together card beside Chat with its state and Ask to lead, an Accept / Decline banner at the top of the app, and a "● Following Kim" / "Leading" chip on the transport.

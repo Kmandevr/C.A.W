@@ -141,6 +141,15 @@ public:
         l = static_cast<float>(inL + (dl - inL) * mix);
         r = static_cast<float>(inR + (dr - inR) * mix);
     }
+    // step() for a frame of +0 in while the line holds only +0 (lineFrames() frames of +0 in a row, or a clear()):
+    // its output is +0 and the line keeps holding only +0, so only the sweep moves on (the same bits as step()).
+    void stepSilent() noexcept {
+        if (left_.size() < 3) return;
+        delayL_ += stepL_;
+        delayR_ += stepR_;
+    }
+    // The line's length in frames: after that many frames of +0 in, it holds only +0.
+    size_t lineFrames() const noexcept { return left_.size(); }
 
 private:
     double read(const std::vector<float>& line, double samplesBack) const noexcept {

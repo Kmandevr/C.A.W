@@ -17,6 +17,9 @@ class CorrelationMeter {
 public:
     void prepare(double sampleRate) noexcept;
     void process(const float* left, const float* right, int frames) noexcept;  // audio thread
+    // Audio thread: process() for a block of zeros (either sign) that the caller already knows of, without the scan;
+    // once the window has decayed to 0, nothing at all (idle tracks, 2026-12-09).
+    void processSilence(int frames) noexcept;
     void clear() noexcept;                                                     // audio thread (or before it runs)
     float read() const noexcept { return value_.load(std::memory_order_relaxed); }
 
