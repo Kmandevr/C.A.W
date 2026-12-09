@@ -30,7 +30,8 @@ import 'volume_fader.dart';
 import 'widgets.dart' show confirmTrackDelete;
 import 'touch_quick_actions.dart';
 
-/// Whether a focused text editor, rather than the global action router, should receive this key.
+/// Whether a focused text editor, rather than the global action router, should receive this key. With the command
+/// line open, [editingText] means its own field has the focus.
 bool shouldDeferTextEditingKey({
   required bool editingText,
   required bool commandLineOpen,
@@ -38,7 +39,9 @@ bool shouldDeferTextEditingKey({
   required VimMode mode,
   required KeyChord chord,
 }) {
-  if (!editingText || commandLineOpen) return false;
+  if (!editingText) return false;
+  // The command line's field edits its own text (its onChanged tells Vim, #20); Esc, Enter and Tab stay Vim's.
+  if (commandLineOpen) return !const {'Esc', 'Enter', 'Tab'}.contains(chord.key);
 
   // Text editing/navigation keys belong to EditableText even in code-editor Vim normal mode.
   const textEditingKeys = {'Backspace', 'Delete', 'Left', 'Right', 'Up', 'Down', 'Home', 'End', 'Enter', 'Tab'};
@@ -96,6 +99,7 @@ class KeyRouterState extends State<KeyRouter> implements KeyAreaHost {
   Timer? _toastTimer, _prefixTimer;
   int _layer = 0; // the Arranger's keyboard-selected layer
   final TextEditingController _commandController = TextEditingController();
+  final FocusNode _commandFocus = FocusNode(debugLabel: 'vim-command-line');
 
   AppState get s => widget.state;
 
@@ -124,10 +128,16 @@ class KeyRouterState extends State<KeyRouter> implements KeyAreaHost {
     _toastTimer?.cancel();
     _prefixTimer?.cancel();
     _commandController.dispose();
+    _commandFocus.dispose();
     super.dispose();
   }
 
   void _changed() {
+    // The command line's field shows Vim's text when Vim changed it (Tab's completion, a submit that clears it).
+    final text = vim.commandLineOpen ? vim.commandText : '';
+    if (_commandController.text != text) {
+      _commandController.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    }
     if (mounted) setState(() {});
     revision.value++;
   }
@@ -258,7 +268,7 @@ class KeyRouterState extends State<KeyRouter> implements KeyAreaHost {
   KeyEventResult _handleChord(KeyChord chord, {Area? area}) {
     final a = area ?? _area;
     if (shouldDeferTextEditingKey(
-      editingText: focusIsInTextField(),
+      editingText: vim.commandLineOpen ? _commandFocus.hasPrimaryFocus : focusIsInTextField(),
       commandLineOpen: vim.commandLineOpen,
       area: a,
       mode: vim.mode,
@@ -652,6 +662,7 @@ class KeyRouterState extends State<KeyRouter> implements KeyAreaHost {
                     autofocus: true,
                     key: const ValueKey('vim-command-line'),
                     controller: _commandController,
+                    focusNode: _commandFocus,
                     onChanged: vim.setCommandText,
                     onSubmitted: (_) {
                       _show(vim.submitCommand());

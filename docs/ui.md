@@ -299,7 +299,7 @@ The broader UI specification below records design intent as well as current beha
 
 - **Everything without a mouse:**
   - Tab and Shift+Tab move between the parts of a screen (keyboard contexts) in reading order; arrows and WASD (H J K L with Vim keys everywhere) move inside one; a theme-coloured focus ring marks the focused control, and a hint strip lists the keys that work there ([actions](actions.md#keyboard-focus)). Built for the FX chain, device editors, the mixer, Files, Build, Settings, the section bar, menus, sheets and dialogs; Arrange's tracks and clips and the piano roll are the next batch.
-  - Enter opens or goes in; Esc goes up a level. The Menu key or Shift+F10 opens the same options as a long-press.
+  - Enter opens or goes in; Esc goes up a level. The Menu key or Shift+F10 opens the same options as a long-press. A text field with the focus keeps every key but Esc, in a dialog or sheet too (letters never jump to a button; #20).
   - A device control is adjusted from the keyboard: Up/Down or +/− for steps, Shift for fine steps, Home for its default, Enter to type a number.
 - **Shortcuts like Reaper's where they overlap:** Space for play/pause (owner, 2026-11-05: Space pauses, and Shift+Space stops; 2026-12-04: a stop keeps the cursor where it stopped, [app](app.md)), Ctrl+Z for undo, and Ctrl+S for save. **[Assumption]** Reaper's default keymap must be checked against its current action list before the shortcuts are fixed.
 - **Section shortcuts:** Ctrl+1 Build, Ctrl+2 Files, Ctrl+3 Arrange, in the rail's order; the Export page has no default key ([actions](actions.md)).

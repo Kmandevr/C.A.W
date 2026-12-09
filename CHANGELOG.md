@@ -7,19 +7,16 @@ Versions keep the `-alpha.N` suffix until the official release.
 
 ### New
 - **AI activity panel:** while your AI works in C.A.W, a panel shows its short plan (chords, bars, steps), a chip for every change it makes and its short reply.
-  - Each chip says what changed and whether it waits, landed, was undone or refused; Undo takes it back, a tap shows the details, and a waiting change has Allow and Deny right there.
-  - On a phone it rises over the song with a handle: swipe it down to hide it, and the small AI button in the top row brings it back. Tablets, desktop and phone landscape get it on the right.
-  - The AI button shows a badge when the AI needs you; with C.A.W in the background, a question or a change waiting for you comes as an Android notification.
-  - The AI helper sheet has Show activity.
+  - Each chip says what changed and where it stands; Undo takes it back, and a waiting change has Allow and Deny.
+  - On a phone it rises over the song (swipe it down to hide it); tablets, desktop and phone landscape get it on the right.
+  - The AI button shows a badge when the AI needs you, and an Android notification when C.A.W is in the background.
 - **AI bounce to audio:** an AI connected to C.A.W can bounce a track, a folder or the whole mix to audio, over its clips or a bar range, before or after the fader.
-  - The audio lands on a new track, or replaces the source, which is muted with its notes and devices kept, as your own Bounce does. It asks you first, like a render, and is one undoable change.
-  - The AI can then trim, move, loop, fade or set the gain of the new clip.
+  - The audio lands on a new track or replaces the source (muted and kept, as your own Bounce does); it asks first and is one undoable change.
 - **AI connector, more of the app for your AI:** an AI you connect can now do much more of what you can, and check its work.
   - It reads the whole song in bars and beats, patterns as text, the harmony and key, and every instrument's and effect's settings by name.
   - It loads presets, your own included, swaps a track's instrument in place, bypasses effects, sets sidechain keys and puts tracks in folders.
   - Track volume goes up to +12 dB, as on the faders; an automated volume is never overwritten without saying so.
-  - A render it adds to the project is an edit you can undo; analysing a span keeps nothing and never asks, and reports crest, stereo width and how it would sound on a phone speaker.
-  - A retried request never makes the same edit twice.
+  - A render it adds is an edit you can undo; analysing a span keeps nothing and never asks.
 - **AI connector, audio clips:** an AI can reverse, re-pitch, split and copy audio clips, so it can chop and stutter a bounce.
 - **AI connector, duplicate the project:** an AI can copy the open song to try a bigger idea on, the same as Duplicate in the app, and switch to the copy; it asks you first.
 - **AI connector, mixing and mastering:** an AI you connect can now level and master your song, and check the mix.
@@ -27,8 +24,7 @@ Versions keep the `-alpha.N` suffix until the official release.
   - It masters the mix with the built-in EQ, compressor and limiter to a loudness you choose (−14 LUFS by default) under a true-peak ceiling.
   - A mix check reports clipping, masking, stereo width and how each track sounds on a phone speaker, with suggestions, and changes nothing.
   - It can also change the key, master volume, loop range, markers and sections, delete things (it asks first), reorder tracks and effects, switch takes, split and join clips, and generate notes (euclidean, random, arpeggios, chords).
-  - It re-reads less: every change answers with what it changed, and it can ask whether anything changed since it last looked.
-  - A value of the wrong kind is refused with the field's name, and a track sending to the bus it already plays into is pointed out.
+  - Every change answers with what it changed, so it re-reads less.
 - **AI connector, pattern copies and automation points:** an AI can copy a pattern under a new name, transposed or cut to some of its bars, add or remove single automation points, read a lane in bars and beats, and sees the song's markers and sections.
 - **AI connector, listening for timing and loudness over time:** an AI's listen can check each track's hits against its notes (early and late in ms, the worst ones named) and give the loudness and peak of every bar; spans in the middle of a song play two bars first so echoes and reverbs are already going.
 - **AI context:** your AI now has a music guide shipped with C.A.W, and context of yours that stays on your device.
@@ -46,7 +42,7 @@ Versions keep the `-alpha.N` suffix until the official release.
   - Tracks, clips and patterns can have their own swing (Swing in the track and clip menus and in the piano roll's menu), or stay straight while the song swings, and Match the song gives them back.
   - Nothing is written into the notes: moving the slider moves them at once, live and in exports, and the arranger and piano roll show where they play.
   - Rook's own pad swing and groove now add to the song's swing.
-  - The AI connector sets swing with caw_set_swing and reports it.
+  - Your AI can set swing too.
 ### Changed
 - **AI connector, stereo per track:** the mix check reports each track's stereo width, not only the mix's.
 - **The fader trims volume automation:** on a track with volume automation, the fader now raises or lowers the whole automated level instead of doing nothing, while playing and in exports alike.
@@ -62,6 +58,7 @@ Versions keep the `-alpha.N` suffix until the official release.
 - **Faster fader moves with play-ahead:** moving a track's or bus's fader no longer renders the whole song again; only the tracks that fader feeds come back to live, so big songs keep playing smoothly while you mix.
 - **Clips that changed length by themselves:** a pinch zoom with a finger on a clip's edge no longer resizes the clip; only a one-finger edge drag does, and it undoes in one step.
 - **Undo history kept whole:** opening or backing up a project while its latest edits were still being written could cut a few of those edits from its revision log; they are now always kept.
+- **Typing in dialogs and the command line:** a key typed into a rename or other field in a dialog or sheet no longer moves the focus to a button that starts with that letter, so Backspace keeps working in the field (#20); arrows and Enter stay in the field too. In the `:` command line, Backspace and the arrows edit the field where the cursor is, and what it shows is the command that runs.
 
 ## 1.1.4-alpha.5 (2026-12-08)
 
