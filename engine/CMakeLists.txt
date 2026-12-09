@@ -14,7 +14,7 @@ option(CAW_TSAN "Build with ThreadSanitizer (Clang; the mix pool's stress test, 
 option(CAW_CLAP "Build the CLAP export tests: example plug-ins and a test host (fetches the CLAP headers)" OFF)
 option(CAW_PLUGIN_HOSTING "Build the host-side CLAP and VST3 adapters (src/hosting/) and the plug-in loader that wires them into caw_core and the C API (fetches the CLAP headers; the VST3 half needs CAW_VST3) and, with CAW_CLAP or CAW_VST3, their tests" OFF)
 option(CAW_VST3 "Build the VST3 export tests: example plug-ins and a test host (fetches the VST3 interface headers)" OFF)
-option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host) and its engine side (built, not wired)" OFF)
+option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host) and the loader's Isolated trust level that runs C.A.W components in it (off in release builds)" OFF)
 get_filename_component(CAW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
 # Public source-level C++ SDK. Internal engine headers stay private to engine targets.
@@ -219,7 +219,7 @@ else()
   set(CAW_LIBRARY_WARM platform/library_warm_none.cpp)
 endif()
 target_sources(caw_core PRIVATE ${CAW_LIBRARY_WARM})
-# The isolated plug-in host's shared-memory audio ring (1.1.5, not wired yet): region, SPSC block rings, wake.
+# The isolated plug-in host's shared-memory audio ring (1.1.5): region, SPSC block rings, wake.
 if(WIN32)
   set(CAW_ISOLATION_PLATFORM platform/isolation_win.cpp)
 else()
@@ -227,7 +227,7 @@ else()
 endif()
 target_sources(caw_core PRIVATE src/isolation/spsc_ring.cpp src/isolation/wake.cpp src/isolation/block_exchange.cpp src/isolation/host_parameters.cpp
   ${CAW_ISOLATION_PLATFORM})
-# The isolated plug-in host (1.1.5, built, not wired): control messages, the host process and its supervisor.
+# The isolated plug-in host (1.1.5): control messages, the host process, its supervisor and the loader's Isolated path.
 if(CAW_ISOLATED_HOST)
   if(WIN32)
     set(CAW_ISOLATED_HOST_PLATFORM platform/isolation_host_win.cpp)
@@ -235,7 +235,10 @@ if(CAW_ISOLATED_HOST)
     set(CAW_ISOLATED_HOST_PLATFORM platform/isolation_host_posix.cpp)
   endif()
   target_sources(caw_core PRIVATE src/isolation/control_protocol.cpp src/isolation/host_process.cpp
-    src/isolation/isolated_processor.cpp ${CAW_ISOLATED_HOST_PLATFORM})
+    src/isolation/isolated_processor.cpp src/isolation/isolated_module.cpp ${CAW_ISOLATED_HOST_PLATFORM})
+  # The loader's Isolated trust level (module_registry.cpp). It starts the caw_plugin_host beside the engine's binary
+  # (isolated_module.h), so the host is built into the same directory as libcaw and the executables.
+  target_compile_definitions(caw_core PRIVATE CAW_ISOLATED_HOST=1)
 endif()
 target_sources(caw_core PRIVATE src/note_fx_host.cpp)  # per-note FX (#127): slot racks, the voice-bus host, the manager
 target_sources(caw_core PRIVATE src/patch.cpp src/patch_nodes.cpp)  # the patch model (routing plan step 3; not yet used)
@@ -542,7 +545,8 @@ target_include_directories(caw_cli PRIVATE src)
   target_sources(caw_tests PRIVATE tests/isolation_test.cpp tests/child_process.cpp)
   if(CAW_ISOLATED_HOST)  # the host process's two-process tests (round trip, crash, hang, give-up, parent death)
     target_sources(caw_tests PRIVATE tests/isolated_host_test.cpp)
-    target_compile_definitions(caw_tests PRIVATE "CAW_PLUGIN_HOST_PATH=\"$<TARGET_FILE:caw_plugin_host>\"")
+    target_sources(caw_tests PRIVATE tests/isolated_module_test.cpp)  # the loader's Isolated path, through the Engine
+    target_compile_definitions(caw_tests PRIVATE CAW_ISOLATED_HOST=1 "CAW_PLUGIN_HOST_PATH=\"$<TARGET_FILE:caw_plugin_host>\"")
     add_dependencies(caw_tests caw_plugin_host)
   endif()
   target_link_libraries(caw_tests PRIVATE caw_core)
@@ -638,6 +642,11 @@ target_include_directories(caw_cli PRIVATE src)
   target_sources(caw_rt_tests PRIVATE tests/woodpecker_rt_test.cpp)  # 1.1.3: Woodpecker
   target_sources(caw_rt_tests PRIVATE tests/starling_strings_rt_test.cpp)  # 1.1.3: Starling's guitar and harp
   target_sources(caw_rt_tests PRIVATE tests/isolation_rt_test.cpp)  # 1.1.5: the isolation ring's callback step
+  if(CAW_ISOLATED_HOST)  # an isolated instance's block in the Engine's callback
+    target_sources(caw_rt_tests PRIVATE tests/isolated_module_rt_test.cpp)
+    target_compile_definitions(caw_rt_tests PRIVATE CAW_ISOLATED_HOST=1)
+    add_dependencies(caw_rt_tests caw_plugin_host)
+  endif()
   target_compile_options(caw_rt_tests PRIVATE ${CAW_FLAGS})
   target_include_directories(caw_rt_tests PRIVATE src)
   add_dependencies(caw_rt_tests caw_test_component caw_bench_fixture)

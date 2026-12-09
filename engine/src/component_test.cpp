@@ -1035,6 +1035,12 @@ bool prepareRegistry(ModuleRegistry& registry, const TestComponent& c, std::stri
         error = "a component library needs an explicit trust choice";
         return false;
     }
+    // Offline, only Trusted runs a library: an isolated host answers in real time, and its blocks would miss here.
+    if (c.trust == NativeModuleTrust::Isolated) {
+        error = "component '" + c.id + "' is in a library: the component tests run it only with trust 'trusted' "
+                "(given: isolated)";
+        return false;
+    }
     const ModuleLoadResult r = registry.loadSharedLibrary(c.library, c.id, c.trust);
     if (!r.success) {
         error = "can't load '" + c.id + "' from '" + c.library + "': " + r.message;

@@ -112,10 +112,17 @@ bool BlockView::event(uint32_t i, BlockEvent* out) const noexcept {
     BlockEvent e;
     std::memcpy(&e, events_ + std::size_t{i} * sizeof(BlockEvent), sizeof e);
     if (e.frame >= frames || e.size > sizeof e.bytes) return false;
-    if (e.kind > static_cast<uint16_t>(BlockEventKind::Parameter)) return false;
+    if (e.kind > static_cast<uint16_t>(BlockEventKind::Reset)) return false;
+    if (e.kind == static_cast<uint16_t>(BlockEventKind::Reset) && (e.size != 0 || e.frame != 0)) return false;
     if (e.kind == static_cast<uint16_t>(BlockEventKind::Parameter) && e.size != 8) return false;
     *out = e;
     return true;
+}
+
+BlockEvent resetEvent() noexcept {
+    BlockEvent e;
+    e.kind = static_cast<uint16_t>(BlockEventKind::Reset);
+    return e;
 }
 
 BlockEvent parameterEvent(uint32_t frame, uint32_t index, float value) noexcept {

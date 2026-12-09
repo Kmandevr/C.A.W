@@ -161,7 +161,9 @@ bool PluginHost::reply(uint32_t requestId, ControlStatus status, uint64_t value,
 ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
     const std::string path = r.str(kMaxControlPath);
     const std::string id = r.str(kMaxControlId);
-    if (!r.done() || path.empty() || id.empty()) return ControlStatus::BadMessage;
+    const std::string sha256 = r.str(kMaxControlSha256);
+    if (!r.done() || path.empty() || id.empty() || (!sha256.empty() && sha256.size() != kMaxControlSha256))
+        return ControlStatus::BadMessage;
     if (processor_) return ControlStatus::WrongState;
     if (testMode_ == "hang-load")
         for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));  // until the engine kills this process
@@ -169,7 +171,9 @@ ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
         *text = std::string("bad\0name ", 9) + std::string(kMaxReplyText, 'x') + "\xe2\x82\xac";
         return ControlStatus::LoadFailed;
     }
-    const ModuleLoadResult result = registry_.loadSharedLibrary(path, id, NativeModuleTrust::Trusted);
+    // The file the engine scanned and the user trusted, or nothing: compared before the library is opened.
+    const ModuleLoadResult result =
+        registry_.loadSharedLibrary(path, id, NativeModuleTrust::Trusted, false, {}, sha256);
     if (!result.success) {
         *text = result.message;
         return ControlStatus::LoadFailed;
@@ -498,8 +502,13 @@ uint32_t PluginHost::processBlock(const BlockView& in, const SlotWriter& out) {
     block.sampleRate = sampleRate_;
     if (frames <= maxFrames_) {
         uint32_t n = 0;
+        bool reset = false;
         for (uint32_t i = 0; i < in.eventCount && n < eventScratch_.size(); ++i)
-            if (in.event(i, &eventScratch_[n])) ++n;
+            if (in.event(i, &eventScratch_[n])) {
+                if (eventScratch_[n].kind == static_cast<uint16_t>(BlockEventKind::Reset)) reset = true;
+                else ++n;
+            }
+        if (reset) processor_->reset();  // the engine's reset (back from a bypass): before this block
         block.parameters = params_.resolve(frames, eventScratch_.data(), n);
         block.parameterCount = params_.count();
     }

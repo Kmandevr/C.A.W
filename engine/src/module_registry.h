@@ -21,6 +21,15 @@ using ModuleDestroy = void (*)(ModuleProcessor*) noexcept;
 // or be released last in its destructor, so nothing of the instance runs after the owner may be freed.
 using ForeignCreate = std::unique_ptr<ModuleProcessor> (*)(const std::shared_ptr<void>& owner) noexcept;
 
+// A processor that takes its parameters' starting values before activate (an isolated component's host gets them
+// before its first block, so nothing ramps from the defaults): a chain calls it on the control thread with every
+// value, constrained, in descriptor order. Engine-internal; not part of the SDK.
+class InitialParameters {
+public:
+    virtual ~InitialParameters() = default;
+    virtual void setInitialParameters(const double* values, uint32_t count) noexcept = 0;
+};
+
 enum class NativeModuleTrust : uint8_t {
     Blocked = 0,
     Isolated = 1,
@@ -74,6 +83,9 @@ struct ModuleRegistration {
     // copy, so use_count() - 1 is the live instances) and the function that makes an instance.
     std::shared_ptr<void> foreignOwner{};
     ForeignCreate foreignCreate = nullptr;
+    // A C.A.W component loaded Isolated (loadSharedLibrary, CAW_ISOLATED_HOST): a foreign entry the registry itself
+    // made, so unload and a rebuild (replace) treat it as a loaded library's, and removeForeign leaves it alone.
+    bool isolated = false;
 };
 
 class ModuleRegistry {
@@ -93,8 +105,11 @@ public:
     // with the old effect it replaces, as it ran before; no host calls it).
     void restoreRetired();
 
-    // Trust is mandatory. Blocked never opens the library; Isolated is rejected until a real process sandbox exists.
-    // The library must export caw_get_component_v3 (caw_component.h); its descriptor is copied into
+    // Trust is mandatory. Blocked never opens the library. Isolated never opens it in this process: in a build with
+    // CAW_ISOLATED_HOST it is scanned here as below, then the isolated host (caw_plugin_host) loads and describes it,
+    // and the entry's instances each run in a host of their own (isolation/isolated_module.h); without the option, or
+    // where the platform cannot seal the shared region, Isolated is refused (IsolationUnavailable).
+    // Trusted: the library must export caw_get_component_v3 (caw_component.h); its descriptor is copied into
     // engine-owned storage and validated before anything else of it runs.
     // With `replace`, a component already loaded under the id is replaced by the new build (a rebuild):
     // instances made before keep the old library loaded until they are destroyed. A rebuild must have a
@@ -104,8 +119,11 @@ public:
     // file the loader then loads from (Linux /proc/self/fd/N, Android ANDROID_DLEXT_USE_LIBRARY_FD, Windows a
     // handle that denies writers), so the file can't be swapped in between. `legacySha256` is the app's
     // CAW_LOAD_LEGACY_GRACE: the SHA-256 (hex) of the file the user trusted before 1.0.7; another file is refused.
+    // `requiredSha256` (hex; the isolated host's Load): the file must be exactly that one, checked on the scanned
+    // bytes before it is opened; another is refused (LoadFailed).
     ModuleLoadResult loadSharedLibrary(const std::string& path, std::string_view expectedId, NativeModuleTrust trust,
-                                       bool replace = false, std::string_view legacySha256 = {});
+                                       bool replace = false, std::string_view legacySha256 = {},
+                                       std::string_view requiredSha256 = {});
     // A foreign registration: a processor made outside the C component interface, by a loader that owns what it
     // runs (a hosted plug-in's open bundle). `owner` stays alive while the entry or any instance of it does;
     // `descriptor` lives at least as long as `owner`. Listed, created and unloaded as a loaded component
@@ -114,9 +132,11 @@ public:
     // descriptor or an id in the reserved org.caw. namespace (InvalidDescriptor), an id already registered
     // (DuplicateId). Control thread only, under the lock that guards the registry (Engine::ctl_).
     ModuleLoadResult addForeign(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner, ForeignCreate create);
-    // Removes a foreign registration: false while an instance still holds it, or for another kind of entry.
+    // Removes a foreign registration: false while an instance still holds it, or for another kind of entry (an
+    // Isolated load's included: unload removes that).
     bool removeForeign(std::string_view id);
-    // Unloads a loaded library's component (never a foreign registration); false while a created processor holds it.
+    // Unloads a loaded library's component, Trusted or Isolated (never another foreign registration); false while a
+    // created processor holds it.
     bool unload(std::string_view id);
 
     const ModuleDescriptor* find(std::string_view id) const noexcept;
@@ -144,6 +164,9 @@ private:
     // Opens a scanned library and registers its component (the rest of loadSharedLibrary).
     ModuleLoadResult openScanned(const std::string& path, ComponentFile& file, std::string_view expectedId,
                                  bool replace);
+    // Has the isolated host describe a scanned library and registers it (the rest of an Isolated load).
+    ModuleLoadResult registerIsolated(const std::string& path, std::string_view expectedId, bool replace,
+                                      const std::string& sha256);
     std::vector<ModuleRegistration> registrations_;
     std::vector<ModuleRegistration> retired_;  // retireBuiltin: never found, created or listed
 };

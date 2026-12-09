@@ -454,6 +454,11 @@ std::unique_ptr<ComponentChain> ComponentChain::make(const ModuleRegistry& regis
         // Auto gain is a track's or the master's effect chain's: an instrument, per-note FX and modulators ignore it.
         e->autoGain.store(spec.autoGain && kind == Kind::Effects, std::memory_order_relaxed);
         e->matcher.prepare(sampleRate);
+        // An isolated component's host takes the values before its first block (module_registry.h).
+        if (auto* initial = dynamic_cast<InitialParameters*>(e->processor.get())) {
+            for (uint32_t k = 0; k < count; ++k) values[k] = fromBits(e->held[k].load(std::memory_order_relaxed));
+            initial->setInitialParameters(values.data(), count);
+        }
         // Prepared here, on the control thread: the audio thread only processes.
         if (!e->processor->activate(sampleRate, kMaxFrames)) {
             error = "native component " + quoted(spec.id) + " could not prepare for playback";

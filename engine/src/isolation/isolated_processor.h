@@ -18,7 +18,8 @@
 #include "isolation/shm_region.h"
 #include "isolation/wake.h"
 
-// Built, not wired (CAW_ISOLATED_HOST): nothing in the loader, the C API or the app uses it yet.
+// CAW_ISOLATED_HOST: the loader's Isolated path runs each instance through one (isolated_module.h); the C API reaches it
+// only through caw_engine_load_component, and the app offers no Isolated choice yet.
 //
 // start() makes the shared region (ShmRegion::createIsolated) and the audio side once, for the processor's lifetime,
 // and a supervisor thread that starts caw_plugin_host (HostProcess), says Hello, loads the component, asks for its
@@ -45,10 +46,14 @@ struct IsolatedConfig {
     std::string hostPath;     // caw_plugin_host
     std::string libraryPath;  // the component's file
     std::string componentId;
+    // The SHA-256 (64 lowercase hex digits) of the file the engine scanned: the host refuses to load a file whose own
+    // scan gives another (Load). Empty: not checked (tests that start a host directly).
+    std::string librarySha256;
     double sampleRate = 48000.0;
     uint32_t maxFrames = 512;      // the most frames a process() call carries (the ring's block size)
     uint32_t channels = 2;         // in and out
     uint32_t latencyFrames = 0;    // 0: maxFrames (one block late)
+    uint32_t ringSlots = 4;        // blocks each ring holds (a power of two, 2 to 16): blocks in flight within the latency
     MissPolicy missPolicy = MissPolicy::Dry;
     uint32_t heartbeatTimeoutMs = 500;
     // Each control request's reply but Load's, and the whole description's (all its pages together). A state
@@ -102,6 +107,12 @@ public:
     void process(const float* const* in, float* const* out, uint32_t channels, uint32_t frames,
                  const BlockEvent* events = nullptr, uint32_t eventCount = 0) noexcept {
         step(in, out, channels, frames, events, eventCount, 0);
+    }
+    // The audio callback's (between blocks): the exchange forgets everything from before (AudioSide::reset) and the
+    // host resets the component before the next block that goes (a Reset event at its frame 0). Never waits.
+    void reset() noexcept {
+        audio_.reset();
+        resetPending_ = true;
     }
     // A worker thread's step (play-ahead, export; never the audio callback): AudioSide::processWaiting, which waits up
     // to `timeoutUs` for the host's output before bypassing; it does not wait while no host runs (restarting,
@@ -188,6 +199,7 @@ private:
     uint32_t pendingHead_ = 0, pendingCount_ = 0;
     std::vector<BlockEvent> sendScratch_;
     std::atomic<bool> resendAll_{false};  // the supervisor sets it once a restarted host runs
+    bool resetPending_ = false;           // the audio thread's: a Reset event goes with the next block sent
     std::atomic<bool> cancel_{false};  // stop() has begun
     std::atomic<uint32_t> stallForTest_{0};
 

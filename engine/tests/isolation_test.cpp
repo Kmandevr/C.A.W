@@ -584,7 +584,7 @@ TEST(isolation_out_of_range_indices) {
     CHECK(!b.event(3, &e));
     CHECK(!b.event(4, &e));  // past the count
     // A kind this side does not know, and a Parameter event of the wrong size, are refused too.
-    events[1] = BlockEvent{1, 3, 2, {}};
+    events[1] = BlockEvent{1, 3, 3, {}};
     events[2] = parameterEvent(2, 7, 0.5f);
     events[3] = parameterEvent(3, 7, 0.5f);
     events[3].size = 4;

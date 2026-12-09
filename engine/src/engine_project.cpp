@@ -1,5 +1,8 @@
 // Control thread: the project diff (setProject*), slot growth, native components and latency compensation.
 #include "engine_impl.h"
+#if CAW_ISOLATED_HOST
+#include "isolation/isolated_module.h"
+#endif
 
 namespace caw {
 
@@ -448,6 +451,9 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
     }
     const BuildingQuality building(&quality_);
     const BuildingOffline buildingOffline(offline);
+#if CAW_ISOLATED_HOST
+    const isolation::IsolatedStartBudget isolatedStarts;  // the isolated hosts this build starts share one deadline
+#endif
     const BuildingLiveAudio buildingInput(audioIn_.get());
     {
         // Sends to buses only, keys from playing layers, and no loops (parseProject checks it too; this covers

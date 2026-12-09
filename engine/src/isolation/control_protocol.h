@@ -6,7 +6,8 @@
 #include <string>
 #include <vector>
 
-// Built, not wired (CAW_ISOLATED_HOST): the engine (IsolatedProcessor) sends requests over a pipe or socket and the
+// CAW_ISOLATED_HOST (used by the loader's Isolated path, isolated_module.h): the engine (IsolatedProcessor) sends
+// requests over a pipe or socket and the
 // host (caw_plugin_host) answers each with one Reply carrying the same request id. A frame is a 16-byte header
 // (little-endian: magic "CAWC", version, type, request id, payload bytes) and at most kMaxControlPayload bytes of
 // payload. Strings are a u16 length and that many bytes, numbers little-endian. Either side treats the other's frames
@@ -19,15 +20,19 @@
 namespace caw::isolation {
 
 inline constexpr uint32_t kControlMagic = 0x43574143u;  // "CAWC" in little-endian byte order
-inline constexpr uint16_t kControlVersion = 2;  // 2: Describe, the state requests, SetParameters, Reply bodies
+inline constexpr uint16_t kControlVersion = 3;  // 2: Describe, the state requests, SetParameters, Reply bodies;
+                                                // 3: Load carries the scanned file's SHA-256
 inline constexpr std::size_t kControlHeaderBytes = 16;
 inline constexpr uint32_t kMaxControlPayload = 65536;
 inline constexpr std::size_t kMaxControlPath = 2048;  // a component file's path, in bytes
 inline constexpr std::size_t kMaxControlId = 256;     // a component id, in bytes
+inline constexpr std::size_t kMaxControlSha256 = 64;  // a SHA-256 in hex
 
 enum class ControlType : uint16_t {
     Hello = 1,      // engine: u16 version | reply value: the host's process id
-    Load = 2,       // engine: string path, string component id
+    // engine: string path, string component id, string SHA-256 (64 lowercase hex digits the engine's scan gave, or
+    // empty). With a SHA-256 the host refuses a file whose own scan (before it is opened) gives another: LoadFailed.
+    Load = 2,
     Prepare = 3,    // engine: f64 sample rate, u32 max frames, u32 channels; the host's audio loop starts
     Release = 4,    // engine: (nothing); the audio loop stops and the component is deactivated
     Shutdown = 5,   // engine: (nothing); the host replies and exits

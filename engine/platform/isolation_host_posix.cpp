@@ -12,6 +12,7 @@
 #include <fstream>
 #include <thread>
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
@@ -399,5 +400,11 @@ bool processAlive(int64_t pid) noexcept {
 void prepareHostProcess() noexcept {}
 
 void crashForTest() noexcept { std::abort(); }
+
+std::string engineBinaryPath() {
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<const void*>(&engineBinaryPath), &info) == 0 || !info.dli_fname) return {};
+    return info.dli_fname;
+}
 
 }  // namespace caw::isolation
