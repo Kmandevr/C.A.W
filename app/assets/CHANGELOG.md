@@ -3,6 +3,18 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.4-alpha.7 (2026-12-09)
+
+Chat in live sessions, and smoother edits while playing.
+
+### New
+- **Chat in live sessions:** the Live session sheet has a Chat card where everyone in the session can write to each other, with each message under the sender's name and colour.
+  - Enter sends on a keyboard; a badge shows messages you haven't read.
+  - Chat is never saved: it stays in memory for the session and goes when it ends or you leave.
+  - An AI you brought into the session can read and write in it too.
+### Fixed
+- **Smoother edits while playing:** a change to a project while it plays, yours or a live session partner's, no longer makes the next moment of audio do several times its usual work, which could crackle in a busy project.
+
 ## 1.1.4-alpha.6 (2026-12-09)
 
 ### New
