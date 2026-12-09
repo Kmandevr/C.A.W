@@ -74,7 +74,10 @@ jobs:
         run: cmake --build engine/build --config Release --parallel ${{ matrix.jobs }}
       - name: Runner CPU
         if: runner.os == 'Linux'
-        run: lscpu | grep -E 'Model name|Vendor ID|CPU\(s\):|MHz|BogoMIPS|Flags' || true  # the cost tests' ceilings depend on it (#362)
+        # The cost tests' ceilings depend on the core (#362): CAW_RUNNER_CPU picks a model's own (bench/reference_cost.h).
+        run: |
+          lscpu | grep -E 'Model name|Vendor ID|CPU\(s\):|MHz|BogoMIPS|Flags' || true
+          echo "CAW_RUNNER_CPU=$(lscpu | sed -n 's/^Model name: *//p' | head -1)" >> "$GITHUB_ENV"
       - name: Test
         id: test
         shell: bash

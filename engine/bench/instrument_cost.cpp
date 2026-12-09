@@ -144,7 +144,8 @@ int timberCost(double seconds) {
             continue;
         }
         const double us = cost(*p, v, c.voices, seconds);
-        const bool bad = us > c.ceilingUs;
+        const double ceiling = bench::runnerCeiling(c.name, c.ceilingUs);
+        const bool bad = us > ceiling;
         over += bad;
         const std::string_view id = c.id;
         const size_t bytes = id == "org.caw.starling"      ? starling::starlingBytes(c.model, kRate)
@@ -152,7 +153,7 @@ int timberCost(double seconds) {
                              : id == "org.caw.curlew"      ? curlew::curlewBytes(c.model, kRate)
                              : id == "org.caw.woodpecker"  ? woodpecker::woodpeckerBytes(c.model, kRate)
                                                            : size_t{0};  // Bittern: its tables are shared
-        std::printf("  %-50s %8.0f %7.0f/v %9zu B  %6.0f%s\n", c.name, us, us / c.voices, bytes, c.ceilingUs, bad ? "  OVER" : "");
+        std::printf("  %-50s %8.0f %7.0f/v %9zu B  %6.0f%s\n", c.name, us, us / c.voices, bytes, ceiling, bad ? "  OVER" : "");
     }
     return over;
 }

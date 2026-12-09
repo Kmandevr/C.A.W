@@ -6,6 +6,11 @@ updated: 2026-12-09
 
 # Decisions
 
+## 2026-12-10: CI cost ceilings per CPU model (owner)
+
+- **Why:** **[Fact, PR #361's four Linux Arm64 runs, 2026-12-09]** GitHub's Linux Arm64 runner (Neoverse-V3) read 16 cost rows 2-24 % over the shared ceilings, within 2 % run to run, with no code change behind them: the ratio to the reference workload differs by core (#362).
+- **Chosen (owner, 2026-12-10: "All of this is okay"):** a CI CPU model that reads over the shared ceilings gets its own ceiling per row, about 1.15 times the most it read and never below the shared one (`bench/reference_cost.h` `kRunnerCeilings`, keyed by `CAW_RUNNER_CPU` from `engine.yml`'s lscpu step). Local runs and other models keep the shared ceilings; no cost test is skipped ([performance](performance.md#cost-ceilings-against-a-reference-2026-11-19)).
+
 ## 2026-12-09: Play together
 
 - **Owner (2026-12-09):** play together stays in 1.1.4 and is a request: one member asks to lead, the others accept or decline; while it is on, the leader's Play, Stop and position drive every follower's playback. The look is the owner's choice of designs: a Play together card beside Chat with its state and Ask to lead, an Accept / Decline banner at the top of the app, and a "● Following Kim" / "Leading" chip on the transport.

@@ -154,9 +154,10 @@ int flockCost(double seconds) {
         }
         double grains = 0;
         const double us = cost(*p, c.values, c.voices, seconds, grains);
-        const bool bad = us > c.ceilingUs;
+        const double ceiling = bench::runnerCeiling(c.name, c.ceilingUs);
+        const bool bad = us > ceiling;
         over += bad;
-        std::printf("  %-50s %8.0f %6.1f grains %8zu B  %6.0f%s\n", c.name, us, grains, flock::instanceBytes(), c.ceilingUs,
+        std::printf("  %-50s %8.0f %6.1f grains %8zu B  %6.0f%s\n", c.name, us, grains, flock::instanceBytes(), ceiling,
                     bad ? "  OVER" : "");
     }
     return over;

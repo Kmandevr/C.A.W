@@ -176,7 +176,7 @@ int rookCost(double seconds) {
     std::printf("Drums 1.1.0 (Rook), pad A1 hit every 16th (µs of CPU per second of audio; ceiling µs/s):\n");
     for (const Case& c : cases) {
         const double us = busyPad(c.values, seconds);
-        const double ceiling = c.ceilingUs;
+        const double ceiling = bench::runnerCeiling(c.name, c.ceilingUs);
         const bool bad = us > ceiling || us <= 0.0;
         over += bad ? 1 : 0;
         std::printf("  %-44s %8.0f  (ceiling %5.0f)%s\n", c.name, us, ceiling, bad ? "  OVER" : "");
@@ -226,11 +226,12 @@ int rookCost(double seconds) {
     std::printf("Drums 1.1.2 (Rook kits), a one-bar loop at 120 BPM (µs of CPU per second of audio; ceiling µs/s; design):\n");
     for (const KitCase& c : kits) {
         const double us = kitGroove(*c.values, *c.pattern, seconds, c.quality);
-        const bool bad = us > c.ceilingUs || us <= 0.0;
+        const double ceiling = bench::runnerCeiling(c.name, c.ceilingUs);
+        const bool bad = us > ceiling || us <= 0.0;
         over += bad ? 1 : 0;
         char design[48] = "";
         if (c.designUs > 0.0) std::snprintf(design, sizeof design, "  design %5.0f%s", c.designUs, us > c.designUs ? " (over)" : "");
-        std::printf("  %-52s %8.0f  (ceiling %5.0f)%s%s\n", c.name, us, c.ceilingUs, design, bad ? "  OVER" : "");
+        std::printf("  %-52s %8.0f  (ceiling %5.0f)%s%s\n", c.name, us, ceiling, design, bad ? "  OVER" : "");
     }
     std::printf("  memory per instance added by 1.1.2 at 48 kHz: %zu bytes (16 pieces' modes and states, the mic lines)\n",
                 sizeof(drums::acoustic::AcousticKit) + static_cast<size_t>(48000 * 0.008 + 4) * 16 * sizeof(float));

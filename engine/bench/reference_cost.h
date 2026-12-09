@@ -3,6 +3,9 @@
 #pragma once
 
 #include <algorithm>
+#include <string>
+#include <cstring>
+#include <cstdlib>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -124,5 +127,52 @@ private:
     CpuClock::time_point t0_{};
     double dev_ = 0, ref_ = 0, best_ = 1e30;
 };
+
+// CI's ceilings for one CPU model, set from that model's own readings (engine.yml exports CAW_RUNNER_CPU, lscpu's
+// model name; #362). The costs are relative to the reference workload, but that ratio differs between cores, so a
+// model whose rows read over the shared ceilings gets its own for them: about 1.15 times the most it read over four
+// runs. Never below the shared ceiling, and unset off CI (a local run keeps the shared ones).
+struct RunnerCeiling {
+    const char* model;
+    const char* row;
+    double ceilingUs;
+};
+inline constexpr RunnerCeiling kRunnerCeilings[] = {
+    // Neoverse-V3 (GitHub's Linux Arm64 runner, 4 CPUs), PR #361's runs of 2026-12-09.
+    {"Neoverse-V3", "Duck: Carve, 16 bands, linked", 11300},
+    {"Neoverse-V3", "Duck: Duck (1.0.8's class, for scale)", 2300},
+    {"Neoverse-V3", "Talon: Down (the old class, for scale)", 2300},
+    {"Neoverse-V3", "Mimic: built-in saw drone, 20 bands", 9900},
+    {"Neoverse-V3", "Mimic: sidechain carrier, 20 bands", 9900},
+    {"Neoverse-V3", "Sampler: 4 voices, stretched to the tempo", 104700},
+    {"Neoverse-V3", "Sampler: 4 voices, stretched (Signalsmith)", 100700},
+    {"Neoverse-V3", "Starling piano Normal: 16 voices", 48000},
+    {"Neoverse-V3", "Starling piano Normal: 16 voices, pedal down", 51100},
+    {"Neoverse-V3", "Starling piano Eco: 16 voices", 39700},
+    {"Neoverse-V3", "Starling guitar Normal: 16 voices", 20200},
+    {"Neoverse-V3", "Starling guitar High: 16 voices, let ring", 22100},
+    {"Neoverse-V3", "Starling harp Normal: 16 voices", 20400},
+    {"Neoverse-V3", "Starling harp Eco: 16 voices, Body 1", 20800},
+    {"Neoverse-V3", "Woodpecker marimba: 16 voices", 16800},
+    {"Neoverse-V3", "Woodpecker vibraphone: 16 voices, motor, pedal", 16500},
+    {"Neoverse-V3", "Woodpecker tubular bells: 16 voices, High", 15800},
+    {"Neoverse-V3", "Woodpecker timpani: 16 voices", 13800},
+    {"Neoverse-V3", "Flock: 6 voices, a sample, +24 st (mips)", 9800},
+    {"Neoverse-V3", "Flock: 16 voices, 128 grains (the cap, stress)", 45200},
+    {"Neoverse-V3", "Acoustic kit: typical groove (Normal)", 14600},
+    {"Neoverse-V3", "Acoustic kit: full kit ringing (Normal)", 34000},
+    {"Neoverse-V3", "Acoustic kit: full kit ringing (Eco)", 20900},
+    {"Neoverse-V3", "Acoustic kit: full kit ringing (High, exports)", 52600},
+};
+inline double runnerCeiling(const char* row, double shared) {
+    static const std::string model = [] {
+        const char* m = std::getenv("CAW_RUNNER_CPU");
+        return std::string(m ? m : "");
+    }();
+    if (model.empty()) return shared;
+    for (const auto& r : kRunnerCeilings)
+        if (model == r.model && std::strcmp(row, r.row) == 0) return std::max(shared, r.ceilingUs);
+    return shared;
+}
 
 }  // namespace caw::bench
