@@ -382,6 +382,7 @@ extension AppStateEngineSync on AppState {
         }
       }
     }
+    if (_disposed) return;  // the app state closed while the engine took the project: no one listens any more
     if (!mapEquals(before.info, info) || before.error != engineError || before.on != _transportOn ||
         before.id != _engineProjectId || !listEquals(before.warnings, e.lastProjectWarnings)) {
       notifyListeners();
