@@ -418,17 +418,29 @@ class AppAgentWorkspace implements AgentWorkspace {
     return (params: Map.of(built.params), state: null, stateVersion: 1, name: built.name);
   }
 
-  /// Device [use] set to [preset]'s values (the rest at their defaults) and saved state, as the preset browser loads
-  /// one (lib/ui/devices/kit/presets.dart: DevicePresets.apply).
+  /// Device [use] set to [preset] as the preset browser loads one (lib/ui/devices/kit/presets.dart:
+  /// DevicePresets.apply): every parameter of the variant it plays (a merged device's preset names its variant, whose
+  /// knobs differ: Talon's Bus ratio is a pick of four) at the preset's value, else the default; the preset's saved
+  /// state when it has one; and no preset name left, since every value is set.
   void _loadPreset(ComponentUseDoc use, String preset) {
     final p = _devicePreset(use.id, preset);
+    final info = _infoFor(use.id, preset == 'Init' ? use.params : p.params);
+    final values = info == null
+        ? p.params
+        : {for (final q in info.parameters) q.id: p.params[q.id] ?? q.defaultValue};
     use.params
       ..clear()
-      ..addAll(p.params);
-    use.state = p.state;
-    use.stateVersion = p.stateVersion;
-    use.preset = p.name;
+      ..addAll(values);
+    if (p.state != null) {
+      use.state = p.state;
+      use.stateVersion = p.stateVersion;
+    }
+    use.preset = null;
   }
+
+  /// [component]'s descriptor for [params]: a merged device's variant (its knobs and ranges), else the component's.
+  NativeComponentInfo? _infoFor(String component, Map<String, double> params) =>
+      host.components.where((c) => c.id == component).firstOrNull?.forValues(params);
 
   /// One track template per built-in instrument (a merged instrument's every model: Starling's piano, guitar and
   /// harp...), so "add a piano" finds a piano: `instrument:<component>` or `instrument:<component>:<variant>`.
@@ -553,8 +565,10 @@ class AppAgentWorkspace implements AgentWorkspace {
   Map<String, Object?>? deviceParams(String device, {String? prefix, bool all = false}) {
     final use = _devices(host.project).where((d) => d.uid == device).firstOrNull;
     if (use == null) return null;
-    final info = host.components.where((c) => c.id == use.id).firstOrNull;
-    final preset = use.preset == null ? null : info?.presets.where((p) => p.name == use.preset).firstOrNull;
+    final base = host.components.where((c) => c.id == use.id).firstOrNull;
+    final preset = use.preset == null ? null : base?.presets.where((p) => p.name == use.preset).firstOrNull;
+    // The variant the device plays: a merged device's knobs and ranges are its variant's.
+    final info = base?.forValues({...?preset?.params, ...use.params});
     final values = <Map<String, Object?>>[];
     var unchanged = 0;
     final listed = info?.parameters ?? const <ComponentParameterInfo>[];
@@ -725,7 +739,9 @@ class AppAgentWorkspace implements AgentWorkspace {
       case SetParameterAction(:final device, :final param, :final value):
         final use = _devices(copy).where((d) => d.uid == device).firstOrNull;
         if (use == null) throw ArgumentError('No device $device');
-        final info = host.components.where((c) => c.id == use.id).firstOrNull;
+        final base = host.components.where((c) => c.id == use.id).firstOrNull;
+        final named = use.preset == null ? null : base?.presets.where((p) => p.name == use.preset).firstOrNull;
+        final info = base?.forValues({...?named?.params, ...use.params, if (param == 'variant') param: value});
         if (info != null) {
           final p = info.parameters.where((p) => p.id == param).firstOrNull;
           if (p == null) throw ArgumentError('${use.id} has no parameter $param (caw_list_components)');

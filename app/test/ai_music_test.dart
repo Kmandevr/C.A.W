@@ -16,6 +16,7 @@ import 'package:caw/model/pattern_doc.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/tempo_map.dart';
 import 'package:caw/model/user_presets.dart';
+import 'package:caw/ui/devices/kit/presets.dart' show DevicePreset;
 import 'package:caw_collab/mcp.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -372,7 +373,7 @@ void main() {
       expect(r['status'], 'applied', reason: '$r');
       var inst = host.project.layers.firstWhere((l) => l.id == 'lkeys').instrument!;
       expect(inst.params['room'], 0.3);
-      expect(inst.preset, 'Grand piano');
+      expect(inst.preset, isNull, reason: 'as the preset browser loads one: every value set, no preset name left');
       final r2 = await ok('caw_set_device', {'device': inst.uid, 'preset': 'kick', 'bypass': true});
       expect(r2['status'], 'applied', reason: '$r2');
       inst = host.project.layers.firstWhere((l) => l.id == 'lkeys').instrument!;
@@ -508,6 +509,50 @@ void main() {
       expect(note['values_cut'], contains('131'));
       final missing = await tools.call('caw_component_params', {'component': 'nope'}, caller);
       expect(missing.isError, true);
+    });
+
+    test('built-in presets through caw_set_device give what the preset browser gives, every value in its variant\'s range',
+        () async {
+      host.components = builtin;
+      settings.autoAllow = AutoAllow.editsAndDeletes;
+      final drums = host.project.layers.firstWhere((l) => l.id == 'ldrums');
+      for (final (component, preset) in const [
+        ('org.caw.drums', 'Kit: Jazz brushes'),
+        ('org.caw.drums', 'Kit: Electro'),
+        ('org.caw.delay', 'Swing echoes'),
+        ('org.caw.tremolo', 'Triplet swirl'),
+        ('org.caw.compressor', 'Master glue'),
+      ]) {
+        ComponentUseDoc device() => component == 'org.caw.drums'
+            ? host.project.layers.firstWhere((l) => l.id == 'ldrums').instrument!
+            : host.project.layers.firstWhere((l) => l.id == 'ldrums').components.lastWhere((c) => c.id == component);
+        if (component != 'org.caw.drums') {
+          await ok('caw_add_device', {'track': node('track', 'ldrums'), 'component': component});
+        }
+        final r = await ok('caw_set_device', {'device': device().uid, 'preset': preset});
+        expect(r['status'], 'applied', reason: '$preset: $r');
+        // The browser shows a preset under the variant it names and loads it with DevicePresets.apply.
+        final base = builtin.firstWhere((c) => c.id == component);
+        final values = base.presets.firstWhere((p) => p.name == preset).params;
+        final info = base.forValues(values);
+        final want = DevicePreset(preset, values).resolve(info);
+        final use = device();
+        expect(use.params, want, reason: preset);
+        expect(use.preset, isNull, reason: preset);
+        for (final q in info.parameters) {
+          final v = use.params[q.id]!;
+          expect(v >= q.min && v <= q.max, isTrue, reason: '$preset: ${q.id} $v outside ${q.min}..${q.max}');
+        }
+        // The read shows the variant's knobs: Talon Bus's ratio and release are picks, read as their labels.
+        if (preset == 'Master glue') {
+          final read = await ok('caw_device_params', {'device': use.uid, 'all': true});
+          final byId = {for (final v in (read['values'] as List).cast<Map>()) v['id']: v};
+          expect(byId['ratio']!['label'], '1.5:1', reason: '${byId['ratio']}');
+          final release = info.parameters.firstWhere((q) => q.id == 'release');
+          expect(byId['release']!['label'], release.choices[4], reason: '${byId['release']}');
+        }
+      }
+      expect(drums.instrument, isNotNull);
     });
 
     test('caw_device_params: the preset under the device\'s own values, with labels', () async {
