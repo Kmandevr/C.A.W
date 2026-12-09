@@ -323,7 +323,30 @@ extension AppStateEngineSync on AppState {
         sourceOverrides: sourceOverrides);
   }
 
-  Future<void> _syncNow() async {
+  /// Returns once the engine holds the project as it is now: an update still waiting on its timer is sent at once,
+  /// and one being sent is awaited (an AI's render or analysis right after its edits, 2026-12-09).
+  Future<void> settleEngine() async {
+    for (var i = 0; i < 4; i++) {
+      if (_syncTimer?.isActive ?? false) {
+        _syncTimer!.cancel();
+        await _syncNow();
+      } else if (_syncing case final s?) {
+        await s;
+      } else {
+        return;
+      }
+    }
+  }
+
+  Future<void> _syncNow() {
+    final f = _sendProject();
+    _syncing = f;
+    return f.whenComplete(() {
+      if (identical(_syncing, f)) _syncing = null;
+    });
+  }
+
+  Future<void> _sendProject() async {
     final e = engine;
     if (e == null) return;
     _livePending = null; // the project as it is now supersedes a drag step not yet sent

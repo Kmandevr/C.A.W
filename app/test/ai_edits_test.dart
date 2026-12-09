@@ -238,6 +238,39 @@ void main() {
     }
   });
 
+  test('caw_set_automation add and remove change single points; caw_read_node gives a lane in bars and beats', () async {
+    Future<Map<String, Object?>> auto(Map<String, Object?> a) async {
+      final r = await tools.call('caw_set_automation', a, caller);
+      expect(r.isError, false, reason: r.text);
+      return r.structured!;
+    }
+    final drums = node('track', 'drums');
+    await auto({'action': 'set', 'track': drums, 'target': 'pan', 'points': [
+      {'at': {'bar': 2}, 'value': -0.5}, {'at': {'bar': 3}, 'value': 0.5},
+    ]});
+    List<(double, double)> pan() =>
+        [for (final p in host.project.layers.first.automation.single.points) (p.step, p.value)];
+    final first = pan().first;
+    // add keeps the other points; one at the same place is replaced.
+    await auto({'action': 'add', 'track': drums, 'target': 'pan', 'points': [
+      {'at': {'bar': 2, 'beat': 3}, 'value': 0.25}, {'at': {'bar': 3}, 'value': 1},
+    ]});
+    expect(pan(), [first, (16.0, -0.5), (24.0, 0.25), (32.0, 1.0)]);
+    // remove takes out the points at those places (1/960 beat either way), nothing else.
+    await auto({'action': 'remove', 'track': drums, 'target': 'pan', 'points': [{'at': {'bar': 2, 'beat': 3.0005}}]});
+    expect(pan(), [first, (16.0, -0.5), (32.0, 1.0)]);
+    final missing = await tools.call('caw_set_automation',
+        {'action': 'remove', 'track': drums, 'target': 'pan', 'points': [{'at': {'bar': 4}}]}, caller);
+    expect(missing.text, contains('No point of pan'));
+    expect(pan(), hasLength(3));
+    // The lane read in bars and beats.
+    final t = ws.readTree()!;
+    final laneId = t.children(drums, 'lanes').single;
+    final read = (await tools.call('caw_read_node', {'id': laneId}, caller)).structured!;
+    final points = ((read['time'] as Map)['points'] as List).cast<Map>();
+    expect([for (final p in points) (p['bar'], p['beat'], p['value'])], [(1, 1.0, first.$2), (2, 1.0, -0.5), (3, 1.0, 1.0)]);
+  });
+
   test('caw_set_track routes a track: its colour, output to a bus or the master, and its sends', () async {
     final drums = node('track', 'drums'), bus = node('track', 'bus'), bass = node('track', 'bass');
     Future<Map<String, Object?>> track(Map<String, Object?> a) async {

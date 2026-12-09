@@ -154,13 +154,14 @@ class SoundingNote {
 /// The most loop repeats one clip is unrolled for.
 const _maxRepeats = 4096;
 
-/// Every note of the pitched, sounding tracks' clips that sounds within [from]..[to] (song steps), each cut to its
-/// clip's end and to its loop repeat's end. [only] limits it to those tracks' project ids.
-List<SoundingNote> soundingNotes(ProjectDoc p, double from, double to, {Set<String>? only}) {
+/// Every note of the pitched (with [unpitched], also the kits'), sounding tracks' clips that sounds within
+/// [from]..[to] (song steps), each cut to its clip's end and to its loop repeat's end. [only] limits it to those
+/// tracks' project ids.
+List<SoundingNote> soundingNotes(ProjectDoc p, double from, double to, {Set<String>? only, bool unpitched = false}) {
   final out = <SoundingNote>[];
   for (final l in p.layers) {
     if (l.isFolder || (only != null && !only.contains(l.id)) || !trackSounds(p, l)) continue;
-    if (unpitchedInstruments.contains(l.instrument?.id)) continue;
+    if (!unpitched && unpitchedInstruments.contains(l.instrument?.id)) continue;
     final tr = instrumentTranspose(l).semitones;
     for (final c in l.clips) {
       if (c.mute) continue;
@@ -217,10 +218,33 @@ Map<String, Object?> audioClipTimes(ProjectDoc p, AudioClipDoc c) => {
       if (c.mute) 'muted': true,
     };
 
-/// What `caw_read_node` adds to a clip or audio clip node: its times in bars and beats; null for other nodes.
+/// What `caw_read_node` adds to a clip or audio clip node: its times in bars and beats; to an automation lane, its
+/// points in bars and beats (a clip's lane: beats into its pattern); null for other nodes.
 Map<String, Object?>? clipTimesOfNode(ProjectDoc p, CollabTree t, String node) {
   final n = t.node(node);
   if (n == null) return null;
+  if (n.kind == 'lane') {
+    final inClip = t.node(n.parent)?.kind == 'clip';
+    final raw = n.fields['points'];
+    final points = [for (final x in raw is List ? raw : const []) if (x is Map && x['step'] is num) x];
+    return {
+      if (inClip) 'points_note': 'a clip\'s lane: beats into its pattern, repeating with the clip\'s loop',
+      'points': [
+        for (final x in points.take(500))
+          {
+            ...(inClip
+                ? {'beats': _r((x['step'] as num) / 4)}
+                : () {
+                    final at = agentPosition(p, (x['step'] as num).toDouble());
+                    return {'bar': at['bar'], 'beat': at['beat']};
+                  }()),
+            'value': x['value'],
+            if (x['curve'] != null) 'curve': x['curve'],
+          },
+      ],
+      if (points.length > 500) 'points_cut': 'the first 500 of ${points.length}',
+    };
+  }
   final id = n.fields['id'];
   for (final l in p.layers) {
     if (n.kind == 'clip') {
@@ -573,6 +597,18 @@ Map<String, Object?> songPicture(ProjectDoc p, CollabTree t) {
         },
     ],
     'patterns': patterns,
+    if (p.markers.isNotEmpty)
+      'markers': [
+        for (final m in [...p.markers]..sort((a, b) => a.startSteps.compareTo(b.startSteps)))
+          {
+            'id': m.id,
+            'name': m.name,
+            'kind': m.isRegion ? 'section' : 'marker',
+            'start': agentPosition(p, m.startSteps.toDouble()),
+            if (m.isRegion) 'end': agentPosition(p, m.endSteps!.toDouble()),
+            if (m.isRegion) ...barRange(p, m.startSteps.toDouble(), m.endSteps!.toDouble()),
+          },
+      ],
     'pattern_text_format': patternTextFormat,
     'key': {
       ...soundingKey(p, soundingNotes(p, from, to), from, to),

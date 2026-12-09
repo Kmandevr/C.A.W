@@ -67,6 +67,9 @@ class _Handle implements SongRenderHandle {
 class _FakeRender {
   final requests = <Map<String, Object?>>[];
 
+  /// Tracks that render exactly silent for this many more renders (the engine not ready yet).
+  final silentRenders = <String, int>{};
+
   static const _tone = {'drums': (110.0, 0.5), 'bass': (110.0, 0.1), 'keys': (880.0, 0.05), 'pad': (880.0, 0.04)};
 
   SongRenderHandle call(String projectJson, String requestJson) {
@@ -76,8 +79,10 @@ class _FakeRender {
     final frames = ((q['end_steps'] as num) - (q['start_steps'] as num)) * _rate * 60 / ((p['bpm'] as num) * 4);
     final n = frames.round();
     final layers = [for (final l in p['layers'] as List) (l as Map).cast<String, Object?>()];
+    final quiet = {for (final e in silentRenders.entries) if (e.value > 0) e.key};
+    silentRenders.updateAll((_, v) => v - 1);
     List<double> track(Map<String, Object?> l) {
-      final (hz, amp) = _tone[l['id']] ?? (0.0, 0.0);
+      final (hz, amp) = quiet.contains(l['id']) ? (0.0, 0.0) : _tone[l['id']] ?? (0.0, 0.0);
       final g = l['mute'] == true ? 0.0 : amp * (l['volume'] as num);
       return [for (var i = 0; i < n; i++) g * math.sin(2 * math.pi * hz * i / _rate)];
     }
@@ -118,6 +123,9 @@ class _Host extends FakeAgentHost implements AgentRenderHost {
   final Directory dir;
   @override
   String engineJson(ProjectDoc p) => p.toEngineJson();
+  int settles = 0;
+  @override
+  Future<void> engineSettled() async => settles++;
   @override
   int get sampleRate => _rate;
   @override
@@ -275,9 +283,38 @@ void main() {
     // A 110 Hz sine all but vanishes through a phone speaker's high-pass; 880 Hz stays.
     expect((phone['Bass']![3] as num) > (phone['Keys']![3] as num), isTrue, reason: '$phone');
     expect(((r['stereo'] as Map)['correlation'] as num), greaterThan(0.99));
+    expect(((r['stereo'] as Map)['tracks'] as Map)['Keys'], [1.0, -200.0]);
     expect((r['suggestions'] as List).join(' '), contains('caw_level'));
     expect((r['ids'] as Map)['Drums'], track('drums'));
     expect(jsonEncode(r).length, lessThan(2500));
+  });
+
+  test('a render waits for the engine, and a track that comes back silent while its notes play is rendered again',
+      () async {
+    host.project.modules.add(ModuleDoc(id: 'mk', name: 'Keys',
+        source: '---\ncaw: 1\nkind: pattern\nname: Keys\nlength: 16\n---\n0 C2 1 1\n'));
+    host.project.layers.firstWhere((l) => l.id == 'keys').clips
+        .add(ClipDoc(id: 'c1', patternId: 'mk', startSteps: 0, lengthSteps: 32));
+    render.silentRenders['keys'] = 1;
+    final r = await call('caw_mix_check', {'length_beats': 8});
+    expect(render.requests, hasLength(2));
+    expect(host.settles, 2);
+    expect(r['silent'], isNull, reason: '$r');
+    render
+      ..requests.clear()
+      ..silentRenders['keys'] = 5;
+    final bad = await tools.call('caw_mix_check', {'length_beats': 8}, caller);
+    expect(bad.isError, isTrue);
+    expect(bad.text, allOf(contains('silent twice'), contains('notes on Keys')));
+    expect(render.requests, hasLength(2));
+    // A track at fader 0 is rightly silent: measured as such, not rendered again.
+    render
+      ..requests.clear()
+      ..silentRenders.clear();
+    host.project.layers.firstWhere((l) => l.id == 'keys').volume = 0;
+    final zero = await call('caw_mix_check', {'length_beats': 8});
+    expect(render.requests, hasLength(1));
+    expect(zero['silent'], contains('Keys'));
   });
 
   test('the meter estimates the true peak between samples', () async {

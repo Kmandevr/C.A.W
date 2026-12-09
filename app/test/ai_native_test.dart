@@ -249,6 +249,41 @@ void main() {
     expect(host.project.aiNote, isNull, reason: '"" clears it');
   });
 
+  test('caw_duplicate_pattern copies a pattern under a name, transposed, and keeps only a range of it', () async {
+    final before = host.project.modules.length;
+    final r = await call('caw_duplicate_pattern', {'pattern': node('pattern', 'pat')});
+    expect(r['category'], 'edit');
+    final whole = host.project.modules.last;
+    expect(host.project.modules, hasLength(before + 1));
+    expect(whole.name, 'Beat copy');
+    expect(notesOf(whole.id), notesOf('pat'));
+    expect(PatternDoc.parse(whole.source).doc!.name, 'Beat copy');
+    // Beats 1..3 (steps 4..12): D2 and E2 moved to the start, up 5 semitones; the copy is 2 beats long.
+    await call('caw_duplicate_pattern', {'pattern': node('pattern', 'pat'), 'name': 'Fill', 'transpose': 5,
+      'from_beats': 1, 'to_beats': 3});
+    final fill = host.project.modules.last;
+    expect(fill.name, 'Fill');
+    expect(notesOf(fill.id), ['0.0 43.0 2.0', '4.0 45.0 1.0']);
+    expect(PatternDoc.parse(fill.source).doc!.lengthSteps(4), 8);
+    // A note running past the range's end is cut there; a range in bars.
+    await call('caw_duplicate_pattern', {'pattern': node('pattern', 'chords'), 'from_beats': 0, 'to_beats': 1});
+    expect(notesOf(host.project.modules.last.id), ['0.0 60.0 4.0', '0.0 64.0 4.0', '0.0 67.0 4.0']);
+    await call('caw_duplicate_pattern', {'pattern': node('pattern', 'pat'), 'from_bar': 1, 'to_bar': 1, 'name': 'Bar'});
+    expect(notesOf(host.project.modules.last.id), notesOf('pat'));
+    // Refusals: out of range, both units, a transpose past MIDI 127, not a pattern.
+    for (final bad in [
+      {'pattern': node('pattern', 'pat'), 'from_bar': 3},
+      {'pattern': node('pattern', 'pat'), 'from_bar': 1, 'to_beats': 2},
+      {'pattern': node('pattern', 'pat'), 'transpose': -48, 'name': 'x'},
+      {'pattern': node('track', 'bass')},
+    ]) {
+      final e = await tools.call('caw_duplicate_pattern', bad, caller).then((r) => r.text, onError: (Object e) => '$e');
+      expect(e, anyOf(contains('range'), contains('bars or in beats'), contains('MIDI 0-127'), contains('No pattern')),
+          reason: '$bad');
+    }
+    expect(host.project.modules, hasLength(before + 4));
+  });
+
   test('caw_duplicate_project copies the project as the app does: it asks first, then copies, opening it when asked', () async {
     final r = await tools.call('caw_duplicate_project', {'name': 'Darker'}, caller);
     expect(r.structured?['status'], 'pending', reason: 'a structural change asks at the default level: ${r.text}');

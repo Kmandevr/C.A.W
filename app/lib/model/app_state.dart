@@ -353,6 +353,7 @@ class AppState extends ChangeNotifier implements StressHost {
 
   Timer? _saveTimer;
   Timer? _syncTimer;
+  Future<void>? _syncing; // the engine update being sent ([settleEngine])
   Timer? _liveTimer;
   // Meters are read only while something moves; stopped and settled, the app does no work and closes the audio
   // device after a while (Play reopens it).

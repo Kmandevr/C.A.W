@@ -316,6 +316,22 @@ void applySetAutomation(ProjectDoc copy, CollabTree current, SetAutomationAction
     remove = () => copy.automation.remove(lane());
   }
 
+  if (a.removeAt.isNotEmpty) {
+    if (!exists()) throw ArgumentError('There is no automation of $what');
+    final left = [for (final p in points()) p.copy()];
+    for (final at in a.removeAt) {
+      final step = resolvePosition(copy, at, view);
+      final i = left.indexWhere((p) => (p.step - step).abs() <= 4 / 960 + 1e-9);
+      if (i < 0) {
+        final b = agentPosition(copy, step);
+        throw ArgumentError('No point of $what at bar ${b['bar']} beat ${b['beat']} (caw_read_node on the lane lists them)');
+      }
+      left.removeAt(i);
+    }
+    if (left.isEmpty) throw ArgumentError('That removes every point: clear the lane instead (it asks)');
+    setPoints(left);
+    return;
+  }
   if (a.clear) {
     if (!exists()) throw ArgumentError('There is no automation of $what');
     if (a.from == null) {

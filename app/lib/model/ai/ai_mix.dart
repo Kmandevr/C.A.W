@@ -91,11 +91,11 @@ class AgentMixTools {
 
   /// The span [a] names, the analysis default (the loop range, else the song) cut to 20 s; and a note when cut.
   (AgentRenderSpec, String?) _span(Map<String, Object?> a, ProjectDoc p, CollabTree tree) {
-    final spanArgs = {for (final k in const ['start', 'end', 'length_beats']) if (a[k] != null) k: a[k]};
+    final spanArgs = {for (final k in const ['start', 'end', 'length_beats', 'pre_roll_bars']) if (a[k] != null) k: a[k]};
     var spec = AgentRenderSpec.parse(spanArgs, p, tree, host.view);
-    if (spanArgs.isEmpty && spec.seconds > AgentRenderLimits.analyseDefaultSeconds) {
+    if (spanArgs.keys.every((k) => k == 'pre_roll_bars') && spec.seconds > AgentRenderLimits.analyseDefaultSeconds) {
       final end = p.stepAtSeconds(p.secondsAtStep(spec.startStep) + AgentRenderLimits.analyseDefaultSeconds);
-      spec = AgentRenderSpec(startStep: spec.startStep, endStep: end, seconds: AgentRenderLimits.analyseDefaultSeconds);
+      spec = spec.withEnd(end, AgentRenderLimits.analyseDefaultSeconds);
       return (spec, 'measured the first ${AgentRenderLimits.analyseDefaultSeconds.round()} s: pass start and end for another span');
     }
     return (spec, null);
@@ -103,8 +103,27 @@ class AgentMixTools {
 
   /// Renders [p] over [spec]: the mix (key "mix") when [mix], and each of [layers] alone, then measures each file off
   /// the UI isolate. Silent files measure as silent.
+  ///
+  /// It waits for the engine to hold the project first, and a file that comes back exactly silent (every sample 0)
+  /// while notes or audio play in it (seen right after many device adds, 2026-12-09: four tracks at -200 dB, right
+  /// on a re-run) is rendered once more, then refused rather than reported as silence.
   Future<Map<String, _Measure>> _measure(ProjectDoc p, AgentRenderSpec spec, {List<String> layers = const [],
-      bool mix = true, bool full = false}) async {
+      bool mix = true, bool full = false, bool retried = false}) async {
+    await host.engineSettled();
+    final result = await _measureOnce(p, spec, layers: layers, mix: mix, full: full);
+    final wrong = [
+      for (final e in result.entries)
+        if (e.value.peak <= -199)
+          ...expectedSound(p, spec.startStep, spec.endStep, e.key == 'mix' ? null : e.key),
+    ];
+    if (wrong.isEmpty) return result;
+    if (!retried) return _measure(p, spec, layers: layers, mix: mix, full: full, retried: true);
+    throw _Failed('The render came back silent twice although ${wrong.join(', ')} play in this span: the engine may '
+        'be busy (playback, loading): try again in a moment');
+  }
+
+  Future<Map<String, _Measure>> _measureOnce(ProjectDoc p, AgentRenderSpec spec, {required List<String> layers,
+      required bool mix, required bool full}) async {
     final stamp = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
     final dir = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}caw-ai-mix-$stamp');
     await dir.create(recursive: true);
@@ -126,14 +145,18 @@ class AgentMixTools {
       }
       final files = [for (final f in (parsed['files'] as List?) ?? const []) if (f is Map && f['path'] is String) f];
       final paths = [for (final f in files) f['path'] as String];
-      final measured = await Isolate.run(() => [
-            for (final path in paths) analyseWavFile(path, full: full, onsets: false),
-          ]);
+      final skip = spec.skipFrames(p, host.sampleRate);
+      final measured = await Isolate.run(() {
+        for (final path in paths) {
+          trimWavStart(path, skip);  // the pre-roll off first
+        }
+        return [for (final path in paths) analyseWavFile(path, full: full, onsets: false)];
+      });
       final result = <String, _Measure>{};
       for (var i = 0; i < files.length; i++) {
         final f = files[i], m = measured[i];
         final engine = f['lufs'];
-        final lufs = engine is num && engine > -200 ? engine.toDouble() : m.remove('measuredLufs') as double?;
+        final lufs = skip == 0 && engine is num && engine > -200 ? engine.toDouble() : m.remove('measuredLufs') as double?;
         m.remove('measuredLufs');
         final key = f['kind'] == 'mix' || (layers.isEmpty && f['layer'] == null) ? 'mix' : f['layer'] as String?;
         if (key != null) result[key] = _Measure(m, lufs);
@@ -408,7 +431,16 @@ class AgentMixTools {
       'loudness': {'lufs': _r1(mix.lufs!), 'true_peak_db': _r1(mix.truePeak), 'peak_db': _r1(mix.peak),
         'crest_db': ?mix.crest == null ? null : _r1(mix.crest!)},
       'clipping': clipping,
-      'stereo': {'correlation': corr, 'side_to_mid_db': side, if (outOfPhase.isNotEmpty) 'out_of_phase': outOfPhase},
+      'stereo': {
+        'correlation': corr,
+        'side_to_mid_db': side,
+        if (outOfPhase.isNotEmpty) 'out_of_phase': outOfPhase,
+        // Each playing track's own stereo picture, [correlation, side_to_mid_db], from its stem (after its pan).
+        'tracks': {
+          for (final l in playing)
+            if (m[l.id]!.stereo case final s?) l.name: [s['correlation'], s['sideToMidDb']],
+        },
+      },
       'phone': {'columns': ['track', 'lufs', 'phone_lufs', 'drop_db'], 'tracks': phone},
       'masking': masking.take(6).toList(),
       if (silent.isNotEmpty) 'silent': silent,

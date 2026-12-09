@@ -834,6 +834,8 @@ class AppAgentWorkspace implements AgentWorkspace {
         applySetSong(copy, action, host.view);
       case DeleteAction():
         applyDelete(copy, current, action);
+      case DuplicatePatternAction():
+        applyDuplicatePattern(copy, current, action);
       case LevelAction():
         applyLevel(copy, current, action);
       case MasterChainAction(:final devices):
@@ -1004,6 +1006,9 @@ class AppStateAgentHost implements AgentProjectHost, AgentRenderHost {
 
   @override
   int get sampleRate => state.settings.sampleRate;
+
+  @override
+  Future<void> engineSettled() => state.settleEngine();
 
   @override
   Directory get audioDirectory => state.audioDirectory;

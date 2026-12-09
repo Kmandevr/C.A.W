@@ -76,6 +76,52 @@ void applySetSong(ProjectDoc copy, SetSongAction a, AgentView view) {
   }
 }
 
+/// [DuplicatePatternAction] on [copy]: a new pattern (module) after the others.
+void applyDuplicatePattern(ProjectDoc copy, CollabTree current, DuplicatePatternAction a) {
+  final n = current.node(a.pattern);
+  final m = n == null || n.kind != 'pattern' || !current.isVisible(a.pattern)
+      ? null
+      : copy.modules.where((m) => m.id == n.fields['id']).firstOrNull;
+  if (m == null) throw ArgumentError('No pattern ${a.pattern} (caw_context lists them)');
+  var doc = PatternDoc.parse(m.source).doc ??
+      (throw ArgumentError('Pattern ${a.pattern} doesn\'t parse: fix it with caw_write_pattern first'));
+  final length = doc.lengthSteps(copy.beatsPerBar);
+  final bar = copy.stepsPerBar;
+  double? from = a.fromSteps, to = a.toSteps;
+  if (a.fromBar != null || a.toBar != null) {
+    from = ((a.fromBar ?? 1) - 1) * bar.toDouble();
+    to = a.toBar == null ? null : a.toBar! * bar.toDouble();
+  }
+  if (from != null || to != null) {
+    final lo = from ?? 0, hi = math.min(to ?? length.toDouble(), length.toDouble());
+    if (lo >= hi) {
+      throw ArgumentError('The range is outside the pattern: it is ${length / bar} bars (${length / 4} beats) long');
+    }
+    final start = Steps.fromDouble(lo), end = Steps.fromDouble(hi);
+    final out = {for (final x in doc.notes) if (x.at < start || x.at >= end) x.id};
+    doc = doc.delete(out);
+    // Each kept note is cut at the range's end, then the block moves to the copy's start.
+    final long = {for (final x in doc.notes) if (x.end > end) x.id};
+    for (final id in long) {
+      final x = doc.notes.firstWhere((x) => x.id == id);
+      doc = doc.setNoteLength({id}, end - x.at);
+    }
+    doc = doc.move({for (final x in doc.notes) x.id}, Steps.zero - start, 0);
+    final span = (end - start).toDouble();
+    doc = span % bar == 0 && span > 0 ? doc.setLength(bars: span ~/ bar) : doc.setLength(steps: math.max(1, span.ceil()));
+  }
+  if (a.transpose != 0 && doc.notes.isNotEmpty) {
+    final lo = doc.notes.map((x) => x.pitch).reduce(math.min), hi = doc.notes.map((x) => x.pitch).reduce(math.max);
+    if (lo + a.transpose < 0 || hi + a.transpose > 127) {
+      throw ArgumentError('Transposing by ${a.transpose} takes a note outside MIDI 0-127 (the notes span $lo-$hi)');
+    }
+    doc = doc.move({for (final x in doc.notes) x.id}, Steps.zero, a.transpose.toDouble());
+  }
+  final name = uniquePatternName(copy, a.name ?? '${m.name} copy');
+  final text = doc.setName(name).serialize();
+  copy.modules.add(ModuleDoc(id: newId('m'), name: name, source: text, folderPath: m.folderPath, tags: [...m.tags]));
+}
+
 /// [DeleteAction] on [copy], [current] its tree.
 void applyDelete(ProjectDoc copy, CollabTree current, DeleteAction a) {
   // Patterns go last, once the clips being deleted no longer play them.

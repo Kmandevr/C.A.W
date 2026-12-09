@@ -30,6 +30,18 @@ final List<(McpTool, AgentCategory?)> nativeToolDefs = [
         'ai_note': {..._str, 'maxLength': 4000, 'description': 'the whole AI note: what you learnt about this song and '
             'the user\'s style, for the next AI ("" clears it)'},
       }), destructive: true, idempotent: true), null),
+  (McpTool(name: 'caw_duplicate_pattern', title: 'Duplicate a pattern', description: 'A new pattern copied from '
+      'another: name (default "<name> copy"), transpose in semitones, and optionally only a range of it (from_bar..to_bar, '
+      'both included, or from_beats..to_beats, the end not included), moved to start the copy. Place it with caw_place.',
+      inputSchema: _obj({
+        'pattern': {..._str, 'description': 'the pattern node id to copy'},
+        'name': {..._str, 'minLength': 1, 'maxLength': 120},
+        'transpose': {'type': 'integer', 'minimum': -48, 'maximum': 48},
+        'from_bar': {'type': 'integer', 'minimum': 1},
+        'to_bar': {'type': 'integer', 'minimum': 1},
+        'from_beats': {'type': 'number', 'minimum': 0},
+        'to_beats': {'type': 'number', 'exclusiveMinimum': 0},
+      }, ['pattern'])), null),
   (McpTool(name: 'caw_delete', title: 'Delete', description: 'Deletes by node id: tracks (tracks in a deleted folder '
       'move up), clips, audio clips, devices, patterns no clip plays, automation lanes, sends, and markers by their '
       'id. Asks the user like any delete; one undoable edit.',
@@ -41,6 +53,7 @@ const Map<String, Object?> _span = {
   'start': positionSchema,
   'end': {'description': 'not included; default the loop range, else the song, cut to 20 s'},
   'length_beats': {'type': 'number'},
+  'pre_roll_bars': {'type': 'number', 'minimum': 0, 'maximum': 8, 'description': 'played first and cut off (default 2)'},
   'job': {'type': 'string', 'description': 'a job id a call answered "rendering" with: its result'},
 };
 
@@ -108,6 +121,35 @@ final List<(McpTool, AgentCategory?)> mixToolDefs = [
         if (action.markers.isNotEmpty) '${action.markers.length} marker change${action.markers.length == 1 ? '' : 's'}',
         if (note != null) 'Update the AI note',
       ].join('; '));
+    case 'caw_duplicate_pattern':
+      final pattern = a['pattern'], pname = a['name'], transpose = a['transpose'] ?? 0;
+      if (pattern is! String || pattern.isEmpty) throw ArgumentError('pattern is a pattern node id');
+      if (pname != null && (pname is! String || pname.trim().isEmpty || pname.length > 120)) {
+        throw ArgumentError('name is text of 1-120 characters');
+      }
+      if (transpose is! int || transpose < -48 || transpose > 48) throw ArgumentError('transpose is whole semitones, -48 to 48');
+      int? bar(String k) {
+        final v = a[k];
+        if (v == null) return null;
+        if (v is! int || v < 1) throw ArgumentError('$k is a bar number from 1');
+        return v;
+      }
+      double? beats(String k) {
+        final v = a[k];
+        if (v == null) return null;
+        if (v is! num || !v.isFinite || v < 0) throw ArgumentError('$k is a number of beats from 0');
+        return v.toDouble();
+      }
+      final fromBar = bar('from_bar'), toBar = bar('to_bar'), fromBeats = beats('from_beats'), toBeats = beats('to_beats');
+      if ((fromBar != null || toBar != null) && (fromBeats != null || toBeats != null)) {
+        throw ArgumentError('give the range in bars or in beats, not both');
+      }
+      if (fromBar != null && toBar != null && toBar < fromBar) throw ArgumentError('to_bar is before from_bar');
+      if (fromBeats != null && toBeats != null && toBeats <= fromBeats) throw ArgumentError('to_beats must be after from_beats');
+      final action = DuplicatePatternAction(pattern: pattern, name: (pname as String?)?.trim(), transpose: transpose,
+          fromBar: fromBar, toBar: toBar, fromSteps: fromBeats == null ? null : fromBeats * 4,
+          toSteps: toBeats == null ? null : toBeats * 4);
+      return (action, 'Duplicate pattern${pname == null ? '' : ' as $pname'}${transpose == 0 ? '' : ', ${transpose > 0 ? '+' : ''}$transpose semitones'}');
     case 'caw_delete':
       final ids = a['ids'];
       if (ids is! List || ids.isEmpty || ids.length > 64 || ids.any((x) => x is! String || x.isEmpty)) {

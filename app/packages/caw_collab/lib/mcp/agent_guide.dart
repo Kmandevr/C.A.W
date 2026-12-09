@@ -124,6 +124,10 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_write_pattern': ToolHelp('Replace a pattern\'s notes with pattern text, or add a pattern (no id).',
       '{"id": "m0k3x9q2a", "source": "---\\ncaw: 1\\nkind: pattern\\nname: Piano\\nlength: 4 bars\\n---\\n0 E3,G3,B3 16 0.7\\n"}',
       'Keep the header; at and len are sixteenth steps. A new pattern plays only once a clip uses it (caw_place).'),
+  'caw_duplicate_pattern': ToolHelp('A new pattern from another: a name, a transpose in semitones, and a range of its '
+      'bars or beats to keep.', '{"pattern": "m0k3x9q2a", "name": "Bass (chorus)", "transpose": 5, "from_bar": 3, "to_bar": 4}',
+      'The range is in the pattern\'s own bars (from 1) or beats (from 0); the copy starts at the range and is that '
+      'long. A transpose that would take a note outside 0-127 is refused. It plays once caw_place puts a clip of it.'),
   'caw_set_parameter': ToolHelp('One device parameter, in its range.', '{"device": "d0k3x9q2a", "param": "cutoff", "value": 0.4}',
       'A choice parameter takes its value\'s index: caw_list_components with ids gives the labels.'),
   'caw_set_track': ToolHelp('A track\'s name, volume, pan, mute, solo, colour, output, sends, folder (parent) and '
@@ -158,7 +162,10 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_set_tempo': ToolHelp('The tempo, tempo changes and time signatures.', '{"bpm": 92}'),
   'caw_set_automation': ToolHelp('Points of a volume, pan or parameter lane.',
       '{"action": "set", "track": "l0k3x9q2a", "target": "volume", "points": [{"at": {"bar": 9}, "value": 0.5}]}',
-      'A volume lane is relative: the track\'s fader trims it (1 plays at the fader). Clearing a whole lane asks the user.'),
+      'A volume lane is relative: the track\'s fader trims it (1 plays at the fader). set and add change only the points '
+      'given (one at the same place is replaced); remove takes out points by place ({"action": "remove", "points": '
+      '[{"at": {"bar": 9}}]}); clear from..to empties a range. caw_read_node on the lane lists its points in bars and '
+      'beats. Clearing a whole lane asks the user.'),
   'caw_duplicate_project': ToolHelp('A copy of the open project to try something bigger on (Duplicate in the app); '
       'open: true switches to it.', '{"name": "Song B (darker mix)", "open": true}',
       'Asks the user like a new track. After open: true every node id is the copy\'s: read caw_context again.'),
@@ -176,7 +183,8 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_master': ToolHelp('Master the mix: the master chain\'s EQ, compressor and limiter tuned to a loudness.',
       '{"target_lufs": -14, "true_peak_db": -1}', 'Level the tracks first (caw_level); the chain glues and lifts, it '
       'doesn\'t fix a mix. Re-running tunes the same devices.'),
-  'caw_mix_check': ToolHelp('A read-only report: clipping, loudness, phone-speaker audibility, masking and stereo.',
+  'caw_mix_check': ToolHelp('A read-only report: clipping, loudness, phone-speaker audibility, masking and stereo (the '
+      'mix\'s and each track\'s).',
       '{"start": {"bar": 9}, "end": {"bar": 17}}', 'Suggestions name the tool that fixes each problem.'),
   'caw_edit_status': ToolHelp('Where a pending request stands.', '{"id": "r1"}'),
   'caw_list_edits': ToolHelp('Your recent requests and edits.', '{}'),
@@ -189,8 +197,10 @@ const Map<String, ToolHelp> cawToolHelp = {
       '{"start": {"bar": 9}, "end": {"bar": 17}, "destination": "project"}',
       'Asks the user; one render at a time; place_track must be an existing track (add one first).'),
   'caw_analyse': ToolHelp('Listen without keeping a file: levels, loudness, octave bands, onsets, and the pitch '
-      'classes per beat with the audio\'s root and key.', '{"start": {"bar": 9}, "length_beats": 16}',
-      'Renders take time: keep spans short (default at most 20 s) so the reply comes back through the tunnel.'),
+      'classes per beat with the audio\'s root and key; loudness_by_bar (peak and loudest short-term LUFS per bar); '
+      'with timing: true, each track\'s attacks against its notes in ms.', '{"start": {"bar": 9}, "length_beats": 16, "timing": true}',
+      'Renders take time: keep spans short (default at most 20 s) so the reply comes back through the tunnel. A span '
+      'after the song\'s start plays 2 bars first (pre_roll_bars) so delays, reverbs and compressors are warm.'),
 };
 
 /// The guide: the lead, the workflow, the facts, and one line per tool of [tools] (in that order); [full] adds each

@@ -97,8 +97,8 @@ abstract interface class AgentWorkspace {
   /// for arguments that don't fit, [EditRefused] when this host can't read notes.
   Map<String, Object?>? harmony(Map<String, Object?> args);
 
-  /// A clip's or audio clip's times in bars and beats (range, loop length) for `caw_read_node`; null for other nodes
-  /// or where the host can't tell.
+  /// A clip's or audio clip's times in bars and beats (range, loop length), or an automation lane's points in bars
+  /// and beats, for `caw_read_node`; null for other nodes or where the host can't tell.
   Map<String, Object?>? clipTimes(String node);
 
   /// Rendering and analysis ([UnavailableRenderer] where there is no engine).
@@ -482,10 +482,13 @@ class AgentAutomationPoint {
 /// holds); clearing removes the points from [from] to [to], or the whole lane when neither is given.
 class SetAutomationAction extends AgentAction {
   const SetAutomationAction({this.track, this.target, this.device, this.param, this.clear = false, this.points = const [],
-      this.from, this.to});
+      this.from, this.to, this.removeAt = const []});
   final String? track, target, device, param;
   final bool clear;
   final List<AgentAutomationPoint> points;
+
+  /// The points to remove, one at each of these places (within 1/960 beat); each must be there.
+  final List<AgentPosition> removeAt;
   final AgentPosition? from, to;
 }
 
@@ -531,6 +534,21 @@ class SetSongAction extends AgentAction {
 
   @override
   AgentCategory get atLeast => markers.any((m) => m.remove) ? AgentCategory.destructive : AgentCategory.edit;
+}
+
+/// A new pattern copied from [pattern] (its node id): named [name] (default "`<name>` copy"), its notes moved by
+/// [transpose] semitones, and only the notes starting from [fromSteps] up to [toSteps] (pattern steps, the end not
+/// included) when given, moved to start the copy, which is then that long.
+class DuplicatePatternAction extends AgentAction {
+  const DuplicatePatternAction({required this.pattern, this.name, this.transpose = 0, this.fromSteps, this.toSteps,
+      this.fromBar, this.toBar});
+  final String pattern;
+  final String? name;
+  final int transpose;
+  final double? fromSteps, toSteps;
+
+  /// The range in the pattern's bars (1-based, both included), when given instead of steps.
+  final int? fromBar, toBar;
 }
 
 /// Deletes nodes by id: tracks (those inside a folder move up), clips, audio clips, devices, patterns no clip plays,

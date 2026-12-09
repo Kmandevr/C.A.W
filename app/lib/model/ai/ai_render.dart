@@ -20,7 +20,8 @@ import '../project.dart';
 import '../song_export.dart' show SongRenderStarter, startNativeSongRender;
 import 'ai_actions.dart';
 import 'ai_mix.dart' show AgentMixTools, mixOutcome;
-import 'ai_music.dart' show soundingNotes, trackSounds;
+import 'ai_music.dart' show SoundingNote, barBeatOf, soundingNotes, trackSounds;
+import 'ai_timing.dart';
 import 'music_theory.dart';
 
 /// What the renderer needs from the app.
@@ -33,6 +34,10 @@ abstract interface class AgentRenderHost {
   /// The engine's project JSON for [p] (AppState.engineJsonOf).
   String engineJson(ProjectDoc p);
   int get sampleRate;
+
+  /// Returns once the live engine holds the project as it is now (AppState.settleEngine): renders wait for it, so
+  /// one right after an AI's edits measures what the user hears.
+  Future<void> engineSettled();
 
   /// The open project's audio folder, and the root of the file library's sample packs (null: none on this device).
   Directory get audioDirectory;
@@ -67,8 +72,28 @@ abstract final class AgentRenderLimits {
 
 /// The span, source and destination an AI's render request names, checked.
 class AgentRenderSpec {
-  AgentRenderSpec({required this.startStep, required this.endStep, required this.seconds, this.layer, this.tailSeconds = 0});
+  AgentRenderSpec({required this.startStep, required this.endStep, required this.seconds, this.layer, this.tailSeconds = 0,
+      this.preRollSteps = 0});
   final double startStep, endStep, seconds;
+
+  /// How far before [startStep] the render starts (then cut off), so delays, reverbs, freezes and compressors are
+  /// already running at the span's start (tester, 2026-12-09: a span starting on a delay freeze came back silent).
+  final double preRollSteps;
+
+  /// The render's first step, the pre-roll included.
+  int get renderStart => (startStep - preRollSteps).floor();
+
+  /// The frames of pre-roll to cut from the front of the file at [rate].
+  int skipFrames(ProjectDoc p, int rate) => preRollSteps <= 0
+      ? 0
+      : ((p.secondsAtStep(startStep.floorToDouble()) - p.secondsAtStep(renderStart.toDouble())) * rate).round();
+
+  /// This span with another end (and its length in [seconds]).
+  AgentRenderSpec withEnd(double end, double seconds) => AgentRenderSpec(startStep: startStep, endStep: end,
+      seconds: seconds, layer: layer, tailSeconds: tailSeconds, preRollSteps: preRollSteps);
+
+  /// The default pre-roll, in bars, for a span that doesn't start the song.
+  static const defaultPreRollBars = 2;
 
   /// The project id of the track rendered alone (after its effects, volume and pan), or null for the mix.
   final String? layer;
@@ -110,7 +135,13 @@ class AgentRenderSpec {
       if (n == null || n.kind != 'track' || !tree.isVisible(track as String)) throw ArgumentError('No track $track');
       layer = n.fields['id'] as String?;
     }
-    return AgentRenderSpec(startStep: start, endStep: end, seconds: seconds, layer: layer, tailSeconds: tailSeconds);
+    final pre = a['pre_roll_bars'];
+    if (pre != null && (pre is! num || !pre.isFinite || pre < 0 || pre > 8)) {
+      throw ArgumentError('pre_roll_bars must be from 0 to 8');
+    }
+    final preSteps = math.min(start, ((pre as num?) ?? defaultPreRollBars) * p.stepsPerBar.toDouble());
+    return AgentRenderSpec(startStep: start, endStep: end, seconds: seconds, layer: layer, tailSeconds: tailSeconds,
+        preRollSteps: preSteps);
   }
 
   /// The engine's song-render request (docs/engine.md, "Song renders") into [outDir], file name [name].
@@ -122,7 +153,7 @@ class AgentRenderSpec {
         if (layer != null) 'layers': [layer],
         'stems_through_master': false,
         'bounds': 'selection',
-        'start_steps': startStep.floor(),
+        'start_steps': renderStart,
         'end_steps': endStep.ceil(),
         'sample_rate': rate,
         'bit_depth': 32,
@@ -177,6 +208,7 @@ class AppAgentRenderer implements AgentRenderer, AgentMixer {
   Future<RenderOutcome> _render(Map<String, Object?> a, {required bool keep, bool retried = false}) async {
     final blocked = host.renderBlocked;
     if (blocked != null) return RenderOutcome.unavailable(blocked);
+    await host.engineSettled();
     final p = host.project;
     final tree = ProjectTree.toTree(p, author: AgentIdentity.local.id);
     var spec = AgentRenderSpec.parse(a, p, tree, host.view);
@@ -187,8 +219,7 @@ class AppAgentRenderer implements AgentRenderer, AgentMixer {
       shortened = 'The default span (${spec.seconds.toStringAsFixed(1)} s) was cut to its first '
           '${AgentRenderLimits.analyseDefaultSeconds.round()} s so the answer arrives in time: pass start and end to '
           'analyse the rest in pieces';
-      spec = AgentRenderSpec(startStep: spec.startStep, endStep: end,
-          seconds: AgentRenderLimits.analyseDefaultSeconds, layer: spec.layer, tailSeconds: spec.tailSeconds);
+      spec = spec.withEnd(end, AgentRenderLimits.analyseDefaultSeconds);
     }
     final destination = keep ? (a['destination'] ?? 'project') : 'none';
     if (keep && (destination is! String || !const {'project', 'library'}.contains(destination))) {
@@ -226,7 +257,22 @@ class AppAgentRenderer implements AgentRenderer, AgentMixer {
     }
     await dir.create(recursive: true);
     final rate = host.sampleRate;
-    final handle = _starter(host.engineJson(p), jsonEncode(spec.request(dir.path, name, rate)));
+    // timing: each track with notes in the span, as its own stem from the same pass (at most 16).
+    final timing = a['timing'];
+    if (timing != null && timing is! bool) throw ArgumentError('timing is true or false');
+    if (keep && timing == true) throw ArgumentError('timing is caw_analyse\'s');
+    final timed = <String, List<SoundingNote>>{};
+    if (timing == true) {
+      for (final n in soundingNotes(p, spec.startStep, spec.endStep,
+          only: spec.layer == null ? null : {spec.layer!}, unpitched: true)) {
+        if (n.start < spec.startStep - 1e-9 || n.layer.volume <= 0) continue;
+        if (timed.length >= 16 && !timed.containsKey(n.layer.id)) continue;
+        timed.putIfAbsent(n.layer.id, () => []).add(n);
+      }
+    }
+    final request = spec.request(dir.path, name, rate);
+    if (spec.layer == null && timed.isNotEmpty) request['layers'] = [...timed.keys];
+    final handle = _starter(host.engineJson(p), jsonEncode(request));
     final out = await handle.result;
     Object? parsed;
     try {
@@ -238,10 +284,16 @@ class AppAgentRenderer implements AgentRenderer, AgentMixer {
       if (!keep) await dir.delete(recursive: true).catchError((_) => dir);
       return RenderOutcome.unavailable('The render failed: ${parsed is Map ? parsed['error'] : out ?? 'no result'}');
     }
-    final files = parsed['files'];
-    final file = files is List && files.isNotEmpty && files.first is Map ? files.first as Map : null;
-    final path = file?['path'], frames = file?['frames'];
-    if (path is! String || frames is! num) return const RenderOutcome.unavailable('The render wrote no file');
+    final files = [for (final f in (parsed['files'] as List?) ?? const []) if (f is Map) f];
+    // The mix (or the one track) is the file measured; with timing the tracks' stems come too.
+    final file = files.where((f) => spec.layer == null ? f['kind'] == 'mix' || f['layer'] == null : true).firstOrNull ??
+        files.firstOrNull;
+    final path = file?['path'], rendered = file?['frames'];
+    if (path is! String || rendered is! num) return const RenderOutcome.unavailable('The render wrote no file');
+    // The pre-roll is cut off before anything reads the file; the engine's loudness then covers frames that are gone.
+    final skip = spec.skipFrames(p, rate);
+    if (skip > 0) await Isolate.run(() => trimWavStart(path, skip));
+    final frames = math.max(0, rendered - skip);
     final seconds = frames / rate;
     try {
       final f = File(path);
@@ -253,7 +305,58 @@ class AppAgentRenderer implements AgentRenderer, AgentMixer {
       final beatSteps = [for (var s = spec.startStep; s < spec.endStep - 1e-9; s += 4) s];
       final t0 = p.secondsAtStep(spec.startStep);
       final beatSeconds = [for (final s in beatSteps) p.secondsAtStep(s) - t0];
-      final measured = await Isolate.run(() => analyseWavFile(path, full: !keep, beats: beatSeconds));
+      // Each bar's start in the span (the first one the span's start), in seconds into the file.
+      final barNumbers = <int>[], barSeconds = <double>[];
+      if (!keep) {
+        final first = barBeatOf(p, spec.startStep).bar;
+        for (var b = first; barNumbers.length < 400; b++) {
+          final step = b == first ? spec.startStep : p.bars.beatOfBar(b - 1) * 4;
+          if (step >= spec.endStep - 1e-9) break;
+          barNumbers.add(b);
+          barSeconds.add(p.secondsAtStep(step) - t0);
+        }
+      }
+      final measured = await Isolate.run(() => analyseWavFile(path, full: !keep, beats: beatSeconds, bars: barSeconds));
+      final perBar = measured.remove('perBar') as List?;
+      Map<String, Object?>? timingOut;
+      if (timed.isNotEmpty) {
+        final t0s = p.secondsAtStep(spec.startStep);
+        final stems = {
+          for (final f in files)
+            if (f['path'] is String && (spec.layer != null ? identical(f, file) : f['layer'] is String && f['kind'] != 'mix'))
+              (spec.layer ?? f['layer'] as String): f['path'] as String,
+        };
+        final jobs = [
+          for (final e in timed.entries)
+            if (stems[e.key] case final path?)
+              (
+                e.key,
+                path,
+                [for (final n in e.value) p.secondsAtStep(n.start) - t0s],
+                [for (final n in e.value) () {
+                  final b = barBeatOf(p, n.start);
+                  return '${b.bar}:${b.beat}';
+                }()],
+              ),
+        ];
+        final skipStems = spec.layer == null ? skip : 0;  // the one track's file is already cut
+        final reports = await Isolate.run(() => [
+              for (final j in jobs)
+                () {
+                  if (skipStems > 0) trimWavStart(j.$2, skipStems);
+                  final w = readWavMono(j.$2);
+                  return timingReport(j.$3, j.$4, attackTimes(w.samples, w.rate, j.$3));
+                }(),
+            ]);
+        final names = {for (final l in p.layers) l.id: l.name};
+        timingOut = {
+          'tracks': {for (var i = 0; i < jobs.length; i++) names[jobs[i].$1] ?? jobs[i].$1: reports[i]},
+          'method': 'each note\'s written start (swing and all, as the pattern holds it) against the 1 ms frame of its '
+              'stem where the level rises most within 70 ms; ms are audio minus note (+ late). A steady median is the '
+              'sound\'s own attack or latency; spread, early, late and worst (bar:beat, ms) are the feel: a humanize '
+              'or a late sample shows there. Held notes without a new attack are not matched.',
+        };
+      }
       // A render that came back silent while notes or audio play in the span (seen intermittently, 2026-12-08: every
       // value -200 dB, fine on a re-run) is tried once more, then reported rather than measured as silence.
       final expected = expectedSound(p, spec.startStep, spec.endStep, spec.layer);
@@ -271,14 +374,15 @@ class AppAgentRenderer implements AgentRenderer, AgentMixer {
       final bassChroma = measured.remove('bassChroma') as List<double>?;
       final totalChroma = measured.remove('chroma') as List<double>?;
       final lufs = file?['lufs'];
-      final engineLufs = lufs is num && lufs > -200 ? _r(lufs.toDouble()) : null;
+      final engineLufs = skip == 0 && lufs is num && lufs > -200 ? _r(lufs.toDouble()) : null;
       final measuredLufs = measured.remove('measuredLufs') as double?;
       final data = <String, Object?>{
         if (keep) 'path': path,
         'seconds': _r(seconds),
         'sampleRate': rate,
         'source': spec.layer == null ? 'mix' : 'track',
-        'span': {'start': agentPosition(p, spec.startStep), 'end': agentPosition(p, spec.endStep), 'tailSeconds': spec.tailSeconds},
+        'span': {'start': agentPosition(p, spec.startStep), 'end': agentPosition(p, spec.endStep), 'tailSeconds': spec.tailSeconds,
+          if (spec.preRollSteps > 0) 'preRollBars': _r(spec.preRollSteps / p.stepsPerBar)},
         ...measured,
         'integratedLufs': engineLufs ?? measuredLufs,
         'loudnessBy': engineLufs != null
@@ -288,6 +392,14 @@ class AppAgentRenderer implements AgentRenderer, AgentMixer {
         if (measured.containsKey('onsetsSeconds'))
           'noteOnsSeconds': noteOns.length > 500 ? noteOns.sublist(0, 500) : noteOns,
         if (chroma != null && totalChroma != null) 'pitch': audioPitch(p, beatSteps, chroma, totalChroma, bassChroma!),
+        'timing': ?timingOut,
+        if (perBar != null)
+          'loudness_by_bar': {
+            'columns': ['bar', 'peak_db', 'short_term_lufs_max'],
+            'rows': [for (var i = 0; i < perBar.length; i++) [barNumbers[i], ...(perBar[i] as List)]],
+            'gain_reduction': 'not measured: the offline render reports no compressor or limiter gain reduction '
+                '(the live engine shows it on the device; compare peak_db with the limiter\'s ceiling instead)',
+          },
       };
       if (keep && destination == 'project') {
         final asset = AudioAssetDoc(id: newId('a'), path: path, name: name, seconds: seconds, channels: 2, sourceRate: rate);
@@ -313,14 +425,15 @@ double _r(double v) => (v * 100).roundToDouble() / 100;
 List<String> expectedSound(ProjectDoc p, double from, double to, String? layer) {
   final out = <String>[];
   final byTrack = <String, int>{};
-  for (final n in soundingNotes(p, from, to, only: layer == null ? null : {layer})) {
+  for (final n in soundingNotes(p, from, to, only: layer == null ? null : {layer}, unpitched: true)) {
+    if (n.layer.volume <= 0) continue;  // a track with its fader at 0 is rightly silent
     byTrack[n.layer.name] = (byTrack[n.layer.name] ?? 0) + 1;
   }
   for (final e in byTrack.entries) {
     out.add('${e.value} note${e.value == 1 ? '' : 's'} on ${e.key}');
   }
   for (final l in p.layers) {
-    if ((layer != null && l.id != layer) || !trackSounds(p, l)) continue;
+    if ((layer != null && l.id != layer) || l.volume <= 0 || !trackSounds(p, l)) continue;
     final clips = l.audioClips.where((c) => !c.mute && c.startSteps < to && c.endAt(p.bpm) > from).length;
     if (clips > 0) out.add('$clips audio clip${clips == 1 ? '' : 's'} on ${l.name}');
   }
@@ -339,7 +452,8 @@ const List<double> octaveBands = [31.5, 63, 125, 250, 500, 1000, 2000, 4000, 800
 /// over the whole file (`chroma`) and below 260 Hz (`bassChroma`), as raw lists for [audioPitch].
 ///
 /// Always also a true-peak estimate ([TruePeak]); [onsets] false leaves the onsets out (a stem's mix check).
-Map<String, Object?> analyseWavFile(String path, {bool full = true, List<double> beats = const [], bool onsets = true}) {
+Map<String, Object?> analyseWavFile(String path, {bool full = true, List<double> beats = const [], bool onsets = true,
+    List<double> bars = const []}) {
   final f = File(path).openSync();
   try {
     final head = f.readSync(12);
@@ -374,7 +488,7 @@ Map<String, Object?> analyseWavFile(String path, {bool full = true, List<double>
     final float = format == 3 && bits == 32;
     if (!float && !(format == 1 && (bits == 16 || bits == 24 || bits == 32))) throw FormatException('unsupported WAV format $format/$bits');
     final width = bits ~/ 8, frameBytes = width * channels;
-    final m = _Meter(rate, full, full ? beats : const [], onsets: onsets);
+    final m = _Meter(rate, full, full ? beats : const [], onsets: onsets, bars: bars);
     var left = dataLength! - dataLength % frameBytes;
     const blockFrames = 8192;
     while (left > 0) {
@@ -406,8 +520,61 @@ Map<String, Object?> analyseWavFile(String path, {bool full = true, List<double>
   }
 }
 
+/// Cuts the first [frames] frames off the WAV file at [path] (a pre-roll), rewriting it in place with its sizes fixed.
+void trimWavStart(String path, int frames) {
+  if (frames <= 0) return;
+  final f = File(path).openSync();
+  final tmp = File('$path.trim');
+  final out = tmp.openSync(mode: FileMode.write);
+  try {
+    final head = f.readSync(12);
+    if (head.length < 12 || ascii.decode(head.sublist(0, 4)) != 'RIFF') throw const FormatException('not a WAV file');
+    final kept = <int>[...head];
+    int? frameBytes;
+    while (true) {
+      final ch = f.readSync(8);
+      if (ch.length < 8) throw const FormatException('no data chunk');
+      final id = ascii.decode(ch.sublist(0, 4), allowInvalid: true);
+      final size = ByteData.sublistView(ch).getUint32(4, Endian.little);
+      if (id == 'data') {
+        if (frameBytes == null) throw const FormatException('no format chunk');
+        final skip = math.min(size - size % frameBytes, frames * frameBytes);
+        final left = size - skip;
+        final b = ByteData(8)
+          ..setUint8(0, 0x64)..setUint8(1, 0x61)..setUint8(2, 0x74)..setUint8(3, 0x61)
+          ..setUint32(4, left, Endian.little);
+        kept.addAll(b.buffer.asUint8List());
+        final fixed = Uint8List.fromList(kept);
+        ByteData.sublistView(fixed).setUint32(4, fixed.length - 8 + left + (left & 1), Endian.little);
+        out.writeFromSync(fixed);
+        f.setPositionSync(f.positionSync() + skip);
+        var rest = left;
+        while (rest > 0) {
+          final bytes = f.readSync(math.min(rest, 1 << 20));
+          if (bytes.isEmpty) break;
+          out.writeFromSync(bytes);
+          rest -= bytes.length;
+        }
+        if (left.isOdd) out.writeByteSync(0);
+        break;
+      }
+      final body = f.readSync(size + (size & 1));
+      if (id == 'fmt ') {
+        final b = ByteData.sublistView(body);
+        frameBytes = b.getUint16(2, Endian.little) * (b.getUint16(14, Endian.little) ~/ 8);
+      }
+      kept..addAll(ch)..addAll(body);
+    }
+  } finally {
+    f.closeSync();
+    out.closeSync();
+  }
+  tmp.renameSync(path);
+}
+
 class _Meter {
-  _Meter(this.rate, this.full, this.beats, {this.onsets = true}) {
+  _Meter(this.rate, this.full, this.beats, {this.onsets = true, this.bars = const []}) {
+    _barPeaks = List<double>.filled(bars.length, 0);
     for (final fc in octaveBands) {
       if (fc >= rate / 2.2) continue;
       // A constant-skirt band-pass (RBJ cookbook) one octave wide around fc.
@@ -423,6 +590,11 @@ class _Meter {
   final int rate;
   final bool full, onsets;
   final List<double> beats;
+
+  /// Each bar's start, in seconds into the file: per bar, the sample peak and the loudest short-term loudness.
+  final List<double> bars;
+  late final List<double> _barPeaks;
+  int _frame = 0, _bar = 0;
   final _bands = <_Band>[];
   final _truePeak = TruePeak();
   late final _chroma = _Chroma(rate, beats);
@@ -442,6 +614,7 @@ class _Meter {
     if (full) _phone.add(x, channel);
     final a = x.abs();
     if (a > _peak) _peak = a;
+    if (_bar < _barPeaks.length && a > _barPeaks[_bar]) _barPeaks[_bar] = a;
     _sum += x * x;
     _samples++;
     if (channel == 0) {
@@ -468,6 +641,12 @@ class _Meter {
 
   void frame(double mono) {
     _loud.endFrame();
+    if (bars.isNotEmpty) {
+      _frame++;
+      while (_bar + 1 < bars.length && _frame >= bars[_bar + 1] * rate) {
+        _bar++;
+      }
+    }
     if (full) _phone.endFrame();
     if (!full) return;
     if (beats.isNotEmpty) _chroma.add(mono);
@@ -499,6 +678,11 @@ class _Meter {
                 'roughly what a phone speaker leaves of the low end',
           },
         if (full && beats.isNotEmpty) ..._chroma.result(),
+        if (bars.isNotEmpty)
+          'perBar': [
+            for (var i = 0; i < bars.length; i++)
+              [_r(_db(_barPeaks[i])), _loud.maxShortTerm(bars[i], i + 1 < bars.length ? bars[i + 1] : double.infinity)],
+          ],
       };
 }
 
@@ -654,15 +838,6 @@ class OnsetDetector {
 /// power to its pitch class (the nearest equal-tempered note, A4 = 440 Hz), per beat by the block's middle.
 class _Chroma {
   _Chroma(this.rate, this.beats) {
-    for (var k = 1; k < size ~/ 2; k++) {
-      final f = k * rate / size;
-      if (f < 55 || f > 5000) {
-        _pc[k] = -1;
-        continue;
-      }
-      _pc[k] = ((12 * math.log(f / 440) / math.ln2).round() + 69) % 12;
-      _bass[k] = f < 260;
-    }
     for (var i = 0; i < size; i++) {
       _window[i] = 0.5 - 0.5 * math.cos(2 * math.pi * i / (size - 1));
     }
@@ -671,8 +846,7 @@ class _Chroma {
   static const size = 4096;
   final int rate;
   final List<double> beats;
-  final _pc = Int8List(size ~/ 2);
-  final _bass = List<bool>.filled(size ~/ 2, false);
+  final _power = Float64List(size ~/ 2);
   final _window = Float64List(size);
   final _re = Float64List(size), _im = Float64List(size);
   final _buf = Float64List(size);
@@ -695,13 +869,28 @@ class _Chroma {
     }
     fft(_re, _im);
     final into = byBeat.isEmpty ? null : byBeat[beat];
-    for (var k = 1; k < size ~/ 2; k++) {
-      final pc = _pc[k];
-      if (pc < 0) continue;
-      final power = _re[k] * _re[k] + _im[k] * _im[k];
+    const half = size ~/ 2;
+    for (var k = 0; k < half; k++) {
+      _power[k] = _re[k] * _re[k] + _im[k] * _im[k];
+    }
+    // Each spectral peak's power goes to the pitch class of its interpolated frequency (a parabola through the log
+    // power of the peak bin and its neighbours, within a tenth of a bin for a Hann window), not of the bin's centre:
+    // a bin is 11.7 Hz at 48 kHz, more than a semitone below about 200 Hz (D2 is 73.4 Hz, C#2 69.3, a bin's centre
+    // 70.3), so the centres put a low note on its neighbours (the tester's D2 read as C#, 2026-12-09).
+    for (var k = 2; k < half - 1; k++) {
+      final b = _power[k];
+      if (b <= 0 || b < _power[k - 1] || b <= _power[k + 1]) continue;
+      final a = _power[k - 1], c = _power[k + 1];
+      final la = math.log(a + 1e-30), lb = math.log(b), lc = math.log(c + 1e-30);
+      final den = la - 2 * lb + lc;
+      final d = den < 0 ? (0.5 * (la - lc) / den).clamp(-0.5, 0.5) : 0.0;
+      final f = (k + d) * rate / size;
+      if (f < 55 || f > 5000) continue;
+      final pc = ((12 * math.log(f / 440) / math.ln2).round() + 69) % 12;
+      final power = a + b + c;
       into?[pc] += power;
       total[pc] += power;
-      if (_bass[k]) bass[pc] += power;
+      if (f < 260) bass[pc] += power;
     }
   }
 
@@ -767,7 +956,8 @@ Map<String, Object?> audioPitch(ProjectDoc p, List<double> beatSteps, List<List<
     ],
     'root': bass.any((x) => x > 0) ? pitchClassNames[root] : null,
     'key': key?.toJson(),
-    'method': 'a chromagram of the rendered audio (FFT, 55 Hz-5 kHz, A4 = 440 Hz): strongest pitch classes per beat; '
+    'method': 'a chromagram of the rendered audio (FFT, each spectral peak at its interpolated frequency, 55 Hz-5 kHz, '
+        'A4 = 440 Hz): strongest pitch classes per beat; '
         'the root is the strongest pitch class below 260 Hz; the key correlates the whole chromagram with the '
         'Krumhansl-Kessler profiles. Overtones and drums blur it: caw_harmony reads the notes exactly.',
   };
@@ -840,6 +1030,27 @@ class Loudness {
     _allFrames += _subFrames;
     _subSum = 0;
     _subFrames = 0;
+  }
+
+  /// The loudest short-term loudness (LUFS, EBU Tech 3341: the mean square over the 3 s window ending at each 100 ms
+  /// step) among the windows ending from [from] to [to] seconds into the file (shorter at the file's start); null
+  /// when every one is silent (under -70).
+  double? maxShortTerm(double from, double to) {
+    double? best;
+    final first = math.max(1, (from * 10).ceil());
+    final last = to.isFinite ? math.min(_subs.length, (to * 10).floor()) : _subs.length;
+    for (var end = first; end <= last; end++) {
+      final start = math.max(0, end - 30);
+      var z = 0.0;
+      for (var i = start; i < end; i++) {
+        z += _subs[i];
+      }
+      z /= end - start;
+      if (z <= 0) continue;
+      final l = -0.691 + 10 * math.log(z) / math.ln10;
+      if (l > -70 && (best == null || l > best)) best = l;
+    }
+    return best == null ? null : _r(best);
   }
 
   /// The weighted signal's RMS over the whole file, every channel summed (linear).

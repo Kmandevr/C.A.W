@@ -78,13 +78,21 @@ class CawAgentTools implements McpToolHost {
     'length_seconds': {'type': 'number', 'maximum': 600},
     'track': {'type': 'string', 'description': 'that track alone; left out, the mix'},
     'tail_seconds': {'type': 'number', 'maximum': 10},
+    'pre_roll_bars': _preRoll,
   };
+
+  static const _preRoll = {'type': 'number', 'minimum': 0, 'maximum': 8, 'description': 'played first and cut off, '
+      'so effects are warm (default 2)'};
 
   static const _jobProp = {'type': 'string', 'description': 'a job id a call answered "rendering" with: its result'};
 
   static const _analyseSchema = {
     'type': 'object',
-    'properties': {..._spanProps, 'job': _jobProp},
+    'properties': {
+      ..._spanProps,
+      'timing': {'type': 'boolean', 'description': 'each track\'s attacks against its notes, early and late in ms'},
+      'job': _jobProp,
+    },
     'additionalProperties': false,
   };
 
@@ -271,8 +279,9 @@ class CawAgentTools implements McpToolHost {
           'to a WAV in the project (optionally onto a track) or the file library; asks the user. See caw_help.',
           inputSchema: _renderSchema), AgentCategory.render),
       (const McpTool(name: 'caw_analyse', title: 'Analyse audio', description: 'Renders a span of the mix or one track '
-          'and measures it: peak, RMS, crest, stereo, LUFS, octave bands, onsets, a phone-speaker view, pitch classes '
-          'per beat, root and key. Default span: the loop range, else the song, cut to 20 s; keep spans short.',
+          'and measures it: peak, RMS, crest, stereo (a track\'s too), LUFS, octave bands, onsets, a phone-speaker view, pitch classes '
+          'per beat, root and key, loudness and peak per bar, and with timing each track\'s attacks against its notes. '
+          'Default span: the loop range, else the song, cut to 20 s; keep spans short.',
           inputSchema: _analyseSchema, readOnly: true, idempotent: true), AgentCategory.read),
       (McpTool(name: 'caw_duplicate_project', title: 'Duplicate the project', description: 'Copies the open project '
           'as the app\'s Duplicate does, under name (default "<name> copy"); open: true makes the copy the open project.',
@@ -457,7 +466,7 @@ class CawAgentTools implements McpToolHost {
           if (t.node(id) == null || !t.isVisible(id)) return null;
           final fields = _shownFields(t, id, everything);
           if (field != null) return {'id': id, 'field': field, 'value': fields[field]};
-          final times = const {'clip', 'audio_clip'}.contains(t.node(id)!.kind) ? workspace.clipTimes(id) : null;
+          final times = const {'clip', 'audio_clip', 'lane'}.contains(t.node(id)!.kind) ? workspace.clipTimes(id) : null;
           final out = {..._node(t, id, depth, shown: fields), 'time': ?times};
           // Only the fields asked, whole (no cut), for this node: a field, a path into a map field, or a prefix.
           if (only != null) {

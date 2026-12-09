@@ -111,10 +111,11 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
       }), idempotent: true), null),
   (McpTool(name: 'caw_set_automation', title: 'Set automation', description: 'Sets or clears an automation lane\'s '
       'points: a track\'s volume (gain 0-3.98, 1 is 0 dB, times the fader) or pan (-1 to 1) with track and target, or a device\'s '
-      'parameter with device and param. set adds points (replacing one at the same place) and makes the lane; clear '
-      'removes points from..to, or the whole lane (asks).',
+      'parameter with device and param. set (or add) adds points, replacing one at the same place, and makes the lane; '
+      'remove takes out the points at the places given (points: [{at}]); clear removes points from..to, or the whole '
+      'lane (asks). caw_read_node on a lane gives its points in bars and beats.',
       inputSchema: _obj({
-        'action': {'type': 'string', 'enum': ['set', 'clear']},
+        'action': {'type': 'string', 'enum': ['set', 'add', 'remove', 'clear']},
         'track': _str,
         'target': {'type': 'string', 'enum': ['volume', 'pan']},
         'device': {..._str, 'description': 'a device node id'},
@@ -123,7 +124,7 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
           'type': 'array',
           'maxItems': AgentAutomationPoint.maxPerCall,
           'items': _obj({'at': positionSchema, 'value': _num,
-            'curve': {'type': 'string', 'enum': AgentAutomationPoint.curves}}, ['at', 'value']),
+            'curve': {'type': 'string', 'enum': AgentAutomationPoint.curves}}, ['at']),
         },
         'from': positionSchema,
         'to': positionSchema,
@@ -342,8 +343,8 @@ const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
 }
 
 (AgentAction, String) _setAutomation(Map<String, Object?> a) {
-  final verb = a['action'];
-  if (verb != 'set' && verb != 'clear') throw ArgumentError('action must be set or clear');
+  final verb = a['action'] == 'add' ? 'set' : a['action'];
+  if (verb != 'set' && verb != 'clear' && verb != 'remove') throw ArgumentError('action must be set, add, remove or clear');
   final track = _text(a, 'track', required: false), device = _text(a, 'device', required: false);
   final target = a['target'], param = _text(a, 'param', required: false);
   if (track != null) {
@@ -356,6 +357,19 @@ const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
   if (raw != null && raw is! List) throw ArgumentError('points must be an array');
   final list = (raw as List?) ?? const [];
   if (list.length > AgentAutomationPoint.maxPerCall) throw ArgumentError('at most ${AgentAutomationPoint.maxPerCall} points a call');
+  if (verb == 'remove') {
+    if (list.isEmpty) throw ArgumentError('remove needs points: [{at}]');
+    if (a['from'] != null || a['to'] != null) throw ArgumentError('from and to go with clear');
+    final at = [
+      for (final p in list)
+        if (p is Map && p['at'] != null) AgentPosition.parse(p['at']) else throw ArgumentError('each point to remove is {at}'),
+    ];
+    final lane = track != null ? '$target of track $track' : '$param of device $device';
+    return (
+      SetAutomationAction(track: track, target: target as String?, device: device, param: param, removeAt: at),
+      'Remove ${at.length} automation point${at.length == 1 ? '' : 's'} of $lane',
+    );
+  }
   final clear = verb == 'clear';
   if (!clear && list.isEmpty) throw ArgumentError('set needs points');
   if (clear && list.isNotEmpty) throw ArgumentError('clear takes from and to, not points');

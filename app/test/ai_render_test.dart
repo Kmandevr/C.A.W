@@ -68,6 +68,9 @@ class _Host implements AgentRenderHost {
   AgentView view = const AgentView();
   @override
   String engineJson(ProjectDoc p) => p.toEngineJson();
+  int settles = 0;
+  @override
+  Future<void> engineSettled() async => settles++;
   @override
   int get sampleRate => 48000;
   @override
@@ -224,6 +227,32 @@ void main() {
       expect(((pitch['key'] as Map)['key'] as String), anyOf('A minor', 'C major', 'F major', 'D minor'));
     });
 
+    test('the chromagram reads a low bass note as its own pitch class: D2 (73 Hz) and F1 (44 Hz), harmonics and all',
+        () {
+      // The tester's report (2026-12-09): a D2 bass read as C# or F#. At 48 kHz a 4096-point bin is 11.7 Hz, more
+      // than the 4.3 Hz between D2 and its neighbours, so each peak's frequency is interpolated.
+      double hz(int midi) => 440 * math.pow(2, (midi - 69) / 12).toDouble();
+      List<double> bass(int midi) {
+        final f = hz(midi);
+        return [
+          for (var i = 0; i < 48000; i++)
+            [for (var n = 1; n <= 8; n++) 0.3 / n * math.sin(2 * math.pi * f * n * i / 48000)].reduce((a, b) => a + b),
+        ];
+      }
+      for (final (midi, name) in const [(38, 'D'), (29, 'F'), (40, 'E'), (43, 'G')]) {
+        final path = '${dir.path}/bass$midi.wav';
+        writeFloatWav(path, bass(midi));
+        final m = analyseWavFile(path, beats: const [0, 0.5]);
+        final p = ProjectDoc(id: 's', name: 's', bpm: 120);
+        final pitch = audioPitch(p, const [0, 4], m['chromaByBeat'] as List<List<double>>, m['chroma'] as List<double>,
+            m['bassChroma'] as List<double>);
+        for (final b in (pitch['per_beat'] as List).cast<Map>()) {
+          expect((b['strongest'] as List).first, name, reason: 'MIDI $midi: $b');
+        }
+        expect(pitch['root'], name, reason: 'MIDI $midi');
+      }
+    });
+
     test('a file that is not a WAV is refused', () {
       File('${dir.path}/x.wav').writeAsStringSync('not audio at all');
       expect(() => analyseWavFile('${dir.path}/x.wav'), throwsFormatException);
@@ -254,7 +283,8 @@ void main() {
 
     test('into a library folder: the WAV, its length, peak, RMS and the engine\'s loudness', () async {
       final r = AppAgentRenderer(host, starter: fake);
-      final out = await r.render({'start': {'bar': 2}, 'length_beats': 4, 'destination': 'library', 'folder': 'Kicks/../x', 'name': 'kick 1'});
+      final out = await r.render({'start': {'bar': 2}, 'length_beats': 4, 'destination': 'library', 'folder': 'Kicks/../x',
+        'name': 'kick 1', 'pre_roll_bars': 0});
       expect(out.available, true, reason: out.reason);
       final path = out.data['path'] as String;
       expect(path, '${dir.path}/packs/Kicks_.._x/kick 1.wav');
@@ -266,6 +296,90 @@ void main() {
       final req = requests.single;
       expect((req['start_steps'], req['end_steps'], req['mix'], req['bit_depth']), (16, 32, true, 32));
       expect(host.project.assets, isEmpty);  // the library is not the project
+    });
+
+    // A render as long as its request asks (120 BPM at 48 kHz: 6000 frames a step), [level] per song step.
+    SongRenderHandle Function(String, String) shaped(double Function(double step) level, {List<double> clicks = const []}) =>
+        (String projectJson, String requestJson) {
+          final r = jsonDecode(requestJson) as Map<String, dynamic>;
+          requests.add(r);
+          Future<String?> run() async {
+            final start = r['start_steps'] as int, end = r['end_steps'] as int;
+            final n = (end - start) * 6000;
+            final x = [for (var i = 0; i < n; i++) level(start + i / 6000) * math.sin(2 * math.pi * 1000 * i / 48000)];
+            final files = <Map<String, Object?>>[];
+            if (r['mix'] == true) {
+              writeFloatWav('${r['out_dir']}/mix.wav', x);
+              files.add({'path': '${r['out_dir']}/mix.wav', 'kind': 'mix', 'frames': n, 'lufs': -6.0});
+            }
+            for (final id in (r['layers'] as List? ?? const [])) {
+              // Each stem: a 20 ms decaying burst at each click (song seconds).
+              final s = List<double>.filled(n, 0);
+              for (final c in clicks) {
+                final at = ((c - start * 0.125) * 48000).round();
+                for (var i = 0; i < 960 && at + i < n; i++) {
+                  if (at + i >= 0) s[at + i] = 0.8 * math.exp(-i / 200) * math.sin(2 * math.pi * 200 * i / 48000);
+                }
+              }
+              writeFloatWav('${r['out_dir']}/$id.wav', s);
+              files.add({'path': '${r['out_dir']}/$id.wav', 'kind': 'track', 'layer': id, 'frames': n});
+            }
+            return jsonEncode({'ok': true, 'files': files});
+          }
+          return _Handle(run());
+        };
+
+    test('a span after the start plays a pre-roll first and cuts it off; loudness and peak come per bar', () async {
+      // Loud before bar 3, quiet in bar 3, louder in bar 4: the pre-roll's level must not show in the span.
+      final r = AppAgentRenderer(host, starter: shaped((s) => s < 32 ? 0.9 : s < 48 ? 0.05 : 0.5));
+      final out = await r.analyse({'start': {'bar': 3}, 'end': {'bar': 5}});
+      expect(out.available, true, reason: out.reason);
+      expect((requests.single['start_steps'], requests.single['end_steps']), (0, 64));  // 2 bars of pre-roll
+      expect(out.data['seconds'], 4.0);
+      expect((out.data['span'] as Map)['preRollBars'], 2.0);
+      expect(out.data['peakDb'] as double, closeTo(-6.02, 0.05));
+      expect(out.data['loudnessBy'], contains('connector'));  // the engine's figure covered the pre-roll
+      final rows = ((out.data['loudness_by_bar'] as Map)['rows'] as List).cast<List>();
+      expect([for (final x in rows) x[0]], [3, 4]);
+      expect(rows[0][1] as double, closeTo(-26.02, 0.05));
+      expect(rows[1][1] as double, closeTo(-6.02, 0.05));
+      expect((rows[1][2] as double) - (rows[0][2] as double), greaterThan(15));
+      expect((out.data['loudness_by_bar'] as Map)['gain_reduction'], contains('not measured'));
+      // pre_roll_bars: 1, and none at the song's start.
+      requests.clear();
+      await r.analyse({'start': {'bar': 3}, 'end': {'bar': 4}, 'pre_roll_bars': 1});
+      expect(requests.single['start_steps'], 16);
+      requests.clear();
+      await r.analyse({'start': {'bar': 1}, 'end': {'bar': 2}});
+      expect(requests.single['start_steps'], 0);
+      expect((await r.analyse({'start': {'bar': 3}, 'end': {'bar': 4}, 'pre_roll_bars': 9})).reason, contains('pre_roll_bars'));
+    });
+
+    test('timing: each track\'s attacks against its notes, early and late in ms, the worst named', () async {
+      host.project = ProjectDoc(id: 'song', name: 'Song', bpm: 120, modules: [
+        ModuleDoc(id: 'mk', name: 'Kick', source: '---\ncaw: 1\nkind: pattern\nname: Kick\nlength: 16\n---\n'
+            '0 C2 1 1\n2 C2 1 1\n4 C2 1 1\n6 C2 1 1\n8 C2 1 1\n10 C2 1 1\n12 C2 1 1\n14 C2 1 1\n'),
+      ], layers: [
+        LayerDoc(id: 'drums', name: 'Drums', color: 0, clips: [ClipDoc(id: 'c1', patternId: 'mk', startSteps: 0, lengthSteps: 16)]),
+      ]);
+      // Eighths at 0.25 s; the fourth 30 ms late, the sixth 15 ms early.
+      final clicks = [for (var i = 0; i < 8; i++) i * 0.25 + (i == 3 ? 0.030 : i == 5 ? -0.015 : 0)];
+      final r = AppAgentRenderer(host, starter: shaped((_) => 0.5, clicks: clicks));
+      final out = await r.analyse({'start': {'bar': 1}, 'end': {'bar': 2}, 'timing': true});
+      expect(out.available, true, reason: out.reason);
+      expect(requests.single['layers'], ['drums']);
+      expect(requests.single['mix'], true);
+      final t = ((out.data['timing'] as Map)['tracks'] as Map)['Drums'] as Map;
+      expect((t['notes'], t['matched']), (8, 8));
+      expect((t['median_ms'] as num).abs(), lessThanOrEqualTo(2));
+      expect((t['late'], t['early']), (1, 1));
+      final worst = (t['worst'] as List).cast<List>();
+      expect(worst.first[0], '1:2.5');
+      expect(worst.first[1] as num, closeTo(30, 2));
+      expect(worst[1][0], '1:3.5');
+      expect(worst[1][1] as num, closeTo(-15, 2));
+      // The mix is still what is measured.
+      expect(out.data['peakDb'] as double, closeTo(-6.02, 0.05));
     });
 
     test('a silent render while notes play is tried again, then reported, never measured as -200 dB', () async {
@@ -316,6 +430,8 @@ void main() {
       expect(out.data['integratedLufs'] as double, closeTo(-6.02, 0.1));
       expect(out.data['loudnessBy'], contains('connector'));
       expect(out.data['phoneSpeaker'], isA<Map>());
+      // A track's stem is stereo (after its pan): it has the stereo block as the mix does.
+      expect(out.data['stereo'], {'correlation': 1.0, 'sideToMidDb': -200.0});
     });
 
     test('into the project and onto a track: an asset and an audio clip as one AI edit, listed and undoable', () async {

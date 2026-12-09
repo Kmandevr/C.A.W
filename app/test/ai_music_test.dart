@@ -275,6 +275,22 @@ void main() {
       expect(patterns.firstWhere((p) => p['name'] == 'Bass')['text'], contains('A#1'));
       expect(jsonEncode(c), isNot(contains('"midi"')));
       expect((c['key'] as Map)['stated'], 'unset (default A minor)');
+      expect(c.containsKey('markers'), isFalse);  // none in this song
+    });
+
+    test('caw_context lists markers and sections in bars, in song order', () async {
+      host.project.markers
+        ..add(MarkerDoc(id: 'k2', name: 'Chorus', startSteps: 128, endSteps: 192))
+        ..add(MarkerDoc(id: 'k1', name: 'Drop', startSteps: 68));
+      final c = await ok('caw_context', const {});
+      final m = (c['markers'] as List).cast<Map>();
+      expect([for (final x in m) x['name']], ['Drop', 'Chorus']);
+      expect(m[0]['kind'], 'marker');
+      expect((m[0]['start'] as Map)['bar'], 5);
+      expect((m[0]['start'] as Map)['beat'], 2.0);
+      expect(m[1]['kind'], 'section');
+      expect(m[1]['range'], 'bars 9–12');
+      expect(m[1]['id'], 'k2');
     });
 
     test('caw_read_node gives a clip\'s times in bars', () async {
