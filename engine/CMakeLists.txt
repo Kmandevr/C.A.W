@@ -225,7 +225,7 @@ if(WIN32)
 else()
   set(CAW_ISOLATION_PLATFORM platform/isolation_posix.cpp)
 endif()
-target_sources(caw_core PRIVATE src/isolation/spsc_ring.cpp src/isolation/wake.cpp src/isolation/block_exchange.cpp
+target_sources(caw_core PRIVATE src/isolation/spsc_ring.cpp src/isolation/wake.cpp src/isolation/block_exchange.cpp src/isolation/host_parameters.cpp
   ${CAW_ISOLATION_PLATFORM})
 # The isolated plug-in host (1.1.5, built, not wired): control messages, the host process and its supervisor.
 if(CAW_ISOLATED_HOST)

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -19,7 +20,7 @@
 #include "isolation/shm_region.h"
 #include "isolation/wake.h"
 #include "module_registry.h"
-#include "params.h"
+#include "isolation/host_parameters.h"
 
 namespace caw::isolation {
 
@@ -44,13 +45,14 @@ private:
     ControlStatus stateRead(ControlReader& r, ControlWriter* body);
     ControlStatus stateLoad(ControlType type, ControlReader& r, std::string* text);
     ControlStatus setParameters(ControlReader& r);
-    void startAudio();
+    bool startAudio(std::string* text);
+    void slowStateForTest() {
+        if (testMode_ == "slow-state") std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
     void stopAudio();
     void release();
     void audioLoop();
     uint32_t processBlock(const BlockView& in, const SlotWriter& out);
-    void resolveParameters(const BlockView& in) noexcept;
-    double* parameterBuffer(uint32_t p) noexcept { return paramBuffers_.data() + std::size_t{p} * maxFrames_; }
 
     NativeHandle regionHandle_ = invalidHandle();
     NativeHandle controlIn_ = invalidHandle();
@@ -61,7 +63,8 @@ private:
     // Tests only, with --allow-test-faults: --test-mode hang-load (Load never answers), nul-load-error (Load fails
     // with a reason holding a NUL byte and a cut UTF-8 character), scribble-header (a Crash fault first changes the
     // region's header, as a hostile host could), bad-describe (Describe gives a parameter a NaN default), huge-state
-    // (StateSave claims a state over kMaxIsolatedStateBytes).
+    // (StateSave claims a state over kMaxIsolatedStateBytes), slow-describe (200 more parameters, one a page, each
+    // page 30 ms late), slow-state (each state request answered 100 ms late).
     std::string testMode_;
 
     ShmRegion region_;
@@ -84,16 +87,10 @@ private:
     // The loaded component's description (Describe), made at Load; describeError_ when it cannot be described.
     IsolatedDescriptor described_;
     std::string describeError_;
-    // Parameters, in descriptor order: one resolver each (smoothing as in the engine), and per-block values. The
-    // resolvers are the main thread's before Prepare (SetParameters) and the audio thread's while it runs.
-    std::vector<ParameterResolver> resolvers_;
-    std::vector<ParameterValue> values_;
-    std::vector<double> paramBuffers_;  // resolvers_.size() x maxFrames_
-    struct PendingParameter {
-        uint32_t frame = 0, index = 0;
-        float value = 0.0f;
-    };
-    std::vector<PendingParameter> pendingParams_;  // a block's parameter events, at most the ring's events
+    // Parameters, in descriptor order (host_parameters.h): the main thread's before Prepare (SetParameters) and the
+    // audio thread's while it runs. eventScratch_ holds a block's checked events (at most the ring's).
+    HostParameters params_;
+    std::vector<BlockEvent> eventScratch_;
     // State: the last StateSave's bytes (read by StateRead), a StateLoad being received, and one received before
     // Prepare (loaded right after activate).
     std::vector<uint8_t> saved_;
@@ -125,7 +122,8 @@ bool PluginHost::parse(int argc, char** argv) {
         else if (a == "--test-mode" && v && testMode_.empty() &&
                  (std::strcmp(v, "hang-load") == 0 || std::strcmp(v, "nul-load-error") == 0 ||
                   std::strcmp(v, "scribble-header") == 0 || std::strcmp(v, "bad-describe") == 0 ||
-                  std::strcmp(v, "huge-state") == 0)) {
+                  std::strcmp(v, "huge-state") == 0 || std::strcmp(v, "slow-describe") == 0 ||
+                  std::strcmp(v, "slow-state") == 0)) {
             testMode_ = v;
             ++i;
             ok = true;
@@ -197,7 +195,7 @@ ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
     out.latencyFrames = d.latencyFrames;
     out.tailFrames = d.tailFrames;
     out.maxStateBytes = static_cast<uint32_t>(std::min<uint64_t>(d.maxStateBytes, kMaxIsolatedStateBytes));
-    resolvers_.assign(d.parameterCount, ParameterResolver{});
+    params_.configure(d.parameters, d.parameterCount);
     for (uint32_t i = 0; i < d.parameterCount; ++i) {
         const ParameterDescriptor& p = d.parameters[i];
         DescribedParameter q;
@@ -216,16 +214,20 @@ ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
                   (p.midiMappable ? kDescribedMidiMappable : 0u);
         q.choiceCount = p.choiceCount;
         out.parameters.push_back(std::move(q));
-        resolvers_[i].configure(p);
     }
     if (d.parameterCount > kMaxDescribedParameters && describeError_.empty()) describeError_ = "too many parameters";
+    if (testMode_ == "slow-describe")
+        for (uint32_t i = 0; i < 200; ++i) {
+            DescribedParameter q;
+            q.id = "pad" + std::to_string(i);
+            out.parameters.push_back(q);
+        }
     if (testMode_ == "bad-describe") {
         DescribedParameter q;
         q.id = "nan";
         q.defaultValue = std::nan("");
         out.parameters.push_back(q);
     }
-    values_.assign(d.parameterCount, ParameterValue{});
     return ControlStatus::Ok;
 }
 
@@ -239,7 +241,9 @@ ControlStatus PluginHost::describe(ControlReader& r, uint64_t* value, std::strin
     }
     if (first > described_.parameters.size()) return ControlStatus::BadMessage;
     uint32_t count = 0;
-    if (!encodeDescribePage(described_, first, body, &count)) {
+    const bool slow = testMode_ == "slow-describe";
+    if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    if (!encodeDescribePage(described_, first, body, &count, slow ? 1u : 0xffffffffu)) {
         *text = "the description does not fit a frame";
         return ControlStatus::Unsupported;
     }
@@ -323,8 +327,8 @@ ControlStatus PluginHost::stateLoad(ControlType type, ControlReader& r, std::str
     // While the audio runs: the loop pauses for the load (the component's process never runs beside loadState).
     stopAudio();
     const bool ok = processor_->loadState(loading_.data(), static_cast<uint32_t>(loading_.size()), loadVersion_);
-    startAudio();
     loading_.clear();
+    if (!startAudio(text)) return ControlStatus::StateFailed;  // no audio thread: the engine's heartbeat watch restarts
     if (!ok) {
         *text = "the component refused the state";
         return ControlStatus::StateFailed;
@@ -335,7 +339,7 @@ ControlStatus PluginHost::stateLoad(ControlType type, ControlReader& r, std::str
 ControlStatus PluginHost::setParameters(ControlReader& r) {
     const uint32_t first = r.u32();
     const uint32_t count = r.u32();
-    if (!r.ok() || count > r.remaining() / 4 || first > resolvers_.size() || count > resolvers_.size() - first)
+    if (!r.ok() || count > r.remaining() / 4 || first > params_.count() || count > params_.count() - first)
         return ControlStatus::BadMessage;
     std::vector<float> v(count);
     for (float& x : v) x = r.f32();
@@ -343,7 +347,7 @@ ControlStatus PluginHost::setParameters(ControlReader& r) {
     for (const float x : v)
         if (!std::isfinite(x)) return ControlStatus::BadMessage;
     if (!processor_ || audio_.joinable()) return ControlStatus::WrongState;
-    for (uint32_t i = 0; i < count; ++i) resolvers_[first + i].setInitial(v[i]);
+    for (uint32_t i = 0; i < count; ++i) params_.setInitial(first + i, v[i]);
     return ControlStatus::Ok;
 }
 
@@ -378,15 +382,27 @@ ControlStatus PluginHost::prepare(ControlReader& r, std::string* text) {
     maxFrames_ = frames;
     channels_ = channels;
     zeros_.assign(frames, 0.0f);
-    paramBuffers_.assign(resolvers_.size() * std::size_t{frames}, 0.0);
-    pendingParams_.assign(p.events, PendingParameter{});
-    startAudio();
+    params_.prepare(frames, p.events);
+    eventScratch_.assign(p.events, BlockEvent{});
+    // Blocks the engine queued before this host ran (a restart: the crashed host's backlog) are stale; their
+    // parameter values are older than what SetParameters just gave, so they are skipped, not played.
+    side_.skipPending();
+    if (!startAudio(text)) {
+        processor_->deactivate();
+        return ControlStatus::PrepareFailed;
+    }
     return ControlStatus::Ok;
 }
 
-void PluginHost::startAudio() {
+bool PluginHost::startAudio(std::string* text) {
     stop_.store(false, std::memory_order_relaxed);
-    audio_ = std::thread([this] { audioLoop(); });
+    try {
+        audio_ = std::thread([this] { audioLoop(); });
+    } catch (const std::system_error&) {
+        *text = "the host could not start its audio thread";
+        return false;
+    }
+    return true;
 }
 
 void PluginHost::stopAudio() {
@@ -448,12 +464,15 @@ ControlStatus PluginHost::handle(const ControlHeader& h, const std::vector<unsig
     case ControlType::Describe:
         return describe(r, value, text, body);
     case ControlType::StateSave:
+        slowStateForTest();
         return stateSave(r, value, text, body);
     case ControlType::StateRead:
+        slowStateForTest();
         return stateRead(r, body);
     case ControlType::StateLoadBegin:
     case ControlType::StateLoadData:
     case ControlType::StateLoadEnd:
+        slowStateForTest();
         return stateLoad(static_cast<ControlType>(h.type), r, text);
     case ControlType::SetParameters:
         return setParameters(r);
@@ -478,55 +497,17 @@ uint32_t PluginHost::processBlock(const BlockView& in, const SlotWriter& out) {
     block.frames = frames;
     block.sampleRate = sampleRate_;
     if (frames <= maxFrames_) {
-        resolveParameters(in);
-        block.parameters = values_.data();
-        block.parameterCount = static_cast<uint32_t>(values_.size());
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < in.eventCount && n < eventScratch_.size(); ++i)
+            if (in.event(i, &eventScratch_[n])) ++n;
+        block.parameters = params_.resolve(frames, eventScratch_.data(), n);
+        block.parameterCount = params_.count();
     }
     // Over what the component was prepared for, or refused by it: silence.
     if (frames > maxFrames_ || !processor_->process(block))
         for (uint32_t c = 0; c < in.channels; ++c) std::memset(out.channel(c), 0, frames * sizeof(float));
     for (uint32_t c = channels_; c < in.channels; ++c) std::memset(out.channel(c), 0, frames * sizeof(float));
     return 0;
-}
-
-void PluginHost::resolveParameters(const BlockView& in) noexcept {
-    const auto count = static_cast<uint32_t>(resolvers_.size());
-    const uint32_t frames = in.frames;
-    // The block's parameter events, in frame order (arrival order within a frame); others, and out-of-range indices
-    // or values that are not finite, are left out. Bounded by the ring's events.
-    uint32_t n = 0;
-    const auto room = static_cast<uint32_t>(pendingParams_.size());
-    for (uint32_t i = 0; i < in.eventCount && n < room; ++i) {
-        BlockEvent e;
-        uint32_t index = 0;
-        float v = 0.0f;
-        if (!in.event(i, &e) || !readParameterEvent(e, &index, &v) || index >= count || !std::isfinite(v)) continue;
-        uint32_t k = n;
-        for (; k > 0 && pendingParams_[k - 1].frame > e.frame; --k) pendingParams_[k] = pendingParams_[k - 1];
-        pendingParams_[k] = PendingParameter{e.frame, index, v};
-        ++n;
-    }
-    if (n == 0) {
-        for (uint32_t p = 0; p < count; ++p) values_[p] = resolvers_[p].resolve(frames, nullptr, nullptr, parameterBuffer(p));
-        return;
-    }
-    // A change takes effect from its frame on: the block is resolved in stretches between events, every parameter
-    // into its own per-frame buffer.
-    uint32_t pos = 0, next = 0;
-    for (;;) {
-        for (; next < n && pendingParams_[next].frame <= pos; ++next)
-            resolvers_[pendingParams_[next].index].setBase(pendingParams_[next].value);
-        if (pos >= frames) break;
-        const uint32_t end = next < n ? pendingParams_[next].frame : frames;
-        for (uint32_t p = 0; p < count; ++p) {
-            double* buf = parameterBuffer(p) + pos;
-            const ParameterValue v = resolvers_[p].resolve(end - pos, nullptr, nullptr, buf);
-            if (!v.samples)
-                for (uint32_t i = 0; i < end - pos; ++i) buf[i] = v.value;
-        }
-        pos = end;
-    }
-    for (uint32_t p = 0; p < count; ++p) values_[p] = ParameterValue{parameterBuffer(p), parameterBuffer(p)[0]};
 }
 
 void PluginHost::audioLoop() {

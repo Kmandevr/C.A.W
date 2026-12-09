@@ -177,10 +177,13 @@ std::vector<unsigned char> encodeFrame(ControlType type, uint32_t requestId, con
 // Writes a page of `d` from parameter `first` on into `w` (a Reply's body, empty so far): the header, then as many
 // parameters as fit in kMaxReplyBody. False when not even the header and one parameter (if any are left) fit, or a string
 // is over its limit. `count` gets the parameters written.
-bool encodeDescribePage(const IsolatedDescriptor& d, uint32_t first, ControlWriter* w, uint32_t* count);
+// `maxCount` caps the page's parameters (tests: a host that sends one a page).
+bool encodeDescribePage(const IsolatedDescriptor& d, uint32_t first, ControlWriter* w, uint32_t* count,
+                        uint32_t maxCount = 0xffffffffu);
 // Reads a page: the header into `header` (its parameters left empty), the description's parameter count into
 // `totalParameters`, and the page's parameters appended to `params`.
-// Fails closed (with the reason) on any field out of range: counts, string lengths, non-finite or inverted ranges, a
+// Fails closed (with the reason) on any field out of range: counts, string lengths, non-finite values or ones past the
+// float range (parameter values travel as f32), inverted ranges, a
 // default outside its range, unknown bits, a page that does not start at `first` or runs past the count, bytes left
 // over.
 bool decodeDescribePage(ControlReader& r, uint32_t first, IsolatedDescriptor* header, uint32_t* totalParameters,

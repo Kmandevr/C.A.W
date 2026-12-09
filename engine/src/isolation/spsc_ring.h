@@ -190,6 +190,8 @@ public:
     // is counted; pop() skips a bad slot). Never waits.
     Status front(BlockView* out) noexcept;
     void pop() noexcept;
+    // Frees every block waiting (unread); returns how many. A counter out of range counts a fault and frees none.
+    uint64_t skipAll() noexcept;
     bool ready() const noexcept;  // a block is waiting (a cheap check for waits and tests)
     uint64_t faults() const noexcept { return faults_; }
     const RingLayout& layout() const noexcept { return ring_.layout; }

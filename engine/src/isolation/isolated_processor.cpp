@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <thread>
 #include <utility>
@@ -25,6 +26,17 @@ constexpr uint32_t kShutdownWaitMs = 50;
 bool fail(std::string* error, std::string text) {
     if (error) *error = std::move(text);
     return false;
+}
+
+// Milliseconds left until `deadline`, 0 once it has passed.
+uint32_t msUntil(Clock::time_point deadline) {
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+    return left <= 0 ? 0u : static_cast<uint32_t>(std::min<int64_t>(left, 0x7fffffff));
+}
+
+// A state transfer's deadline: the control timeout plus the size at kMinStateBytesPerSecond.
+Clock::time_point stateDeadline(Clock::time_point from, uint32_t controlTimeoutMs, uint64_t bytes) {
+    return from + std::chrono::milliseconds(controlTimeoutMs + bytes * 1000 / kMinStateBytesPerSecond);
 }
 
 }  // namespace
@@ -58,6 +70,11 @@ bool IsolatedProcessor::start(const IsolatedConfig& config, std::string* error) 
     haveSavedState_ = false;
     paramValues_.reset();
     paramCount_ = 0;
+    pendingList_.reset();
+    isPending_.reset();
+    pendingHead_ = pendingCount_ = 0;
+    sendScratch_.assign(audio_.maxEvents(), BlockEvent{});
+    resendAll_.store(false, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lock(statusMutex_);
         status_ = IsolatedStatus{};
@@ -198,8 +215,12 @@ bool IsolatedProcessor::launch(bool restart, std::string* error) {
         descriptor_ = std::move(described);
         paramCount_ = static_cast<uint32_t>(descriptor_.parameters.size());
         paramValues_ = std::make_unique<std::atomic<float>[]>(paramCount_);
+        pendingList_ = std::make_unique<uint32_t[]>(paramCount_);
+        isPending_ = std::make_unique<uint8_t[]>(paramCount_);
         for (uint32_t i = 0; i < paramCount_; ++i)
             paramValues_[i].store(static_cast<float>(descriptor_.parameters[i].defaultValue), std::memory_order_relaxed);
+        // The project's values, before the first block: no ramp from the defaults.
+        if (!applyInitialParameters(error) || !sendParameters(error)) return false;
     } else {
         if (!(described == descriptor_)) return fail(error, "isolated: the restarted host describes another component");
         // What the crashed host had: the last state kept here, then the parameters' last values.
@@ -219,12 +240,19 @@ bool IsolatedProcessor::launch(bool restart, std::string* error) {
 bool IsolatedProcessor::describe(IsolatedDescriptor* out, std::string* error) {
     IsolatedDescriptor d, head;
     uint32_t total = 0;
+    // One deadline for every page together: a host cannot stretch a description over thousands of slow pages.
+    const auto deadline = Clock::now() + std::chrono::milliseconds(config_.controlTimeoutMs);
     for (uint32_t first = 0;;) {
         ControlWriter w;
         w.u32(first);
         uint64_t value = 0;
         std::vector<unsigned char> body;
-        if (!request(ControlType::Describe, w, &value, error, config_.controlTimeoutMs, true, &body)) return false;
+        const uint32_t left = msUntil(deadline);
+        if (left == 0) {
+            channelBroken_ = true;  // the host is still talking: not to be trusted with another request
+            return fail(error, "isolated: describe: not done in time");
+        }
+        if (!request(ControlType::Describe, w, &value, error, left, true, &body)) return false;
         ControlReader r(body.data(), body.size());
         IsolatedDescriptor page;
         uint32_t pageTotal = 0;
@@ -251,20 +279,100 @@ bool IsolatedProcessor::describe(IsolatedDescriptor* out, std::string* error) {
     return true;
 }
 
+uint32_t IsolatedProcessor::stateChunk() const noexcept {
+    return config_.stateChunkBytes ? std::min(config_.stateChunkBytes, kMaxStateChunk) : kMaxStateChunk;
+}
+
 bool IsolatedProcessor::sendState(const uint8_t* data, std::size_t size, uint32_t version, std::string* error) {
+    const auto deadline = stateDeadline(Clock::now(), config_.controlTimeoutMs, size);
+    // Each request gets what is left of the transfer's deadline (at most controlTimeoutMs); none left is a stuck host.
+    auto timeout = [&](uint32_t* ms) {
+        *ms = std::min(config_.controlTimeoutMs, msUntil(deadline));
+        if (*ms) return true;
+        channelBroken_ = true;
+        return fail(error, "isolated: the state transfer was not done in time");
+    };
+    uint32_t ms = 0;
     ControlWriter begin;
     begin.u64(size);
     begin.u32(version);
-    if (!request(ControlType::StateLoadBegin, begin, nullptr, error, config_.controlTimeoutMs, true)) return false;
+    if (!timeout(&ms) || !request(ControlType::StateLoadBegin, begin, nullptr, error, ms, true)) return false;
     for (std::size_t at = 0; at < size;) {
-        const std::size_t n = std::min<std::size_t>(kMaxStateChunk, size - at);
+        const std::size_t n = std::min<std::size_t>(stateChunk(), size - at);
         ControlWriter chunk;
         chunk.u64(at);
         chunk.raw(data + at, n);
-        if (!request(ControlType::StateLoadData, chunk, nullptr, error, config_.controlTimeoutMs, true)) return false;
+        if (!timeout(&ms) || !request(ControlType::StateLoadData, chunk, nullptr, error, ms, true)) return false;
         at += n;
     }
-    return request(ControlType::StateLoadEnd, ControlWriter{}, nullptr, error, config_.controlTimeoutMs, true);
+    return timeout(&ms) && request(ControlType::StateLoadEnd, ControlWriter{}, nullptr, error, ms, true);
+}
+
+bool IsolatedProcessor::applyInitialParameters(std::string* error) {
+    for (const auto& [id, value] : config_.initialParameters) {
+        uint32_t i = 0;
+        while (i < paramCount_ && descriptor_.parameters[i].id != id) ++i;
+        if (i == paramCount_) return fail(error, "isolated: an initial value for an unknown parameter '" + id + "'");
+        if (!std::isfinite(value)) return fail(error, "isolated: an initial value that is not finite for '" + id + "'");
+        const DescribedParameter& p = descriptor_.parameters[i];
+        const double v = std::min(std::max(value, p.minimum), p.maximum);  // within the float range (checked)
+        paramValues_[i].store(static_cast<float>(v), std::memory_order_relaxed);
+    }
+    return true;
+}
+
+void IsolatedProcessor::markPending(uint32_t index) noexcept {
+    if (isPending_[index]) return;
+    isPending_[index] = 1;
+    pendingList_[(pendingHead_ + pendingCount_) % paramCount_] = index;
+    ++pendingCount_;
+}
+
+void IsolatedProcessor::step(const float* const* in, float* const* out, uint32_t channels, uint32_t frames,
+                             const BlockEvent* events, uint32_t eventCount, uint32_t waitUs) noexcept {
+    if (!events) eventCount = 0;
+    if (paramCount_ && resendAll_.exchange(false, std::memory_order_acquire))
+        for (uint32_t p = 0; p < paramCount_; ++p) markPending(p);
+    // 1. The caller's parameter values, latest first, so a re-send below carries them.
+    for (uint32_t i = 0; i < eventCount; ++i) {
+        uint32_t index = 0;
+        float v = 0.0f;
+        if (readParameterEvent(events[i], &index, &v) && index < paramCount_ && std::isfinite(v))
+            paramValues_[index].store(v, std::memory_order_relaxed);
+    }
+    // 2. The block's events: re-sends at frame 0 in the room the caller's events leave, then the caller's.
+    const auto cap = static_cast<uint32_t>(sendScratch_.size());
+    const uint32_t resend = std::min(pendingCount_, cap - std::min(eventCount, cap));
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < resend; ++i) {
+        const uint32_t p = pendingList_[(pendingHead_ + i) % paramCount_];
+        sendScratch_[n++] = parameterEvent(0, p, paramValues_[p].load(std::memory_order_relaxed));
+    }
+    uint32_t dropped = 0;
+    for (uint32_t i = 0; i < eventCount; ++i) {
+        uint32_t index = 0;
+        float v = 0.0f;
+        const bool param = readParameterEvent(events[i], &index, &v) && index < paramCount_ && std::isfinite(v);
+        if (n < cap) sendScratch_[n++] = events[i];
+        else if (param) markPending(index);  // goes in a later block
+        else ++dropped;
+    }
+    if (dropped) audio_.countDroppedEvents(dropped);
+    if (waitUs) audio_.processWaiting(in, out, channels, frames, sendScratch_.data(), n, waitUs);
+    else audio_.process(in, out, channels, frames, sendScratch_.data(), n);
+    // 3. Sent: the re-sends are done. Not sent (ring 0 full, a configuration error): the caller's changes wait too.
+    if (audio_.lastBlockSent()) {
+        for (uint32_t i = 0; i < resend; ++i) isPending_[pendingList_[(pendingHead_ + i) % paramCount_]] = 0;
+        if (resend) pendingHead_ = (pendingHead_ + resend) % paramCount_;
+        pendingCount_ -= resend;
+    } else {
+        for (uint32_t i = resend; i < n; ++i) {
+            uint32_t index = 0;
+            float v = 0.0f;
+            if (readParameterEvent(sendScratch_[i], &index, &v) && index < paramCount_ && std::isfinite(v))
+                markPending(index);
+        }
+    }
 }
 
 bool IsolatedProcessor::sendParameters(std::string* error) {
@@ -291,6 +399,7 @@ bool IsolatedProcessor::saveState(std::vector<uint8_t>* out, uint32_t* version, 
     std::lock_guard<std::mutex> lock(controlMutex_);
     if (state() != HostState::Running || !channel_.valid() || channelBroken_)
         return fail(error, "isolated: no running host");
+    const auto started = Clock::now();
     uint64_t size = 0;
     std::vector<unsigned char> body;
     if (!request(ControlType::StateSave, ControlWriter{}, &size, error, config_.controlTimeoutMs, true, &body)) {
@@ -302,14 +411,21 @@ bool IsolatedProcessor::saveState(std::vector<uint8_t>* out, uint32_t* version, 
     if (!r.done()) return fail(error, "isolated: a malformed state reply");
     if (size > descriptor_.maxStateBytes || size > kMaxIsolatedStateBytes)
         return fail(error, "isolated: a state over the component's maxStateBytes");
+    const auto deadline = stateDeadline(started, config_.controlTimeoutMs, size);
     std::vector<uint8_t> bytes;
     bytes.reserve(static_cast<std::size_t>(size));
     while (bytes.size() < size) {
-        const auto n = static_cast<uint32_t>(std::min<uint64_t>(kMaxStateChunk, size - bytes.size()));
+        const auto n = static_cast<uint32_t>(std::min<uint64_t>(stateChunk(), size - bytes.size()));
         ControlWriter w;
         w.u64(bytes.size());
         w.u32(n);
-        if (!request(ControlType::StateRead, w, nullptr, error, config_.controlTimeoutMs, true, &body)) {
+        const uint32_t left = std::min(config_.controlTimeoutMs, msUntil(deadline));
+        if (left == 0) {  // a host this slow holds the control lock for too long: it is replaced
+            channelBroken_ = true;
+            dropOutOfStepHost();
+            return fail(error, "isolated: the state transfer was not done in time");
+        }
+        if (!request(ControlType::StateRead, w, nullptr, error, left, true, &body)) {
             dropOutOfStepHost();
             return false;
         }
@@ -324,12 +440,21 @@ bool IsolatedProcessor::saveState(std::vector<uint8_t>* out, uint32_t* version, 
     return true;
 }
 
-bool IsolatedProcessor::loadState(const uint8_t* data, std::size_t size, uint32_t version, std::string* error) {
+bool IsolatedProcessor::loadState(const uint8_t* data, std::size_t size, uint32_t version, std::string* error,
+                                  bool* pending) {
     std::lock_guard<std::mutex> lock(controlMutex_);
-    if (state() != HostState::Running || !channel_.valid() || channelBroken_)
-        return fail(error, "isolated: no running host");
+    if (pending) *pending = false;
     if (size > descriptor_.maxStateBytes || (size && !data))
         return fail(error, "isolated: a state over the component's maxStateBytes");
+    if (state() == HostState::Restarting) {  // the next host gets it before its first block
+        savedState_.assign(data, data + size);
+        savedVersion_ = version;
+        haveSavedState_ = true;
+        if (pending) *pending = true;
+        return true;
+    }
+    if (state() != HostState::Running || !channel_.valid() || channelBroken_)
+        return fail(error, "isolated: no running host");
     if (!sendState(data, size, version, error)) {
         dropOutOfStepHost();
         return false;
@@ -474,6 +599,9 @@ void IsolatedProcessor::supervise() {
                 lastBeat = audio_.hostHeartbeat();
                 lastBeatAt = prevTick = Clock::now();
                 staleTicks = 0;
+                // Changes made after SetParameters' snapshot went into blocks the new host skipped: send them all
+                // again (the audio thread does, at its next blocks).
+                resendAll_.store(true, std::memory_order_release);
                 setState(HostState::Running);
             } else if (cancel_.load(std::memory_order_acquire)) {
                 killHost();  // stopped mid-launch: not a crash

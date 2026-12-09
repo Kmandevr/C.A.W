@@ -22,7 +22,8 @@
 // between the host's output and the bypass is smoothed over kFadeFrames (a crossfade from the bypass back to the
 // host's output; from the host's output to the bypass, whose samples are gone, a ramp from the last sample played).
 // Host samples are sanitised as they arrive (NaN and infinities to 0, subnormals flushed, magnitude clamped), and
-// host events leave when their audio plays, at their frame within the callback's block.
+// host events leave when their audio plays, at their frame within the callback's block. Only MIDI events come back
+// from the host: any other kind (a Parameter event is the engine's to send) is dropped and counted in badEvents.
 // HostSide::step runs on the host's thread: it takes one input block, calls the plug-in and sends the output on
 // ring 1 with the input's sequence number. Each side checks what the other wrote (spsc_ring.h).
 namespace caw::isolation {
@@ -73,6 +74,11 @@ public:
     bool answerReady() const noexcept { return fromHost_.ready(); }  // an answer is waiting in ring 1
     uint64_t answered() const noexcept { return answered_; }  // blocks up to this sequence number have been answered
     bool lastBlockHit() const noexcept { return lastHit_; }    // the last block played the host's output
+    bool lastBlockSent() const noexcept { return lastSent_; }  // the last block (and its events) went into ring 0
+    uint32_t maxEvents() const noexcept { return params_.events; }  // events a block carries at most
+    // Counts events a caller could not pass on (IsolatedProcessor's re-sends and its caller's together past
+    // maxEvents), as process() counts its own excess.
+    void countDroppedEvents(uint32_t n) noexcept { bump(stats_.badEvents, n); }
     uint32_t lastFadedFrames() const noexcept { return faded_; }  // its leading frames that a fade changed
     // The host's heartbeat (ring 1's control): any thread may read it; a count that stops moving is a hung host.
     uint64_t hostHeartbeat() const noexcept {
@@ -133,6 +139,7 @@ private:
     uint32_t offsetLeft_ = 0;
     uint32_t xfade_ = kFadeFrames;
     bool lastHit_ = true;  // the delay line's first silence counts as the host's output
+    bool lastSent_ = false;
     uint32_t faded_ = 0;
     std::atomic<MissPolicy> policy_{MissPolicy::Dry};
     bool ready_ = false;
@@ -167,6 +174,9 @@ public:
     }
 
     Waiter& waiter() noexcept { return waiter_; }
+    // Drops every input block waiting unanswered (a restarted host: the crashed host's backlog is stale). Their
+    // answers never come, so the engine bypasses those spans as misses.
+    uint64_t skipPending() noexcept { return input_.skipAll(); }
     const RingParams& params() const noexcept { return input_.layout().params; }
     uint64_t faults() const noexcept { return input_.faults() + output_.faults(); }
     // One beat of the host's loop, every pass whether or not a block was waiting (the engine watches it).
