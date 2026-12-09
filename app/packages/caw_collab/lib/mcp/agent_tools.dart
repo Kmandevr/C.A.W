@@ -10,6 +10,7 @@ import '../ids.dart' show rootId;
 import '../tree.dart';
 import '../ops.dart' show InsertOp, MoveOp, Op, SetOp, TextOp;
 import 'agent_guide.dart';
+import 'branch_tools.dart';
 import 'context_tools.dart';
 import 'edits.dart';
 import 'messages.dart';
@@ -32,9 +33,12 @@ const String cawServerInstructionsLead = 'On caw-server these tools read one liv
 /// The connector's tool host, for one AI identity.
 class CawAgentTools implements McpToolHost {
   CawAgentTools({required this.workspace, required this.book, required this.settings, this.agent = AgentIdentity.local,
-      this.renderReplyWait = const Duration(seconds: 60), this.context});
+      this.renderReplyWait = const Duration(seconds: 60), this.context, this.branches});
 
   final AgentWorkspace workspace;
+
+  /// The open project's local branches (caw_branch); null where there are none (caw-server, tests).
+  final AgentBranches? branches;
 
   /// The user's context on this device (persona, about me, files, the user notes); null where there is none
   /// (caw-server, tests).
@@ -284,6 +288,7 @@ class CawAgentTools implements McpToolHost {
           'every tool with an example call and its pitfalls.', inputSchema: _empty, readOnly: true, idempotent: true), null),
       ...moreToolDefs,
       ...nativeToolDefs,
+      (branchTool, null),
       ...mixToolDefs,
       (cawNoteTool, null),
       ...contextToolDefs,
@@ -650,6 +655,9 @@ class CawAgentTools implements McpToolHost {
         return _awaitRender(name == 'caw_render' ? workspace.renderer.render(a) : workspace.renderer.analyse(a), name, caller);
       case 'caw_level' || 'caw_master' || 'caw_mix_check':
         return _mix(name, a, caller);
+      case 'caw_branch':
+        return branchToolCall(a, branches: branches, workspace: workspace, book: book, agent: agent,
+            client: caller.label);
       case 'caw_context':
         final c = workspace.context();
         if (c == null) return ToolResult.error('No project is open in C.A.W');

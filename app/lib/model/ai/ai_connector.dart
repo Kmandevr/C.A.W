@@ -10,6 +10,7 @@ import 'package:caw_collab/net/certificate.dart';
 import 'package:flutter/foundation.dart';
 
 import '../app_state.dart';
+import 'ai_branches.dart';
 import 'ai_context_store.dart';
 import 'ai_history_store.dart';
 import 'ai_render.dart';
@@ -19,11 +20,12 @@ import 'ai_workspace.dart';
 
 class AiConnector extends ChangeNotifier {
   AiConnector._(this.store, this.history, this._settings, this.workspace, this.tunnel, this.context,
-      {required String appVersion, DateTime Function()? clock}) {
+      {required String appVersion, DateTime Function()? clock, AgentBranches? branches}) {
     tunnel.status.addListener(notifyListeners);
     log.enabled = _settings.activityLog;
     book = AgentEditBook(workspace: workspace, settings: () => _settings, clock: clock);
-    tools = CawAgentTools(workspace: workspace, book: book, settings: () => _settings, agent: agent, context: context);
+    tools = CawAgentTools(workspace: workspace, book: book, settings: () => _settings, agent: agent, context: context,
+        branches: branches);
     if (clock != null) tools.messages.clock = clock;
     core = McpServer(
       tools: tools,
@@ -53,9 +55,11 @@ class AiConnector extends ChangeNotifier {
     AiContextStore? context,
     Duration historyDelay = const Duration(seconds: 2),
     DateTime Function()? clock,
+    AgentBranches? branches,
   }) async {
     final c = AiConnector._(store, history ?? AiHistoryStore(null), await store.load(), workspace,
-        tunnel ?? AiTunnel(home: null), context ?? AiContextStore(null), appVersion: appVersion, clock: clock)
+        tunnel ?? AiTunnel(home: null), context ?? AiContextStore(null), appVersion: appVersion, clock: clock,
+        branches: branches)
       .._historyDelay = historyDelay;
     if (c._settings.activityLog) {
       final kept = await c.history.load();
@@ -76,6 +80,7 @@ class AiConnector extends ChangeNotifier {
         history: AiHistoryStore.inDirectory(state.settings.dir),
         context: AiContextStore.inDirectory(state.settings.dir),
         workspace: AppAgentWorkspace(host, renderer: AppAgentRenderer(host)),
+        branches: AppAgentBranches(state),
         tunnel: AiTunnel(home: state.settings.dir == null ? null : Directory('${state.settings.dir!.path}${Platform.pathSeparator}ai-tunnel')),
         appVersion: appVersion,
       );

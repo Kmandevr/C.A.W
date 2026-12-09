@@ -494,7 +494,7 @@ class ProjectLibrary {
   /// The files and folders that belong to project [id], relative to [root] (what [ProjectStorage.delete] removes).
   static List<String> ownedPaths(String id) {
     final s = Platform.pathSeparator;
-    return ['$id.json', ProjectView.fileName(id), RevisionLog.fileName(id), 'restore-points$s$id', 'samples$s$id', 'audio$s$id', 'native-imports$s$id'];
+    return ['$id.json', ProjectView.fileName(id), RevisionLog.fileName(id), 'restore-points$s$id', 'samples$s$id', 'audio$s$id', 'native-imports$s$id', 'branches$s$id'];
   }
 
   /// Moves projects [ids] with their view sidecar, revision log, audio, samples, restore points and imported builds

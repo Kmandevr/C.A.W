@@ -10,6 +10,7 @@ import 'audio_clips.dart';
 import 'audio_edit.dart';
 import 'collab/rights.dart' show sessionOnlyReason;
 import 'project.dart';
+import 'project_branches.dart' show ProjectBranchStore;
 import 'routing.dart';
 import 'song_export.dart' show SongRenderHandle, SongRenderStarter, startNativeSongRender;
 
@@ -275,7 +276,10 @@ extension Freeze on AppState {
     final dir = audioDirectory;
     try {
       if (!await dir.exists()) return;
-      final named = {for (final a in opened.assets) a.path};
+      // Files another branch names (project_branches.dart) are kept too.
+      final branches = storage?.branchesDirectory(opened.id);
+      final named = {for (final a in opened.assets) a.path,
+        if (branches != null) ...await ProjectBranchStore(branches).assetPaths()};
       await for (final f in dir.list()) {
         if (!identical(project, opened)) return;
         final base = f.path.split(RegExp(r'[/\\]')).last;

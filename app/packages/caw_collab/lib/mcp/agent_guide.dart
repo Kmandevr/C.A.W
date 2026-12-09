@@ -23,7 +23,8 @@ Workflow:
    time signature, and the key the notes actually play beside the project's key field).
 2. Before writing parts, read caw_harmony (what sounds, beat by beat and bar by bar, with chord labels and the key)
    and caw_read_notes for the parts you build on. Trust what sounds over the project's key field.
-3. State a plan for the user to confirm: a chord chart by bar, which track, which bars.
+3. State a plan for the user to confirm: a chord chart by bar, which track, which bars. For a big or experimental
+   change, create a branch first (caw_branch) so main stays safe.
 4. Write with the higher-level tools (caw_place, caw_edit_notes, caw_write_pattern, caw_add_track...), in bars and
    beats.
 5. Check: caw_harmony again (does the new part fit the chords?), caw_analyse for levels and the audio's key.
@@ -182,6 +183,12 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_delete': ToolHelp('Delete tracks, clips, devices, unused patterns, lanes, sends or markers, in one edit.',
       '{"ids": ["c0k3x9q2a", "d0k3x9q2a"]}', 'Asks the user. A pattern goes only once no clip plays it (delete them in '
       'the same call).'),
+  'caw_branch': ToolHelp('Branches: before a big or experimental change (a new arrangement, reworking a part, a '
+      'mix pass), create a branch and work there, so main stays safe. Then tell the user they can keep it (merge into '
+      'main) or drop it (discard, or switch back to main), here or in the project menu\'s Branches.',
+      '{"action": "create", "name": "darker chorus"}',
+      'Switch and create ask like an edit; merge and discard ask like a delete. A merge takes each track from the side '
+      'that changed it, the branch\'s where both did (listed as conflicts); replace: true takes the branch whole.'),
   'caw_level': ToolHelp('Measure tracks and set their faders to targets, or balance them, in one edit.',
       '{"targets": [{"track": "t0k3x9q2a", "lufs": -18}, {"track": "t1k3x9q2a", "db": -6, "relative_to": "t0k3x9q2a"}]}',
       'Measures the loop range, else the first 20 s, unless start and end say. A track silent there is skipped. The fader '

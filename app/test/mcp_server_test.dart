@@ -349,7 +349,7 @@ void main() {
         'caw_context', 'caw_read_notes', 'caw_harmony', 'caw_help', 'caw_list_presets', 'caw_component_params', 'caw_device_params',
         'caw_mix_check', 'caw_note', 'caw_music_guide', 'caw_context_files'];
       const destructive = ['caw_apply_edit', 'caw_write_pattern', 'caw_undo_edit', 'caw_edit_notes',
-        'caw_set_automation', 'caw_set_track', 'caw_set_song', 'caw_delete', 'caw_level', 'caw_master'];
+        'caw_set_automation', 'caw_set_track', 'caw_set_song', 'caw_delete', 'caw_level', 'caw_master', 'caw_branch'];
       for (final MapEntry(:key, :value) in tools.entries) {
         expect(value['readOnlyHint'], reads.contains(key), reason: '$key readOnlyHint');
         if (!reads.contains(key)) expect(value['destructiveHint'], destructive.contains(key), reason: '$key destructiveHint');
