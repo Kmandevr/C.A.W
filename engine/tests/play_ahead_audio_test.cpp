@@ -466,6 +466,7 @@ TEST(play_ahead_monitoring_a_group_member_brings_the_group_back_at_once) {
 // inside a callback, with no command from the control thread to wake them. The count-in keeps them out of their cold
 // sleep (PlayAhead::soon), so at the downbeat they are awake and the track goes ahead as after a plain Play.
 TEST(play_ahead_count_in_keeps_the_producers_awake_for_the_downbeat) {
+    AheadScope threads(-1);  // the producer threads themselves, also in the run that fills rings on the callback
     Engine e(48000);
     e.setPlayAhead(true);
     CHECK(ok(e.setProjectJson(projectJson(Song{}))));
