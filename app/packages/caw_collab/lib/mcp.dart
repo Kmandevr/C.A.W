@@ -5,6 +5,8 @@ library;
 
 export 'mcp/agent_guide.dart';
 export 'mcp/agent_tools.dart';
+export 'mcp/bounce_tools.dart';
+export 'mcp/branch_tools.dart';
 export 'mcp/context_tools.dart';
 export 'mcp/edits.dart';
 export 'mcp/http_server.dart';
@@ -18,6 +20,7 @@ export 'mcp/prompt.dart';
 export 'mcp/rpc.dart';
 export 'mcp/server_core.dart';
 export 'mcp/settings.dart';
+export 'mcp/studio_tools.dart';
 export 'mcp/token.dart';
 export 'mcp/tools.dart';
 export 'mcp/workspace.dart';

@@ -123,9 +123,6 @@ class _Host extends FakeAgentHost implements AgentRenderHost {
   final Directory dir;
   @override
   String engineJson(ProjectDoc p) => p.toEngineJson();
-  int settles = 0;
-  @override
-  Future<void> engineSettled() async => settles++;
   @override
   int get sampleRate => _rate;
   @override

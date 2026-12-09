@@ -14,6 +14,7 @@ import '../collab/project_tree.dart';
 import '../project.dart';
 import '../song_export.dart' show SongRenderStarter;
 import 'ai_render.dart';
+import 'ai_studio_render.dart';
 
 /// The built-in components a mastering pass uses.
 const kMasterEq = 'org.caw.eq', kMasterCompressor = 'org.caw.compressor', kMasterLimiter = 'org.caw.limiter';
@@ -85,6 +86,8 @@ class AgentMixTools {
       'caw_level' => _level(a),
       'caw_master' => _master(a),
       'caw_mix_check' => _check(a),
+      'caw_audition' => runAudition(host, starter, a),
+      'caw_compare' => runCompare(this, a),
       _ => throw ArgumentError('unknown tool $tool'),
     };
   }
@@ -166,6 +169,15 @@ class AgentMixTools {
       await dir.delete(recursive: true).catchError((_) => dir);
     }
   }
+
+  /// The span [a] names, as the other tools read it, for caw_compare (ai_studio_render.dart).
+  (AgentRenderSpec, String?) spanOf(Map<String, Object?> a, ProjectDoc p, CollabTree tree) => _span(a, p, tree);
+
+  /// [p] rendered over [spec] and measured in full (the mix as "mix", and each of [layers]): each file's measures and
+  /// loudness, for caw_compare.
+  Future<Map<String, (Map<String, Object?>, double?)>> measureSpan(ProjectDoc p, AgentRenderSpec spec,
+          {List<String> layers = const []}) async =>
+      {for (final e in (await _measure(p, spec, layers: layers, full: true)).entries) e.key: (e.value.m, e.value.lufs)};
 
   static ProjectDoc _copy(ProjectDoc p) =>
       ProjectDoc.fromJson(jsonDecode(jsonEncode(p.toJson())) as Map<String, dynamic>);

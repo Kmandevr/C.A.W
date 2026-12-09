@@ -1247,6 +1247,11 @@ class ProjectDoc {
   String? aiNote;
   static const maxAiNoteChars = 4000;
 
+  /// The local branch this state is (project_branches.dart; owner, 2026-12-09), or null for main. This device's own:
+  /// kept out of the shared tree, and an old project (no field) is main. Its state is the project file's, so the
+  /// file says atomically which branch it holds.
+  String? branch;
+
   /// Project modulation (#161, modulation.dart): modulators and the links from their outputs to any knob.
   List<ModulatorDoc> modulators = [];
   List<ModLinkDoc> modLinks = [];
@@ -1582,6 +1587,7 @@ class ProjectDoc {
         if (assets.isNotEmpty) 'assets': [for (final a in assets) a.toJson()],
         if (musicVideo != null) 'music_video': musicVideo,
         if (aiNote case final n? when n.isNotEmpty) 'ai_note': n,
+        'branch': ?branch,
         if (automationFollowsClips) 'automation_follows_clips': true,
         if (recentAutomation.isNotEmpty) 'recent_automation': recentAutomation,
         if (created != null) 'created': created!.toUtc().toIso8601String(),
@@ -1864,6 +1870,7 @@ class ProjectDoc {
     if (j['ai_note'] case final String n when n.trim().isNotEmpty) {
       project.aiNote = n.length > maxAiNoteChars ? n.substring(0, maxAiNoteChars) : n;
     }
+    if (j['branch'] case final String b when b.isNotEmpty && b.length <= 64) project.branch = b;
     for (final layer in project.layers) {
       for (final clip in layer.audioClips) {
         clip.ensureSeconds(project.bpm);

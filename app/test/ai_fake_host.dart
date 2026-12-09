@@ -43,6 +43,10 @@ class FakeAgentHost implements AgentProjectHost {
   /// What caw_duplicate_project asked for.
   final duplicated = <({String? name, bool open})>[];
 
+  /// The renders' wait for the engine (AgentRenderHost.engineSettled, for the subclasses that render).
+  int settles = 0;
+  Future<void> engineSettled() async => settles++;
+
   @override
   Future<({String id, String name})> duplicateProject({String? name, required bool open}) async {
     duplicated.add((name: name, open: open));

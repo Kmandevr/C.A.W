@@ -366,6 +366,8 @@ extension AppStateProjects on AppState {
       ..lastExport = project.lastExport;
     // Opened as a project is: a checkpoint is a project file, maybe from an older version or naming a stale handle.
     _normalizeOpened(snapshot);
+    // A restore brings the open branch back to that state: it stays on its branch (project_branches.dart).
+    snapshot.branch = project.branch;
     _nextRevision = (RevisionLog.restore, restorePointId);
     project = snapshot;
     // Content ids and files found by their content are no edits (G8): the restore keeps them, so its step and its
@@ -496,7 +498,9 @@ extension AppStateProjects on AppState {
   /// Imports a portable project as a new project ID ([id], else a fresh one) so it cannot overwrite an existing saved
   /// project. [prepare] sees the copy before it opens (a package relinks its unpacked files there).
   Future<void> importProject(ProjectDoc imported, {String? id, void Function(ProjectDoc copy)? prepare}) {
-    final copy = ProjectDoc.fromJson(imported.toJson()..['id'] = id ?? newId('p'))..droppedModules = imported.droppedModules;
+    // A new project starts on main: the branches stay with the project they were made in.
+    final copy = ProjectDoc.fromJson(imported.toJson()..['id'] = id ?? newId('p')..remove('branch'))
+      ..droppedModules = imported.droppedModules;
     prepare?.call(copy);
     return _switchTo(copy);
   }
@@ -505,7 +509,7 @@ extension AppStateProjects on AppState {
   /// (an AI's caw_duplicate_project) it is only saved, and the open project stays. Null when it may not be kept.
   Future<ProjectDoc?> duplicateProject({String? name, bool open = true}) async {
     if (!mayKeepProject) return null;
-    final copy = ProjectDoc.fromJson(project.toJson()..['id'] = newId('p'))..created = null;
+    final copy = ProjectDoc.fromJson(project.toJson()..['id'] = newId('p')..remove('branch'))..created = null;
     copy.name = name ?? '${project.name} copy';
     if (open) {
       await _switchTo(copy);

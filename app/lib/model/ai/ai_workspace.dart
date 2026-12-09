@@ -27,12 +27,15 @@ import '../collab/rights.dart' show sessionOnlyReason;
 import '../device_names.dart';
 import '../field_guides.dart';
 import 'ai_actions.dart';
+import 'ai_bounce.dart' show applyBounce;
 import 'ai_edits.dart';
 import 'ai_mix.dart' show applyLevel, applyMasterChain;
 import 'ai_native.dart';
 import 'ai_music.dart' as music;
 import 'ai_render.dart';
+import 'ai_studio.dart';
 import '../project.dart';
+import '../project_library.dart' show ProjectMeta;
 import '../routing.dart' show ComponentKeyDoc, RoutingPlan;
 import '../routing_edit.dart' show componentKeyParams;
 import '../user_presets.dart';
@@ -138,8 +141,17 @@ List<SlotFamily> slotFamilies(NativeComponentInfo c) {
 }
 
 /// The workspace over an [AgentProjectHost].
-class AppAgentWorkspace implements AgentWorkspace {
+class AppAgentWorkspace implements AgentWorkspace, AgentTransport, AgentProjectLibrary {
   AppAgentWorkspace(this.host, {this.renderer = const UnavailableRenderer()});
+
+  @override
+  Map<String, Object?> cue(AgentPosition at, {bool play = false}) => studioCue(host, at, play: play);
+
+  @override
+  Future<List<Map<String, Object?>>> listProjects() => studioListProjects(host);
+
+  @override
+  Future<AgentWorkspace?> readOnlyProject(String id) => studioReadOnly(host, id, this);
 
   final AgentProjectHost host;
 
@@ -728,6 +740,19 @@ class AppAgentWorkspace implements AgentWorkspace {
   @override
   List<Op> opsFor(AgentAction action, CollabTree current) {
     final copy = ProjectDoc.fromJson(jsonDecode(jsonEncode(host.project.toJson())) as Map<String, dynamic>);
+    // A batch's steps are made in order on the same copy, then diffed once: one edit.
+    if (action is BatchAction) {
+      runBatchSteps(action, (step) => _apply(copy, current, step));
+    } else {
+      _apply(copy, current, action);
+    }
+        final next = ProjectTree.toTree(copy, author: AgentIdentity.local.id);
+    return treeDiff(current, next, author: AgentIdentity.local.id);
+  }
+
+  /// [action] made on [copy] (the project the AI's edit is made on), [current] the open project's tree.
+  void _apply(ProjectDoc copy, CollabTree current, AgentAction action) {
+    final before = {for (final l in copy.layers) l.id};
     switch (action) {
       case AddTrackAction(:final templateId, :final name, :final preset) when templateId?.startsWith('instrument:') ?? false:
         final t = instrumentTemplates().where((t) => t.id == templateId).firstOrNull;
@@ -857,6 +882,8 @@ class AppAgentWorkspace implements AgentWorkspace {
           l.audioClips.add(AudioClipDoc(id: audio.clipId ?? newId('ac'), assetId: asset.id, startSteps: audio.atStep ?? 0,
               lengthSeconds: asset.seconds, name: audio.name));
         }
+      case BounceAction():
+        applyBounce(copy, action);
       case SetDeviceAction(:final device, :final preset, :final bypass, :final key, :final clearKey):
         final use = _devices(copy).where((d) => d.uid == device).firstOrNull;
         if (use == null) throw ArgumentError('No device $device (caw_context lists them)');
@@ -888,6 +915,12 @@ class AppAgentWorkspace implements AgentWorkspace {
         applyMasterChain(copy, action);
       case SetTempoAction():
         applySetTempo(copy, action, host.view);
+      case ArrangeAction():
+        applyArrange(copy, action);
+      case ModulateAction():
+        applyModulate(copy, current, action, host.components);
+      case BatchAction():
+        throw ArgumentError('a batch holds no batch');
       case SetAutomationAction():
         applySetAutomation(copy, current, action, host.view, (component, param) {
           final p = host.components.where((c) => c.id == component).firstOrNull?.parameters
@@ -896,13 +929,10 @@ class AppAgentWorkspace implements AgentWorkspace {
         });
     }
     if (action case AddTrackAction(:final parent?)) {
-      final before = {for (final l in host.project.layers) l.id};
       for (final l in [for (final l in copy.layers) if (!before.contains(l.id) && l.parentId == null) l]) {
         _moveTrack(copy, current, l, parent);
       }
     }
-        final next = ProjectTree.toTree(copy, author: AgentIdentity.local.id);
-    return treeDiff(current, next, author: AgentIdentity.local.id);
   }
 
   /// Whether [a] changes more of its clip than the take.
@@ -994,9 +1024,29 @@ class InstrumentTemplate {
 }
 
 /// [AgentProjectHost] over the running app.
-class AppStateAgentHost implements AgentProjectHost, AgentRenderHost {
+class AppStateAgentHost implements AgentProjectHost, AgentRenderHost, AgentStudioHost {
   AppStateAgentHost(this.state);
   final AppState state;
+
+  @override
+  void cueTransport(double step, {required bool play}) {
+    state.seekTo(step);
+    if (play && !state.meters.playing) state.togglePlay();
+  }
+
+  @override
+  Future<List<ProjectMeta>> savedProjects() async {
+    final library = state.storage?.library;
+    return library == null ? const [] : await library.refresh();
+  }
+
+  @override
+  Future<ProjectDoc?> readSavedProject(String id) async {
+    final library = state.storage?.library;
+    // Only an id the library lists: never a path the AI makes up.
+    if (library == null || !(await library.refresh()).any((m) => m.id == id)) return null;
+    return readProjectFileForAgent('${library.root.path}${Platform.pathSeparator}$id.json');
+  }
 
   @override
   ProjectDoc get project => state.project;
