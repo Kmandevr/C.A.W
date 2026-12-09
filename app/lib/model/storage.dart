@@ -509,6 +509,10 @@ class ProjectStorage {
   /// The drum pads' own WAVs the user picked (`DrumSampleImport`), app-wide beside the projects folder.
   Directory get drumSamplesDirectory => Directory('${_root.parent.path}${Platform.pathSeparator}drum_samples');
 
+  /// The project's local branches (project_branches.dart): each branch's state and branch point, and their list.
+  Directory branchesDirectory(String projectId) => Directory(
+    '${_root.path}${Platform.pathSeparator}branches${Platform.pathSeparator}${_validatedProjectId(projectId)}');
+
   /// Built C++ libraries that came in a project package (they load only once the user trusts each one).
   Directory nativeImportsDirectory(String projectId) => Directory(
     '${_root.path}${Platform.pathSeparator}native-imports${Platform.pathSeparator}${_validatedProjectId(projectId)}');
@@ -535,6 +539,8 @@ class ProjectStorage {
       if (await video.exists()) await video.delete(recursive: true);
       final builds = nativeImportsDirectory(id);
       if (await builds.exists()) await builds.delete(recursive: true);
+      final branches = branchesDirectory(id);
+      if (await branches.exists()) await branches.delete(recursive: true);
     }
   }
 

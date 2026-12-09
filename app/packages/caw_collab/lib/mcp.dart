@@ -5,6 +5,8 @@ library;
 
 export 'mcp/agent_guide.dart';
 export 'mcp/agent_tools.dart';
+export 'mcp/bounce_tools.dart';
+export 'mcp/branch_tools.dart';
 export 'mcp/context_tools.dart';
 export 'mcp/edits.dart';
 export 'mcp/http_server.dart';

@@ -19,6 +19,7 @@ import '../collab/project_tree.dart';
 import '../project.dart';
 import '../song_export.dart' show SongRenderStarter, startNativeSongRender;
 import 'ai_actions.dart';
+import 'ai_bounce.dart' show agentBounce;
 import 'ai_mix.dart' show AgentMixTools, mixOutcome;
 import 'ai_music.dart' show soundingNotes, trackSounds;
 import 'music_theory.dart';
@@ -138,7 +139,7 @@ String safeFileName(String s) {
 }
 
 /// [AgentRenderer] over the app's song render.
-class AppAgentRenderer implements AgentRenderer, AgentMixer {
+class AppAgentRenderer implements AgentRenderer, AgentMixer, AgentBouncer {
   AppAgentRenderer(this.host, {this.agent = AgentIdentity.local, SongRenderStarter? starter, DateTime Function()? clock})
       : _starter = starter ?? startNativeSongRender,
         _clock = clock ?? DateTime.now;
@@ -159,6 +160,10 @@ class AppAgentRenderer implements AgentRenderer, AgentMixer {
   @override
   Future<RenderOutcome> mix(String tool, Map<String, Object?> a) =>
       _once(() => mixOutcome(() => AgentMixTools(host, _starter).run(tool, a)));
+
+  /// caw_bounce (ai_bounce.dart), one render at a time like the others.
+  @override
+  Future<RenderOutcome> bounce(Map<String, Object?> a) => _once(() => agentBounce(host, _starter, a, now: _clock()));
 
   Future<RenderOutcome> _once(Future<RenderOutcome> Function() f) async {
     if (_busy) return const RenderOutcome.unavailable('Another render is running: one at a time, try again when it ends');

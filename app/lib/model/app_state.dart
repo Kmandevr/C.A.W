@@ -50,6 +50,7 @@ import 'pattern_templates.dart';
 import 'templates.dart';
 import 'easter_eggs.dart';
 import 'project_names.dart';
+import 'project_branches.dart';
 import 'collab/project_ops.dart';
 import 'collab/agent_sink.dart' show AgentSessionSink;
 import 'collab/rights.dart' show SessionCopyGate, SessionCopyRefused;
@@ -62,6 +63,7 @@ part 'app_state/assets.dart';
 part 'app_state/library.dart';
 part 'app_state/arrange.dart';
 part 'app_state/collab_song.dart';
+part 'app_state/branches.dart';
 
 /// A request to bring the views (Arrange, an open piano roll) back to [step] (sixteenth steps): the transport's ⏮.
 /// [always] (a double tap, Ctrl+Home: the project start) scrolls them there; otherwise (one tap, the loop start) a

@@ -25,6 +25,7 @@ import '../platform/system_bars.dart';
 import 'audio_file_actions.dart' show AudioSource, importAudioSources;
 import 'ai/ai_activity_panel.dart';
 import 'ai/ai_helper_sheet.dart';
+import 'branches_sheet.dart';
 import 'arranger_screen.dart';
 import 'audio_record_ui.dart';
 import 'background_playback_ui.dart';
@@ -839,7 +840,11 @@ class _TransportBar extends StatelessWidget {
                 const Text('C.A.W', style: TextStyle(fontSize: 11, letterSpacing: 2, color: Neon.dim, fontWeight: FontWeight.w800)),
                 Row(children: [
                   Flexible(
-                    child: Text(p.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                    child: Text.rich(TextSpan(text: p.name, children: [
+                      // The open local branch, subtly (project_branches.dart).
+                      if (p.branch case final b?)
+                        TextSpan(text: ' · $b', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Neon.dim)),
+                    ]), overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                   ),
                   const Icon(Icons.arrow_drop_down, color: Neon.dim),
                 ]),
@@ -1073,6 +1078,18 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
               Navigator.pop(context);
               final ai = AiApp.current.value;
               if (outer.mounted && ai != null) showAiHelperSheet(outer, ai, settings: s.settings);
+            },
+          ),
+          // Local branches, beside Live session and AI helper (owner, 2026-12-09).
+          ListTile(
+            key: const ValueKey('project-branches'),
+            enabled: keep,
+            leading: const Icon(Icons.call_split, color: Neon.green),
+            title: const Text('Branches…'),
+            subtitle: Text(branchesSummary(s), style: const TextStyle(color: Neon.dim)),
+            onTap: () {
+              Navigator.pop(context);
+              if (outer.mounted) showBranchesSheet(outer, s);
             },
           ),
           if (!keep)
