@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../blobs.dart';
+import '../chat.dart';
 import '../codec.dart';
 import '../ids.dart';
 import '../limits.dart';
@@ -229,6 +230,20 @@ final class UndoRequest extends ClientMessage {
   String get type => 'undo';
   @override
   Map<String, Object?> body() => {'author': author, 'seqs': seqs, 'clientSeq': clientSeq, if (as != null) 'as': as};
+}
+
+/// A chat message (protocol 1.2; chat.dart): [counter] grows with each one this member sends (its refusal names it);
+/// the host stamps the member it admitted ([ChatEntry.member]), never trusting a sender field. [as] sends as one of
+/// the sender's AI agents.
+final class ChatSend extends ClientMessage {
+  const ChatSend({required int epoch, required this.counter, required this.text, this.as}) : super(epoch);
+  final int counter;
+  final String text;
+  final String? as;
+  @override
+  String get type => 'chat';
+  @override
+  Map<String, Object?> body() => {'n': counter, 'text': text, if (as != null) 'as': as};
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -579,6 +594,39 @@ final class UndoAnswer extends HostMessage {
       };
 }
 
+/// Chat messages (protocol 1.2), sent to every member who said 1.2, the sender too: one as it is posted, or the
+/// recent ones ([history]) after a welcome. Kept in memory only, on both sides.
+final class ChatNotice extends HostMessage {
+  const ChatNotice({required int epoch, required this.entries, this.history = false}) : super(epoch);
+  final List<ChatEntry> entries;
+  final bool history;
+  @override
+  String get type => 'chat';
+  @override
+  Map<String, Object?> body() => {'entries': [for (final e in entries) e.toJson()], if (history) 'history': true};
+}
+
+/// The host refused this member's chat message [counter]: [reason] is one of the constants below.
+final class ChatRefused extends HostMessage {
+  const ChatRefused({required int epoch, required this.counter, required this.reason, required this.message}) : super(epoch);
+  final int counter;
+  final String reason, message;
+
+  /// Empty, too long, or holding control or direction characters ([chatTextProblem]).
+  static const invalid = 'invalid';
+
+  /// Faster than [ChatSettings.perSecond] allows.
+  static const rate = 'rate';
+
+  /// The sender may not chat as that agent.
+  static const permission = 'permission';
+
+  @override
+  String get type => 'chat_refused';
+  @override
+  Map<String, Object?> body() => {'n': counter, 'reason': reason, 'message': message};
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Codec
 
@@ -765,6 +813,10 @@ ClientMessage _client(Object? v, CollabLimits limits) {
       return UndoRequest(
           epoch: epoch, author: author, clientSeq: cs, as: _agentField(v, 'as'),
           seqs: [for (final s in seqs) if (s is int && s > 0) s else _bad('a seq is malformed')]);
+    case 'chat':
+      final text = _f<String>(v, 'text');
+      if (text.length > maxChatChars * 2 + 64) _bad('a chat message is too long');
+      return ChatSend(epoch: epoch, counter: _seqField(v, 'n'), text: text, as: _agentField(v, 'as'));
     default:
       _bad('unknown message ${v['t']}');
   }
@@ -861,6 +913,14 @@ HostMessage _host(Object? v, CollabLimits limits) {
       return UndoAnswer(
           epoch: epoch, clientSeq: _seqField(v, 'clientSeq'), done: _f<bool>(v, 'done'), reason: reason, message: message,
           seqs: [for (final s in seqs) if (s is int && s > 0) s else _bad('a seq is malformed')]);
+    case 'chat':
+      final l = _f<List>(v, 'entries');
+      if (l.length > maxChatHistory) _bad('over $maxChatHistory chat messages');
+      return ChatNotice(epoch: epoch, entries: [for (final e in l) ChatEntry.fromJson(e)], history: _opt<bool>(v, 'history') ?? false);
+    case 'chat_refused':
+      final reason = _f<String>(v, 'reason'), message = _f<String>(v, 'message');
+      if (reason.length > 64 || message.length > 1024) _bad('a chat refusal is too long');
+      return ChatRefused(epoch: epoch, counter: _seqField(v, 'n'), reason: reason, message: message);
     default:
       _bad('unknown message ${v['t']}');
   }

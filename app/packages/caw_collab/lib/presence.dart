@@ -205,6 +205,9 @@ class PresenceHub {
   /// The members with presence.
   Iterable<String> get members => _members.keys;
 
+  /// [member]'s avatar as it shows now, or null.
+  Avatar? avatarOf(String member) => _members[member]?.avatar;
+
   /// The nodes [member] holds a live lock on.
   Set<String> locksOf(String member, int now) {
     _expire(now);

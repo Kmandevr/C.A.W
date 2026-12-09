@@ -662,6 +662,45 @@ void main() {
     r = book.submit(book.preview(cpp), label: 'x', tool: 'caw_apply_edit', agent: AgentIdentity.local, client: 'T');
     expect(r.status, RequestStatus.applied);
   });
+
+  group('chat as agents', () {
+    test('a member\'s agents share its chat rate, and their refusals go to them, not to the member', () async {
+      final rig = newRig();
+      final host = await join(rig, hostKey);
+      final kim = await join(rig, kimKey);
+      final log = ChatLog(self: kimKey.memberId);
+      final feed = kim.client.onSideMessage!;
+      kim.client.onSideMessage = (m) {
+        feed(m);
+        if (m is ChatNotice) log.apply(m);
+        if (m is ChatRefused) log.refused(m);
+      };
+      final ais = [for (var i = 0; i < 4; i++) await kim.agents.bring('agent$i', 'AI $i')];
+      await pump(rig);
+      expect(ais.every((a) => a.status == AgentStatus.joined), isTrue);
+      // Four agents, two messages each, within one moment: one bucket of 5 (the default burst), Kim's.
+      for (var round = 0; round < 2; round++) {
+        for (final a in ais) {
+          kim.client.sendSide((e) => log.send(e, 'from ${a.id} $round', as: a.id));
+        }
+      }
+      await pump(rig);
+      final heard = [for (final n in host.notices.whereType<ChatNotice>()) ...n.entries];
+      expect(heard.length, 5);
+      expect(heard.map((e) => e.member).toSet(), ais.map((a) => a.id).toSet(), reason: 'stamped as the agents');
+      expect(kim.notices.whereType<ChatRefused>().map((r) => r.reason), List.filled(3, ChatRefused.rate));
+      // Kim's own messages share it too: the bucket is empty.
+      kim.client.sendSide((e) => log.send(e, 'me'));
+      await pump(rig);
+      expect(kim.notices.whereType<ChatRefused>().length, 4);
+      expect(log.problem, isNotNull, reason: 'Kim\'s own refusal is Kim\'s');
+      // The agents' refusals landed on the agents that sent those messages, none on Kim before her own.
+      expect([for (final a in ais) if (log.agentProblem(a.id) != null) a.id].length, 3);
+      log.send(1, 'next');
+      expect(log.problem, isNull);
+      expect([for (final a in ais) if (log.agentProblem(a.id) != null) a.id].length, 3);
+    });
+  });
 }
 
 class _Recorder implements ClientTransport {

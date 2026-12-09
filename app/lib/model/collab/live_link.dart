@@ -72,7 +72,7 @@ class ReconnectBackoff {
       reason == Refused.wrongPassword ? 'The password is wrong.' : 'The session ended, or the host removed you.';
 }
 
-class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink {
+class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink, ChatLink {
   LiveCollabLink({
     required this.hosting,
     required this.discovery,
@@ -157,6 +157,7 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink {
   Timer? _ticker;
   PresenceView _presence = PresenceView();
   final _sender = PresenceSender();
+  ChatLog _chat = ChatLog();
   CollabAssets? _assets;
   BlobUploader? _uploader;
   AgentMembers? _agents;
@@ -275,6 +276,35 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink {
       locks: p?.locks ?? const [], recording: p?.recording, selection: p?.selection ?? const []);
 
   String _myName = '';
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Chat (memory only)
+
+  @override
+  List<ChatEntry> get chat => _phase == SessionPhase.hosting || _phase == SessionPhase.joined ? _chat.entries : const [];
+  @override
+  int get chatUnread => _chat.unread;
+  @override
+  void markChatRead() => _chat.markRead();
+  @override
+  bool get chatAvailable => _client?.hostSupportsChat ?? false;
+  @override
+  String? get chatProblem => _chat.problem;
+  @override
+  String? agentChatProblem(String agent) => _chat.agentProblem(agent);
+
+  @override
+  String? sendChat(String text, {String? as}) {
+    final c = _client;
+    if (c == null || (_phase != SessionPhase.hosting && _phase != SessionPhase.joined)) return 'You are not in a session.';
+    if (!c.hostSupportsChat) return 'The host runs an older C.A.W without chat.';
+    final t = normalizeChatText(text);
+    final problem = chatTextProblem(t);
+    if (problem != null) return problem;
+    if (!c.sendSide((epoch) => _chat.send(epoch, t, as: as))) return 'Not connected to the host right now: try again in a moment.';
+    _changed();
+    return null;
+  }
 
   // ---------------------------------------------------------------------------------------------------------------
   // Hosting
@@ -577,8 +607,10 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink {
         password: password);
     _presence = PresenceView(self: id.memberId);
     _presence.onChange = (_) => _changed();
+    _chat = ChatLog(self: id.memberId)..onChange = _changed;
     _agents?.close();
-    _agents = AgentMembers(client: client, key: id.deviceKey)..onChange = _changed;
+    final agents = _agents = AgentMembers(client: client, key: id.deviceKey)..onChange = _changed;
+    _chat.ownAgents = (m) => agents.ownerOf(m) == id.memberId;
     client.onJoined = () {
       _ownerId = client.owner;
       _hold(client);
@@ -594,6 +626,8 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink {
     client.onSideMessage = (m) {
       if (m is PresenceNotice) _presence.apply(m);
       if (m is LockAnswer) _sender.answer(m);
+      if (m is ChatNotice) _chat.apply(m);
+      if (m is ChatRefused) _chat.refused(m);
       _agents?.receive(m);
       _assets?.fetcher.receive(m);
       _uploader?.receive(m);
@@ -902,6 +936,7 @@ class LiveCollabLink implements CollabLink, SongLink, AgentLink, NetworkLink {
     }
     _assets = null;
     _presence.clear();
+    _chat.clear();
     _invites.clear();
     _sessionId = null;
     _ownerId = null;

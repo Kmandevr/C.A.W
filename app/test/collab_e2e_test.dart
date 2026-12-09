@@ -2,7 +2,7 @@
 // a temp data dir and a free port, and two headless devices (the owner, and a member invited through the host's
 // `--invite` link) that each edit a ProjectDoc through ProjectDocOps.applyOp and send the change to the host over the
 // pinned TLS WebSocket. They converge on concurrent edits, an undo undoes only its maker's change, a member without
-// the grant is refused and nothing diverges, a blob goes up and comes down hash-checked, presence is seen, a client
+// the grant is refused and nothing diverges, a blob goes up and comes down hash-checked, presence and chat are seen, a client
 // that dropped catches up, and the host is killed (SIGKILL) and restarted from its data dir.
 //
 // The host is started with `dart run caw_collab:caw_host`, or with the compiled program named by CAW_HOST_EXE. Every
@@ -119,6 +119,7 @@ class Device {
         invite: invite);
     client.onSideMessage = (m) {
       if (m is PresenceNotice) presenceView.apply(m);
+      if (m is ChatNotice) chat.apply(m);
       uploader.receive(m);
       fetcher?.receive(m);
     };
@@ -143,6 +144,7 @@ class Device {
   late final Timer _ticker;
   final presenceView = PresenceView(knobLiveMs: 60000);
   final presenceSender = PresenceSender(minIntervalMs: 0);
+  late final chat = ChatLog(self: key.memberId);
   late final BlobUploader uploader;
   BlobFetcher? fetcher;
   SessionBlobCache? cache;
@@ -409,6 +411,14 @@ void main() {
     expect(owner.presenceView.liveValue(ownerDevice, 'gain'), (bea.id, 0.33));
     expect(owner.presenceView.selecting('tbass0001'), [bea.id]);
 
+    // ---- Chat: Bea's message reaches the owner (and her, as its echo), stamped by the host with her member id.
+    expect(bea.client.hostSupportsChat, isTrue);
+    expect(bea.client.sendSide((e) => bea.chat.send(e, 'Bass from bar 9?')), isTrue);
+    await until(() => owner.chat.entries.isNotEmpty && bea.chat.entries.isNotEmpty, 'bea\'s chat message at both');
+    expect(owner.chat.entries.single.member, bea.id);
+    expect(owner.chat.entries.single.text, 'Bass from bar 9?');
+    expect([owner.chat.unread, bea.chat.unread], [1, 0]);
+
     // ---- A dropped client catches up: Bea is offline while the owner edits, and edits herself (held as drafts).
     await bea.disconnect();
     owner.edit([
@@ -424,6 +434,7 @@ void main() {
     await converged('bea reconnected and caught up');
     expect(bea.doc.layers.map((l) => l.id), contains('tkeys0001'));
     expect(owner.doc.layers.firstWhere((l) => l.id == 'tlead0001').pan, 0.3, reason: 'her offline edit reached the owner');
+    expect(bea.chat.entries.length, 1, reason: 'the history her welcome brought repeats nothing she had');
 
     // ---- The host is killed (no clean shutdown) and restarted from its data dir; both reconnect and converge.
     final seqBefore = owner.client.confirmedSeq;

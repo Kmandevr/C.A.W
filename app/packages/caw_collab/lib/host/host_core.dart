@@ -12,6 +12,7 @@ import '../codec.dart';
 import '../ids.dart';
 import '../limits.dart';
 import '../ops.dart';
+import '../chat.dart';
 import '../presence.dart';
 import '../schema.dart';
 import '../tree.dart';
@@ -242,6 +243,9 @@ class HostCore {
 
   /// Who is here and what they are doing, and the soft locks (never stored).
   late final presence = PresenceHub(settings.presence);
+
+  /// The session's text chat: the recent messages in memory only (never stored, cleared when the session ends).
+  late final chat = ChatHub(settings.chat, random);
 
   /// Chunked blob uploads and fetches.
   late final blobTransfer = BlobHost(settings.blobTransfer);
@@ -614,6 +618,10 @@ class HostCore {
         final m = c.member;
         if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
         _deliver(presence.lock(_epoch, m, message, now, _rules));
+      case ChatSend():
+        final m = c.member;
+        if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
+        _chat(connection, c, m, message, now);
       case BlobQuery():
         final m = c.member;
         if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
@@ -824,7 +832,33 @@ class HostCore {
       if (supportsAgents(c.protocol) || agents.ownerOf(n.member) == null) outbox.send(connection, n);
     }
     _agentSnapshot(connection, c);
+    if (supportsChat(c.protocol)) {
+      final history = chat.snapshot(_epoch);
+      if (history != null) outbox.send(connection, history);
+    }
     _sendSessionUpdates();
+  }
+
+  /// A chat message from [member] (or its agent): anyone admitted may chat, viewers included (owner: every member
+  /// of the session); stamped with the member the host admitted and fanned out to every member who speaks 1.2, the
+  /// sender too. Kept in memory only: never in the log, a snapshot or the meta records.
+  void _chat(String connection, _Conn c, String member, ChatSend m, int now) {
+    if (!supportsChat(c.protocol)) return;
+    final who = m.as == null ? member : _ownAgent(member, m.as!);
+    if (who == null || (who == member && !permissions.canView(member))) {
+      outbox.send(connection, ChatRefused(
+          epoch: _epoch, counter: m.counter, reason: ChatRefused.permission, message: 'You can\'t chat as that member.'));
+      return;
+    }
+    final name = presence.avatarOf(who)?.name ?? agents[who]?.name;
+    // A member's AIs share its rate: they can't multiply it.
+    final out = chat.post(_epoch, who, m, now, name: name == null || name.isEmpty ? null : name, rateKey: agents.ownerOf(who) ?? who);
+    if (out.refused != null) outbox.send(connection, out.refused!);
+    final n = out.notice;
+    if (n == null) return;
+    for (final e in _conns.entries) {
+      if (e.value.member != null && supportsChat(e.value.protocol)) outbox.send(e.key, n);
+    }
   }
 
   void _useInvite(String hash) {
@@ -1321,6 +1355,7 @@ class HostCore {
       outbox.close(id, Refused.staleHost);
     }
     _conns.clear();
+    chat.clear();
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -1341,6 +1376,7 @@ class HostCore {
         _fanOut(n, except: n.member);
       }
       _deliver(presence.flushAll(_epoch, now, _rules));
+      chat.expire(now);
       blobTransfer.sweep(now);
     }
     for (final m in [_tries, _joins, _resumes, _invitesMade, _agentAsks]) {
@@ -1371,6 +1407,7 @@ class HostCore {
     _sync();
     _state = HostState.ended;
     presence.clear();
+    chat.clear();
     agents.clear();
     blobTransfer.clear();
     _writeSnapshot();
@@ -1416,6 +1453,7 @@ class HostCore {
     _conns.clear();
     storage.purge();
     presence.clear();
+    chat.clear();
     blobTransfer.clear();
     _state = HostState.purged;
   }
