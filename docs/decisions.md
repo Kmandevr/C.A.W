@@ -6,6 +6,12 @@ updated: 2026-12-09
 
 # Decisions
 
+## 2026-12-09: A scheduled play start (owner-approved proposal; the details are Claude's choices)
+
+- **Owner-approved:** a new `caw_engine_play_at_time(e, step, time_ns)`, the inverse of `caw_engine_position_at`, so a start is sample-accurate on the MIDI clock instead of whenever a queued command lands (for playing together; the session protocol and UI are not built).
+- **Chosen:** C API 56 ([engine](engine.md#scheduled-start-api-56)). The time is on the callback-start clock `position_at` reads (no output latency: the caller subtracts its own), the start is the first sample at or after it, and the wait reuses the count-in's path without clicks, so cancelling, previews, tails, play-ahead and the mix pool behave as they do during a count-in. The return value stays the queue status of the other transport calls; lateness is a separate reading, `caw_engine_play_at_time_late` (ns late when taken, 0 on time, -1 not taken yet), so a host can tell a peer how far off it started.
+- **Chosen (Claude, small):** while playing, a scheduled start stops the transport as a Stop does and then waits, rather than jumping at the time (a jump fades the old position out over 5 ms first, which would land late); while paused, the pause ends silently first. A time outside [0, 2^62] ns is clamped.
+
 ## 2026-12-09: Local project branches (owner's decision; the details are Claude's choices)
 
 - **Owner (2026-12-09):** "local branches that can be merged back so you can do experimentation without accidentally breaking something": a project can have branches on the device, each a full copy of the song; create, switch, merge into main, discard; `caw_branch` for the AI, whose guide says to branch before big or experimental changes; a minimal Branches… sheet in the project menu.

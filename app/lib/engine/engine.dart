@@ -1038,6 +1038,16 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
   /// Plays from [step] sixteenth steps into the project loop (fractions allowed); outside it, from 0.
   bool playAt(double step) => _b.playAt(_handle, step) == 1;
 
+  /// A scheduled start (API 56): plays from [step] (as [playAt]) at the first sample whose time on [midiClockNs]
+  /// (the clock [positionAt] reads, without the output latency) is at or after [timeNs]; silent until then. A time
+  /// already reached starts at once ([playAtTimeLate] says by how much). While playing it first stops as [stop] does.
+  /// A stop, pause or another play before the time cancels it.
+  bool playAtTime(double step, int timeNs) => _b.playAtTime(_handle, step, timeNs) == 1;
+
+  /// How late (ns) the last scheduled start was when the audio thread took it (0: on time); -1 before it has taken
+  /// the last [playAtTime] sent.
+  int get playAtTimeLate => _b.playAtTimeLate(_handle);
+
   /// Clicks [beats] beats at the tempo, then plays from [step] (the recording count-in); a stop cancels it.
   bool playCountIn(double step, int beats) => _b.playCountIn(_handle, step, beats) == 1;
 

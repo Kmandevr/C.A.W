@@ -765,7 +765,8 @@ Engine::AheadRoute Engine::aheadRoute(const Cmd& c) noexcept {
             // A jump while playing: tracks whose history holds where it lands play on from there (aheadRewind) and
             // keep their rings; the rest are dropped as before.
             // (A count-in asked while playing is ignored: that Play is a jump too, #317.)
-            const bool jump = playing_ && !paused_;  // frozen, a Play ends the pause and starts as from a stop
+            // (A scheduled start, API 56, stops first and starts as from a stop: no jump.)
+            const bool jump = playing_ && !paused_ && !c.scheduled;  // frozen, a Play ends the pause and starts as from a stop
             if (jump) {
                 aheadRewindMark(c);
             } else {

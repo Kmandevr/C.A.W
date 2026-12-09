@@ -580,6 +580,25 @@ bool Engine::playCountIn(double fromStep, int beats, bool bars) {
     return true;
 }
 
+// API 56: the time is clamped to [0, 2^62] ns so the audio thread's arithmetic on it cannot overflow (a time before
+// the clock's zero is simply late; 2^62 ns is about 146 years).
+bool Engine::playAtTime(double fromStep, int64_t timeNs) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    drainRetired();
+    Cmd c;
+    c.type = Cmd::Play;
+    c.fromStep = fromStep;
+    c.scheduled = true;
+    c.startNs = std::clamp<int64_t>(timeNs, 0, int64_t{1} << 62);
+    c.playCount = playCount_ + 1;
+    c.touchStamp = touchCounter_;
+    scheduleLate_.store(-1, std::memory_order_relaxed);  // before the send, so the audio thread's answer is not lost
+    if (!send(c)) return false;
+    playCount_ = c.playCount;
+    loudness_->requestReset();
+    return true;
+}
+
 bool Engine::setMetronome(bool on) {
     std::lock_guard<std::mutex> lock(ctl_);
     Cmd c;
