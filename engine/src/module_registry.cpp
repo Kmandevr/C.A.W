@@ -693,16 +693,21 @@ ModuleLoadResult ModuleRegistry::addForeign(const ModuleDescriptor& descriptor, 
 }
 
 bool ModuleRegistry::removeForeign(std::string_view id) {
-    for (const ModuleRegistration& r : registrations_)
-        if (r.descriptor && r.descriptor->id == id) return r.foreignCreate && unload(id);
+    for (auto it = registrations_.begin(); it != registrations_.end(); ++it) {
+        if (!it->descriptor || it->descriptor->id != id) continue;
+        // Only a foreign entry, and only once the registration's own reference is the only one: no instance lives.
+        if (!it->foreignCreate || it->foreignOwner.use_count() != 1) return false;
+        registrations_.erase(it);
+        return true;
+    }
     return false;
 }
 
 bool ModuleRegistry::unload(std::string_view id) {
     for (auto it = registrations_.begin(); it != registrations_.end(); ++it) {
-        if (!it->descriptor || it->descriptor->id != id || !(it->component || it->foreignCreate)) continue;
+        if (!it->descriptor || it->descriptor->id != id || !it->component) continue;
         // The registration's own reference is the only one: no instance still uses the component.
-        if (it->component ? it->component.use_count() != 1 : it->foreignOwner.use_count() != 1) return false;
+        if (it->component.use_count() != 1) return false;
         registrations_.erase(it);
         return true;
     }
@@ -905,9 +910,13 @@ std::unique_ptr<ModuleProcessor> ModuleRegistry::create(std::string_view id) con
             }
         }
         if (registration.foreignCreate) {
-            // The loader's instance holds a copy of foreignOwner, so the entry can't unload under it.
+            // The instance must hold a copy of foreignOwner, so the entry can't be removed under it: one that took
+            // none is refused (control thread, under the registry's lock, so nothing else adds a reference meanwhile).
+            const long before = registration.foreignOwner.use_count();
             std::unique_ptr<ModuleProcessor> processor = registration.foreignCreate(registration.foreignOwner);
-            if (!processor || !moduleDescriptorsMatch(processor->descriptor(), *registration.descriptor)) return {};
+            if (!processor || registration.foreignOwner.use_count() <= before ||
+                !moduleDescriptorsMatch(processor->descriptor(), *registration.descriptor))
+                return {};
             return processor;
         }
         if (!registration.factory) continue;

@@ -60,6 +60,19 @@ std::unique_ptr<ModuleProcessor> createDouble(const std::shared_ptr<void>& owner
     }
 }
 std::unique_ptr<ModuleProcessor> createNothing(const std::shared_ptr<void>&) noexcept { return {}; }
+// Breaks the contract: its instance keeps no copy of the owner, so an unload could free the bundle under it.
+class OwnerlessProcessor final : public ModuleProcessor {
+public:
+    const ModuleDescriptor& descriptor() const noexcept override { return kForeign; }
+    void process(const StereoProcessBlock&) noexcept override {}
+};
+std::unique_ptr<ModuleProcessor> createOwnerless(const std::shared_ptr<void>&) noexcept {
+    try {
+        return std::make_unique<OwnerlessProcessor>();
+    } catch (...) {
+        return {};
+    }
+}
 ModuleProcessor* makeBuiltin() noexcept { return nullptr; }
 
 bool ok(const std::string& result) { return result.find("\"ok\":true") != std::string::npos; }
@@ -110,6 +123,18 @@ TEST(foreign_registration_create_failure_returns_null) {
     CHECK(registry.create(kForeignId) == nullptr);
 }
 
+TEST(foreign_registration_refuses_an_instance_that_keeps_no_copy_of_the_owner) {
+    ModuleRegistry registry;
+    auto bundle = std::make_shared<Bundle>();
+    std::weak_ptr<Bundle> watch = bundle;
+    CHECK(registry.addForeign(kForeign, std::move(bundle), &createOwnerless).success);
+    auto instance = registry.create(kForeignId);
+    CHECK(instance == nullptr);  // refused: nothing would keep the bundle loaded under it
+    // So no instance can outlive the bundle: with none alive the entry leaves and the bundle is freed.
+    CHECK(registry.removeForeign(kForeignId));
+    CHECK(watch.expired());
+}
+
 TEST(foreign_registration_unload_waits_for_instances_then_frees_the_owner) {
     const int before = Bundle::alive;
     {
@@ -122,12 +147,15 @@ TEST(foreign_registration_unload_waits_for_instances_then_frees_the_owner) {
         auto instance = registry.create(kForeignId);
         CHECK(instance != nullptr);
         CHECK(!registry.removeForeign(kForeignId));  // a live instance keeps the entry and its owner
-        CHECK(!registry.unload(kForeignId));          // the generic unload keeps the same rule
         CHECK(registry.find(kForeignId) != nullptr);
         CHECK(!watch.expired());
 
         instance.reset();
-        CHECK(registry.unload(kForeignId));  // the app's unload path takes a foreign entry too
+        // The generic unload (the app's, caw_engine_unload_component) is for loaded components only: a foreign
+        // entry leaves only through its loader, so the loader's own bookkeeping can't go stale.
+        CHECK(!registry.unload(kForeignId));
+        CHECK(registry.find(kForeignId) != nullptr);
+        CHECK(registry.removeForeign(kForeignId));
         CHECK(registry.find(kForeignId) == nullptr);
         CHECK(!registry.isLoadedComponent(kForeignId));
         CHECK(watch.expired());  // the registry held the last reference: the owner is freed
