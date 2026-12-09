@@ -343,6 +343,10 @@ class Bindings {
         unloadComponent = lib.lookupFunction<
             Int32 Function(Pointer<Void>, Pointer<Utf8>),
             int Function(Pointer<Void>, Pointer<Utf8>)>('caw_engine_unload_component'),
+        // API 58: the user withdrew a loaded component; the engine lends it to no render again.
+        withholdComponent = lib.lookupFunction<
+            Int32 Function(Pointer<Void>, Pointer<Utf8>),
+            int Function(Pointer<Void>, Pointer<Utf8>)>('caw_engine_withhold_component'),
         components = lib.lookupFunction<Pointer<Utf8> Function(Pointer<Void>), Pointer<Utf8> Function(Pointer<Void>)>(
             'caw_engine_components'),
         setComponentParam = lib.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32, Pointer<Utf8>, Double),
@@ -696,6 +700,7 @@ class Bindings {
   /// caw_engine_scan_component (API 37): the pre-load scan as JSON, nothing loaded (the engine may be null).
   final Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, int) scanComponent;
   final int Function(Pointer<Void>, Pointer<Utf8>) unloadComponent;
+  final int Function(Pointer<Void>, Pointer<Utf8>) withholdComponent;
   final Pointer<Utf8> Function(Pointer<Void>) components;
   final int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, double) setComponentParam;
   /// caw_engine_set_shedding (API 51).

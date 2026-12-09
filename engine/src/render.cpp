@@ -179,6 +179,7 @@ bool renderComponentWavetable(TestComponent c, const ExportOptions& o, RenderRes
     registry.borrow(o.components);  // a C++ instrument the live engine loaded
     // A loaded component renders as in an export (an Isolated one waits for its host's every block); built-ins as before.
     const BuildingOffline offline(registry.isLoadedComponent(c.id));
+    beginOfflineBuild();  // as recordTo: an Isolated host refused for the exports' cap is named in the error
     if (c.library.empty()) fx::migrateLegacyId(c.id, c.params);  // a retired effect id: its merged device (fx_migrate.h)
     const ModuleDescriptor* d = findComponentDescriptor(registry, c.id, c.params);
     if (!d) {
@@ -219,7 +220,10 @@ bool renderComponentWavetable(TestComponent c, const ExportOptions& o, RenderRes
             c.params[base].second = frames == 1 ? swept->defaultValue
                                                 : swept->minimum + (swept->maximum - swept->minimum) * f / (frames - 1);
         ComponentRender r;
-        if (!renderComponent(registry, c, sr, 64, 120, silence, silence, false, r, out.error, note)) return false;
+        if (!renderComponent(registry, c, sr, 64, 120, silence, silence, false, r, out.error, note)) {
+            explainOfflineBuildFailure(out.error);
+            return false;
+        }
         const size_t from = static_cast<size_t>(kWarmCycles) * kWavetableFrame;
         for (int i = 0; i < kWavetableFrame; ++i)
             table[static_cast<size_t>(f) * kWavetableFrame + i] = 0.5 * (static_cast<double>(r.left[from + i]) + r.right[from + i]);

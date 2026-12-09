@@ -375,6 +375,11 @@ LentComponents Engine::lendLoadedComponents(const std::vector<std::string>& ids)
     return nativeModules_.lend(ids);
 }
 
+bool Engine::withholdNativeComponent(const std::string& id) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    return nativeModules_.withhold(id);
+}
+
 void Engine::borrowComponents(const LentComponents& lent) {
     std::lock_guard<std::mutex> lock(ctl_);
     nativeModules_.borrow(lent);

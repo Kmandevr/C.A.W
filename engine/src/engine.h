@@ -101,6 +101,9 @@ public:
     // project; ModuleRegistry::lend, under the trust the user chose, never reopened, hosted plug-ins left out) before
     // setProjectOffline. Any thread.
     LentComponents lendLoadedComponents(const std::vector<std::string>& ids);
+    // The user withdrew loaded component `id` (ModuleRegistry::withhold): never lent again, and renders that borrowed
+    // it fail "not loaded" from their next build. False when no loaded component has that id.
+    bool withholdNativeComponent(const std::string& id);
     void borrowComponents(const LentComponents& lent);
     // A foreign component (ModuleRegistry::addForeign: a hosted plug-in's processor, made by its loader), registered
     // and removed under the same lock as a loaded library's; a project names it by id like any component. The C API

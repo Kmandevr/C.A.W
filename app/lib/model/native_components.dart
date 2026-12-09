@@ -40,6 +40,7 @@ Future<NativeComponentManager?> deviceNativeComponentManager(Engine engine, Proj
     build: (project, component) => service.buildInApp(project: project, component: component, builder: builder),
     load: engine.loadNativeComponent,
     scan: engine.scanNativeComponent,
+    withhold: engine.withholdNativeComponent,
   );
   await manager.migrateLegacyTrust();
   return manager;
@@ -61,7 +62,18 @@ class NativeComponentsStatus {
 /// is reused while its sources are unchanged (cached by source fingerprint), so opening a project doesn't
 /// rebuild everything. A component already loaded from other sources is reloaded (it switches while playing).
 class NativeComponentManager {
-  NativeComponentManager({required this.trust, required this.build, required this.load, required this.cacheFile, this.scan});
+  NativeComponentManager(
+      {required this.trust, required this.build, required this.load, required this.cacheFile, this.scan, this.withhold}) {
+    // A component the user withdraws (Blocked, its trust changed or forgotten) stops being lent to renders at once,
+    // even one already submitted (API 58), and what the engine has of it no longer counts: trusted again, it reloads.
+    trust.onRevoked = (id) {
+      _forgetLoaded(id);
+      withhold?.call(id);
+    };
+  }
+
+  /// Engine.withholdNativeComponent: stops the live engine lending [id] to renders; null in tests without an engine.
+  final Future<bool> Function(String id)? withhold;
 
   final NativeTrustStore trust;
 

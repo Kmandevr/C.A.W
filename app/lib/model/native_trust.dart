@@ -115,14 +115,21 @@ class NativeTrustStore {
   /// user's own (markAuthored), so they don't ask again.
   void remember(String componentId, String fingerprint, NativeComponentTrust trust) {
     if (trust == NativeComponentTrust.isolated) throw ArgumentError('Isolated is not available yet');
+    final before = _choices[componentId]?[fingerprint];
     _choices.putIfAbsent(componentId, () => {})[fingerprint] = trust;
+    if (trust == NativeComponentTrust.blocked || (before != null && before != trust)) onRevoked?.call(componentId);
   }
+
+  /// Hears a component the user withdrew: Blocked, its choice changed, or forgotten (NativeComponentManager stops the
+  /// engine lending it to renders at once, and reloads it if it is trusted again).
+  void Function(String componentId)? onRevoked;
 
   /// "Change in its settings": forgets every choice for the component, so it asks again (and its grace: a build
   /// trusted again is trusted now, under the scan's rules).
   void forget(String componentId) {
     _choices.remove(componentId);
     _legacy.remove(componentId);
+    onRevoked?.call(componentId);
   }
 
   /// Records [builds] (component id, library SHA-256) as trusted before 1.0.7 and marks the store as migrated.

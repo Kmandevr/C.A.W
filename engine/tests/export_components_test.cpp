@@ -360,6 +360,67 @@ TEST(a_song_export_of_a_stateful_component_matches_playback_bit_for_bit) {
     std::filesystem::remove_all(dir);
 }
 
+// H1: the allow-list is copied at submit, but the job lends when it starts. A component the user Blocks in between is
+// withheld (caw_engine_withhold_component), so the job fails "not loaded" though its list named it.
+TEST(a_component_withheld_between_submit_and_start_is_not_lent) {
+    CawEngine* live = liveEngineWithGain(CAW_NATIVE_TRUST_TRUSTED);
+    if (!live) return;
+    const std::string dir = tempDir("withhold");
+    CawWorkerPool* pool = caw_worker_pool_create(1);  // one worker: the export waits behind the long render
+    CawRenderOptions longOpts{};
+    longOpts.kind = CAW_EXPORT_FREE;
+    longOpts.sample_rate = 48000;
+    longOpts.seconds = 600;
+    const std::string longOut = dir + "/long.wav";
+    CawJob* blocker = caw_worker_pool_submit_render(pool, R"({"caw_project":1,"bpm":120,"layers":[]})", &longOpts,
+                                                    longOut.c_str(), CAW_JOB_OFFLINE);
+    CHECK(blocker != nullptr);
+    const char* allowed[] = {kGain};
+    const std::string request = R"({"out_dir":")" + dir + R"(","project":"Gain","bit_depth":32})";
+    CawJob* job =
+        caw_worker_pool_submit_song_with_engine(pool, live, allowed, 1, kProject, request.c_str(), CAW_JOB_OFFLINE);
+    CHECK_EQ(caw_engine_withhold_component(live, kGain), 1);  // Blocked while the export waits to start
+    CHECK_EQ(caw_engine_withhold_component(live, "org.caw.tests.native-loader.none"), 0);
+    caw_job_cancel(blocker);
+    finish(blocker);
+    const JobOutcome o = finish(job);
+    CHECK_EQ(o.state, int32_t{CAW_JOB_FAILED});
+    CHECK(o.error.find("is not loaded") != std::string::npos);
+    // Playback keeps it until its project stops using it.
+    CHECK(peaks(playLive(live, 48000), 48000).first > 0.1);
+    // Loaded again (the user trusted it again), it is lent again.
+    char* again = caw_engine_reload_component(live, caw::test::nativeComponentPath(), kGain, CAW_NATIVE_TRUST_TRUSTED);
+    CHECK(again && ok(again));
+    caw_free(again);
+    caw_worker_pool_destroy(pool);
+    CHECK_EQ(songExport(live, true, dir, {kGain}).state, int32_t{CAW_JOB_SUCCEEDED});
+    caw_engine_destroy(live);
+    std::filesystem::remove_all(dir);
+}
+
+// H1/H2: a render that borrowed a component before the user withheld it makes no new instance of it.
+TEST(a_borrowed_component_withheld_since_reads_as_not_loaded) {
+    const char* path = caw::test::nativeComponentPath();
+    CHECK(path != nullptr);
+    if (!path) return;
+    ProjectSpec p;
+    std::string error;
+    CHECK(parseProject(kProject, p, error));
+    Engine live(48000);
+    CHECK(live.loadNativeComponent(path, kGain, NativeModuleTrust::Trusted).success);
+    const LentComponents lent = live.lendLoadedComponents({kGain});
+    CHECK(lent && lent->size() == 1);
+    Engine offline(48000);
+    offline.borrowComponents(lent);
+    CHECK(ok(offline.setProjectOffline(p)));
+    CHECK(live.withholdNativeComponent(kGain));
+    CHECK(!live.lendLoadedComponents({kGain}));
+    Engine later(48000);
+    later.borrowComponents(lent);
+    const std::string refused = later.setProjectOffline(p);
+    CHECK(!ok(refused) && refused.find("is not loaded") != std::string::npos);
+}
+
 #if CAW_ISOLATED_HOST
 // An Isolated component stays isolated in the export: each instance in a host of its own, which the offline render
 // waits for block by block, so the file is the same every time and matches the Trusted render.
@@ -397,18 +458,52 @@ TEST(an_isolated_component_is_lent_without_the_live_owner) {
     CHECK(live.loadNativeComponent(path, kGain, NativeModuleTrust::Isolated).success);
     LentComponents lent = live.lendLoadedComponents({kGain});
     CHECK(lent && lent->size() == 1);
-    CHECK(live.unloadNativeComponent(kGain));  // nothing of the live entry is held
     Engine offline(48000);
     offline.borrowComponents(lent);
-    lent.reset();
     CHECK(ok(offline.setProjectOffline(p)));
+    CHECK(live.unloadNativeComponent(kGain));  // the render's instance holds nothing of the live entry
     offline.play();
     std::vector<float> l(512), r(512), lr;
     for (int i = 0; i < 40; ++i) {
         offline.process(l.data(), r.data(), 512);
         for (int k = 0; k < 512; ++k) lr.insert(lr.end(), {l[k], r[k]});
     }
-    checkGainPlays(peaks(lr, lr.size() / 2));
+    checkGainPlays(peaks(lr, lr.size() / 2));  // the instance made before still plays
+    // H2: unloaded since lending, the copy makes no new instance.
+    Engine later(48000);
+    later.borrowComponents(lent);
+    const std::string refused = later.setProjectOffline(p);
+    CHECK(!ok(refused) && refused.find("is not loaded") != std::string::npos);
+}
+
+// H2: a library whose host start timed out live is lent timed out: the export's instances fail at once, without
+// waiting for a host again.
+TEST(a_live_load_timeout_is_carried_into_the_lent_copy) {
+    using Clock = std::chrono::steady_clock;
+    CawEngine* live = liveEngineWithGain(CAW_NATIVE_TRUST_ISOLATED);
+    if (!live) return;
+    const std::string dir = tempDir("carry");
+    caw::isolation::IsolatedLimits limits;
+    limits.loadTimeoutMs = 300;
+    caw::isolation::setIsolatedLimitsForTest(limits);
+    caw::isolation::IsolatedModuleProcessor::allowTestFaultsForTest(true);
+    caw::isolation::setIsolatedHostModeForTest("hang-load");
+    for (const char* project : {R"({"caw_project":1,"bpm":120,"loop_bars":1,"layers":[]})", kProject}) {
+        char* set = caw_engine_set_project(live, project);
+        CHECK(set != nullptr);
+        if (project == kProject) CHECK(set && !ok(set));  // the live start timed out
+        caw_free(set);
+    }
+    caw::isolation::setIsolatedHostModeForTest("");  // hosts would start now: the copy must not try
+    caw::isolation::IsolatedModuleProcessor::allowTestFaultsForTest(false);
+    const auto t = Clock::now();
+    const JobOutcome o = songExport(live, true, dir, {kGain});
+    CHECK_EQ(o.state, int32_t{CAW_JOB_FAILED});
+    CHECK(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count() < 250);
+    CHECK_EQ(caw::isolation::offlineIsolatedHosts(), 0u);
+    caw::isolation::setIsolatedLimitsForTest({});
+    caw_engine_destroy(live);
+    std::filesystem::remove_all(dir);
 }
 
 // A2: a host start that timed out in an export poisons the export's description only: playback's instances still

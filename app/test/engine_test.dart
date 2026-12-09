@@ -256,6 +256,10 @@ void main() {
     final blocked = await startNativeSongRender(json, request('Blocked')).result;
     expect(blocked, contains('is not loaded'));
     allowed = {gain};
+    // Withheld (what a Block does at once): not lent even while the allow-list still names it.
+    expect(await e.withholdNativeComponent(gain), isTrue);
+    final withheld = await startNativeSongRender(json, request('Withheld')).result;
+    expect(withheld, contains('is not loaded'));
 
     // Once the live engine goes, nothing is lent: the render says the component is not loaded.
     e.dispose();

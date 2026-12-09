@@ -46,7 +46,7 @@ inline constexpr uint32_t kIsolatedEventSpacing = 8;
 inline constexpr uint32_t kMaxLiveIsolatedHosts = 32;
 // Hosts that offline renders (exports, stems, freeze: buildingOffline) start, counted apart from playback's, so an
 // export never takes playback's places (and playback never an export's).
-inline constexpr uint32_t kMaxOfflineIsolatedHosts = 32;
+inline constexpr uint32_t kMaxOfflineIsolatedHosts = 8;  // a phone's memory: each host is a process
 inline constexpr uint32_t kIsolatedLoadTimeoutMs = 10000;
 inline constexpr uint32_t kIsolatedStartBudgetMs = 30000;
 // An offline render's (export, stems) wait for a block's answer before it plays dry (processWaiting).
@@ -110,8 +110,9 @@ std::shared_ptr<IsolatedComponent> describeIsolatedComponent(const std::string& 
                                                              const std::string& sha256, ModuleLoadError* code,
                                                              std::string* error);
 // A description of its own for an offline render's registry (ModuleRegistry::lend): the same library, file hash and
-// description, and a fresh loadTimedOut, so a host that timed out in an export never stops playback's instances
-// (nor the reverse), and the render never holds the live registration's owner. Null if it can't be made.
+// description, and loadTimedOut as `from` has it now (a library that timed out live fails the render's instances at
+// once), set apart from then on, so a host that times out in an export never stops playback's instances, and the
+// render never holds the live registration's owner. Null if it can't be made.
 std::shared_ptr<IsolatedComponent> copyIsolatedComponent(const IsolatedComponent& from);
 // The registration's ForeignCreate: an instance holding a copy of `owner` (an IsolatedComponent).
 std::unique_ptr<ModuleProcessor> createIsolatedModule(const std::shared_ptr<void>& owner) noexcept;

@@ -258,7 +258,8 @@ extern "C" {
    export failed ("not loaded"). New: caw_worker_pool_submit_render_with_engine and
    caw_worker_pool_submit_song_with_engine, as the calls without "_with_engine" plus the live engine and an allow-list
    of component ids: the render borrows those of the engine's loaded components (Trusted and Isolated, under the trust
-   the user chose; never reopened; hosted plug-ins left out) that the list and the project name. Nothing else
+   the user chose; never reopened; hosted plug-ins left out) that the list and the project name; and
+   caw_engine_withhold_component, which stops the engine lending a component the user withdrew. Nothing else
    changes. */
 #define CAW_API_VERSION 58
 /* The component index that names a layer's native instrument rather than one of its "components". */
@@ -1198,6 +1199,12 @@ CAW_API CawJob* caw_worker_pool_submit_song_with_engine(CawWorkerPool* pool, Caw
                                                         const char* const* component_ids, int32_t component_count,
                                                         const char* project_json, const char* request_json,
                                                         int32_t priority);
+/* API 58: the user withdrew loaded component component_id (Blocked it, or changed or forgot its trust). It is never
+   lent again (a job that starts later fails "not loaded" even if its allow-list names it), and a render that borrowed
+   it before makes no new instance of it (its next build fails "not loaded"). The live engine keeps it loaded for
+   the instances its project plays; a load of it again (replace) makes it lendable. Unloading a component withdraws
+   it the same way. Returns 1 when a loaded component has that id, else 0. */
+CAW_API int32_t caw_engine_withhold_component(CawEngine* e, const char* component_id);
 
 /* ---- API version 18 (WP-J; docs/engine.md "Audio assets", "Audio clips", "Sampler", "Audio input and recording").
    Audio assets: files decoded (WAV, FLAC, MP3: miniaudio's dr_wav, dr_flac, dr_mp3) and resampled to the engine's

@@ -243,6 +243,8 @@ std::shared_ptr<IsolatedComponent> copyIsolatedComponent(const IsolatedComponent
     copy->hostPath = from.hostPath;
     copy->sha256 = from.sha256;
     copy->described = from.described;
+    // A start that timed out live stays timed out in the render: its instances fail at once, never waiting again.
+    copy->loadTimedOut.store(from.loadTimedOut.load(std::memory_order_relaxed), std::memory_order_relaxed);
     if (!fillDescriptor(*copy)) return {};
     return copy;
 }

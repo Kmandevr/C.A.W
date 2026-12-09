@@ -567,6 +567,22 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
   Future<ComponentScan> scanNativeComponent(String artifactPath, {String? expectedComponentId, String? legacyGraceSha256}) =>
       scanComponentFile(artifactPath, expectedComponentId: expectedComponentId, legacyGraceSha256: legacyGraceSha256);
 
+  /// The user withdrew loaded component [componentId] (Blocked it, or changed or forgot its trust): the engine lends
+  /// it to no render again, including one submitted before but not started yet, and a render that borrowed it makes
+  /// no new instance of it (API 58). Playback keeps it until its project stops using it; a reload makes it lendable
+  /// again. Off the UI isolate, not behind the queued loads, so it lands before a waiting render starts. False when
+  /// nothing loaded has that id.
+  Future<bool> withholdNativeComponent(String componentId) async {
+    if (_disposed || Platform.isIOS) return false;
+    _pendingNativeOps++;
+    try {
+      return await _withholdComponentOffThread(_handle.address, componentId);
+    } finally {
+      _pendingNativeOps--;
+      if (_destroyRequested && _pendingNativeOps == 0) _destroyNative();
+    }
+  }
+
   /// Returns false when the component is not loaded or a live processor still retains its library.
   Future<bool> unloadNativeComponent(String componentId) {
     if (_disposed) return Future.error(StateError('engine is disposed'));
@@ -1602,6 +1618,17 @@ Future<String?> _startAudioOffThread(int engineAddress) => Isolate.run(() {
         return r == 0 ? null : err.toDartString();
       } finally {
         calloc.free(err);
+      }
+    });
+
+Future<bool> _withholdComponentOffThread(int engineAddress, String componentId) => Isolate.run(() {
+      final bindings = Bindings.instance;
+      final engine = Pointer<Void>.fromAddress(engineAddress);
+      final id = componentId.toNativeUtf8();
+      try {
+        return bindings.withholdComponent(engine, id) == 1;
+      } finally {
+        calloc.free(id);
       }
     });
 

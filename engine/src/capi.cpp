@@ -191,6 +191,12 @@ int32_t caw_engine_unload_component(CawEngine* e, const char* component_id) try 
     return 0;
 }
 
+int32_t caw_engine_withhold_component(CawEngine* e, const char* component_id) try {
+    return e && e->engine && component_id && e->engine->withholdNativeComponent(component_id) ? 1 : 0;
+} catch (...) {
+    return 0;
+}
+
 namespace {
 // The plug-in format flag (exactly one of CAW_SCAN_CLAP and CAW_SCAN_VST3); false for anything else.
 bool pluginFormat(uint32_t flags, bool& vst3) {

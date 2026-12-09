@@ -20,6 +20,7 @@ void main() {
   late List<String> builds;
   late List<({String path, String id, bool reload})> loads;
   late List<String?> graces;
+  late List<String> withheld;
   late NativeComponentManager manager;
 
   setUp(() async {
@@ -28,6 +29,7 @@ void main() {
     builds = [];
     loads = [];
     graces = [];
+    withheld = [];
     var n = 0;
     manager = NativeComponentManager(
       trust: trust,
@@ -45,6 +47,10 @@ void main() {
         loads.add((path: artifactPath, id: expectedComponentId, reload: reload));
         graces.add(legacyGraceSha256);
         return NativeComponentLoadResult(ok: true, componentId: expectedComponentId, graceApplied: legacyGraceSha256 != null);
+      },
+      withhold: (id) async {
+        withheld.add(id);
+        return true;
       },
     );
   });
@@ -161,8 +167,11 @@ void main() {
     expect(state.exportableComponents(project), {'org.me.fuzz', 'org.me.delay'});
     expect(state.exportJsonOf(project), contains('org.me.fuzz'));
 
-    // Blocked: at once off the allow-list, before any pass unloads it.
+    // Blocked: at once off the allow-list, before any pass unloads it, and the engine is told to lend it no more
+    // (a render already submitted but not started fails "not loaded").
+    expect(withheld, isEmpty);
     trust.remember('org.me.fuzz', fp, NativeComponentTrust.blocked);
+    expect(withheld, ['org.me.fuzz']);
     expect(manager.exportable(project), {'org.me.delay'});
     await manager.prepare(project);
     expect(manager.exportable(project), {'org.me.delay'});
@@ -170,6 +179,14 @@ void main() {
     // Its sources edited since the load: not the code the user trusted.
     final edited = component('delay', 'int a2;');
     expect(manager.exportable(ProjectDoc(id: 'p', name: 'P', bpm: 120, cppComponents: [edited])), isEmpty);
+    // Forgotten: withheld too; trusted again, the next pass reloads it (the engine's entry is lendable again).
+    trust.forget('org.me.delay');
+    expect(withheld, ['org.me.fuzz', 'org.me.delay']);
+    expect(manager.exportable(project), isEmpty);
+    trust.markAuthored(mine);
+    await manager.prepare(project);
+    expect(loads.last, (path: loads.last.path, id: 'org.me.delay', reload: true));
+    expect(manager.exportable(project), {'org.me.delay'});
   });
 
   test('an unchanged component reuses its build; an edit rebuilds and reloads', () async {
