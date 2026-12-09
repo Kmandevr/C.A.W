@@ -12,6 +12,8 @@
 
 // Not wired: nothing in the engine calls this yet (the host process and the loader's Isolated path come later).
 //
+// Threads: AudioSide::process runs in the audio callback and never waits; AudioSide::processWaiting is for a worker
+// thread only (play-ahead, export) and may sleep until the host answers or its timeout passes.
 // AudioSide::process runs in the audio callback. It sends this block's input on ring 0 and plays the host's output
 // a fixed `latencyFrames` later (the nominal block size: one block of delay), through a small output FIFO in process
 // memory, so callbacks of any size up to that latency keep the delay constant. It never waits: when the host's output
@@ -53,6 +55,12 @@ public:
     // host sleeps.
     void process(const float* const* in, float* const* out, uint32_t channels, uint32_t frames,
                  const BlockEvent* events, uint32_t eventCount) noexcept;
+    // process(), but when the host's output for this block's span has not come yet it waits for it, up to
+    // `timeoutUs` microseconds (polling ring 1, then short sleeps), before bypassing as process() would. NEVER on the
+    // audio callback's thread: only a worker that renders ahead of the callback (play-ahead) or offline (export),
+    // where waiting costs time rather than a glitch. It does not allocate, lock, log or do I/O, but it sleeps.
+    void processWaiting(const float* const* in, float* const* out, uint32_t channels, uint32_t frames,
+                        const BlockEvent* events, uint32_t eventCount, uint32_t timeoutUs) noexcept;
 
     // Host events due in the last process() call's block (frames within it), in order.
     const BlockEvent* events() const noexcept { return outEvents_.data(); }
@@ -85,6 +93,10 @@ private:
     static constexpr uint32_t kHistory = 64;  // more than both rings' slots and one block in the host
     static_assert(kHistory >= 2 * kMaxRingSlots + 2);
 
+    void run(const float* const* in, float* const* out, uint32_t channels, uint32_t frames, const BlockEvent* events,
+             uint32_t eventCount, uint32_t waitUs) noexcept;
+    void drain() noexcept;  // takes whatever the host has finished (at most a ring's worth)
+    bool spanReady(uint32_t frames) const noexcept { return writePos_ >= pos_ + frames && validFrom_ <= pos_; }
     void take(const BlockView& b) noexcept;
     void silence(float* const* out, uint32_t channels, uint32_t frames) noexcept;
     float* fifo(uint32_t c) noexcept { return fifo_.data() + std::size_t{c} * cap_; }

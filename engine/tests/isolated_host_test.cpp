@@ -4,8 +4,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -19,6 +21,7 @@
 #include "isolation/control_protocol.h"
 #include "isolation/host_process.h"
 #include "isolation/isolated_processor.h"
+#include "isolation/shm_region.h"
 #include "native_component_test_path.h"
 #include "test.h"
 
@@ -53,6 +56,7 @@ struct Stream {
     std::vector<bool> hit;    // per block: played the host's output
     std::vector<uint32_t> faded;
     uint64_t n = 0;           // blocks so far
+    std::vector<BlockEvent> events;  // sent with the next block, then cleared
 
     explicit Stream(IsolatedProcessor& p) : proc(p) {}
 
@@ -68,7 +72,8 @@ struct Stream {
             for (uint32_t i = 0; i < kFrames; ++i) inBuf[c][i] = input(c, n * kFrames + i);
         const float* ins[2] = {inBuf[0], inBuf[1]};
         float* outs[2] = {outBuf[0], outBuf[1]};
-        proc.process(ins, outs, 2, kFrames);
+        proc.process(ins, outs, 2, kFrames, events.data(), static_cast<uint32_t>(events.size()));
+        events.clear();
         for (uint32_t c = 0; c < 2; ++c) {
             in[c].insert(in[c].end(), inBuf[c], inBuf[c] + kFrames);
             out[c].insert(out[c].end(), outBuf[c], outBuf[c] + kFrames);
@@ -106,13 +111,14 @@ struct Stream {
     }
 
     // Whether block b played `gain` times the input one block (the latency) earlier, exactly.
-    bool blockIs(uint64_t b, float gain) const {
-        for (uint32_t c = 0; c < 2; ++c)
-            for (uint32_t i = 0; i < kFrames; ++i) {
-                const uint64_t f = b * kFrames + i;
-                const float want = f < kFrames ? 0.0f : gain * in[c][f - kFrames];
-                if (out[c][f] != want) return false;
-            }
+    bool blockIs(uint64_t b, float gain) const { return channelIs(b, 0, gain) && channelIs(b, 1, gain); }
+    // The same for one channel, and frames [from, to) of the block only.
+    bool channelIs(uint64_t b, uint32_t c, float gain, uint32_t from = 0, uint32_t to = kFrames) const {
+        for (uint32_t i = from; i < to; ++i) {
+            const uint64_t f = b * kFrames + i;
+            const float want = f < kFrames ? 0.0f : gain * in[c][f - kFrames];
+            if (out[c][f] != want) return false;
+        }
         return true;
     }
 };
@@ -124,6 +130,119 @@ constexpr float kMaxStepWithFades = 0.035f;
 
 bool waitState(IsolatedProcessor& p, Stream& s, HostState want, int ms) {
     return s.until([&] { return p.state() == want; }, ms);
+}
+
+constexpr const char* kGainId = "org.caw.tests.native-loader.gain";  // left/right gains 0..4, state: blocks processed
+
+IsolatedConfig gainConfig() {
+    IsolatedConfig c = fixtureConfig();
+    c.componentId = kGainId;
+    return c;
+}
+
+std::vector<uint8_t> u64State(uint64_t v) {
+    std::vector<uint8_t> b(8);
+    std::memcpy(b.data(), &v, 8);
+    return b;
+}
+
+uint64_t savedBlocks(IsolatedProcessor& p, bool* ok) {
+    std::vector<uint8_t> bytes;
+    uint32_t version = 0;
+    std::string error;
+    *ok = p.saveState(&bytes, &version, &error) && bytes.size() == 8 && version == 7;
+    if (!*ok) std::fprintf(stderr, "saveState: %s (%zu bytes, version %u)\n", error.c_str(), bytes.size(), version);
+    uint64_t v = 0;
+    if (bytes.size() == 8) std::memcpy(&v, bytes.data(), 8);
+    return v;
+}
+
+// A description with many parameters and long strings, so it takes several pages.
+IsolatedDescriptor bigDescription() {
+    IsolatedDescriptor d;
+    d.id = "org.example.big";
+    d.name = std::string(kMaxDescribedName, 'n');
+    d.role = 3;
+    d.version = 4;
+    d.inputChannels = 2;
+    d.outputChannels = 6;
+    d.latencyFrames = 64;
+    d.tailFrames = 0xffffffffu;
+    d.maxStateBytes = 1u << 20;
+    for (uint32_t i = 0; i < 600; ++i) {
+        DescribedParameter p;
+        p.id = "p" + std::to_string(i) + std::string(200, 'x');
+        p.name = std::string(kMaxDescribedName, 'a' + static_cast<char>(i % 26));
+        p.unit = "Hz";
+        p.minimum = 20.0;
+        p.maximum = 20000.0;
+        p.defaultValue = 440.0 + i;
+        p.curve = 1;
+        p.smoothingFrames = i;
+        p.flags = kDescribedAutomatable | kDescribedMidiMappable;
+        d.parameters.push_back(p);
+    }
+    DescribedParameter choice;
+    choice.id = "mode";
+    choice.minimum = 0.0;
+    choice.maximum = 2.0;
+    choice.step = 1.0;
+    choice.choiceCount = 3;
+    d.parameters.push_back(choice);
+    return d;
+}
+
+// Encodes every page of `d` and decodes them again, as the engine reads them.
+bool pageRoundTrip(const IsolatedDescriptor& d, IsolatedDescriptor* out, uint32_t* pages, std::string* error) {
+    std::vector<DescribedParameter> params;
+    IsolatedDescriptor head;
+    *pages = 0;
+    for (uint32_t first = 0;;) {
+        ControlWriter w;
+        uint32_t count = 0;
+        if (!encodeDescribePage(d, first, &w, &count)) return false;
+        CHECK(w.bytes().size() <= kMaxReplyBody);
+        ControlReader r(w.bytes().data(), w.bytes().size());
+        uint32_t total = 0;
+        if (!decodeDescribePage(r, first, &head, &total, &params, error)) return false;
+        ++*pages;
+        first = static_cast<uint32_t>(params.size());
+        if (first >= total) break;
+    }
+    *out = head;
+    out->parameters = params;
+    return checkDescribed(*out, error);
+}
+
+// One page of a description changed by `edit` after encoding: decoding it must fail.
+template <class Edit>
+bool pageRefused(Edit&& edit, const std::string& reasonPart) {
+    IsolatedDescriptor d;
+    d.id = "org.example.small";
+    DescribedParameter p;
+    p.id = "gain";
+    p.maximum = 2.0;
+    p.defaultValue = 1.0;
+    d.parameters.push_back(p);
+    edit(d);
+    ControlWriter w;
+    uint32_t count = 0;
+    if (!encodeDescribePage(d, 0, &w, &count)) return true;  // refused already when writing
+    ControlReader r(w.bytes().data(), w.bytes().size());
+    IsolatedDescriptor head;
+    std::vector<DescribedParameter> params;
+    uint32_t total = 0;
+    std::string error;
+    if (decodeDescribePage(r, 0, &head, &total, &params, &error)) {
+        IsolatedDescriptor all = head;
+        all.parameters = params;
+        if (checkDescribed(all, &error)) return false;
+    }
+    if (error.find(reasonPart) == std::string::npos) {
+        std::fprintf(stderr, "refused for '%s', not '%s'\n", error.c_str(), reasonPart.c_str());
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -558,3 +677,259 @@ TEST(isolation_process_host_inherits_no_other_descriptor) {
     std::filesystem::remove(path);
 }
 #endif
+
+// The description's pages: a large one crosses several frames and comes back whole; each bad field is refused.
+TEST(isolation_process_describe_pages_are_bounded) {
+    const IsolatedDescriptor big = bigDescription();
+    IsolatedDescriptor back;
+    uint32_t pages = 0;
+    std::string error;
+    CHECK(pageRoundTrip(big, &back, &pages, &error));
+    CHECK(pages > 1);
+    CHECK(back == big);
+    // A header-only description (no parameters) is one page.
+    IsolatedDescriptor none;
+    none.id = "org.example.none";
+    CHECK(pageRoundTrip(none, &back, &pages, &error));
+    CHECK_EQ(pages, 1u);
+    CHECK(back == none);
+
+    const double nan = std::nan("");
+    const double inf = std::numeric_limits<double>::infinity();
+    CHECK(pageRefused([&](IsolatedDescriptor& d) { d.parameters[0].defaultValue = nan; }, "not finite"));
+    CHECK(pageRefused([&](IsolatedDescriptor& d) { d.parameters[0].maximum = inf; }, "not finite"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.parameters[0].minimum = 3.0; }, "inverted"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.parameters[0].defaultValue = 5.0; }, "default"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.parameters[0].step = -1.0; }, "step"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.parameters[0].curve = 1; }, "curve"));  // exponential from 0
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.parameters[0].flags = 8; }, "flags"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.parameters[0].choiceCount = 5; }, "choice"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.parameters[0].smoothingFrames = kMaxDescribedSmoothing + 1; },
+                      "smoothing"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.parameters[0].id.clear(); }, "no id"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.parameters.push_back(d.parameters[0]); }, "duplicate"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.role = 7; }, "role"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.version = 0; }, "version"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.outputChannels = kMaxDescribedChannels + 1; }, "channels"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.latencyFrames = kMaxDescribedLatency + 1; }, "latency"));
+    CHECK(pageRefused([](IsolatedDescriptor& d) { d.id.clear(); }, "component id"));
+
+    // Raw pages a hostile host could send: too many parameters, a count past the total, a page starting elsewhere,
+    // a state size over the cap, a string longer than its limit, bytes left over, a page cut short.
+    auto header = [](uint32_t total, uint32_t first, uint32_t count, uint32_t stateBytes = 0) {
+        ControlWriter w;
+        w.str("org.example.raw", kMaxControlId);
+        w.str("", kMaxDescribedName);
+        for (uint32_t v : {0u, 1u, 2u, 2u, 0u, 0u, stateBytes}) w.u32(v);
+        w.u32(total);
+        w.u32(first);
+        w.u32(count);
+        return w;
+    };
+    auto refused = [](const ControlWriter& w, uint32_t first) {
+        ControlReader r(w.bytes().data(), w.bytes().size());
+        IsolatedDescriptor head;
+        std::vector<DescribedParameter> params;
+        uint32_t total = 0;
+        std::string error;
+        return !decodeDescribePage(r, first, &head, &total, &params, &error) && !error.empty();
+    };
+    CHECK(refused(header(kMaxDescribedParameters + 1, 0, 0), 0));
+    CHECK(refused(header(1, 0, 2), 0));
+    CHECK(refused(header(1, 0, 0), 0));  // parameters left, none on the page
+    CHECK(refused(header(4, 1, 1), 2));
+    CHECK(refused(header(0, 0, 0, static_cast<uint32_t>(kMaxIsolatedStateBytes) + 1), 0));
+    ControlWriter longName = header(1, 0, 1);
+    longName.u16(static_cast<uint16_t>(kMaxDescribedName + 1));
+    longName.raw(std::string(kMaxDescribedName + 1, 'x').data(), kMaxDescribedName + 1);
+    CHECK(refused(longName, 0));
+    ControlWriter extra = header(0, 0, 0);
+    extra.u32(0);
+    CHECK(refused(extra, 0));
+    ControlWriter cut = header(1, 0, 1);
+    cut.str("p", kMaxDescribedName);
+    CHECK(refused(cut, 0));
+}
+
+// The real host describes the component it loaded, as its descriptor says.
+TEST(isolation_process_describes_the_component) {
+    IsolatedProcessor proc;
+    std::string error;
+    const bool started = proc.start(gainConfig(), &error);
+    if (!started) std::fprintf(stderr, "isolated start: %s\n", error.c_str());
+    CHECK(started);
+    if (!started) return;
+    const IsolatedDescriptor& d = proc.descriptor();
+    CHECK_EQ(d.id, std::string(kGainId));
+    CHECK_EQ(d.inputChannels, 2u);
+    CHECK_EQ(d.outputChannels, 2u);
+    CHECK_EQ(d.maxStateBytes, 8u);
+    CHECK_EQ(d.latencyFrames, 0u);
+    CHECK_EQ(d.parameters.size(), std::size_t{2});
+    if (d.parameters.size() == 2) {
+        CHECK_EQ(d.parameters[0].id, std::string("left"));
+        CHECK_EQ(d.parameters[1].id, std::string("right"));
+        CHECK_EQ(d.parameters[0].smoothingFrames, 8u);
+        CHECK_EQ(d.parameters[1].minimum, 0.0);
+        CHECK_EQ(d.parameters[1].maximum, 4.0);
+        CHECK_EQ(d.parameters[1].defaultValue, 1.0);
+        CHECK_EQ(d.parameters[1].flags, kDescribedAutomatable | kDescribedModulatable | kDescribedMidiMappable);
+    }
+    CHECK_EQ(proc.parameterValue(1), 1.0f);  // the default until an event says otherwise
+    proc.stop();
+    // The fixture without parameters describes none.
+    IsolatedProcessor plain;
+    CHECK(plain.start(fixtureConfig(), &error));
+    CHECK_EQ(plain.descriptor().id, std::string(kFixtureId));
+    CHECK(plain.descriptor().parameters.empty());
+    plain.stop();
+}
+
+// A host whose description breaks a limit (here a NaN default) fails start(): nothing of it is used.
+TEST(isolation_process_refuses_a_malformed_description) {
+    IsolatedConfig c = fixtureConfig();
+    c.testHostMode = "bad-describe";
+    IsolatedProcessor proc;
+    std::string error;
+    CHECK(!proc.start(c, &error));
+    CHECK(error.find("not finite") != std::string::npos);
+    CHECK(proc.state() == HostState::Failed);
+    CHECK_EQ(proc.status().hostPid, 0);
+}
+
+// The state goes both ways in chunks, checked; a state over the component's (or the hard) limit is refused.
+TEST(isolation_process_state_round_trip) {
+    IsolatedProcessor proc;
+    std::string error;
+    CHECK(proc.start(gainConfig(), &error));
+    if (proc.state() != HostState::Running) return;
+    Stream s(proc);
+    for (int b = 0; b < 30; ++b) s.block();
+    bool ok = false;
+    const uint64_t counted = savedBlocks(proc, &ok);
+    CHECK(ok);
+    CHECK(counted >= 29 && counted <= 30);  // every block answered (the last perhaps not yet counted)
+    const auto state = u64State(5000000);
+    CHECK(proc.loadState(state.data(), state.size(), 7, &error));
+    for (int b = 0; b < 10; ++b) s.block();
+    const uint64_t loaded = savedBlocks(proc, &ok);
+    CHECK(ok);
+    CHECK(loaded >= 5000000 + 9 && loaded <= 5000000 + 10);
+    // Refused: a wrong version (the component says no), a state over its maxStateBytes (refused here).
+    CHECK(!proc.loadState(state.data(), state.size(), 6, &error));
+    CHECK(error.find("state failed") != std::string::npos);
+    const std::vector<uint8_t> nine(9, 0);
+    CHECK(!proc.loadState(nine.data(), nine.size(), 7, &error));
+    CHECK(proc.state() == HostState::Running);
+    CHECK_EQ(proc.status().totalCrashes, 0u);
+    // The audio went on through the loads.
+    for (int b = 0; b < 10; ++b) s.block();
+    CHECK(s.blockIs(s.n - 1, 1.0f));
+    proc.stop();
+
+    // A host that claims a state over kMaxIsolatedStateBytes: refused before any byte of it is read.
+    IsolatedConfig c = gainConfig();
+    c.testHostMode = "huge-state";
+    IsolatedProcessor huge;
+    CHECK(huge.start(c, &error));
+    std::vector<uint8_t> bytes;
+    uint32_t version = 0;
+    CHECK(!huge.saveState(&bytes, &version, &error));
+    CHECK(error.find("over") != std::string::npos);
+    CHECK(huge.state() == HostState::Running);  // the channel is still in step
+    CHECK(huge.loadState(state.data(), state.size(), 7, &error));
+    huge.stop();
+}
+
+// A parameter event changes the value from its frame on; one out of range or not finite is ignored.
+TEST(isolation_process_parameter_events_apply) {
+    IsolatedProcessor proc;
+    std::string error;
+    CHECK(proc.start(gainConfig(), &error));
+    if (proc.state() != HostState::Running) return;
+    Stream s(proc);
+    for (int b = 0; b < 10; ++b) s.block();
+    CHECK(s.blockIs(s.n - 1, 1.0f));
+    s.events = {parameterEvent(64, 1, 0.5f), parameterEvent(0, 9, 3.0f), parameterEvent(0, 0, std::nanf(""))};
+    const uint64_t changed = s.n;
+    s.block();
+    for (int b = 0; b < 5; ++b) s.block();
+    // The block after `changed` plays its output: right at 1 before frame 64 and 0.5 from it, left untouched.
+    CHECK(s.channelIs(changed + 1, 0, 1.0f));
+    CHECK(s.channelIs(changed + 1, 1, 1.0f, 0, 64));
+    CHECK(s.channelIs(changed + 1, 1, 0.5f, 64, kFrames));
+    CHECK(s.channelIs(s.n - 1, 1, 0.5f));
+    CHECK(s.channelIs(s.n - 1, 0, 1.0f));
+    CHECK_EQ(proc.parameterValue(1), 0.5f);
+    CHECK_EQ(proc.parameterValue(0), 1.0f);
+    CHECK_EQ(proc.parameterValue(9), 0.0f);
+    proc.stop();
+}
+
+// A restarted host gets the last state saved or loaded and the parameters' last values before its first block.
+TEST(isolation_process_restart_restores_state_and_parameters) {
+    IsolatedProcessor proc;
+    std::string error;
+    CHECK(proc.start(gainConfig(), &error));
+    if (proc.state() != HostState::Running) return;
+    Stream s(proc);
+    for (int b = 0; b < 10; ++b) s.block();
+    const auto state = u64State(7000000);
+    CHECK(proc.loadState(state.data(), state.size(), 7, &error));
+    s.events = {parameterEvent(0, 1, 3.0f)};
+    for (int b = 0; b < 10; ++b) s.block();
+    CHECK(s.channelIs(s.n - 1, 1, 3.0f));
+    const int64_t firstPid = proc.status().hostPid;
+    CHECK(proc.sendTestFault(ControlFault::Crash, 0, &error));
+    CHECK(s.until([&] { return proc.status().crashes >= 1; }, 5000));
+    CHECK(waitState(proc, s, HostState::Running, 10000));
+    CHECK(proc.status().hostPid != firstPid);
+    for (int b = 0; b < 20; ++b) s.block();
+    bool ok = false;
+    const uint64_t blocks = savedBlocks(proc, &ok);
+    CHECK(ok);
+    // The loaded count, plus only the blocks the new host processed (a fresh one would be far below it).
+    CHECK(blocks >= 7000000 && blocks <= 7000000 + s.n);
+    CHECK(s.channelIs(s.n - 1, 1, 3.0f));
+    CHECK(s.channelIs(s.n - 1, 0, 1.0f));
+    proc.stop();
+}
+
+// processWaiting (a worker's step): with a host every block plays its output without sleeping between calls;
+// without one each call gives up after its timeout and bypasses.
+TEST(isolation_process_waiting_step) {
+    IsolatedProcessor proc;
+    std::string error;
+    CHECK(proc.start(fixtureConfig(), &error));
+    if (proc.state() != HostState::Running) return;
+    float inBuf[2][kFrames], outBuf[2][kFrames];
+    const float* ins[2] = {inBuf[0], inBuf[1]};
+    float* outs[2] = {outBuf[0], outBuf[1]};
+    std::vector<float> prev[2];
+    bool exact = true;
+    for (uint64_t b = 0; b < 300; ++b) {
+        for (uint32_t c = 0; c < 2; ++c)
+            for (uint32_t i = 0; i < kFrames; ++i) inBuf[c][i] = Stream::input(c, b * kFrames + i);
+        proc.processWaiting(ins, outs, 2, kFrames, 2000000);
+        exact = exact && proc.exchange().lastBlockHit();
+        for (uint32_t c = 0; c < 2; ++c)
+            for (uint32_t i = 0; i < kFrames; ++i)
+                exact = exact && outBuf[c][i] == (b == 0 ? 0.0f : 2.0f * prev[c][i]);
+        for (uint32_t c = 0; c < 2; ++c) prev[c].assign(inBuf[c], inBuf[c] + kFrames);
+    }
+    CHECK(exact);
+    CHECK_EQ(proc.exchange().stats().misses.load(), 0u);
+    proc.stop();
+    // The host is gone. One plain step first (the last block's answer may have come before the host went); the next
+    // block's span needs that step's answer, which never comes: the wait times out, and the block bypasses.
+    proc.process(ins, outs, 2, kFrames);
+    const uint64_t missesBefore = proc.exchange().stats().misses.load();
+    const auto t0 = Clock::now();
+    proc.processWaiting(ins, outs, 2, kFrames, 30000);
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    std::printf("isolation processWaiting with no host: %.1f ms for a 30 ms timeout\n", ms);
+    CHECK(ms >= 29.0);
+    CHECK(ms < 1000.0);
+    CHECK(!proc.exchange().lastBlockHit());
+    CHECK_EQ(proc.exchange().stats().misses.load(), missesBefore + 1);
+}
