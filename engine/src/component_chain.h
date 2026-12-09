@@ -261,16 +261,38 @@ public:
     // Whether this chain was built from the same components, in the same order, at this rate, so a
     // project update keeps it (and its running state, such as a reverb's tail) and only sets values.
     bool sameComponents(const std::vector<ComponentSpec>& specs, double sampleRate) const noexcept;
+    // Control thread: what setValues(specs) stores, worked out once (each value looked up and constrained once), and
+    // where it changes what the chain holds: `first` is -1 nothing, -2 samples or host data (the chain as a whole),
+    // else the first entry whose values, bypass or auto gain differ (play-ahead's stages: only it and the entries
+    // after it re-run). A plan it could not make (out of memory) has `ok` false and `first` -2; setValues then stores
+    // and marks every component.
+    struct ValuesPlan {
+        bool ok = false;
+        int first = -2;
+        std::vector<std::vector<uint64_t>> bits;  // per entry, per parameter: the value to hold, as double bits
+        std::vector<uint64_t> hostSigs;           // per entry: hostSignature of its spec
+    };
+    ValuesPlan planValues(const std::vector<ComponentSpec>& specs) const noexcept;
     // Control thread. Sets every value and bypass the specs give, the rest of the values back to
     // their defaults, so a kept chain sounds as a freshly built one would (an export builds afresh).
-    // These are restores: they ramp but don't override an automation lane.
-    void setValues(const std::vector<ComponentSpec>& specs) noexcept;
+    // These are restores: they ramp but don't override an automation lane. Only a component whose values or host
+    // data differ from what it holds is stored and marked for the audio thread to re-resolve (a project resent
+    // unchanged re-resolves nothing); every component is handed its samples and host data, which keep what they
+    // already have. `plan` is planValues(specs) for this chain (compared again with what is held, so a knob moved
+    // since it was made is still restored); without one, it is made here.
+    void setValues(const std::vector<ComponentSpec>& specs, const ValuesPlan& plan) noexcept;
+    void setValues(const std::vector<ComponentSpec>& specs) noexcept { setValues(specs, planValues(specs)); }
     // Control thread: whether setValues(specs) would change anything (a value, bypass, auto gain, samples or host
     // data): play-ahead re-renders a kept chain's track only when it does.
-    bool valuesChange(const std::vector<ComponentSpec>& specs) const noexcept;
-    // ... and where: -1 nothing, -2 samples or host data (the chain as a whole), else the first entry whose values,
-    // bypass or auto gain differ (play-ahead's stages: only it and the entries after it re-run).
-    int firstValueChange(const std::vector<ComponentSpec>& specs) const noexcept;
+    bool valuesChange(const std::vector<ComponentSpec>& specs) const noexcept { return firstValueChange(specs) != -1; }
+    // ... and where (planValues(specs).first).
+    int firstValueChange(const std::vector<ComponentSpec>& specs) const noexcept { return planValues(specs).first; }
+    // Control thread (tests, benchmarks): how many value updates component `index` has had (setValue, setValueAt, or a
+    // setValues that changed its values or host data); 0 for an index the chain does not have. The audio thread
+    // re-resolves an entry's parameters only when this moves, or a lane, a ramp or the play state does.
+    uint32_t valuesGeneration(std::size_t index) const noexcept {
+        return index < entries_.size() ? entries_[index]->generation.load(std::memory_order_acquire) : 0;
+    }
     // Control thread: a knob move. It overrides the parameter's automation lane until the next Play.
     // False for an index or parameter id the chain does not have, or a non-finite value.
     bool setValue(std::size_t index, const std::string& parameterId, double value) noexcept;
@@ -363,6 +385,7 @@ public:
     ComponentAutomation* swapAutomation(ComponentAutomation* next) noexcept {
         ComponentAutomation* old = automation_;
         automation_ = next;
+        if (next != old) ++automationSwaps_;  // a freed table's address can come back: a swap is told apart by count
         return old;
     }
 
@@ -385,7 +408,7 @@ private:
         // (Flagship has 209; 2026-11-10 performance pass).
         std::atomic<uint32_t> generation{0};
         uint32_t seenGeneration = ~0u;           // audio thread
-        const void* seenLanes = nullptr;         // audio thread: the automation the values were resolved with
+        uint64_t seenLanes = 0;                  // audio thread: the automation swap the values were resolved with
         bool seenPlaying = false, dynamic = true;  // audio thread: dynamic: a ramp or a lane moved a value
         bool anyTouched = false;  // audio thread: a resolver may hold a touch (a Play clears them)
         double mix = 1.0;  // audio thread: 1 processing, 0 bypassed, between while crossfading
@@ -416,6 +439,8 @@ private:
         mutable double cpuShare = -1.0;
     };
     ComponentChain() = default;
+    // setValues without a plan (out of memory): every value of `e` stored from `spec`.
+    static void storeValues(Entry& e, const ComponentSpec& spec) noexcept;
     static void meterSlot(Entry& e, const float* left, const float* right, uint32_t m) noexcept;
     int parameterIndex(const Entry& e, const std::string& id) const noexcept { return parameterIndex(e, std::string_view(id)); }
     int parameterIndex(const Entry& e, std::string_view id) const noexcept;
@@ -433,6 +458,7 @@ private:
     std::unique_ptr<NoteEvents> notes_;  // an instrument's notes; null for an effect chain
     double sampleRate_ = 0;
     ComponentAutomation* automation_ = nullptr;  // owned; swapped and retired by the Engine
+    uint64_t automationSwaps_ = 0;               // counts swapAutomation calls; same thread as automation_
     uint64_t playEpoch_ = ~0ull;
     // Reset and not run since (reset() is then a no-op): set by reset(), cleared by process() and runModulator().
     // Any new path that runs a processor must clear it before calling in (debug-asserted at the call sites).

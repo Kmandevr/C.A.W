@@ -1008,10 +1008,11 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
                 // Play-ahead: new values are intent (the track comes back live); the same values are not.
                 // An armed effect (ArmedVersion) sounds different armed: a change is an edit too.
                 // A track ahead with stages re-runs only the first changed device and those after it (aheadStageTouchCtl).
-                const int first = ls.inserts->firstValueChange(*w.components);
+                const ComponentChain::ValuesPlan values = ls.inserts->planValues(*w.components);
+                const int first = values.first;
                 if (ls.inserts->armed() != w.armed || first == -2 || (first >= 0 && !aheadStageTouchCtl(ls.slot, first + 1)))
                     aheadTouchCtl(ls.slot, true);
-                ls.inserts->setValues(*w.components);
+                ls.inserts->setValues(*w.components, values);
                 updateAutomation(ls.slot, *ls.inserts, w.id, ls.insertsAutomationKey);
                 ls.inserts->setArmed(w.armed);  // updateCompensation below follows its latency
             }
@@ -1035,9 +1036,10 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
                 }
             } else if (pl.track && ls.instrument) {
                 const std::vector<ComponentSpec> specs = instrumentSpecs(*w.instrument, w.midi);
-                const int first = ls.instrument->firstValueChange(specs);
+                const ComponentChain::ValuesPlan values = ls.instrument->planValues(specs);
+                const int first = values.first;
                 if (first == -2 || (first >= 0 && !aheadStageTouchCtl(ls.slot, 0))) aheadTouchCtl(ls.slot, true);
-                ls.instrument->setValues(specs);
+                ls.instrument->setValues(specs, values);
                 updateAutomation(ls.slot, *ls.instrument, w.id, ls.instrumentAutomationKey);
             }
             // A MIDI-out layer (API 47): its lane (made once per slot, kept while the Engine lives) and settings.

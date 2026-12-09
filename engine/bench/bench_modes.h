@@ -48,6 +48,7 @@ inline constexpr Mode kModes[] = {
     {600, "long", "", "", "a long run of one suite scenario"},
     {601, "drift", "", "", "per-track drift against 64-frame callbacks"},
     {602, "spikes", "caw_spike_check", "1 --runs 3 --check 3", "the one-off slow callbacks"},
+    {603, "set_project", "", "", "applying a whole project (small, typical, large): cold, and remote edits while playing"},
 };
 
 consteval bool unique() {
