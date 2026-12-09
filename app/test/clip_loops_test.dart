@@ -83,13 +83,12 @@ void main() {
           points: [for (final (a, b) in points) AutomationPointDoc(step: a, value: b)]));
     }
 
-    test('repeats every loop, with the track\'s value outside the clip', () {
+    test('repeats every loop, at unity outside the clip (the fader trims the lane)', () {
       layer().volume = 0.5;
       s.setClipLoop(layer(), clip(), 4);
       lane([(0, 0.0), (4, 1.0)]);
       expect(jsonPts(engineLane('volume')!), [
-        (0, 0.5), (16, 0.5), (16, 0.0), (20, 1.0), (20, 0.0), (24, 1.0), (24, 0.0), (28, 1.0), (28, 0.0), (32, 1.0),
-        (32, 0.5),
+        (0, 1.0), (16, 1.0), (16, 0.0), (20, 1.0), (20, 0.0), (24, 1.0), (24, 0.0), (28, 1.0), (28, 0.0), (32, 1.0),
       ]);
     });
 
@@ -98,11 +97,11 @@ void main() {
       clip().sourceOffsetSteps = 6; // 8-step loop: the first pass plays clip time 6..8, then 0..8 twice
       lane([(0, 0.0), (8, 0.8)]);
       final got = jsonPts(engineLane('volume')!);
-      expect(got.sublist(0, 2), [(0, 0.5), (16, 0.5)]);
+      expect(got.sublist(0, 2), [(0, 1.0), (16, 1.0)]);
       expect(got[2].$1, 16);
       expect(got[2].$2, closeTo(0.6, 1e-9));
       expect(got.sublist(3, 6), [(18, 0.8), (18, 0.0), (26, 0.8)]);
-      expect(got.last, (32, 0.5));
+      expect(got.last, (32, 1.0));
     });
 
     test('a moved clip takes its automation along; a longer one repeats it', () {
@@ -150,14 +149,14 @@ void main() {
       layer().volume = 0.5;
       s.setClipLoop(layer(), clip(), 4);
       final l = s.addClipLane(layer(), clip(), 'track', 'volume')!;
-      expect(pts(l.points), [(0, 0.5), (4, 0.5)]);
+      expect(pts(l.points), [(0, 1.0), (4, 1.0)]);
       s.updateClipLanePoint(layer(), clip(), l, 0, 0, 0.0);
       s.endUndoStep();
       s.moveClipLaneToTrack(layer(), clip(), l);
       expect(clip().automation, isEmpty);
       final track = layer().automation.single;
       expect(track.target, 'volume');
-      expect(pts(track.points).first, (0, 0.5));
+      expect(pts(track.points).first, (0, 1.0));
       expect([for (final p in track.points) if (p.value == 0.0) p.step], [16, 20, 24, 28]);
       expect(s.undo(), isTrue);
       expect(layer().automation, isEmpty);
