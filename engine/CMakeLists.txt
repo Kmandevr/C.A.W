@@ -381,6 +381,7 @@ target_include_directories(caw_cli PRIVATE src)
   target_sources(caw_tests PRIVATE tests/engine_transport_test.cpp tests/engine_overload_test.cpp
     tests/engine_arrangement_test.cpp tests/engine_capacity_test.cpp)  # the mixer tests beside engine_test.cpp
   target_sources(caw_tests PRIVATE tests/play_at_time_test.cpp)  # a scheduled play start (API 56)
+  target_sources(caw_tests PRIVATE tests/chain_values_test.cpp)  # a kept chain marks only the components a project update changes
   target_sources(caw_tests PRIVATE tests/swing_test.cpp)  # swing (swing.h)
   target_sources(caw_tests PRIVATE tests/vca_test.cpp)  # VCA groups (vca.h)
   target_sources(caw_tests PRIVATE tests/tolerance.cpp tests/tolerance_test.cpp)  # reference renders, their comparators
@@ -663,6 +664,7 @@ add_executable(caw_bench bench/caw_bench.cpp bench/tools_cost.cpp bench/dynsplit
   target_sources(caw_bench PRIVATE bench/lark_cost.cpp)  # 1.1.0: Lark's cost ceilings
   target_sources(caw_bench PRIVATE bench/sampler_cost.cpp)  # 1.1.0: the sampler's plain and stretched zones
   target_sources(caw_bench PRIVATE bench/flock_cost.cpp)  # 1.1.0: Flock's cost ceilings
+  target_sources(caw_bench PRIVATE bench/set_project_cost.cpp)  # caw_bench 603: applying a whole project (live collaboration's edits)
   target_sources(caw_bench PRIVATE bench/instrument_cost.cpp)  # the modelled instruments' cost ceilings (Starling, Nightingale, Curlew, Bittern, Woodpecker)
   target_compile_options(caw_bench PRIVATE ${CAW_FLAGS})
   target_include_directories(caw_bench PRIVATE src)

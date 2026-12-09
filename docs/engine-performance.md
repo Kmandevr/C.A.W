@@ -1,8 +1,8 @@
 ---
 title: Engine performance
-summary: The CI bench suite (caw_bench SECONDS 500, the Bench workflow), its scenarios and targets, the baseline per target, and the speed phases' before/after tables (phases 1-5, A2-A11).
+summary: The CI bench suite (caw_bench SECONDS 500, the Bench workflow), its scenarios and targets, the baseline per target, and the speed phases' before/after tables (phases 1-5, A2-A11); what applying a whole project costs (caw_bench SECONDS 603, A12).
 covers: [engine/bench/, .github/workflows/bench.yml, engine/src/stress_scenarios.*]
-updated: 2026-12-02
+updated: 2026-12-09
 ---
 
 # Engine performance
@@ -13,6 +13,7 @@ The owner asked for a faster engine, measured first (2026-11-12, [decisions](dec
 
 The modes' numbers are one list, `engine/bench/bench_modes.h` ([performance](performance.md)). `caw_bench SECONDS 300` (per-effect costs, with rows comparing merged devices' variants to the ids they replace) is in [performance](performance.md); `caw_bench SECONDS 323` times the drums' additions, 1.1.2's Acoustic kit per quality among them ([engine](engine.md#performance)). Long runs (`caw_bench SECONDS 600`) and per-track callback-size checks (`caw_bench SECONDS 601`) are in [engine](engine.md) ("Long runs and callback sizes"); where one-off slow callbacks come from (`caw_bench SECONDS 602`, and its `caw_spike_check` ctest) is in [performance](performance.md#playback-spikes-and-ui-load-111-2026-11-20).
 `caw_bench SECONDS 321` (also the end of `300`) times 1.1.3's Starling (piano, guitar, harp), Nightingale, Curlew, Bittern and Woodpecker (Timber's models until Timber was removed in 1.1.3), against a ceiling each (Release ctest `caw_timber_cost`; [engine](engine.md#timber-removed-in-113)).
+`caw_bench SECONDS 603` times applying a whole project (`caw_engine_set_project`), cold and for live collaboration's edits while playing ([A12](#a12-applying-a-whole-project-live-collaborations-edits-2026-12-09)).
 `caw_bench SECONDS 301` (also the end of `300`) times 1.1.0's MIDI effects, Meters, Lo-fi and Phase align against a ceiling each and exits 1 over one (Release ctest `caw_tools_cost`; [engine](engine.md#tools-meters-lo-fi-phase-align-110)).
 
 `caw_bench SECONDS 500 [--frames N] [--runs N] [--only ID,ID] [--threads N|auto] [--mode always|auto] [--label TEXT] [--json PATH] [--md PATH]` (`engine/bench/caw_bench.cpp`, `runSuite`). Defaults: **256-frame callbacks at 48 kHz, a budget of 5,333 µs per callback**, 3 runs. `--only` may also name the Benchmark's feature scenarios (`benchmarkScenarios()`, 2026-12-02). Each run plays every scenario in turn on a fresh `Engine` (set the project, 0.25 s stopped so the project is applied, then Play) and times each `Engine::process` call. A scenario's result: the **median of the runs' means** (and p99s) and the **largest worst case of any run**, with the time after Play the worst case happened; load is time ÷ budget. `--json` writes every number, each run's mean and worst too (`format: 1`); `--md` writes a markdown table. The bench changes no engine code; it builds projects from built-in instruments and effects only. `--threads N` gives the mix graph N pool workers (0, the default: one thread; `auto`: `MixPool::defaultWorkers()`); with them `--mode always` (the default) hands the pool every level of two or more busy nodes, and `--mode auto` runs it as a live device does, `MixParallel::Auto` deciding from each callback's measured time (`Engine::reportLoad`), and says if the engine shed a layer. The projects are `engine/src/stress_scenarios.cpp`'s (moved there from the bench on 2026-11-13 unchanged: the same projects, renders and output), which the app's Benchmark plays too, so its numbers and CI's are of the same projects; `stress_test.cpp` keeps them from changing by accident ([engine](engine.md#the-benchmark)). The Benchmark's timed runs are not the suite's default: they run the pool on Auto (`MixPool::defaultWorkers()`, as `--threads auto --mode auto`) and time only after a 1.7 s untimed warm-up, so Auto has decided and settled; the suite's serial default is the old Benchmark's figure. **[Fact]** (Linux x64 VM, 4 vCPUs, 2 pool workers, GCC 13 Release, 2026-11-13; noisy) song32_heavy serial (`caw_bench 4 500 --runs 3`) mean 73.6 % and p99 132 % of the budget; the Benchmark's run (pool on Auto after the warm-up, 4 s, three runs) mean 50 to 74 %, p99 140 to 191 %; song16 serial 22.9 % / 38.4 %, Benchmark 24 to 25 % / 36 to 39 %. On this machine two workers barely pay; the phone's three fast cores are the measurement that matters.
@@ -41,6 +42,7 @@ The modes' numbers are one list, `engine/bench/bench_modes.h` ([performance](per
 - **Android arm64:** `caw_bench` cross-compiled on `ubuntu-24.04` with **NDK 28.2.13676358**, the NDK the APK's engine is built with (app.yml), for `arm64-v8a`, `android-29`, `c++_static`, linked `-static`; then run on `ubuntu-24.04-arm`. **[Fact, run 43135752152, 2026-11-12]** the static bionic executable runs on the Linux arm64 kernel (`ELF 64-bit LSB executable, ARM aarch64, statically linked`; all scenarios ran).
   - **Why not an emulator:** arm64 Android images on x86 runners are translated, so their timings say little about a phone and vary widely. This target measures the Android compiler, libc++ and bionic on real Arm64 cores.
   - **What it is not:** the runner's cores are Neoverse-N2 server cores, not the S22+'s Cortex-X2/A710/A510, and there is no Android scheduler, thermal limit or audio thread priority. **[Assumption]** relative gains carry over to the phone; absolute numbers do not.
+- **After the suite**, each target runs `caw_bench 2 603 --runs 3` ([A12](#a12-applying-a-whole-project-live-collaborations-edits-2026-12-09)) and adds its table to the job summary and its artifact (`set-project-<target>.md`); the Android arm64 binary's row is the Arm number for the S22+, which can't run it by hand.
 - Shared runners are noisy (other tenants, frequency scaling): read worst cases as indicative and compare means. In the baseline run, each scenario's three means agreed within about 1%.
 
 ## Baseline (2026-11-12)
@@ -679,3 +681,51 @@ The first slice of play-ahead ([engine](engine.md#play-ahead-api-49-50)): untouc
 **Bench ceilings:** `caw_bench 0.5 325` (ctest `caw_live_knobs_cost`, `engine/bench/live_cost.cpp`) times knobs moving on Kestrel (8 voices: a macro, the reverb's mix and volume; a slot's amount and an LFO's rate; osc 1's detune and level), the Resonator's mix, a Graphic EQ band, the Hall's width, the Convolver and Preen Denoise against the reference (µs per second of audio, Main → after, the higher of two runs each): Kestrel 19,400 → 18,700, 19,600 → 19,600, 21,500 → 18,800; Resonator 7,200 → 2,550; Graphic 8,050 → 6,000; Hall 8,200 → 7,150; Convolver 11,500 → 9,650; Preen 9,300 → 6,950. Ceilings: Linux x64 measured, about 1.4 times the highest run after, rounded up to 500 (26,500, 27,500, 26,500, 4,000, 8,500, 10,000, 13,500, 10,000); Arm64 and Windows clang-cl provisional (about 2.5 times; `kProvisional`) until the first CI run on each runner measures them.
 
 **Not done, and why:** the Match EQ's output still designs a new FIR (skipping it changes the crossfade's rounding: B); the oscillator, fold and ladder loops (B, as A8 measured); the convolver's boundary (above); the engine's per-callback parts (mix, automation, master in `engine.cpp`), outside this pass.
+
+### A12. Applying a whole project: live collaboration's edits (2026-12-09)
+
+In a live session every remote edit re-sends the whole project through `caw_engine_set_project`. The question was whether that is cheap enough, or whether a per-layer call (`caw_engine_set_layer`) is needed. The rule proposed for it: add one if a typical project costs over 3 ms.
+
+**Where it runs [Fact, app code, 2026-12-09]:** the app's `Engine.setProject` hands the JSON to the native worker pool (`NativeEngineWorkPool.submitProject`, `engine/src/worker_api.cpp`), one call at a time. So `caw_engine_set_project` blocks a native worker, not the UI isolate. On the UI isolate is only the JSON encode (`_engineJson`, `app/lib/model/app_state/engine_sync.dart`), which this mode does not time.
+
+**The mode:** `caw_bench SECONDS 603 [--frames N] [--runs N] [--rate EDITS_PER_SECOND] [--same-thread on] [--hash on] [--label TEXT] [--md PATH]` (`engine/bench/set_project_cost.cpp`; defaults 256 frames, 3 runs, 20 edits a second; `--hash on` prints a hash of every output sample per row, for a change that must not move one).
+- **Projects.**
+  - Small: `three_tracks` with two volume lanes and one effect lane (3 tracks, 8 components, 4 KB of JSON).
+  - Typical: `song16` with a volume lane on every track and eight effect lanes (16 tracks, two buses, 65 components, 24 lanes, 20 KB).
+  - Large: song16's tracks repeated to 64, with an EQ more on every fourth track (255 components; the engine runs at most 256), a volume lane on each and 32 effect lanes (66 KB).
+- **The JSON.** The engine has no project writer, so the bench writes the JSON. The mode checks that each project's JSON plays sample-identical to the spec it came from.
+- **What it times.**
+  - `parseProject` alone.
+  - A cold load: a fresh engine's first set_project, and its first callback, stopped.
+  - Edits while playing, 20 a second (one every 2,400 frames), each changing the project the last edit left. Four kinds: *unchanged* (the same project again); *knob* (one effect value on one track, tracks in turn); *note* (a note added to or removed from one pattern); *device* (an EQ added to one track, then taken off).
+  - *Control* is each set_project. It runs on its own thread, as in the app, while the audio loop spins: on the audio loop's own core (`--same-thread on`) it would empty that core's caches before the swap. *Swap* is the callback right after it.
+- The mix graph runs serially.
+
+**[Fact] Linux x64 VM (4 vCPUs, Intel Xeon 2.1 GHz, shared and noisy), GCC 13.3 Release, 2026-12-09, `caw_bench 3 603 --runs 3`.** *Before* is `552c571`, where every project update marked every kept component. *After* is the change below, where an update marks only the components it changes. Times in µs, median / max; the budget is 5,333 µs. The no-edit callback median is the baseline each swap callback is compared with (before / after).
+
+| Project | Edit | Control before | Control after | Swap callback before | Swap callback after |
+|---|---|---:|---:|---:|---:|
+| small (no edits: 280 / 290) | unchanged | 626 / 6,911 | 533 / 5,514 | 882 / 5,470 | 378 / 1,176 |
+| | knob | 681 / 7,947 | 524 / 1,247 | 1,101 / 2,720 | 314 / 1,139 |
+| | note | 792 / 3,801 | 581 / 3,867 | 1,238 / 3,599 | 290 / 729 |
+| | device | 1,097 / 3,026 | 1,016 / 3,669 | 683 / 8,597 | 322 / 1,236 |
+| typical (no edits: 1,458 / 1,826) | unchanged | 2,523 / 8,816 | 2,325 / 10,095 | 4,182 / 7,935 | 1,670 / 3,640 |
+| | knob | 3,141 / 6,919 | 2,519 / 12,028 | 5,860 / 11,835 | 1,911 / 4,921 |
+| | note | 3,392 / 7,044 | 2,864 / 9,297 | 6,793 / 9,568 | 2,316 / 4,475 |
+| | device | 3,655 / 9,712 | 3,069 / 10,751 | 6,234 / 10,724 | 2,030 / 5,727 |
+| large (no edits: 7,496 / 7,807) | unchanged | 9,471 / 22,582 | 7,937 / 23,011 | 26,843 / 38,108 | 7,941 / 13,795 |
+| | knob | 9,878 / 20,500 | 8,272 / 13,813 | 25,744 / 41,138 | 7,727 / 15,538 |
+| | note | 10,114 / 18,544 | 7,969 / 17,074 | 23,952 / 38,431 | 7,596 / 20,574 |
+| | device | 11,034 / 22,450 | 7,626 / 18,345 | 23,736 / 36,825 | 6,487 / 13,528 |
+
+The change leaves these the same: parse (small 124-146 µs, typical 489-577, large about 1,520) and cold load (small 26-27 ms, typical 76-80 ms, large 260-267 ms). A cold load's first callback is cheap (small about 18 µs, typical about 50, large 163-176): chains are built and reset on the control thread. The large project is over the budget serially even without edits; it is in the table for scale. The maxima move a lot between runs on this shared VM (typical with no edits read 25 ms and 19 ms once), so compare medians.
+
+**What the audio thread paid, and the change.**
+- **Before.** The swap callback was 3 to 5 times a normal one, for every edit, even an unchanged resend: typical 4.2–6.8 ms, over the budget for knob, note and device edits; large 24–27 ms. **[Fact, source and perf]** `Engine::setProjectImpl` calls `ComponentChain::setValues` on every chain it keeps, and `setValues` marked every component (bumped the generation the audio thread checks) even when no value changed. So the next callback's `resolveEntry` re-resolved every parameter of every component in the project. `ParameterResolver::resolve` was 19 % of all samples.
+- **After (2026-12-09, [decisions](decisions.md)).** `setValues` stores and marks only a component whose values or host data changed. `planValues` works each value out once, replacing the separate `firstValueChange` and `setValues` passes. The swap callback is now within this box's noise of a normal one: typical 1.7–2.3 ms against a 1.8 ms median, large 6.5–7.9 ms against 7.8 ms.
+- **Nothing heard changed [Fact].** `caw_bench 603 --hash on` hashes every output sample of each project and edit kind. All 15 rows hash the same before and after (1 s × 2 runs and 3 s × 1 run). The full ctest, with its reference renders and compat tables, passes with no file changed. `engine/tests/chain_values_test.cpp` checks three things: a resend marks nothing; a changed knob ramps with no step, and resends before or during its ramp change no sample; and an engine with a volume lane, an effect lane and an LFO link plays the same samples whether its project is resent every third callback or not.
+
+**Control thread.** A typical edit now costs 2.3–3.1 ms (median by kind) and up to about 12 ms. Parsing is about 0.5 ms of that. **[Inference, perf flat profile, x86-64, before the change]** most of the rest goes on re-checking every kept chain's values and rebuilding the per-layer state that `setProjectImpl` diffs.
+
+**Against the 3 ms threshold.** On this box a typical project's knob and note edits are now under 3 ms (2.5 and 2.9 ms), and device edits are at it (3.1 ms). **[Assumption]** The S22+'s cores are slower, so the phone pays more; CI's Android arm64 row gives an Arm figure. The audible part is fixed. What remains is control-thread time on the native worker, which blocks neither the UI isolate nor the audio thread: 20 edits a second at 3 ms is about 6 % of one core.
+- **[Proposal, not built]** `caw_engine_set_layer` would skip re-checking the other layers, which is most of the remaining control cost. Decide it from CI's Arm numbers, as a control-thread saving, not a sound fix: the rule's 3 ms is passed only by device edits here.

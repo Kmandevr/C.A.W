@@ -584,8 +584,12 @@ std::string ModulationHost::update(const ModuleRegistry& registry, const Project
         rt = ctl_->rt;  // the same modulators: they keep running and take the new values
         // New values put play-ahead's copy out of step until the next Play (it ran ahead with the old ones): marked
         // once they are stored, and again when the plan is taken in (a Play between clears the mark).
-        const bool changed = rt->chain && rt->chain->valuesChange(specs);
-        if (rt->chain) rt->chain->setValues(specs);  // none when the project has links but no modulators
+        bool changed = false;
+        if (rt->chain) {  // none when the project has links but no modulators
+            const ComponentChain::ValuesPlan values = rt->chain->planValues(specs);
+            changed = values.first != -1;
+            rt->chain->setValues(specs, values);
+        }
         if (rt->twin) rt->twin->setValues(rt->twinSpecs(specs));
         if (changed) {
             aheadDirty();

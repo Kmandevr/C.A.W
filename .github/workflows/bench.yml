@@ -1,4 +1,4 @@
-# Engine speed: builds Release caw_bench and runs its suite (caw_bench SECONDS 500) on Linux x64, Linux Arm64, Windows x64 (clang-cl) and an Android arm64 binary on Arm64 hardware, with the mix graph on one thread, on 3 pool workers and on the machine's own count.
+# Engine speed: builds Release caw_bench and runs its suite (caw_bench SECONDS 500), then what applying a whole project costs (caw_bench 2 603), on Linux x64, Linux Arm64, Windows x64 (clang-cl) and an Android arm64 binary on Arm64 hardware, with the mix graph on one thread, on 3 pool workers and on the machine's own count.
 name: Bench
 on:
   push:
@@ -64,10 +64,16 @@ jobs:
               --json "bench-${{ matrix.slug }}-t$t.json" --md "bench-${{ matrix.slug }}-t$t.md"
             cat "bench-${{ matrix.slug }}-t$t.md" >> "$GITHUB_STEP_SUMMARY"
           done
+      - name: Applying a whole project (live collaboration's edits)
+        run: |
+          build/caw_bench 2 603 --runs 3 --label "${{ matrix.name }}" --md "set-project-${{ matrix.slug }}.md"
+          cat "set-project-${{ matrix.slug }}.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: bench-${{ matrix.slug }}
-          path: bench-${{ matrix.slug }}-t*
+          path: |
+            bench-${{ matrix.slug }}-t*
+            set-project-${{ matrix.slug }}.md
 
   # Windows x64: clang-cl (Visual Studio's ClangCL toolset, MSVC ABI; the shipped Windows engine's compiler since
   # 2026-11-13), Release with the engine's -O3 and fast-math subset, on the runner engine.yml tests Windows on.
@@ -91,10 +97,17 @@ jobs:
               --json "bench-windows-x64-t$t.json" --md "bench-windows-x64-t$t.md"
             cat "bench-windows-x64-t$t.md" >> "$GITHUB_STEP_SUMMARY"
           done
+      - name: Applying a whole project (live collaboration's edits)
+        shell: bash
+        run: |
+          build/Release/caw_bench.exe 2 603 --runs 3 --label "Windows x64" --md set-project-windows-x64.md
+          cat set-project-windows-x64.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: bench-windows-x64
-          path: bench-windows-x64-t*
+          path: |
+            bench-windows-x64-t*
+            set-project-windows-x64.md
 
   # Android: caw_bench cross-compiled with the APK's NDK for arm64-v8a as a static bionic executable (no
   # /system/bin/linker64 needed), then run on the ubuntu-24.04-arm runner: real Arm64 cores under a Linux kernel,
@@ -145,10 +158,17 @@ jobs:
               --json "bench-android-arm64-t$t.json" --md "bench-android-arm64-t$t.md"
             cat "bench-android-arm64-t$t.md" >> "$GITHUB_STEP_SUMMARY"
           done
+      - name: Applying a whole project (live collaboration's edits)
+        run: |
+          TMPDIR="$RUNNER_TEMP" ./caw_bench 2 603 --runs 3 --label "Android arm64 (bionic, on Linux arm64)" \
+            --md set-project-android-arm64.md
+          cat set-project-android-arm64.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: bench-android-arm64
-          path: bench-android-arm64-t*
+          path: |
+            bench-android-arm64-t*
+            set-project-android-arm64.md
 
   summary:
     name: Summary
