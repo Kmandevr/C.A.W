@@ -15,7 +15,10 @@ enum AgentMessageKind {
   reply('reply'),
 
   /// Something only the user can answer: the app tells the user (a notification while it is in the background).
-  question('question');
+  question('question'),
+
+  /// A write to the user notes (caw_set_user_notes): it applies without asking, so the panel shows each one.
+  notes('notes');
 
   const AgentMessageKind(this.wire);
   final String wire;

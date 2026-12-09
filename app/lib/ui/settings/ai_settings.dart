@@ -1,15 +1,17 @@
 // Settings › AI (owner, 2026-12-08), built with the control kit: the connector on or off, where it listens (this
 // device only, or the local network with its warning), what runs without asking, the Allow-always rules with revoke,
-// a new token, and the activity log on or off.
+// the AI context (ai_context_page.dart), a new token, and the activity log on or off.
 import 'package:caw_collab/mcp.dart';
 import 'package:flutter/material.dart';
 
 import '../../model/ai/ai_app.dart';
 import '../../model/ai/ai_connector.dart';
 import '../../model/ai/ai_tunnel.dart';
+import '../ai/ai_context_page.dart';
 import '../ai/ai_let_in.dart';
 import '../ai/ai_words.dart';
 import '../kit/controls.dart';
+import '../panel_motion.dart';
 import '../theme.dart';
 import 'settings_deps.dart';
 import 'settings_registry.dart';
@@ -144,6 +146,18 @@ class AiSettings extends StatelessWidget {
                       ),
                     ),
                 ],
+              ),
+            ),
+            SettingRow(
+              id: 'ai.context',
+              child: KitRow(
+                key: const ValueKey('ai-context'),
+                title: 'AI context',
+                subtitle: 'About me, persona, your AI notes and context files, on this device only',
+                trailing: const Icon(Icons.chevron_right, color: Neon.dim),
+                onTap: c == null
+                    ? null
+                    : () => Navigator.of(context).push(panelRoute<void>(context, (_) => AiContextPage(store: c.context))),
               ),
             ),
             SettingRow(

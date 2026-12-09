@@ -10,6 +10,7 @@ import 'package:caw_collab/net/certificate.dart';
 import 'package:flutter/foundation.dart';
 
 import '../app_state.dart';
+import 'ai_context_store.dart';
 import 'ai_history_store.dart';
 import 'ai_render.dart';
 import 'ai_settings_store.dart';
@@ -17,12 +18,12 @@ import 'ai_tunnel.dart';
 import 'ai_workspace.dart';
 
 class AiConnector extends ChangeNotifier {
-  AiConnector._(this.store, this.history, this._settings, this.workspace, this.tunnel,
+  AiConnector._(this.store, this.history, this._settings, this.workspace, this.tunnel, this.context,
       {required String appVersion, DateTime Function()? clock}) {
     tunnel.status.addListener(notifyListeners);
     log.enabled = _settings.activityLog;
     book = AgentEditBook(workspace: workspace, settings: () => _settings, clock: clock);
-    tools = CawAgentTools(workspace: workspace, book: book, settings: () => _settings, agent: agent);
+    tools = CawAgentTools(workspace: workspace, book: book, settings: () => _settings, agent: agent, context: context);
     if (clock != null) tools.messages.clock = clock;
     core = McpServer(
       tools: tools,
@@ -49,11 +50,12 @@ class AiConnector extends ChangeNotifier {
     required String appVersion,
     AiHistoryStore? history,
     AiTunnel? tunnel,
+    AiContextStore? context,
     Duration historyDelay = const Duration(seconds: 2),
     DateTime Function()? clock,
   }) async {
     final c = AiConnector._(store, history ?? AiHistoryStore(null), await store.load(), workspace,
-        tunnel ?? AiTunnel(home: null), appVersion: appVersion, clock: clock)
+        tunnel ?? AiTunnel(home: null), context ?? AiContextStore(null), appVersion: appVersion, clock: clock)
       .._historyDelay = historyDelay;
     if (c._settings.activityLog) {
       final kept = await c.history.load();
@@ -72,6 +74,7 @@ class AiConnector extends ChangeNotifier {
     return open(
         store: AiSettingsStore.inDirectory(state.settings.dir),
         history: AiHistoryStore.inDirectory(state.settings.dir),
+        context: AiContextStore.inDirectory(state.settings.dir),
         workspace: AppAgentWorkspace(host, renderer: AppAgentRenderer(host)),
         tunnel: AiTunnel(home: state.settings.dir == null ? null : Directory('${state.settings.dir!.path}${Platform.pathSeparator}ai-tunnel')),
         appVersion: appVersion,
@@ -85,6 +88,9 @@ class AiConnector extends ChangeNotifier {
   /// The public tunnel (a Cloudflare Quick Tunnel), running while the connector is on, bound to this device, and the
   /// public-tunnel setting is on. Its [AiTunnel.status] is what the screen shows; this connector notifies on it too.
   final AiTunnel tunnel;
+
+  /// The user's AI context on this device (persona, about me, files, the AI's user notes): Settings › AI edits it.
+  final AiContextStore context;
 
   /// Who this connector's clients are, on every edit they make (one identity until AIs join as session members).
   final AgentIdentity agent = AgentIdentity.local;

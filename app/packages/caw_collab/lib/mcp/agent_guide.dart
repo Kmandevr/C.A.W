@@ -15,7 +15,10 @@ You cannot answer requests yourself. Your edits can be undone with caw_undo_edit
 const String cawGuideWorkflow = '''
 Workflow:
 1. Read the context: caw_context starts with ai_note, what earlier AIs learnt about this song and the user's style:
-   read it first and follow it. It then gives the whole song in musical terms (tracks with instruments and effects, every
+   read it first and follow it. Then user_context: follow the user's persona (how to behave) and about me. Before you
+   compose or mix, read your user notes (caw_context_files {"name": "notes.md"}) and caw_music_guide. Where they
+   differ: about me and persona, then the user's context files, then your user notes, then the music guide.
+   caw_context then gives the whole song in musical terms (tracks with instruments and effects, every
    clip's bar range and loop, each pattern's notes as pattern text, the loop range and selection as bars, tempo,
    time signature, and the key the notes actually play beside the project's key field).
 2. Before writing parts, read caw_harmony (what sounds, beat by beat and bar by bar, with chord labels and the key)
@@ -25,7 +28,9 @@ Workflow:
    beats.
 5. Check: caw_harmony again (does the new part fit the chords?), caw_analyse for levels and the audio's key.
 6. At the end, update the AI note (caw_set_song ai_note, the whole note, at most 4000 characters) with what you
-   learnt: the keys, sounds, track layout and mixing habits the user likes. Keep it short and current.''';
+   learnt about this song: the keys, sounds, track layout and mixing habits. Keep it short and current. When you
+   learn something about the person that they stated or confirmed (taste, working style, dislikes), update your
+   user notes with caw_set_user_notes.''';
 
 /// The one-off facts an AI needs about C.A.W's projects.
 const String cawGuideFacts = '''
@@ -79,6 +84,17 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_note': ToolHelp('Talk to the user in C.A.W\'s activity panel: one short plan before you work, one short reply when done, a question when you need them.',
       '{"kind": "plan", "text": "Add a piano in E Phrygian under the chorus, bars 9-16."}',
       'Don\'t narrate each step: every change already shows as a chip. At most 1500 characters.'),
+  'caw_music_guide': ToolHelp('The shared music guide: composition, arrangement, mixing, mastering, the usual '
+      'mistakes and working in C.A.W. Read it once before composing or mixing; re-read one section when you need it.',
+      '{"section": "3"}', 'Starting points from the owner\'s tester with its sources, not laws: the user\'s persona, '
+      'about me, files and your user notes win over it.'),
+  'caw_context_files': ToolHelp('The user\'s context: list it, then read the user notes and any file that bears on '
+      'the work.', '{"name": "notes.md", "section": "Mixing"}',
+      'About me, persona and the user\'s files are theirs: read them, never try to change them.'),
+  'caw_set_user_notes': ToolHelp('Keep your user notes about this person current: one ## section at a time.',
+      '{"section": "Mixing", "text": "- Likes a dry, upfront vocal; no long reverbs (2026-12-08)."}',
+      'Applies without asking and the user sees each write. Only what they stated or confirmed, short and dated; '
+      'update a section rather than contradicting it; never secrets. At most about 16 KB.'),
   'caw_status': ToolHelp('First: what runs without asking, the limits, whether a project is open.', '{}'),
   'caw_context': ToolHelp('The whole song at once, in bars and beats: start here.', '{"if_changed_since": 1765238400}',
       'Its revision moves with any change (the stopped playhead and the selection too); every read takes '
