@@ -124,6 +124,20 @@ ProjectSpec routedSong() {
     return p;
 }
 
+// A sanitizer build runs the callback and the ahead thread several times slower; only there may the preempted-start
+// test accept a cut, and only when a run with no preemption underruns too (the thread cannot keep up at all).
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+static constexpr bool kSanitized = true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+static constexpr bool kSanitized = true;
+#else
+static constexpr bool kSanitized = false;
+#endif
+#else
+static constexpr bool kSanitized = false;
+#endif
+
 // The mix over `calls` callbacks of varied sizes; `at` runs before callback k.
 template <typename At>
 std::vector<float> render(const ProjectSpec& p, int extra, int calls, At at, Engine::AheadStats* most = nullptr) {
@@ -380,7 +394,6 @@ size_t sampleAt(int k) {
     for (int i = 0; i < k; ++i) n += 2 * static_cast<size_t>(sizes[i % 8]);
     return n;
 }
-
 
 }  // namespace
 
@@ -999,9 +1012,14 @@ TEST(play_ahead_modulated_start_forms_its_groups_once) {
         if (causesEnd[c] > 0) std::printf(" %s %llu", Engine::aheadCauseName(c), static_cast<unsigned long long>(causesEnd[c]));
     std::printf("; underruns %llu, catch-up misses %llu\n", static_cast<unsigned long long>(endStats.underruns),
                 static_cast<unsigned long long>(endStats.catchUpMisses));
-    CHECK(first > 0 && first < 60);
+    // The callbacks run back to back, so how many pass before every track is ahead is a race between this thread and
+    // the ahead thread. Measured 2026-12-09: a Release build 6 to 8; a sanitizer build (ASan and UBSan, Debug) 22 to 49
+    // after Play and 18 to 30 after the jump on a 4-core container, 56 and 60 on a CI runner. A sanitizer build gets
+    // twice CI's worst; never going ahead (-1) fails everywhere.
+    const int within = kSanitized ? 120 : 60;
+    CHECK(first > 0 && first < within);
     CHECK(landed - jump <= 8);  // 240 frames: through the callbacks of 1, 1, 64, 64, 13, 13 and 441 frames there
-    CHECK(again > 0 && again < 60);
+    CHECK(again > 0 && again < within);
     CHECK_EQ(projectAt.back(), uint64_t{0});
 }
 
@@ -1473,20 +1491,6 @@ TEST(play_ahead_rejoining_a_group_is_counted_as_regroup) {
     CHECK_EQ(st.tracks, all);
     CHECK_EQ(std::string(Engine::aheadCauseName(Engine::kAheadRegroup)), std::string("regroup"));
 }
-
-// A sanitizer build runs the callback and the ahead thread several times slower; only there may the preempted-start
-// test accept a cut, and only when a run with no preemption underruns too (the thread cannot keep up at all).
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-static constexpr bool kSanitized = true;
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-static constexpr bool kSanitized = true;
-#else
-static constexpr bool kSanitized = false;
-#endif
-#else
-static constexpr bool kSanitized = false;
-#endif
 
 // A group just started, and the thread preempted inside the chunk it starts right after a callback until the next
 // callback has run (one core: it runs while the thread holds `producing`): the ring carries that callback by itself,
