@@ -59,7 +59,13 @@ class NetClientLink implements ClientTransport {
       // The host's transport messages (its changed candidates) are the link's, never the session's.
       if (isNetCandidatesMessage(text)) {
         final c = parseNetCandidates(text);
-        if (c != null) onCandidates?.call(c);
+        if (c == null) return;
+        final f = _onCandidates;
+        if (f != null) {
+          f(c);
+        } else {
+          _heldCandidates = c;  // before the joiner listens (the host sends them right after its welcome)
+        }
         return;
       }
       client.receiveText(text, this);
@@ -92,8 +98,20 @@ class NetClientLink implements ClientTransport {
   Timer? _timer;
   int? _pingSentAt;
 
-  /// Called with the host's candidates when it announces that they changed (`path_switch.dart`).
-  void Function(List<InviteCandidate> candidates)? onCandidates;
+  /// Called with the host's candidates when it announces them (`path_switch.dart`): when they change, and right
+  /// after its welcome. Candidates that came before a listener was set reach the first one set.
+  void Function(List<InviteCandidate> candidates)? get onCandidates => _onCandidates;
+  set onCandidates(void Function(List<InviteCandidate> candidates)? f) {
+    _onCandidates = f;
+    final held = _heldCandidates;
+    if (f != null && held != null) {
+      _heldCandidates = null;
+      f(held);
+    }
+  }
+
+  void Function(List<InviteCandidate> candidates)? _onCandidates;
+  List<InviteCandidate>? _heldCandidates;
 
   /// Called with each ping's round trip in milliseconds.
   void Function(int ms)? onRtt;
