@@ -72,12 +72,20 @@ jobs:
           cmake -S engine -B engine/build ${{ matrix.flags }} -DCAW_ISOLATED_HOST=ON
       - name: Build
         run: cmake --build engine/build --config Release --parallel ${{ matrix.jobs }}
+      - name: Runner CPU
+        if: runner.os == 'Linux'
+        run: lscpu | grep -E 'Model name|Vendor ID|CPU\(s\):|MHz|BogoMIPS|Flags' || true  # the cost tests' ceilings depend on it (#362)
       - name: Test
         id: test
         shell: bash
         run: |
           set -o pipefail
-          ctest --test-dir engine/build --build-config Release --output-on-failure --parallel 4 2>&1 | tee engine/build/ctest.log
+          # The cost tests run after the rest and print their tables even when they pass, so a ceiling is set from
+          # readings on every kind of runner (#362).
+          s=0
+          ctest --test-dir engine/build --build-config Release --output-on-failure --parallel 4 -E '_cost$' 2>&1 | tee engine/build/ctest.log || s=1
+          ctest --test-dir engine/build --build-config Release --output-on-failure -V -R '_cost$' 2>&1 | tee -a engine/build/ctest.log || s=1
+          exit $s
       - name: Name the failing tests
         if: failure() && steps.test.outcome == 'failure'
         shell: bash
