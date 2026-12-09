@@ -25,6 +25,7 @@
 #include "isolation/spsc_ring.h"
 #include "isolation/wake.h"
 #include "test.h"
+#include "thread_tuning.h"
 
 using namespace caw::isolation;
 
@@ -426,6 +427,84 @@ TEST(isolation_stress_random_block_sizes) {
     }
 }
 
+// The host's loop as caw_plugin_host runs it (Poll: 64 yields, then 100 µs sleeps; the idle backoff; its naps) against
+// the Engine's 64-frame blocks (played 512 late, 16 slots) in device callbacks of 256 frames at a device's pace.
+// [Fact, run 48359838675] On Windows the host's sleep_for(100 µs) lasted the system timer's tick (about 15.6 ms)
+// and missed 397 of 760 blocks. Sleeping through tuning::nap (a high-resolution timer on Windows) the loop misses at
+// most a quarter, isolated_module_test's bound for the real host; with its sleeps ending on 15.625 ms ticks
+// (setSleepTickForTest: Windows' sleep_for) it misses about a third on any system.
+TEST(isolation_poll_host_keeps_up_with_paced_callbacks) {
+    uint64_t napMissed = 0;
+    for (const uint32_t tick : {0u, 15625u}) {
+        const RingParams p{2, 512, 0, 16};  // as IsolatedModuleProcessor makes it: blocks of up to 512 frames
+        Region r(p);
+        CHECK(r.ok);
+        if (!r.ok) return;
+        std::string error;
+        AudioSide audio;
+        const uint32_t latency = 512;
+        CHECK(audio.init(r.shm.data(), r.shm.size(), latency, nullptr, &error));
+        HostSide host;
+        CHECK(host.init(r.shm.data(), r.shm.size(), nullptr, &error));
+        std::atomic<bool> stop{false};
+        std::thread hostThread([&] {
+            caw::tuning::Napper* napper = caw::tuning::napOpen();
+            Waiter& w = host.waiter();
+            w.setNapper(napper);
+            w.setPolling(64, 100);
+            w.setIdleBackoff(50000, 2000);
+            w.setSleepTickForTest(tick);
+            while (!stop.load(std::memory_order_acquire)) {
+                const uint32_t token = w.prepare();
+                const auto step = host.step(echo);
+                if (step == HostSide::Step::Processed) w.blockArrived();
+                else if (step == HostSide::Step::Idle) w.wait(token, 2000);
+                else if (step == HostSide::Step::Busy) caw::tuning::nap(napper, 100000);
+            }
+            w.setNapper(nullptr);
+            caw::tuning::napClose(napper);
+        });
+        caw::tuning::Napper* pace = caw::tuning::napOpen();
+        Stream stream(2, latency, 17);
+        std::vector<std::vector<float>> in(2), out(2, std::vector<float>(64));
+        const int period = 256, count = 48000 / period;  // a second
+        const auto start = Clock::now();
+        int wrong = 0;
+        uint64_t pos = 0;
+        for (int k = 0; k < count; ++k) {
+            const auto due = start + std::chrono::microseconds(int64_t{k} * period * 1000000 / 48000);
+            const auto now = Clock::now();
+            if (due > now)
+                caw::tuning::nap(pace, std::chrono::duration_cast<std::chrono::nanoseconds>(due - now).count());
+            for (int c = 0; c < period / 64; ++c) {  // the Engine's 64-frame steps within the callback
+                stream.next(in, 64);
+                Ptrs ptr(in, out);
+                audio.process(ptr.in.data(), ptr.out.data(), 2, 64, nullptr, 0);
+                wrong += wrongSamples(audio, stream, out, pos, 64);
+                pos += 64;
+            }
+        }
+        caw::tuning::napClose(pace);
+        stop.store(true, std::memory_order_release);
+        hostThread.join();
+        const uint64_t missed = audio.stats().misses.load(), blocks = audio.stats().blocks.load();
+        std::printf("  host sleeps %s: %llu of %llu blocks missed\n", tick ? "on 15.625 ms ticks" : "through nap",
+                    static_cast<unsigned long long>(missed), static_cast<unsigned long long>(blocks));
+        CHECK_EQ(wrong, 0);
+        CHECK_EQ(blocks, static_cast<uint64_t>(count * period / 64));
+        CHECK_EQ(audio.stats().faults.load(), uint64_t{0});
+        if (!tick) {
+            napMissed = missed;
+            CHECK(missed * 4 <= blocks);
+        } else if (napMissed == 0) {
+            // Measured idle: about 232 of 748 (a block waits up to a tick, 15.6 ms, for a deadline 10.7 ms away). On a
+            // busy machine the 64 yields keep the host awake longer and the count varies (12 to 217 with every core
+            // busy), so it is checked only when the run with naps was clean, and against an eighth.
+            CHECK(missed * 8 > blocks);
+        }
+    }
+}
+
 // A host stalled for longer than the engine's history of sent blocks, then catching up: its old answers are late,
 // not faults, and once it keeps up again every block plays its output bit for bit.
 TEST(isolation_recovers_after_a_long_stall) {
@@ -584,7 +663,7 @@ TEST(isolation_out_of_range_indices) {
     CHECK(!b.event(3, &e));
     CHECK(!b.event(4, &e));  // past the count
     // A kind this side does not know, and a Parameter event of the wrong size, are refused too.
-    events[1] = BlockEvent{1, 3, 2, {}};
+    events[1] = BlockEvent{1, 3, 3, {}};
     events[2] = parameterEvent(2, 7, 0.5f);
     events[3] = parameterEvent(3, 7, 0.5f);
     events[3].size = 4;

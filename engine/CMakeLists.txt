@@ -12,9 +12,9 @@ option(CAW_TOOLS "Build the caw CLI and the tests" ON)
 option(CAW_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(CAW_TSAN "Build with ThreadSanitizer (Clang; the mix pool's stress test, engine.yml)" OFF)
 option(CAW_CLAP "Build the CLAP export tests: example plug-ins and a test host (fetches the CLAP headers)" OFF)
-option(CAW_PLUGIN_HOSTING "Build the host-side CLAP and VST3 adapters (src/hosting/, built, not wired; fetches the CLAP headers; the VST3 half needs CAW_VST3) and, with CAW_CLAP or CAW_VST3, their tests" OFF)
+option(CAW_PLUGIN_HOSTING "Build the host-side CLAP and VST3 adapters (src/hosting/) and the plug-in loader that wires them into caw_core and the C API (fetches the CLAP headers; the VST3 half needs CAW_VST3) and, with CAW_CLAP or CAW_VST3, their tests" OFF)
 option(CAW_VST3 "Build the VST3 export tests: example plug-ins and a test host (fetches the VST3 interface headers)" OFF)
-option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host) and its engine side (built, not wired)" OFF)
+option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host) and the loader's Isolated trust level that runs C.A.W components in it (off in release builds)" OFF)
 get_filename_component(CAW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
 # Public source-level C++ SDK. Internal engine headers stay private to engine targets.
@@ -219,7 +219,7 @@ else()
   set(CAW_LIBRARY_WARM platform/library_warm_none.cpp)
 endif()
 target_sources(caw_core PRIVATE ${CAW_LIBRARY_WARM})
-# The isolated plug-in host's shared-memory audio ring (1.1.5, not wired yet): region, SPSC block rings, wake.
+# The isolated plug-in host's shared-memory audio ring (1.1.5): region, SPSC block rings, wake.
 if(WIN32)
   set(CAW_ISOLATION_PLATFORM platform/isolation_win.cpp)
 else()
@@ -227,7 +227,7 @@ else()
 endif()
 target_sources(caw_core PRIVATE src/isolation/spsc_ring.cpp src/isolation/wake.cpp src/isolation/block_exchange.cpp src/isolation/host_parameters.cpp
   ${CAW_ISOLATION_PLATFORM})
-# The isolated plug-in host (1.1.5, built, not wired): control messages, the host process and its supervisor.
+# The isolated plug-in host (1.1.5): control messages, the host process, its supervisor and the loader's Isolated path.
 if(CAW_ISOLATED_HOST)
   if(WIN32)
     set(CAW_ISOLATED_HOST_PLATFORM platform/isolation_host_win.cpp)
@@ -235,7 +235,10 @@ if(CAW_ISOLATED_HOST)
     set(CAW_ISOLATED_HOST_PLATFORM platform/isolation_host_posix.cpp)
   endif()
   target_sources(caw_core PRIVATE src/isolation/control_protocol.cpp src/isolation/host_process.cpp
-    src/isolation/isolated_processor.cpp ${CAW_ISOLATED_HOST_PLATFORM})
+    src/isolation/isolated_processor.cpp src/isolation/isolated_module.cpp ${CAW_ISOLATED_HOST_PLATFORM})
+  # The loader's Isolated trust level (module_registry.cpp). It starts the caw_plugin_host beside the engine's binary
+  # (isolated_module.h), so the host is built into the same directory as libcaw and the executables.
+  target_compile_definitions(caw_core PRIVATE CAW_ISOLATED_HOST=1)
 endif()
 target_sources(caw_core PRIVATE src/note_fx_host.cpp)  # per-note FX (#127): slot racks, the voice-bus host, the manager
 target_sources(caw_core PRIVATE src/patch.cpp src/patch_nodes.cpp)  # the patch model (routing plan step 3; not yet used)
@@ -542,7 +545,8 @@ target_include_directories(caw_cli PRIVATE src)
   target_sources(caw_tests PRIVATE tests/isolation_test.cpp tests/child_process.cpp)
   if(CAW_ISOLATED_HOST)  # the host process's two-process tests (round trip, crash, hang, give-up, parent death)
     target_sources(caw_tests PRIVATE tests/isolated_host_test.cpp)
-    target_compile_definitions(caw_tests PRIVATE "CAW_PLUGIN_HOST_PATH=\"$<TARGET_FILE:caw_plugin_host>\"")
+    target_sources(caw_tests PRIVATE tests/isolated_module_test.cpp)  # the loader's Isolated path, through the Engine
+    target_compile_definitions(caw_tests PRIVATE CAW_ISOLATED_HOST=1 "CAW_PLUGIN_HOST_PATH=\"$<TARGET_FILE:caw_plugin_host>\"")
     add_dependencies(caw_tests caw_plugin_host)
   endif()
   target_link_libraries(caw_tests PRIVATE caw_core)
@@ -638,6 +642,11 @@ target_include_directories(caw_cli PRIVATE src)
   target_sources(caw_rt_tests PRIVATE tests/woodpecker_rt_test.cpp)  # 1.1.3: Woodpecker
   target_sources(caw_rt_tests PRIVATE tests/starling_strings_rt_test.cpp)  # 1.1.3: Starling's guitar and harp
   target_sources(caw_rt_tests PRIVATE tests/isolation_rt_test.cpp)  # 1.1.5: the isolation ring's callback step
+  if(CAW_ISOLATED_HOST)  # an isolated instance's block in the Engine's callback
+    target_sources(caw_rt_tests PRIVATE tests/isolated_module_rt_test.cpp)
+    target_compile_definitions(caw_rt_tests PRIVATE CAW_ISOLATED_HOST=1)
+    add_dependencies(caw_rt_tests caw_plugin_host)
+  endif()
   target_compile_options(caw_rt_tests PRIVATE ${CAW_FLAGS})
   target_include_directories(caw_rt_tests PRIVATE src)
   add_dependencies(caw_rt_tests caw_test_component caw_bench_fixture)
@@ -728,7 +737,7 @@ if(CAW_CLAP AND CAW_TOOLS)
   include(cmake/CAWClap.cmake)
   add_subdirectory(plugin/clap)
 endif()
-# CLAP plug-in hosting (docs/engine.md, "CLAP plug-in hosting"; built, not wired): a self-contained library that
+# CLAP plug-in hosting (docs/engine.md, "CLAP and VST3 plug-in hosting"; the plug-in loader below wires it in): a self-contained library that
 # loads a .clap and runs one instance, with no dependency on caw_core, the registry or the isolation code, so the
 # isolated host process can link it alone. Its tests load the .clap files CAW_CLAP builds.
 if(CAW_PLUGIN_HOSTING)
@@ -837,11 +846,69 @@ if(CAW_VST3_HOSTING_TESTS)
   add_test(NAME caw_vst3_hosting_tests COMMAND caw_vst3_hosting_tests)
 endif()
 
+# The plug-in loader (docs/engine.md, "CLAP and VST3 plug-in hosting"): the Trusted path that scans, opens and registers
+# third-party plug-ins (src/plugin_loader.cpp), compiled into caw_core only here; caw_plugin_hosting stays free of
+# caw_core. CAW_PLUGIN_LOADER tells the C API (caw_engine_load_plugin, API 57) it is there.
+if(CAW_PLUGIN_HOSTING)
+  target_sources(caw_core PRIVATE src/plugin_loader.cpp)
+  target_link_libraries(caw_core PUBLIC caw_plugin_hosting)
+  target_compile_definitions(caw_core PUBLIC CAW_PLUGIN_LOADER=1)
+  if(CAW_CLAP AND CAW_TOOLS)
+    # A raw CLAP bundle whose ids are outside org.caw.: a gain (parameters, state, a settable latency) and an inverter.
+    add_library(caw_plugin_loader_fixture MODULE tests/plugin_loader_fixture.cpp)
+    target_link_libraries(caw_plugin_loader_fixture PRIVATE caw_clap_headers)
+    set_target_properties(caw_plugin_loader_fixture PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME caw-loader-fixture
+      CXX_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts"
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts")
+    add_executable(caw_plugin_loader_tests tests/test_main.cpp tests/plugin_loader_test.cpp)
+    target_compile_options(caw_plugin_loader_tests PRIVATE ${CAW_FLAGS})
+    target_include_directories(caw_plugin_loader_tests PRIVATE src tests)
+    target_link_libraries(caw_plugin_loader_tests PRIVATE caw_core)
+    add_dependencies(caw_plugin_loader_tests caw_plugin_loader_fixture caw_clap_hosting_fixture)
+    target_compile_definitions(caw_plugin_loader_tests PRIVATE
+      "CAW_LOADER_FIXTURE=\"$<TARGET_FILE:caw_plugin_loader_fixture>\""
+      "CAW_HOSTING_FIXTURE=\"$<TARGET_FILE:caw_clap_hosting_fixture>\"")
+    # The reserved variant: the gain's id is ORG.CAW.loader.gain and making any instance aborts.
+    add_library(caw_plugin_loader_reserved MODULE tests/plugin_loader_fixture.cpp)
+    target_link_libraries(caw_plugin_loader_reserved PRIVATE caw_clap_headers)
+    target_compile_definitions(caw_plugin_loader_reserved PRIVATE CAW_LOADER_FIXTURE_RESERVED=1)
+    set_target_properties(caw_plugin_loader_reserved PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME caw-loader-reserved
+      CXX_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts"
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts")
+    add_dependencies(caw_plugin_loader_tests caw_plugin_loader_reserved)
+    target_compile_definitions(caw_plugin_loader_tests PRIVATE
+      "CAW_LOADER_RESERVED=\"$<TARGET_FILE:caw_plugin_loader_reserved>\"")
+    if(CAW_VST3_HOSTING_TESTS)  # C.A.W's own exported .vst3 bundle (ids vst3.<class id>)
+      add_dependencies(caw_plugin_loader_tests caw_vst3_fixture)
+      get_target_property(_caw_loader_vst3_bundle caw_vst3_fixture CAW_VST3_BUNDLE)
+      target_compile_definitions(caw_plugin_loader_tests PRIVATE "CAW_VST3_BUNDLE=\"${_caw_loader_vst3_bundle}\"")
+      if(NOT WIN32)
+        # A bundle whose binary needs a library of its own (libcaw_loader_sibling.so, found through $ORIGIN):
+        # the loader must load that library from the file it scanned.
+        set(_caw_sibling_dir "${CMAKE_BINARY_DIR}/artifacts/caw-loader-sibling.vst3/Contents/${_caw_arch}-linux")
+        add_library(caw_loader_sibling SHARED tests/plugin_loader_sibling.cpp)
+        set_target_properties(caw_loader_sibling PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${_caw_sibling_dir}")
+        add_library(caw_loader_sibling_vst3 MODULE tests/vst3_hosting_fixture.cpp src/hosting/vst3_iids.cpp)
+        target_link_libraries(caw_loader_sibling_vst3 PRIVATE caw_vst3_sdk caw_loader_sibling)
+        target_compile_features(caw_loader_sibling_vst3 PRIVATE cxx_std_20)
+        target_compile_definitions(caw_loader_sibling_vst3 PRIVATE CAW_FIXTURE_SIBLING=1)
+        set_target_properties(caw_loader_sibling_vst3 PROPERTIES PREFIX "" SUFFIX ".so" OUTPUT_NAME caw-loader-sibling
+          CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON SKIP_BUILD_RPATH ON
+          LINK_OPTIONS "LINKER:-rpath,$ORIGIN" LIBRARY_OUTPUT_DIRECTORY "${_caw_sibling_dir}")
+        add_dependencies(caw_plugin_loader_tests caw_loader_sibling_vst3)
+        target_compile_definitions(caw_plugin_loader_tests PRIVATE
+          "CAW_SIBLING_BUNDLE=\"${CMAKE_BINARY_DIR}/artifacts/caw-loader-sibling.vst3\"")
+      endif()
+    endif()
+    add_test(NAME caw_plugin_loader_tests COMMAND caw_plugin_loader_tests)
+  endif()
+endif()
+
 # The engine's own targets take CAW_FP_FLAGS (in CAW_FLAGS) instead of the SDK's strict floating-point flags: every
 # program that links caw_core, the CLAP and VST3 host tests included (set after their subdirectories define them), so
 # no program mixes strict and fast copies of one inline function. Components and plug-ins stay strict (CAW::SDK).
 foreach(_caw_target caw_core caw_engine caw_cli caw_tests caw_rt_tests caw_bench caw_patch_bench caw_clap_tests caw_vst3_tests caw_plugin_hosting
-    caw_clap_hosting_tests caw_vst3_hosting_tests)
+    caw_clap_hosting_tests caw_vst3_hosting_tests caw_plugin_loader_tests)
   if(TARGET ${_caw_target})
     set_property(TARGET ${_caw_target} PROPERTY CAW_ENGINE_FP_FLAGS ON)
   endif()

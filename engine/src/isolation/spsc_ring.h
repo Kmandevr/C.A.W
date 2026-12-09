@@ -27,7 +27,7 @@
 namespace caw::isolation {
 
 inline constexpr uint32_t kRegionMagic = 0x49574143u;  // "CAWI" in little-endian byte order
-inline constexpr uint32_t kRegionVersion = 3;  // 2: the host's heartbeat in ring 1's control; 3: event kinds
+inline constexpr uint32_t kRegionVersion = 4;  // 2: the host's heartbeat in ring 1's control; 3: event kinds; 4: Reset
 inline constexpr std::size_t kCacheLine = 64;
 // Hard limits a header is checked against on attach.
 inline constexpr uint32_t kMaxRingChannels = 16;
@@ -47,6 +47,7 @@ enum class BlockEventKind : uint16_t {
     Midi = 0,       // a short MIDI message: `size` bytes (at most 8)
     Parameter = 1,  // engine to host: a parameter's new plain value from its frame on; size 8, bytes = u32 index (in
                     // the described parameter list's order) and f32 value, both little-endian (parameterEvent)
+    Reset = 2,      // engine to host: reset the component before this block (resetEvent); size 0, frame 0
 };
 // A short MIDI or event message at a frame of its block.
 struct BlockEvent {
@@ -58,6 +59,8 @@ struct BlockEvent {
 static_assert(sizeof(BlockEvent) == 16);
 // A Parameter event; real-time safe.
 BlockEvent parameterEvent(uint32_t frame, uint32_t index, float value) noexcept;
+// A Reset event; real-time safe.
+BlockEvent resetEvent() noexcept;
 // A Parameter event's index and value; false for another kind or a wrong size (the value is not checked here).
 bool readParameterEvent(const BlockEvent& e, uint32_t* index, float* value) noexcept;
 
@@ -140,7 +143,7 @@ struct BlockView {
         return reinterpret_cast<const float*>(audio_ + c * stride_);
     }
     // Copies event i (below eventCount) and checks it: false when its frame, size or kind is out of range (a Parameter
-    // event must have size 8).
+    // event must have size 8, a Reset event size 0 at frame 0).
     bool event(uint32_t i, BlockEvent* out) const noexcept;
 
 private:

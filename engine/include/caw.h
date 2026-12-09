@@ -247,8 +247,13 @@ extern "C" {
    56 (2026-12-09): a scheduled play start (docs/engine.md "Scheduled start"): caw_engine_play_at_time plays from a
    step at the first sample whose time on the MIDI clock (the one caw_engine_position_at reads) reaches a given time,
    silent before it in that callback; caw_engine_play_at_time_late reads how late the last one arrived. Nothing else
-   changes. */
-#define CAW_API_VERSION 56
+   changes.
+   57 (2026-12-09): third-party plug-ins, Trusted (docs/engine.md "CLAP and VST3 plug-in hosting"):
+   caw_engine_scan_plugin (the static scan, never opens), caw_engine_load_plugin (a .clap file or .vst3 bundle under
+   the user's trust: scanned, opened and every plug-in in it registered), caw_engine_unload_plugin and
+   caw_engine_plugin_idle (the plug-in thread's control-thread pump). In an engine built without plug-in hosting
+   they answer CAW_PLUGIN_ERROR_UNAVAILABLE. Nothing else changes. */
+#define CAW_API_VERSION 57
 /* The component index that names a layer's native instrument rather than one of its "components". */
 #define CAW_INSTRUMENT_INDEX 0xFFFFFFFFu
 /* A component index with this bit (API version 22) names component (index & ~CAW_NOTE_COMPONENT) of the layer's
@@ -354,7 +359,8 @@ CAW_API void caw_engine_destroy(CawEngine* e);
    entry per pattern module ({"ok", "kind":"pattern", "error", "line", "col", "notes", ...; docs/engine.md}). */
 CAW_API char* caw_engine_set_project(CawEngine* e, const char* project_json);
 /* Native component loading is never implied by a successful build. The caller must pass an explicit
-   per-component trust level. Isolated is rejected until a separate-process audio host exists. */
+   per-component trust level (and per-file for plug-ins, caw_engine_load_plugin). Isolated is rejected until a
+   separate-process audio host exists. */
 enum { CAW_NATIVE_TRUST_BLOCKED = 0, CAW_NATIVE_TRUST_ISOLATED = 1, CAW_NATIVE_TRUST_TRUSTED = 2 };
 CAW_API char* caw_engine_load_component(CawEngine* e, const char* library_path,
                                         const char* expected_component_id, int32_t trust_level);
@@ -396,6 +402,47 @@ enum { CAW_SCAN_CLAP = 2u, CAW_SCAN_PLUGIN = CAW_SCAN_CLAP, CAW_SCAN_VST3 = 4u }
 CAW_API char* caw_engine_scan_component(CawEngine* e, const char* library_path, const char* expected_component_id,
                                         uint32_t flags);
 CAW_API int32_t caw_engine_unload_component(CawEngine* e, const char* component_id);
+/* Third-party CLAP and VST3 plug-ins (API 57; docs/engine.md "CLAP and VST3 plug-in hosting"). flags name the
+   format: CAW_SCAN_CLAP (path is the .clap file) or CAW_SCAN_VST3 (the .vst3 bundle folder), exactly one.
+   caw_engine_scan_plugin is caw_engine_scan_component for a plug-in: the static scan only, nothing is opened; its
+   JSON is that function's ("kind" is the plug-in format, "format" the binary's, "sha256", "verdict", "findings",
+   ...). e may be NULL. */
+CAW_API char* caw_engine_scan_plugin(CawEngine* e, const char* path, uint32_t flags);
+/* Loads a plug-in file under the trust the user gave it (CAW_NATIVE_TRUST_*; there is no default): Blocked reads
+   nothing; Isolated is refused (CAW_PLUGIN_ERROR_ISOLATION_UNAVAILABLE) until the isolated host is wired; Trusted
+   reads every file the plug-in loads through a handle kept open, scans those bytes with the third-party profile
+   and refuses a blocking verdict before anything of the file runs, then opens it from the same handle and registers
+   every plug-in in it under that trust, all or none. Ids: a CLAP plug-in's own id (refused in the org.caw.
+   namespace or when already registered), a VST3 class's "vst3." and its class id in 32 hex digits. A project names
+   a plug-in by id like any component; its state is the component's "state"/"stateVersion". Returns JSON (free
+   with caw_free): {"ok","error","errorCode" (CAW_PLUGIN_ERROR_*),"sha256","scan_verdict" ("clean","notice",
+   "warning","blocked"),"plugins":[{"id","name","role" ("instrument","effect","analyzer","utility"),"format"
+   ("clap","vst3"),"latency" (frames, once activated at the engine's rate)}],"skipped":[reasons]}. Off the audio
+   thread: it reads the files in full. */
+enum {
+    CAW_PLUGIN_ERROR_NONE = 0,
+    CAW_PLUGIN_ERROR_BLOCKED = 1,
+    CAW_PLUGIN_ERROR_ISOLATION_UNAVAILABLE = 2,
+    CAW_PLUGIN_ERROR_INVALID_ARGUMENT = 3,
+    CAW_PLUGIN_ERROR_LOAD_FAILED = 4,
+    CAW_PLUGIN_ERROR_DUPLICATE_ID = 10,
+    CAW_PLUGIN_ERROR_SCAN_BLOCKED = 11,
+    CAW_PLUGIN_ERROR_UNAVAILABLE = 12,  /* built without plug-in hosting (or VST3 without its half) */
+    CAW_PLUGIN_ERROR_RESERVED_ID = 13,
+    CAW_PLUGIN_ERROR_IN_USE = 14,
+    CAW_PLUGIN_ERROR_NOT_LOADED = 15,
+    CAW_PLUGIN_ERROR_ALREADY_LOADED = 16,
+    CAW_PLUGIN_ERROR_UNSAFE_DEPENDENCY = 17  /* a needed library is neither a system library nor one scanned in the bundle */
+};
+CAW_API char* caw_engine_load_plugin(CawEngine* e, const char* path, int32_t trust_level, uint32_t flags);
+/* Removes every plug-in of a loaded file (by the path load was given, or its binary's SHA-256), all or none:
+   refused (CAW_PLUGIN_ERROR_IN_USE) while a project still plays one of them. JSON {"ok","error","errorCode",
+   "removed":[ids]}; free with caw_free. caw_engine_unload_component never removes a plug-in. */
+CAW_API char* caw_engine_unload_plugin(CawEngine* e, const char* path_or_sha256);
+/* The plug-in thread's pump: call it on the control thread every 50-100 ms while plug-ins are loaded. It runs each
+   live plug-in's idle work and, when one reported a new latency, works out the delay compensation again. Returns
+   how many plug-ins' latency changed, or -1 without plug-in hosting. */
+CAW_API int32_t caw_engine_plugin_idle(CawEngine* e);
 /* A rebuild of a loaded component, from a new file (the same path would return the old library).
    It replaces the old build, and every chain using it switches to it, crossfaded, keeping each
    instance's values, bypass and (if the new build accepts it) state. JSON as for load. */

@@ -155,7 +155,8 @@ const char* vst3ErrorName(Vst3Error error) noexcept {
 
 // ---- The module
 
-std::shared_ptr<Vst3Module> Vst3Module::open(const std::string& binaryPath, Vst3Result& result) {
+std::shared_ptr<Vst3Module> Vst3Module::open(const std::string& binaryPath, Vst3Result& result,
+                                             const std::string& loadFrom) {
     result = {};
     if (binaryPath.empty()) {
         result = fail(Vst3Error::InvalidArgument, "no path");
@@ -189,8 +190,15 @@ std::shared_ptr<Vst3Module> Vst3Module::open(const std::string& binaryPath, Vst3
 #if defined(_WIN32)
         // The plug-in's own dependencies come from its folder and the system folders, never the current folder or
         // PATH (as the CLAP adapter).
-        HMODULE handle = LoadLibraryExW(absolute.c_str(), nullptr,
-                                        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        const std::filesystem::path loadPath =
+            loadFrom.empty() ? absolute
+                             : std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(loadFrom.data()), loadFrom.size()));
+        // With `loadFrom` (the plug-in loader) the bundle's own libraries are loaded already, from what was scanned:
+        // the plug-in's folder is not searched, so a DLL added there after the scan is never picked up.
+        HMODULE handle = LoadLibraryExW(
+            loadPath.c_str(), nullptr,
+            loadFrom.empty() ? (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+                             : LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!handle) {
             result = fail(Vst3Error::LoadFailed, "LoadLibrary failed with Windows error " + std::to_string(GetLastError()));
             return nullptr;
@@ -207,7 +215,7 @@ std::shared_ptr<Vst3Module> Vst3Module::open(const std::string& binaryPath, Vst3
         }
 #else
         dlerror();
-        void* handle = dlopen(module->path_.c_str(), RTLD_NOW | RTLD_LOCAL);
+        void* handle = dlopen(loadFrom.empty() ? module->path_.c_str() : loadFrom.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!handle) {
             const char* detail = dlerror();
             result = fail(Vst3Error::LoadFailed, std::string("dlopen failed: ") + (detail ? detail : "unknown error"));

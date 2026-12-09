@@ -80,6 +80,7 @@ struct Report {
     bool componentEntry = false;  // exports caw_get_component_v3 (ELF only; PE exports are not read)
     std::vector<std::string> libraries;    // the libraries it needs: DT_NEEDED names, PE import DLLs (lowercase)
     std::vector<std::string> searchPaths;  // ELF DT_RPATH / DT_RUNPATH, as written (at most 16)
+    std::string soname;                    // ELF DT_SONAME, the name the system loader matches a needed library by
     // The embedded declarations: absent (no section: a component built before 1.0.7), valid, or invalid
     // (a Declarations finding says why).
     enum class DeclarationState : uint8_t { Absent, Valid, Invalid } declarationState = DeclarationState::Absent;
@@ -107,6 +108,10 @@ struct Limits {
     uint32_t maxDeclarationBytes = 16384;
     uint32_t maxDeclarations = 16;
 };
+
+// Whether a needed library is one the operating system provides (the profiles' list; ELF sonames exactly, PE DLLs
+// by name and API sets): anything else would come from where the plug-in or component was installed.
+bool isSystemLibrary(const std::string& name, bool pe);
 
 // Scans one file's bytes. Never throws for bad input (std::bad_alloc only); never reads outside `bytes`.
 Report scanBinary(std::span<const uint8_t> bytes, const Limits& limits = {});

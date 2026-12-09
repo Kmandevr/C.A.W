@@ -55,6 +55,13 @@ public:
     bool saveState(uint8_t* destination, uint32_t capacity, uint32_t& written) const noexcept override;
     bool loadState(const uint8_t* source, uint32_t size, uint32_t version) noexcept override;
 
+    // Main thread: the plug-in's idle work (ClapPlugin::idle), then its latency read again. True when
+    // descriptor().latencyFrames changed (the owner then works out the delay compensation again).
+    bool idle() noexcept;
+    // Main thread: descriptor().latencyFrames set from the latency the adapter last read (no call into the
+    // plug-in). True when it changed.
+    bool refreshLatency() noexcept;
+
     ClapPlugin& plugin() noexcept { return *plugin_; }
     // Events from the engine that did not reach the plug-in: past the list's capacity, or of a kind not passed on.
     uint64_t droppedNotes() const noexcept { return droppedNotes_.load(std::memory_order_relaxed); }

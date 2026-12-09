@@ -1,4 +1,4 @@
-// Host-side VST3 adapter: opens a VST3 module binary, lists its audio classes and runs one instance (built, not wired: docs/engine.md).
+// Host-side VST3 adapter: opens a VST3 module binary, lists its audio classes and runs one instance (docs/engine.md; the plug-in loader, src/plugin_loader.h, wires it in).
 #pragma once
 
 // The sibling of clap_plugin.h, with the same shape and rules. Self-contained: it needs only the C++ standard library
@@ -267,12 +267,15 @@ private:
 class Vst3Module {
 public:
     // `binaryPath` (UTF-8) is the shared library itself (see the top of this file). macOS is refused.
-    static std::shared_ptr<Vst3Module> open(const std::string& binaryPath, Vst3Result& result);
+    // `loadFrom`, when given, is what the system loader opens instead (as ClapBundle::open takes it).
+    static std::shared_ptr<Vst3Module> open(const std::string& binaryPath, Vst3Result& result,
+                                            const std::string& loadFrom = {});
     ~Vst3Module();
     Vst3Module(const Vst3Module&) = delete;
     Vst3Module& operator=(const Vst3Module&) = delete;
 
     const std::string& path() const noexcept { return path_; }
+    void* nativeHandle() const noexcept { return handle_; }  // the dlopen handle or HMODULE
     // Classes of category "Audio Module Class" with a valid entry, in factory order. Other categories (controllers,
     // test providers) are not listed; a duplicate class id or one that could not be read is named in skipped().
     const std::vector<Vst3ClassInfo>& classes() const noexcept { return classes_; }

@@ -624,8 +624,15 @@ SMTG_EXPORT_SYMBOL bool ExitDll() {
     return true;
 }
 #else
+#if defined(CAW_FIXTURE_SIBLING)
+// The sibling variant needs a library of its own bundle (tests/plugin_loader_sibling.cpp) and checks it on entry.
+extern "C" int caw_loader_sibling_value();
+#endif
 SMTG_EXPORT_SYMBOL bool ModuleEntry(void*) {
     if (gFailEntry) return false;
+#if defined(CAW_FIXTURE_SIBLING)
+    if (caw_loader_sibling_value() != 42) return false;
+#endif
     ++gEntered;
     return true;
 }

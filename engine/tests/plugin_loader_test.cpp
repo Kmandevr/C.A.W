@@ -1,0 +1,439 @@
+// The plug-in loader (src/plugin_loader.h): trust and scan refusals, CLAP and VST3 plug-ins loaded Trusted and played, state, ids, unload, latency.
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#if defined(__linux__)
+#include <link.h>
+#endif
+
+#include "engine.h"
+#include "json.h"
+#include "plugin_loader.h"
+#include "project.h"
+#include "scan/plugin_scan.h"
+#include "test.h"
+#include "test_signal.h"
+
+using namespace caw;
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr const char* kGain = "org.example.caw-loader.gain";
+constexpr const char* kInvert = "org.example.caw-loader.invert";
+const double kCentre = std::cos(3.14159265358979323846 / 4.0);  // the pan law at centre
+
+bool ok(const std::string& result) { return result.find("\"ok\":true") != std::string::npos; }
+
+void runLast(Engine& e, int frames, float& left, float& right) {
+    std::vector<float> l(64), r(64);
+    for (int done = 0; done < frames; done += 64) e.process(l.data(), r.data(), 64);
+    left = l.back();
+    right = r.back();
+}
+
+// A held DC of 0.5 through `components`; the master bypassed, so the output is exact.
+ProjectSpec dcProject(std::vector<ComponentSpec> components, bool second = false) {
+    ProjectSpec p;
+    p.bpm = 120;
+    p.loopBars = 1;
+    p.master = 1.0;
+    p.modules.push_back({"hold", "---\nkind: pattern\nlength: 16\n---\n0 C4 16 1\n"});
+    p.layers.push_back(cawtest::testSignalNotesLayer("t", cawtest::Shape::Dc, "hold", {{"level", 0.5}}, std::move(components)));
+    if (second) p.layers.push_back(cawtest::testSignalNotesLayer("u", cawtest::Shape::Dc, "hold", {{"level", 0.25}}));
+    return p;
+}
+
+fs::path scratch(const std::string& name) {
+    const fs::path dir = fs::temp_directory_path() / "caw-plugin-loader-test";
+    fs::create_directories(dir);
+    return dir / name;
+}
+
+std::vector<uint8_t> firstState(const std::string& statesJson) {
+    const std::string key = "\"state\":\"";
+    const size_t at = statesJson.find(key);
+    std::vector<uint8_t> out;
+    if (at == std::string::npos) return out;
+    const size_t end = statesJson.find('"', at + key.size());
+    base64Decode(std::string_view(statesJson).substr(at + key.size(), end - at - key.size()), out);
+    return out;
+}
+
+}  // namespace
+
+TEST(plugin_loader_refuses_blocked_and_isolated_before_reading_anything) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    // A path that does not exist: the refusal comes from the trust alone, never from reading the file.
+    const PluginLoadResult blocked = loader.load("/no/such/plug-in.clap", PluginFormat::Clap, NativeModuleTrust::Blocked);
+    CHECK(!blocked.ok && blocked.error == PluginLoadError::Blocked);
+    CHECK(blocked.sha256.empty() && blocked.scanVerdict.empty());
+    const PluginLoadResult isolated =
+        loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Isolated);
+    CHECK(!isolated.ok && isolated.error == PluginLoadError::IsolationUnavailable);
+    CHECK(isolated.sha256.empty());
+    CHECK(e.nativeComponentsJson().find(kGain) == std::string::npos);
+    const PluginLoadResult unknown =
+        loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, static_cast<NativeModuleTrust>(7));
+    CHECK(unknown.error == PluginLoadError::InvalidArgument);
+    CHECK(loader.load("", PluginFormat::Clap, NativeModuleTrust::Trusted).error == PluginLoadError::InvalidArgument);
+    const std::string json = pluginLoadJson(blocked);
+    CHECK(json.find("\"ok\":false") != std::string::npos && json.find("\"errorCode\":1") != std::string::npos);
+}
+
+TEST(plugin_loader_refuses_a_blocking_scan_before_opening_the_file) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    // Not a library the scan reads: blocked (malformed), so it is never handed to the system loader.
+    const fs::path bogus = scratch("bogus.clap");
+    {
+        std::ofstream out(bogus, std::ios::binary);
+        out << "this is not a shared library, and a loader that opened it would fail with a dlopen error";
+    }
+    const PluginLoadResult r = loader.load(bogus.string(), PluginFormat::Clap, NativeModuleTrust::Trusted);
+    CHECK(!r.ok);
+    CHECK(r.error == PluginLoadError::ScanBlocked);
+    CHECK_EQ(r.scanVerdict, std::string("blocked"));
+    CHECK(r.sha256.size() == 64);
+    CHECK(r.message.find("dlopen") == std::string::npos);
+    CHECK_EQ(loader.liveInstances(), size_t(0));
+    // A missing file: the scan can't read it.
+    const PluginLoadResult missing = loader.load(scratch("missing.clap").string(), PluginFormat::Clap,
+                                                 NativeModuleTrust::Trusted);
+    CHECK(missing.error == PluginLoadError::LoadFailed);
+}
+
+TEST(plugin_loader_loads_a_clap_file_trusted_and_lists_every_plugin) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    const PluginLoadResult r = loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted);
+    CHECK(r.ok);
+    CHECK(r.error == PluginLoadError::None);
+    CHECK_EQ(r.sha256.size(), size_t(64));
+    CHECK(r.scanVerdict != "blocked" && !r.scanVerdict.empty());
+    CHECK_EQ(r.plugins.size(), size_t(2));
+    if (r.plugins.size() == 2) {
+        CHECK_EQ(r.plugins[0].id, std::string(kGain));
+        CHECK_EQ(r.plugins[0].name, std::string("Loader gain"));
+        CHECK_EQ(r.plugins[0].role, std::string("effect"));
+        CHECK_EQ(r.plugins[0].format, std::string("clap"));
+        CHECK_EQ(r.plugins[0].latency, 0u);
+        CHECK_EQ(r.plugins[1].id, std::string(kInvert));
+    }
+    const std::string components = e.nativeComponentsJson();
+    CHECK(components.find(kGain) != std::string::npos && components.find(kInvert) != std::string::npos);
+    CHECK_EQ(loader.liveInstances(), size_t(0));  // the probes are gone
+    const std::string json = pluginLoadJson(r);
+    CHECK(json.find("\"plugins\":[{\"id\":\"org.example.caw-loader.gain\"") != std::string::npos);
+    CHECK(json.find("\"format\":\"clap\"") != std::string::npos && json.find("\"latency\":0") != std::string::npos);
+    // The same path again is refused; unload first.
+    CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).error ==
+          PluginLoadError::AlreadyLoaded);
+}
+
+TEST(plugin_loader_plays_a_plugin_in_a_project_with_its_parameters) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    PluginLoader loader(e);
+    CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    CHECK(ok(e.setProject(dcProject({{kGain, {{"7", 2.0}}}}))));
+    e.play();
+    float l = 0, r = 0;
+    runLast(e, 2048, l, r);
+    CHECK_NEAR(l, 1.0 * kCentre, 1e-5);  // 0.5 times the plug-in's gain 2
+    CHECK_NEAR(r, 1.0 * kCentre, 1e-5);
+    CHECK_EQ(loader.liveInstances(), size_t(1));
+    CHECK(e.setComponentParam("t", 0, "7", 3.0));
+    runLast(e, 2048, l, r);
+    CHECK_NEAR(l, 1.5 * kCentre, 1e-5);
+    // Two plug-ins of the file in one chain.
+    CHECK(ok(e.setProject(dcProject({{kGain, {{"7", 2.0}}}, {kInvert, {}}}))));
+    runLast(e, 4096, l, r);
+    CHECK_NEAR(l, -1.0 * kCentre, 1e-5);
+}
+
+TEST(plugin_loader_state_round_trips_through_a_saved_project) {
+    std::vector<uint8_t> saved;
+    {
+        Engine e(48000);
+        e.setMasterBypass(true);
+        PluginLoader loader(e);
+        CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+        CHECK(ok(e.setProject(dcProject({{kGain, {}}}))));
+        e.play();
+        float l = 0, r = 0;
+        CHECK(e.setComponentParam("t", 0, "7", 3.0));
+        runLast(e, 2048, l, r);
+        CHECK_NEAR(l, 1.5 * kCentre, 1e-5);
+        saved = firstState(e.componentStatesJson("t"));
+        CHECK_EQ(saved.size(), size_t(16));  // the plug-in's own bytes: gain and latency, two doubles
+    }
+    // A new engine and loader (another session): the project carries the values and the plug-in's state.
+    Engine e(48000);
+    e.setMasterBypass(true);
+    PluginLoader loader(e);
+    CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    ComponentSpec gain{kGain, {{"7", 3.0}}};
+    gain.hasState = true;
+    gain.stateVersion = 1;
+    gain.state = saved;
+    CHECK(ok(e.setProject(dcProject({gain}))));
+    e.play();
+    float l = 0, r = 0;
+    runLast(e, 2048, l, r);
+    CHECK_NEAR(l, 1.5 * kCentre, 1e-5);
+    CHECK(firstState(e.componentStatesJson("t")) == saved);
+}
+
+TEST(plugin_loader_refuses_reserved_and_duplicate_ids_whole) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    // The hosting adapter's fixture names its plug-ins org.caw.tests.hosting.*: C.A.W's own namespace.
+    const PluginLoadResult reserved = loader.load(CAW_HOSTING_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted);
+    CHECK(!reserved.ok && reserved.error == PluginLoadError::ReservedId);
+    CHECK(reserved.message.find("org.caw.tests.hosting.fpflip") != std::string::npos);
+    CHECK(e.nativeComponentsJson().find("org.caw.tests.hosting") == std::string::npos);
+
+    CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    // A copy of the same file elsewhere lists the same ids: refused, and nothing of it stays registered.
+    const fs::path copy = scratch("copy.clap");
+    std::error_code ec;
+    fs::copy_file(CAW_LOADER_FIXTURE, copy, fs::copy_options::overwrite_existing, ec);
+    CHECK(!ec);
+    const PluginLoadResult twice = loader.load(copy.string(), PluginFormat::Clap, NativeModuleTrust::Trusted);
+    CHECK(!twice.ok && twice.error == PluginLoadError::DuplicateId);
+    CHECK(twice.plugins.empty());
+    CHECK(loader.unload(copy.string()).error == PluginLoadError::NotLoaded);
+    // The first file's plug-ins are still there and play.
+    CHECK(e.nativeComponentsJson().find(kInvert) != std::string::npos);
+}
+
+TEST(plugin_loader_unload_is_refused_while_a_project_plays_it_then_allowed) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    PluginLoader loader(e);
+    const PluginLoadResult loaded = loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted);
+    CHECK(loaded.ok);
+    ProjectSpec p = dcProject({{kInvert, {}}});
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    float l = 0, r = 0;
+    runLast(e, 2048, l, r);
+    CHECK_NEAR(l, -0.5 * kCentre, 1e-5);
+
+    const PluginUnloadResult busy = loader.unload(CAW_LOADER_FIXTURE);
+    CHECK(!busy.ok && busy.error == PluginLoadError::InUse);
+    // All or none: the gain, removed before the invert was found in use, is registered again.
+    const std::string components = e.nativeComponentsJson();
+    CHECK(components.find(kGain) != std::string::npos && components.find(kInvert) != std::string::npos);
+    runLast(e, 512, l, r);
+    CHECK_NEAR(l, -0.5 * kCentre, 1e-5);
+
+    p.layers[0].components.clear();
+    CHECK(ok(e.setProject(p)));
+    runLast(e, 2048, l, r);
+    e.setProject(p);  // drains what the audio thread retired
+    CHECK(loader.unload("no-such-file").error == PluginLoadError::NotLoaded);
+    std::string sha = loaded.sha256;
+    for (char& c : sha) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    const PluginUnloadResult gone = loader.unload(sha);  // by its SHA-256, in either case
+    CHECK(gone.ok);
+    CHECK_EQ(gone.removed.size(), size_t(2));
+    CHECK(e.nativeComponentsJson().find(kGain) == std::string::npos);
+    CHECK_EQ(loader.liveInstances(), size_t(0));
+    CHECK(pluginUnloadJson(gone).find("\"removed\":[\"org.example.caw-loader.gain\"") != std::string::npos);
+    // Loaded again from the same path afterwards.
+    CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+}
+
+TEST(plugin_loader_recompensates_when_a_plugin_changes_its_latency) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    PluginLoader loader(e);
+    CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    CHECK(ok(e.setProject(dcProject({{kGain, {}}}, true))));
+    e.play();
+    float l = 0, r = 0;
+    runLast(e, 512, l, r);
+    CHECK_EQ(loader.idle(), 0u);
+    CHECK_EQ(e.layerLatency("t"), int64_t(0));
+    CHECK_EQ(e.midiOutDelayFrames(), int64_t(0));
+    // The plug-in takes its latency parameter in a block and reports the change from the main thread.
+    CHECK(e.setComponentParam("t", 0, "9", 256.0));
+    runLast(e, 512, l, r);
+    uint32_t changed = 0;
+    for (int tries = 0; tries < 100 && !changed; ++tries) {
+        changed = loader.idle();
+        if (!changed) runLast(e, 64, l, r);
+    }
+    CHECK_EQ(changed, 1u);
+    CHECK_EQ(e.layerLatency("t"), int64_t(256));
+    CHECK_EQ(e.midiOutDelayFrames(), int64_t(256));  // the plain track "u" is now delayed to meet it
+    CHECK_EQ(loader.idle(), 0u);  // nothing new
+}
+
+TEST(plugin_loader_instances_outlive_the_loader_and_the_file_closes_after_them) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    {
+        PluginLoader loader(e);
+        CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+        CHECK(ok(e.setProject(dcProject({{kGain, {{"7", 2.0}}}}))));
+    }
+    e.play();
+    float l = 0, r = 0;
+    runLast(e, 2048, l, r);
+    CHECK_NEAR(l, 1.0 * kCentre, 1e-5);  // the registry and the chain keep the file open
+}
+
+namespace {
+
+// A scanned file for the dependency check: an ELF library with these needs, search paths and soname.
+scan::FileScan elf(std::vector<std::string> needs, std::vector<std::string> paths = {}, std::string soname = {}) {
+    auto r = std::make_shared<scan::Report>();
+    r->format = scan::Format::Elf64;
+    r->libraries = std::move(needs);
+    r->searchPaths = std::move(paths);
+    r->soname = std::move(soname);
+    scan::FileScan f;
+    f.ok = true;
+    f.report = r;
+    return f;
+}
+
+scan::PluginScan bundleScan(scan::FileScan binary, std::vector<scan::FileScan> siblings = {}) {
+    scan::PluginScan s;
+    s.resolved.ok = true;
+    s.resolved.root = "/plugins/x.vst3";
+    s.resolved.binary = "/plugins/x.vst3/Contents/x86_64-linux/x.so";
+    s.resolved.name = "Contents/x86_64-linux/x.so";
+    s.scan = std::move(binary);
+    for (size_t i = 0; i < siblings.size(); ++i)
+        s.siblings.push_back({"/plugins/x.vst3/Contents/x86_64-linux/lib" + std::to_string(i) + ".so",
+                              "Contents/x86_64-linux/lib" + std::to_string(i) + ".so", std::move(siblings[i])});
+    return s;
+}
+
+}  // namespace
+
+TEST(plugin_loader_loads_only_dependencies_it_scanned_or_the_system_provides) {
+    std::string why;
+    std::vector<size_t> preload;
+    // System libraries only: nothing to preload.
+    CHECK(pluginDependenciesLoadable(bundleScan(elf({"libc.so.6", "libm.so.6"})), why, preload));
+    CHECK(preload.empty());
+    // A library of the bundle, by its soname, with an in-bundle $ORIGIN search path: preloaded.
+    CHECK(pluginDependenciesLoadable(
+        bundleScan(elf({"libc.so.6", "libdep.so.1"}, {"$ORIGIN:${ORIGIN}/lib"}), {elf({}, {}, "other.so"), elf({"libc.so.6"}, {}, "libdep.so.1")}),
+        why, preload));
+    CHECK_EQ(preload.size(), size_t(1));
+    CHECK_EQ(preload.empty() ? size_t(9) : preload[0], size_t(1));
+    // A library from nowhere scanned, one named by path, and search paths outside the bundle: refused, with a reason.
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({"libsomething-else.so.3"})), why, preload));
+    CHECK(why.find("libsomething-else.so.3") != std::string::npos);
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({"/opt/x/libx.so"})), why, preload));
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({}, {"/opt/lib"})), why, preload));
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({}, {"$ORIGIN/../../../evil"})), why, preload));
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({}, {"lib"})), why, preload));
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({}, {"$ORIGIN:"})), why, preload));
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({}, {"$LIB"})), why, preload));
+    // A sibling's own needs and search paths count too.
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({"libdep.so.1"}), {elf({"libz.so.1"}, {}, "libdep.so.1")}), why, preload));
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({}), {elf({}, {"/usr/local/lib"}, "libdep.so.1")}), why, preload));
+}
+
+TEST(plugin_loader_refuses_a_reserved_id_in_any_case_before_making_an_instance) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    // The fixture aborts if any instance is made: the refusal must come from the listed ids alone.
+    const PluginLoadResult r = loader.load(CAW_LOADER_RESERVED, PluginFormat::Clap, NativeModuleTrust::Trusted);
+    CHECK(r.error == PluginLoadError::ReservedId);
+    CHECK(r.plugins.empty());
+    CHECK(!e.componentRegistered("org.example.caw-loader.invert"));
+}
+
+TEST(plugin_loader_defers_a_reset_to_the_next_block) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    PluginLoader loader(e);
+    CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    // A rebuild that resets the plug-in (the same project set again) keeps it playing: the reset happens at the
+    // start of a block on the audio thread, and the output stays exact.
+    ProjectSpec p = dcProject({{kGain, {{"7", 2.0}}}});
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    float l = 0, r = 0;
+    runLast(e, 2048, l, r);
+    CHECK(ok(e.setProject(p)));
+    runLast(e, 2048, l, r);
+    CHECK_NEAR(l, 1.0 * kCentre, 1e-5);
+    e.setProject(dcProject({}));
+    runLast(e, 256, l, r);
+    e.setProject(dcProject({}));
+}
+
+TEST(plugin_loader_vst3_without_its_half_is_unavailable) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    if (PluginLoader::vst3Available()) return;
+    const PluginLoadResult r = loader.load("/no/such.vst3", PluginFormat::Vst3, NativeModuleTrust::Trusted);
+    CHECK(!r.ok && r.error == PluginLoadError::Unavailable);
+}
+
+#if defined(CAW_VST3_BUNDLE) && CAW_PLUGIN_HOSTING_VST3
+TEST(plugin_loader_loads_a_vst3_bundle_trusted_and_plays_it) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    PluginLoader loader(e);
+    const PluginLoadResult r = loader.load(CAW_VST3_BUNDLE, PluginFormat::Vst3, NativeModuleTrust::Trusted);
+    CHECK(r.ok);
+    CHECK_EQ(r.plugins.size(), size_t(3));
+    std::string effect;
+    for (const LoadedPlugin& p : r.plugins) {
+        CHECK(p.id.rfind("vst3.", 0) == 0 && p.id.size() == 5 + 32);
+        CHECK_EQ(p.format, std::string("vst3"));
+        if (p.name == "Test drive") effect = p.id;
+    }
+    CHECK(!effect.empty());
+    CHECK(ok(e.setProject(dcProject({{effect, {}}}))));
+    e.play();
+    float l = 0, r2 = 0;
+    runLast(e, 4096, l, r2);
+    CHECK(std::isfinite(l) && std::isfinite(r2));
+    CHECK_EQ(loader.liveInstances(), size_t(1));
+    CHECK(loader.unload(CAW_VST3_BUNDLE).error == PluginLoadError::InUse);
+    ProjectSpec none = dcProject({});
+    CHECK(ok(e.setProject(none)));
+    runLast(e, 2048, l, r2);
+    e.setProject(none);
+    CHECK(loader.unload(CAW_VST3_BUNDLE).ok);
+}
+#endif
+
+#if defined(CAW_SIBLING_BUNDLE) && CAW_PLUGIN_HOSTING_VST3 && defined(__linux__)
+namespace {
+int loadedFromBundle(dl_phdr_info* info, size_t, void* data) {
+    const std::string name = info->dlpi_name ? info->dlpi_name : "";
+    if (name.rfind(CAW_SIBLING_BUNDLE, 0) == 0) ++*static_cast<int*>(data);
+    return 0;
+}
+}  // namespace
+
+TEST(plugin_loader_loads_a_bundles_own_library_from_the_file_it_scanned) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    // The binary's entry fails unless libcaw_loader_sibling.so is loaded; $ORIGIN in /proc/self/fd can't find it,
+    // so it loads only from the held file the scan read. Nothing is loaded by its path in the bundle.
+    const PluginLoadResult r = loader.load(CAW_SIBLING_BUNDLE, PluginFormat::Vst3, NativeModuleTrust::Trusted);
+    CHECK(r.ok);
+    CHECK(!r.plugins.empty());
+    int byPath = 0;
+    dl_iterate_phdr(&loadedFromBundle, &byPath);
+    CHECK_EQ(byPath, 0);
+    CHECK(loader.unload(CAW_SIBLING_BUNDLE).ok);
+}
+#endif

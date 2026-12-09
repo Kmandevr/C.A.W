@@ -1,4 +1,4 @@
-// Host-side CLAP adapter: opens a .clap file, lists its plug-ins and runs one instance (built, not wired: docs/engine.md).
+// Host-side CLAP adapter: opens a .clap file, lists its plug-ins and runs one instance (docs/engine.md; the plug-in loader, src/plugin_loader.h, wires it in).
 #pragma once
 
 // Self-contained: it needs only the C++ standard library and the CLAP headers (in clap_plugin.cpp), never the
@@ -231,12 +231,16 @@ private:
 class ClapBundle {
 public:
     // On Linux and Windows a .clap is the shared library itself; a macOS bundle directory is not read (refused).
-    static std::shared_ptr<ClapBundle> open(const std::string& path, ClapResult& result);
+    // `loadFrom`, when given, is what the system loader opens instead of `path` (the plug-in loader's
+    // /proc/self/fd/N for a file it holds open since its scan); `path` is still checked and given to init.
+    static std::shared_ptr<ClapBundle> open(const std::string& path, ClapResult& result,
+                                            const std::string& loadFrom = {});
     ~ClapBundle();
     ClapBundle(const ClapBundle&) = delete;
     ClapBundle& operator=(const ClapBundle&) = delete;
 
     const std::string& path() const noexcept { return path_; }
+    void* nativeHandle() const noexcept { return handle_; }  // the dlopen handle or HMODULE
     // Listed plug-ins with a valid descriptor, in factory order (one with a missing or duplicate id is left out
     // and named in skipped()).
     const std::vector<ClapPluginInfo>& plugins() const noexcept { return plugins_; }

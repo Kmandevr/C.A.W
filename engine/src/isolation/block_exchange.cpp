@@ -51,6 +51,7 @@ bool AudioSide::init(void* memory, std::size_t bytes, uint32_t latencyFrames, Wa
     writePos_ = latency_;  // the delay line starts full of silence: the first block is not a miss
     validFrom_ = 0;
     nextSeq_ = 0;
+    staleBefore_ = 0;
     answered_ = 0;
     for (Sent& s : sent_) s = Sent{};
     outEventCount_ = 0;
@@ -85,6 +86,10 @@ void AudioSide::take(const BlockView& b) noexcept {
     const Sent& s = sent_[b.seq % kHistory];
     if (s.seq != b.seq || !s.sent || s.frames != b.frames) {
         bump(stats_.faults);
+        return;
+    }
+    if (b.seq < staleBefore_) {  // sent before a reset(): its audio is from before it, dropped
+        if (b.seq + 1 > answered_) answered_ = b.seq + 1;
         return;
     }
     const uint64_t outStart = s.start + latency_;
@@ -146,6 +151,20 @@ void AudioSide::take(const BlockView& b) noexcept {
         q.event = e;
         ++queueSize_;
     }
+}
+
+void AudioSide::reset() noexcept {
+    if (!ready_) return;
+    staleBefore_ = nextSeq_;
+    std::fill(fifo_.begin(), fifo_.end(), 0.0f);
+    std::fill(dry_.begin(), dry_.end(), 0.0f);
+    writePos_ = pos_ + latency_;  // as at init: the delay line full of silence, the first block not a miss
+    validFrom_ = pos_;
+    queueHead_ = queueSize_ = 0;
+    for (uint32_t c = 0; c < kMaxRingChannels; ++c) lastOut_[c] = offset_[c] = 0.0f;
+    offsetLeft_ = 0;
+    xfade_ = kFadeFrames;
+    lastHit_ = true;
 }
 
 void AudioSide::drain() noexcept {

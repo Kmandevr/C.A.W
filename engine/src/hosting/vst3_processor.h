@@ -65,6 +65,9 @@ public:
 
     // Main thread: the plug-in's idle work (see the top of this file). True when descriptor().latencyFrames changed.
     bool idle() noexcept;
+    // Main thread: descriptor().latencyFrames set from the latency the adapter last read (no call into the
+    // plug-in). True when it changed.
+    bool refreshLatency() noexcept;
 
     Vst3Plugin& plugin() noexcept { return *plugin_; }
     uint64_t droppedNotes() const noexcept { return droppedNotes_.load(std::memory_order_relaxed); }

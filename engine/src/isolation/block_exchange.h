@@ -10,7 +10,7 @@
 #include "isolation/spsc_ring.h"
 #include "isolation/wake.h"
 
-// Not wired: nothing in the engine calls this yet (the host process and the loader's Isolated path come later).
+// Used by IsolatedProcessor (CAW_ISOLATED_HOST builds, the loader's Isolated path); nothing else in the engine calls it.
 //
 // Threads: AudioSide::process runs in the audio callback and never waits; AudioSide::processWaiting is for a worker
 // thread only (play-ahead, export) and may sleep until the host answers or its timeout passes.
@@ -62,6 +62,12 @@ public:
     // where waiting costs time rather than a glitch. It does not allocate, lock, log or do I/O, but it sleeps.
     void processWaiting(const float* const* in, float* const* out, uint32_t channels, uint32_t frames,
                         const BlockEvent* events, uint32_t eventCount, uint32_t timeoutUs) noexcept;
+
+    // The callback's (or the worker's), between blocks: forgets everything from before (a component reset: back from a
+    // bypass). The FIFO, the dry delay line and the queued host events are cleared, answers to blocks sent before are
+    // dropped as they come, and the next `latencyFrames` frames play silence as at init (not counted as misses).
+    // Bounded: it clears the FIFO and the delay line once. Never allocates, locks, waits or logs.
+    void reset() noexcept;
 
     // Host events due in the last process() call's block (frames within it), in order.
     const BlockEvent* events() const noexcept { return outEvents_.data(); }
@@ -125,6 +131,7 @@ private:
     uint64_t writePos_ = 0;     // the FIFO holds output up to here
     uint64_t validFrom_ = 0;    // positions before this are a gap the host never filled
     uint64_t nextSeq_ = 0;
+    uint64_t staleBefore_ = 0;  // answers to blocks before this sequence number are dropped (reset)
     uint64_t answered_ = 0;
     Sent sent_[kHistory];
     std::vector<QueuedEvent> queue_;  // host events waiting for their position, a ring

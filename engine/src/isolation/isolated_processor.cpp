@@ -52,6 +52,7 @@ bool IsolatedProcessor::start(const IsolatedConfig& config, std::string* error) 
     RingParams params;
     params.channels = config_.channels;
     params.frames = config_.maxFrames;
+    params.slots = config_.ringSlots;
     RingLayout layout;
     if (!computeLayout(params, &layout, error)) return false;
     std::string why;
@@ -73,6 +74,7 @@ bool IsolatedProcessor::start(const IsolatedConfig& config, std::string* error) 
     pendingList_.reset();
     isPending_.reset();
     pendingHead_ = pendingCount_ = 0;
+    resetPending_ = false;
     sendScratch_.assign(audio_.maxEvents(), BlockEvent{});
     resendAll_.store(false, std::memory_order_relaxed);
     {
@@ -208,6 +210,7 @@ bool IsolatedProcessor::launch(bool restart, std::string* error) {
     ControlWriter load;
     load.str(config_.libraryPath, kMaxControlPath);
     load.str(config_.componentId, kMaxControlId);
+    load.str(config_.librarySha256, kMaxControlSha256);
     if (!request(ControlType::Load, load, nullptr, error, config_.loadTimeoutMs, true)) return false;
     IsolatedDescriptor described;
     if (!describe(&described, error)) return false;
@@ -340,10 +343,12 @@ void IsolatedProcessor::step(const float* const* in, float* const* out, uint32_t
         if (readParameterEvent(events[i], &index, &v) && index < paramCount_ && std::isfinite(v))
             paramValues_[index].store(v, std::memory_order_relaxed);
     }
-    // 2. The block's events: re-sends at frame 0 in the room the caller's events leave, then the caller's.
-    const auto cap = static_cast<uint32_t>(sendScratch_.size());
-    const uint32_t resend = std::min(pendingCount_, cap - std::min(eventCount, cap));
+    // 2. The block's events: a pending Reset first, re-sends at frame 0 in the room the caller's events leave, then
+    // the caller's.
     uint32_t n = 0;
+    if (resetPending_ && !sendScratch_.empty()) sendScratch_[n++] = resetEvent();
+    const auto cap = static_cast<uint32_t>(sendScratch_.size());
+    const uint32_t resend = std::min(pendingCount_, cap - std::min(eventCount + n, cap));
     for (uint32_t i = 0; i < resend; ++i) {
         const uint32_t p = pendingList_[(pendingHead_ + i) % paramCount_];
         sendScratch_[n++] = parameterEvent(0, p, paramValues_[p].load(std::memory_order_relaxed));
@@ -362,11 +367,12 @@ void IsolatedProcessor::step(const float* const* in, float* const* out, uint32_t
     else audio_.process(in, out, channels, frames, sendScratch_.data(), n);
     // 3. Sent: the re-sends are done. Not sent (ring 0 full, a configuration error): the caller's changes wait too.
     if (audio_.lastBlockSent()) {
+        resetPending_ = false;
         for (uint32_t i = 0; i < resend; ++i) isPending_[pendingList_[(pendingHead_ + i) % paramCount_]] = 0;
         if (resend) pendingHead_ = (pendingHead_ + resend) % paramCount_;
         pendingCount_ -= resend;
     } else {
-        for (uint32_t i = resend; i < n; ++i) {
+        for (uint32_t i = 0; i < n; ++i) {  // the caller's changes (a Reset or a re-send stays pending anyway)
             uint32_t index = 0;
             float v = 0.0f;
             if (readParameterEvent(sendScratch_[i], &index, &v) && index < paramCount_ && std::isfinite(v))

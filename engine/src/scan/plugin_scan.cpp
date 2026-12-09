@@ -319,18 +319,19 @@ void merge(Decision& into, Decision from, const std::string& file) {
 
 }  // namespace
 
-PluginScan scanPlugin(const std::string& path, Kind kind, const BundleLimits& limits) {
+PluginScan scanPlugin(const std::string& path, Kind kind, const BundleLimits& limits, const PluginFileReader& read) {
+    auto scanOne = [&](const std::string& file) { return read ? read(file) : scanFile(file); };
     PluginScan s;
     s.input = inputFor(kind);
     s.resolved = resolvePluginBinary(path, kind, runningPlatform(), limits);
     if (!s.resolved.ok) return s;
-    s.scan = scanFile(s.resolved.binary);
+    s.scan = scanOne(s.resolved.binary);
     if (!s.scan.ok || !s.scan.report) return s;
     std::set<fs::path> scanned;
     scanned.insert(resolvedPath(utf8Path(s.resolved.binary)));
     merge(s.decision, decide(*s.scan.report, s.input), s.resolved.name);
     for (const auto& [siblingPath, siblingName] : s.resolved.siblings) {
-        ScannedFile f{siblingPath, siblingName, scanFile(siblingPath)};
+        ScannedFile f{siblingPath, siblingName, scanOne(siblingPath)};
         if (f.scan.ok && f.scan.report) {
             scanned.insert(resolvedPath(utf8Path(siblingPath)));
             merge(s.decision, decide(*f.scan.report, s.input), siblingName);

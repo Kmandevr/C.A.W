@@ -46,6 +46,7 @@ TEST(c_api_native_component_load_requires_an_explicit_trust_level) {
         CHECK(json.find("blocked") != std::string::npos);
     }
 
+#if !CAW_ISOLATED_HOST  // with the isolated host built, Isolated loads (isolated_module_test.cpp)
     char* isolated = caw_engine_load_component(engine, path, "org.caw.tests.native-loader", CAW_NATIVE_TRUST_ISOLATED);
     CHECK(isolated != nullptr);
     if (isolated) {
@@ -54,6 +55,7 @@ TEST(c_api_native_component_load_requires_an_explicit_trust_level) {
         CHECK(json.find(R"("ok":false)") != std::string::npos);
         CHECK(json.find("Isolated") != std::string::npos);
     }
+#endif
 
     char* trusted = caw_engine_load_component(engine, path, "org.caw.tests.native-loader", CAW_NATIVE_TRUST_TRUSTED);
     CHECK(trusted != nullptr);
@@ -80,10 +82,12 @@ TEST(module_registry_loads_native_components_only_after_explicit_trust) {
     CHECK(blocked.error == ModuleLoadError::Blocked);
     CHECK_EQ(registry.size(), 0u);
 
+#if !CAW_ISOLATED_HOST  // with the isolated host built, Isolated loads (isolated_module_test.cpp)
     const auto isolated = registry.loadSharedLibrary(path ? path : "", kComponentId, NativeModuleTrust::Isolated);
     CHECK(!isolated.success);
     CHECK(isolated.error == ModuleLoadError::IsolationUnavailable);
     CHECK_EQ(registry.size(), 0u);
+#endif
 
     const auto mismatch = registry.loadSharedLibrary(path ? path : "", "org.caw.wrong-id", NativeModuleTrust::Trusted);
     CHECK(!mismatch.success);

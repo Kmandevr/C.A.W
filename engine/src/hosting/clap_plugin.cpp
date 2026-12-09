@@ -108,7 +108,7 @@ const char* clapErrorName(ClapError error) noexcept {
 
 // ---- The bundle
 
-std::shared_ptr<ClapBundle> ClapBundle::open(const std::string& path, ClapResult& result) {
+std::shared_ptr<ClapBundle> ClapBundle::open(const std::string& path, ClapResult& result, const std::string& loadFrom) {
     result = {};
     if (path.empty()) {
         result = fail(ClapError::InvalidArgument, "no path");
@@ -133,8 +133,14 @@ std::shared_ptr<ClapBundle> ClapBundle::open(const std::string& path, ClapResult
     bundle->path_.assign(reinterpret_cast<const char*>(absoluteText.data()), absoluteText.size());
 #if defined(_WIN32)
     // The plug-in's own dependencies come from its folder and the system folders, never the current folder or PATH.
-    HMODULE module = LoadLibraryExW(absolute.c_str(), nullptr,
-                                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    const std::filesystem::path loadPath =
+        loadFrom.empty() ? absolute
+                         : std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(loadFrom.data()), loadFrom.size()));
+    // With `loadFrom` (the plug-in loader) the bundle's own libraries are loaded already, from what was scanned:
+    // the plug-in's folder is not searched, so a DLL added there after the scan is never picked up.
+    HMODULE module = LoadLibraryExW(loadPath.c_str(), nullptr,
+                                    loadFrom.empty() ? (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+                                                     : LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!module) {
         result = fail(ClapError::LoadFailed, "LoadLibrary failed with Windows error " + std::to_string(GetLastError()));
         return nullptr;
@@ -143,7 +149,7 @@ std::shared_ptr<ClapBundle> ClapBundle::open(const std::string& path, ClapResult
     const auto* entry = reinterpret_cast<const clap_plugin_entry_t*>(GetProcAddress(module, "clap_entry"));
 #else
     dlerror();
-    void* handle = dlopen(bundle->path_.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* handle = dlopen(loadFrom.empty() ? bundle->path_.c_str() : loadFrom.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
         const char* detail = dlerror();
         result = fail(ClapError::LoadFailed, std::string("dlopen failed: ") + (detail ? detail : "unknown error"));

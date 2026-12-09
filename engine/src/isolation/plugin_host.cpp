@@ -21,6 +21,7 @@
 #include "isolation/wake.h"
 #include "module_registry.h"
 #include "isolation/host_parameters.h"
+#include "thread_tuning.h"
 
 namespace caw::isolation {
 
@@ -161,7 +162,9 @@ bool PluginHost::reply(uint32_t requestId, ControlStatus status, uint64_t value,
 ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
     const std::string path = r.str(kMaxControlPath);
     const std::string id = r.str(kMaxControlId);
-    if (!r.done() || path.empty() || id.empty()) return ControlStatus::BadMessage;
+    const std::string sha256 = r.str(kMaxControlSha256);
+    if (!r.done() || path.empty() || id.empty() || (!sha256.empty() && sha256.size() != kMaxControlSha256))
+        return ControlStatus::BadMessage;
     if (processor_) return ControlStatus::WrongState;
     if (testMode_ == "hang-load")
         for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));  // until the engine kills this process
@@ -169,7 +172,9 @@ ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
         *text = std::string("bad\0name ", 9) + std::string(kMaxReplyText, 'x') + "\xe2\x82\xac";
         return ControlStatus::LoadFailed;
     }
-    const ModuleLoadResult result = registry_.loadSharedLibrary(path, id, NativeModuleTrust::Trusted);
+    // The file the engine scanned and the user trusted, or nothing: compared before the library is opened.
+    const ModuleLoadResult result =
+        registry_.loadSharedLibrary(path, id, NativeModuleTrust::Trusted, false, {}, sha256);
     if (!result.success) {
         *text = result.message;
         return ControlStatus::LoadFailed;
@@ -498,8 +503,13 @@ uint32_t PluginHost::processBlock(const BlockView& in, const SlotWriter& out) {
     block.sampleRate = sampleRate_;
     if (frames <= maxFrames_) {
         uint32_t n = 0;
+        bool reset = false;
         for (uint32_t i = 0; i < in.eventCount && n < eventScratch_.size(); ++i)
-            if (in.event(i, &eventScratch_[n])) ++n;
+            if (in.event(i, &eventScratch_[n])) {
+                if (eventScratch_[n].kind == static_cast<uint16_t>(BlockEventKind::Reset)) reset = true;
+                else ++n;
+            }
+        if (reset) processor_->reset();  // the engine's reset (back from a bypass): before this block
         block.parameters = params_.resolve(frames, eventScratch_.data(), n);
         block.parameterCount = params_.count();
     }
@@ -511,6 +521,13 @@ uint32_t PluginHost::processBlock(const BlockView& in, const SlotWriter& out) {
 }
 
 void PluginHost::audioLoop() {
+    // The loop's naps: a high-resolution waitable timer on Windows, where a 100 µs sleep_for would last the system
+    // timer's tick (about 15.6 ms) and miss blocks the engine plays 512 frames (10.7 ms) later; sleep_for elsewhere.
+    struct Nap {
+        tuning::Napper* napper = tuning::napOpen();
+        ~Nap() { tuning::napClose(napper); }
+    } nap;
+    side_.waiter().setNapper(nap.napper);
     side_.waiter().setPolling(64, 100);
     // An idle host (no block for 50 ms: the engine is not calling) backs off to sleeps of up to 2 ms.
     side_.waiter().setIdleBackoff(50000, 2000);
@@ -538,8 +555,9 @@ void PluginHost::audioLoop() {
         });
         if (step == HostSide::Step::Processed) side_.waiter().blockArrived();
         else if (step == HostSide::Step::Idle) side_.waiter().wait(token, 2000);
-        else if (step == HostSide::Step::Busy) std::this_thread::sleep_for(std::chrono::microseconds(100));
+        else if (step == HostSide::Step::Busy) tuning::nap(nap.napper, 100000);
     }
+    side_.waiter().setNapper(nullptr);
 }
 
 int PluginHost::run(int argc, char** argv) {

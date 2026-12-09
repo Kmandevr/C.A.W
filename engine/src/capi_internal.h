@@ -51,8 +51,15 @@ struct CawStressStats {
     }
 };
 
+namespace caw {
+class PluginLoader;  // plugin_loader.h (CAW_PLUGIN_LOADER builds only)
+}
+
 struct CawEngine {
     std::unique_ptr<caw::Engine> engine;
+    // API 57: third-party plug-ins, made with the engine where hosting is built (null elsewhere). After `engine`, so
+    // it goes first; the plug-ins it registered stay with the engine's registry until it goes.
+    std::shared_ptr<caw::PluginLoader> plugins;
     void* audio = nullptr;  // owned by engine/platform
     // The Benchmark's live mode: the device callback zeroes its output after process() (the run is silent), and
     // records into `stress` while it is set. Both are the stress run's own engine's, never the app's.

@@ -31,6 +31,9 @@
 #include "json.h"
 #include "library_warm.h"
 #include "scan/scan_file.h"
+#if CAW_ISOLATED_HOST
+#include "isolation/isolated_module.h"
+#endif
 
 namespace caw {
 
@@ -522,13 +525,15 @@ void ModuleRegistry::restoreRetired() {
 
 ModuleLoadResult ModuleRegistry::loadSharedLibrary(
     const std::string& path, std::string_view expectedId, NativeModuleTrust trust, bool replace,
-    std::string_view legacySha256) {
+    std::string_view legacySha256, std::string_view requiredSha256) {
     if (trust == NativeModuleTrust::Blocked)
         return {false, ModuleLoadError::Blocked, std::string(expectedId), "Native component is blocked by the user's trust setting."};
+#if !CAW_ISOLATED_HOST
     if (trust == NativeModuleTrust::Isolated)
         return {false, ModuleLoadError::IsolationUnavailable, std::string(expectedId),
                 "Isolated native execution is not available in this host; choose Trusted explicitly or keep the component Blocked."};
-    if (trust != NativeModuleTrust::Trusted)
+#endif
+    if (trust != NativeModuleTrust::Trusted && trust != NativeModuleTrust::Isolated)
         return {false, ModuleLoadError::InvalidArgument, std::string(expectedId), "Unknown native component trust level."};
     if (path.empty() || expectedId.empty())
         return {false, ModuleLoadError::InvalidArgument, {}, "A component path and expected stable component ID are required."};
@@ -544,6 +549,14 @@ ModuleLoadResult ModuleRegistry::loadSharedLibrary(
             return {false, ModuleLoadError::LoadFailed, std::string(expectedId),
                     "The pre-load scan could not read the file: " + readError + "."};
         const scan::FileScan scanned = scan::scanBytes(path, std::move(bytes), tooLarge, expectedId);
+        if (!requiredSha256.empty()) {
+            std::string required(requiredSha256);
+            for (char& c : required) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (scanned.sha256.empty() || required != scanned.sha256)
+                return {false, ModuleLoadError::LoadFailed, std::string(expectedId),
+                        "The file is not the one that was scanned and trusted (its SHA-256 differs).",
+                        scanned.sha256, {}, false};
+        }
         // The legacy grace is for one exact file: the one whose hash the user trusted before 1.0.7.
         bool legacyGrace = false;
         if (!legacySha256.empty()) {
@@ -567,6 +580,10 @@ ModuleLoadResult ModuleRegistry::loadSharedLibrary(
             r.graceApplied = scanResult.graceApplied;
             return r;
         };
+        if (trust == NativeModuleTrust::Isolated) {
+            // Nothing of it opens in this process: the host loads it by its path (and scans it again there).
+            return withScan(registerIsolated(path, expectedId, replace, scanResult.sha256));
+        }
         return withScan(openScanned(path, file, expectedId, replace));
     } catch (const std::bad_alloc&) {
         return {false, ModuleLoadError::LoadFailed, std::string(expectedId), "Out of memory while loading the component."};
@@ -665,6 +682,47 @@ ModuleLoadResult ModuleRegistry::openScanned(const std::string& path, ComponentF
     }
 }
 
+ModuleLoadResult ModuleRegistry::registerIsolated(const std::string& path, std::string_view expectedId, bool replace,
+                                                  const std::string& sha256) {
+#if CAW_ISOLATED_HOST
+    try {
+        ModuleRegistration* existing = nullptr;
+        for (ModuleRegistration& r : registrations_)
+            if (r.descriptor && r.descriptor->id == expectedId) existing = &r;
+        if (existing && (!replace || !(existing->component || existing->isolated)))
+            return {false, ModuleLoadError::DuplicateId, std::string(expectedId),
+                    "A component with this stable ID is already loaded."};
+        ModuleLoadError code = ModuleLoadError::None;
+        std::string error;
+        std::shared_ptr<isolation::IsolatedComponent> component =
+            isolation::describeIsolatedComponent(path, expectedId, sha256, &code, &error);
+        if (!component) return {false, code, std::string(expectedId), std::move(error)};
+        if (validateModuleDescriptor(component->descriptor) != ModuleValidation::Ok)
+            return {false, ModuleLoadError::InvalidDescriptor, std::string(expectedId),
+                    "The component's description is invalid."};
+        ModuleRegistration registration;
+        registration.descriptor = &component->descriptor;
+        // As addForeign: the registry's own reference, so use_count() counts the entry and its instances.
+        auto holder = std::make_shared<std::shared_ptr<void>>(std::move(component));
+        registration.foreignOwner = std::shared_ptr<void>(holder, holder->get());
+        registration.foreignCreate = &isolation::createIsolatedModule;
+        registration.isolated = true;
+        // A rebuild: instances made before keep the old entry's owner (and their hosts) until they are destroyed.
+        if (existing) *existing = std::move(registration);
+        else registrations_.push_back(std::move(registration));
+        return {true, ModuleLoadError::None, std::string(expectedId), {}};
+    } catch (const std::bad_alloc&) {
+        return {false, ModuleLoadError::LoadFailed, std::string(expectedId), "Out of memory while loading the component."};
+    }
+#else
+    (void)path;
+    (void)replace;
+    (void)sha256;
+    return {false, ModuleLoadError::IsolationUnavailable, std::string(expectedId),
+            "Isolated native execution is not available in this host; choose Trusted explicitly or keep the component Blocked."};
+#endif
+}
+
 ModuleLoadResult ModuleRegistry::addForeign(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner,
                                             ForeignCreate create) {
     const std::string id(descriptor.id);
@@ -696,7 +754,7 @@ bool ModuleRegistry::removeForeign(std::string_view id) {
     for (auto it = registrations_.begin(); it != registrations_.end(); ++it) {
         if (!it->descriptor || it->descriptor->id != id) continue;
         // Only a foreign entry, and only once the registration's own reference is the only one: no instance lives.
-        if (!it->foreignCreate || it->foreignOwner.use_count() != 1) return false;
+        if (!it->foreignCreate || it->isolated || it->foreignOwner.use_count() != 1) return false;
         registrations_.erase(it);
         return true;
     }
@@ -705,9 +763,9 @@ bool ModuleRegistry::removeForeign(std::string_view id) {
 
 bool ModuleRegistry::unload(std::string_view id) {
     for (auto it = registrations_.begin(); it != registrations_.end(); ++it) {
-        if (!it->descriptor || it->descriptor->id != id || !it->component) continue;
+        if (!it->descriptor || it->descriptor->id != id || !(it->component || it->isolated)) continue;
         // The registration's own reference is the only one: no instance still uses the component.
-        if (it->component.use_count() != 1) return false;
+        if ((it->component ? it->component.use_count() : it->foreignOwner.use_count()) != 1) return false;
         registrations_.erase(it);
         return true;
     }

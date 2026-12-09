@@ -96,10 +96,19 @@ public:
                                          const std::string& legacySha256 = {});
     bool unloadNativeComponent(const std::string& id);
     // A foreign component (ModuleRegistry::addForeign: a hosted plug-in's processor, made by its loader), registered
-    // and removed under the same lock as a loaded library's; a project names it by id like any component. No C API.
+    // and removed under the same lock as a loaded library's; a project names it by id like any component. The C API
+    // reaches it through the plug-in loader only (caw_engine_load_plugin, API 57).
     ModuleLoadResult registerForeignComponent(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner,
                                               ForeignCreate create);
     bool unregisterForeignComponent(const std::string& id);
+    // Whether any component (built-in, loaded or foreign) is registered under `id` (the plug-in loader checks a
+    // file's ids before making any of its plug-ins).
+    bool componentRegistered(const std::string& id);
+    // The plug-in loader's control-thread pump (plugin_loader.h), once its idle work found a new latency: runs
+    // `idle` under the control lock (so no chain reads a latency while it changes; it only copies the latency the
+    // adapters read into the descriptors, no plug-in code) and, when it returns true, works out the delay
+    // compensation again. `idle` must not call back into the Engine. True when it returned true.
+    bool idleForeignComponents(bool (*idle)(void* context), void* context);
     // A rebuild of a loaded component (a new file): it replaces the old build, and every chain that
     // uses it is rebuilt with the new one, crossfaded, keeping each instance's values, bypass and
     // (when the new build accepts it) state. On failure the old build keeps playing.

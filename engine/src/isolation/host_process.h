@@ -109,6 +109,9 @@ private:
 void forceFdListCloseForTest(bool on) noexcept;
 
 int64_t currentProcessId() noexcept;
+// The file of the binary that holds the engine's code (libcaw, or the executable it is linked into), as UTF-8; empty
+// when the system does not say (POSIX dladdr, Windows GetModuleHandleExW and GetModuleFileNameW).
+std::string engineBinaryPath();
 // Whether a process with this id is running (a zombie counts as gone). For tests and diagnostics.
 bool processAlive(int64_t pid) noexcept;
 // The host's first call: no crash or error dialogs on Windows (SetErrorMode), nothing elsewhere.
