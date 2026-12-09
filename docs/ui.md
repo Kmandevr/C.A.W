@@ -1,7 +1,7 @@
 ---
 title: UI design
 summary: Arrangement-first creative UI across three shared-state sections (Build, Files, Arrange), with touch-first phone layouts and keyboard/mouse desktop access.
-updated: 2026-12-08
+updated: 2026-12-09
 covers: [app/lib/ui/, app/lib/actions/]
 ---
 
@@ -333,7 +333,7 @@ The broader UI specification below records design intent as well as current beha
 
 ## Control kit
 
-The owner approved the kit's mockup and said to use it now (2026-12-08); the plan and its decisions are private (docs/caw/ui-audit.md in Kmandevr/AutoStacc-Hub). **Built** (`app/lib/ui/kit/`), only the pieces the AI screens and the update's progress card (owner, 2026-12-08: a card, a top-bar chip and an Android notification; [app](app.md) Updates) need, on the theme's tokens (`Neon`, `Roles`, `Space`, `Radii`, `Corners`, `TypeScale`, `Motion`): every control is at least 48 dp; a button has the theme's cut corners, a line edge when plain and a tinted fill with a 70% edge for the main action (the accent) or a danger one; a switch is a 36x20 track with the accent's outline and thumb when on; a segmented choice tints the chosen segment pink and wraps on a phone; a card is the docked panel's glass with a small-caps heading; a note has a warning-coloured left edge; a copy field shows a value in the mono font with copy (and Show for a secret). Each state change fades or moves through the motion tokens. The value field, the one edit menu and the combined tools are still to build, with the rework.
+The owner approved the kit's mockup and said to use it now (2026-12-08); the plan and its decisions are private (docs/caw/ui-audit.md in Kmandevr/AutoStacc-Hub). **Built** (`app/lib/ui/kit/`), only the pieces the AI screens and the update's progress card (owner, 2026-12-08: a card, a top-bar chip and an Android notification; [app](app.md) Updates) need, on the theme's tokens (`Neon`, `Roles`, `Space`, `Radii`, `Corners`, `TypeScale`, `Motion`): every control is at least 48 dp; a button has the theme's cut corners, a line edge when plain and a tinted fill with a 70% edge for the main action (the accent) or a danger one; a switch is a 36x20 track with the accent's outline and thumb when on; a segmented choice tints the chosen segment pink and wraps on a phone; a card is the docked panel's glass with a small-caps heading; a note has a warning-coloured left edge; a copy field shows a value in the mono font with copy (and Show for a secret). Each state change fades or moves through the motion tokens. The one edit menu (`kit_edit_menu.dart`, on the long-press menu helper) is built: Cut, Copy, Paste, Duplicate and Delete always first and in that order (unavailable ones dimmed, Delete in the danger colour), a line, then the selection's tools; a glass bottom sheet with a drag handle and the selection as its subtitle on a phone, a popover at the pointer with 38 dp rows (48 dp by touch), shortcut hints and arrow keys wider; Cut and Delete leave a toast with Undo. Screens move to it with the rework. The value field and the combined tools are still to build, with the rework.
 
 ## AI connector
 
