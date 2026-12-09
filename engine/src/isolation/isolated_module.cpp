@@ -62,6 +62,7 @@ IsolatedConfig baseConfig(const IsolatedComponent& c, std::string_view id, doubl
     config.hostPath = c.hostPath;
     config.libraryPath = c.libraryPath;
     config.componentId = std::string(id);
+    config.format = c.format;
     config.librarySha256 = c.sha256;
     config.sampleRate = sampleRate;
     config.maxFrames = kIsolatedLatencyFrames;  // the ring's block: a whole device callback's span
@@ -183,39 +184,76 @@ static bool fillDescriptor(IsolatedComponent& c) {
     return validateModuleDescriptor(m) == ModuleValidation::Ok;
 }
 
+namespace {
+
+// The host program, when isolation can run here: empty with `code` and `error` set when it cannot.
+std::string usableHost(ModuleLoadError* code, std::string* error, const char* what) {
+    const std::string hostPath = isolatedHostPath();
+    std::error_code ec;
+    if (hostPath.empty() || !std::filesystem::is_regular_file(utf8Path(hostPath), ec)) {
+        *code = ModuleLoadError::IsolationUnavailable;
+        *error = std::string("Isolated native execution is not available: the isolated host program (caw_plugin_host) "
+                             "is missing beside the engine; choose Trusted explicitly or keep the ") + what + " Blocked.";
+        return {};
+    }
+    std::string why;
+    ShmRegion probe = ShmRegion::createIsolated(4096, &why);
+    if (!probe.valid()) {
+        *code = ModuleLoadError::IsolationUnavailable;
+        *error = "Isolated native execution is not available on this system (" + why +
+                 "); choose Trusted explicitly or keep the " + what + " Blocked.";
+        return {};
+    }
+    return hostPath;
+}
+
+}  // namespace
+
+bool listIsolatedPlugins(const std::string& path, LoadFormat format, const std::string& sha256,
+                         std::vector<ListedPlugin>* plugins, std::vector<std::string>* skipped, ModuleLoadError* code,
+                         std::string* error) {
+    const std::string hostPath = usableHost(code, error, "plug-in");
+    if (hostPath.empty()) return false;
+    IsolatedComponent file;
+    file.libraryPath = path;
+    file.hostPath = hostPath;
+    file.sha256 = sha256;
+    file.format = format;
+    IsolatedProcessor lister;
+    std::string why;
+    if (!lister.list(baseConfig(file, {}, 48000.0), plugins, skipped, &why)) {
+        *code = ModuleLoadError::LoadFailed;
+        *error = "The isolated host could not list the plug-in file: " + why;
+        return false;
+    }
+    return true;
+}
+
 std::shared_ptr<IsolatedComponent> describeIsolatedComponent(const std::string& path, std::string_view expectedId,
                                                              const std::string& sha256, ModuleLoadError* code,
-                                                             std::string* error) {
+                                                             std::string* error, LoadFormat format,
+                                                             double sampleRate) {
     auto fail = [&](ModuleLoadError c, std::string why) {
         *code = c;
         *error = std::move(why);
         return std::shared_ptr<IsolatedComponent>{};
     };
-    const std::string hostPath = isolatedHostPath();
-    std::error_code ec;
-    if (hostPath.empty() || !std::filesystem::is_regular_file(utf8Path(hostPath), ec))
-        return fail(ModuleLoadError::IsolationUnavailable,
-                    "Isolated native execution is not available: the isolated host program (caw_plugin_host) is "
-                    "missing beside the engine; choose Trusted explicitly or keep the component Blocked.");
-    {
-        std::string why;
-        ShmRegion probe = ShmRegion::createIsolated(4096, &why);
-        if (!probe.valid())
-            return fail(ModuleLoadError::IsolationUnavailable,
-                        "Isolated native execution is not available on this system (" + why +
-                            "); choose Trusted explicitly or keep the component Blocked.");
-    }
+    const bool plugin = format != LoadFormat::Component;
+    const char* what = plugin ? "plug-in" : "component";
+    const std::string hostPath = usableHost(code, error, what);
+    if (hostPath.empty()) return {};
 
     auto component = std::make_shared<IsolatedComponent>();
     component->libraryPath = path;
     component->hostPath = hostPath;
     component->sha256 = sha256;
+    component->format = format;
     // The probe: a host loads, describes and prepares the component once, then is shut down.
     {
         IsolatedProcessor probe;
         std::string why;
-        if (!probe.start(baseConfig(*component, expectedId, 48000.0), &why))
-            return fail(ModuleLoadError::LoadFailed, "The isolated host could not run the component: " + why);
+        if (!probe.start(baseConfig(*component, expectedId, sampleRate), &why))
+            return fail(ModuleLoadError::LoadFailed, std::string("The isolated host could not run the ") + what + ": " + why);
         component->described = probe.descriptor();
         probe.stop();
     }
@@ -226,11 +264,18 @@ std::shared_ptr<IsolatedComponent> describeIsolatedComponent(const std::string& 
     const auto role = static_cast<ModuleRole>(d.role);
     if (d.role > static_cast<uint32_t>(ModuleRole::Analyzer))
         return fail(ModuleLoadError::InvalidDescriptor, "The component's described role is unknown.");
-    if (d.outputChannels != kChannels || (d.inputChannels != 0 && d.inputChannels != kChannels) ||
-        role == ModuleRole::Instrument || role == ModuleRole::EventProcessor)
+    // What the host does not run yet, named.
+    std::string problem;
+    if (role == ModuleRole::Instrument) problem = "it is an instrument";
+    else if (role == ModuleRole::EventProcessor) problem = "it processes notes or MIDI";
+    else if (d.outputChannels != kChannels)
+        problem = "it has " + std::to_string(d.outputChannels) + " output channels, not a stereo output";
+    else if (d.inputChannels != 0 && d.inputChannels != kChannels)
+        problem = "it has " + std::to_string(d.inputChannels) + " input channels, not a stereo input";
+    if (!problem.empty())
         return fail(ModuleLoadError::LoadFailed,
-                    "Isolated runs components with a stereo output and a stereo input or none, for now (no notes or "
-                    "MIDI reach the isolated host yet); choose Trusted to run this one.");
+                    std::string("Isolated runs ") + what + "s with a stereo output and a stereo input or none, for now (no "
+                    "notes or MIDI reach the isolated host yet), and " + problem + "; choose Trusted to run this one.");
 
     if (!fillDescriptor(*component))
         return fail(ModuleLoadError::InvalidDescriptor, "The component's description is invalid.");
@@ -242,6 +287,7 @@ std::shared_ptr<IsolatedComponent> copyIsolatedComponent(const IsolatedComponent
     copy->libraryPath = from.libraryPath;
     copy->hostPath = from.hostPath;
     copy->sha256 = from.sha256;
+    copy->format = from.format;
     copy->described = from.described;
     // A start that timed out live stays timed out in the render: its instances fail at once, never waiting again.
     copy->loadTimedOut.store(from.loadTimedOut.load(std::memory_order_relaxed), std::memory_order_relaxed);

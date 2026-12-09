@@ -14,7 +14,7 @@ option(CAW_TSAN "Build with ThreadSanitizer (Clang; the mix pool's stress test, 
 option(CAW_CLAP "Build the CLAP export tests: example plug-ins and a test host (fetches the CLAP headers)" OFF)
 option(CAW_PLUGIN_HOSTING "Build the host-side CLAP and VST3 adapters (src/hosting/) and the plug-in loader that wires them into caw_core and the C API (fetches the CLAP headers; the VST3 half needs CAW_VST3) and, with CAW_CLAP or CAW_VST3, their tests" OFF)
 option(CAW_VST3 "Build the VST3 export tests: example plug-ins and a test host (fetches the VST3 interface headers)" OFF)
-option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host) and the loader's Isolated trust level that runs C.A.W components in it (off in release builds)" OFF)
+option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host) and the loader's Isolated trust level that runs C.A.W components in it, and with CAW_PLUGIN_HOSTING CLAP and VST3 plug-ins too (off in release builds)" OFF)
 get_filename_component(CAW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
 # Public source-level C++ SDK. Internal engine headers stay private to engine targets.
@@ -905,6 +905,17 @@ if(CAW_PLUGIN_HOSTING)
         add_dependencies(caw_plugin_loader_tests caw_loader_sibling_vst3)
         target_compile_definitions(caw_plugin_loader_tests PRIVATE
           "CAW_SIBLING_BUNDLE=\"${CMAKE_BINARY_DIR}/artifacts/caw-loader-sibling.vst3\"")
+      endif()
+    endif()
+    if(CAW_ISOLATED_HOST)  # the loader's Isolated path: the plug-ins in caw_plugin_host (built beside the tests)
+      target_sources(caw_plugin_loader_tests PRIVATE tests/plugin_loader_isolated_test.cpp)
+      target_compile_definitions(caw_plugin_loader_tests PRIVATE CAW_ISOLATED_HOST=1
+        "CAW_PLUGIN_HOST_PATH=\"$<TARGET_FILE:caw_plugin_host>\"")
+      add_dependencies(caw_plugin_loader_tests caw_plugin_host)
+      if(CAW_VST3_HOSTING_TESTS)  # the minimal example's .vst3 bundle: a stereo pass-through
+        add_dependencies(caw_plugin_loader_tests caw_vst3_minimal)
+        get_target_property(_caw_loader_vst3_minimal caw_vst3_minimal CAW_VST3_BUNDLE)
+        target_compile_definitions(caw_plugin_loader_tests PRIVATE "CAW_VST3_MINIMAL_BUNDLE=\"${_caw_loader_vst3_minimal}\"")
       endif()
     endif()
     add_test(NAME caw_plugin_loader_tests COMMAND caw_plugin_loader_tests)

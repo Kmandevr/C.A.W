@@ -25,7 +25,8 @@
 // (a choice parameter reads as a stepped number: the labels are not described). latencyFrames is the component's own
 // plus kIsolatedLatencyFrames, the exchange's delay, so the engine compensates it like any latency.
 // Only components with a stereo output and a stereo input or none load (the host passes no notes, MIDI or other
-// ports yet): instruments and event processors are refused.
+// ports yet): instruments and event processors are refused. The same holds for CLAP and VST3 plug-ins, which the
+// plug-in loader runs here too (format; the host opens them through src/hosting/ as the Trusted path does).
 //
 // The host is the caw_plugin_host program beside the engine's own binary (libcaw, or the executable it is linked
 // into: engineBinaryPath): a host path that resolves (links followed) outside that directory is refused. The host
@@ -95,6 +96,7 @@ struct IsolatedComponent {
     std::string libraryPath;
     std::string hostPath;
     std::string sha256;  // the engine's scan of the library: the host checks its own against it
+    LoadFormat format = LoadFormat::Component;  // a C.A.W component, or a plug-in of a CLAP or VST3 file
     std::atomic<bool> loadTimedOut{false};  // a start timed out: the other instances fail at once
     IsolatedDescriptor described;  // the probe host's description; each instance's host must describe the same
     ModuleDescriptor descriptor;
@@ -106,14 +108,25 @@ struct IsolatedComponent {
 // says why: IsolationUnavailable (no host program, or the platform cannot seal the shared region), LoadFailed (the
 // host could not load, describe or prepare it, the file is not the one scanned (`sha256`), or its ports are not ones
 // the host runs), ComponentIdMismatch.
+// A plug-in (`format` Clap or Vst3: the plug-in loader's Isolated path, plugin_loader.h) is probed at `sampleRate`,
+// the rate its latency is described at; an instance whose host describes another latency at its own rate fails to
+// activate.
 std::shared_ptr<IsolatedComponent> describeIsolatedComponent(const std::string& path, std::string_view expectedId,
                                                              const std::string& sha256, ModuleLoadError* code,
-                                                             std::string* error);
+                                                             std::string* error,
+                                                             LoadFormat format = LoadFormat::Component,
+                                                             double sampleRate = 48000.0);
 // A description of its own for an offline render's registry (ModuleRegistry::lend): the same library, file hash and
 // description, and loadTimedOut as `from` has it now (a library that timed out live fails the render's instances at
 // once), set apart from then on, so a host that times out in an export never stops playback's instances, and the
 // render never holds the live registration's owner. Null if it can't be made.
 std::shared_ptr<IsolatedComponent> copyIsolatedComponent(const IsolatedComponent& from);
+// The plug-in loader's Isolated path: a host lists the plug-ins of the CLAP or VST3 file at `path` (after the
+// caller's pre-load scan, whose SHA-256 the host checks its own against). On failure `code` says why, as for
+// describeIsolatedComponent (IsolationUnavailable, LoadFailed).
+bool listIsolatedPlugins(const std::string& path, LoadFormat format, const std::string& sha256,
+                         std::vector<ListedPlugin>* plugins, std::vector<std::string>* skipped, ModuleLoadError* code,
+                         std::string* error);
 // The registration's ForeignCreate: an instance holding a copy of `owner` (an IsolatedComponent).
 std::unique_ptr<ModuleProcessor> createIsolatedModule(const std::shared_ptr<void>& owner) noexcept;
 

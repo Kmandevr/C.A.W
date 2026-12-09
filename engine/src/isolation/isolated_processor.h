@@ -45,7 +45,8 @@ namespace caw::isolation {
 struct IsolatedConfig {
     std::string hostPath;     // caw_plugin_host
     std::string libraryPath;  // the component's file
-    std::string componentId;
+    std::string componentId;  // a plug-in's: its CLAP id, or "vst3." and its class id
+    LoadFormat format = LoadFormat::Component;  // what libraryPath is (Load, List)
     // The SHA-256 (64 lowercase hex digits) of the file the engine scanned: the host refuses to load a file whose own
     // scan gives another (Load). Empty: not checked (tests that start a host directly).
     std::string librarySha256;
@@ -99,6 +100,11 @@ public:
     bool start(const IsolatedConfig& config, std::string* error);
     // Asks the host to shut down (killing it when it does not), then joins the supervisor. Not while process() runs.
     void stop();
+    // Off the audio thread, on a processor not started: a host lists the plug-ins of the plug-in file `config` names
+    // (List: libraryPath, librarySha256, format Clap or Vst3; loadTimeoutMs bounds it), then is shut down. The listing
+    // is checked (decodeList). False (lists empty) when the host could not start or refused the file.
+    bool list(const IsolatedConfig& config, std::vector<ListedPlugin>* plugins, std::vector<std::string>* skipped,
+              std::string* error);
 
     // The audio callback's step (AudioSide::process): never allocates, locks, waits, logs or does I/O. Parameter
     // events among `events` also set the values a restarted host is given. A parameter change that did not reach
@@ -149,7 +155,9 @@ public:
 
 private:
     void supervise();
-    bool launch(bool restart, std::string* error);  // the supervisor's: a new host, Hello, Load, Prepare
+    bool makeRegion(std::string* error);            // start's and list's: the region, the wake and the audio side
+    bool spawn(bool restart, std::string* error);   // a new host, and Hello
+    bool launch(bool restart, std::string* error);  // the supervisor's: spawn, then Load, Describe, Prepare
     void killHost();
     void crashed(const std::string& why);
     void failed(const std::string& why);  // gives up at once, not a crash
