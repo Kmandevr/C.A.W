@@ -74,8 +74,10 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
             '(0-1). invert_pitch: center (MIDI)'},
       }, ['action']), destructive: true), null),
   (McpTool(name: 'caw_set_clip', title: 'Change a clip', description: 'Changes a pattern or audio clip: only what is '
-      'given. Move it (start, track), trim, loop, offset, mute, lock, name, pick a take; an audio clip also fades and '
-      'gain. split_at or join (alone) cut or glue pattern clips. A locked clip changes only after lock: false.',
+      'given. Move it (start, track), trim, loop, offset, mute, lock, name, pick a take; an audio clip also fades, '
+      'gain, reverse, pitch_semitones and pitch_cents, and copy_to (another clip of the same audio there, on '
+      'copy_track). split_at (alone) cuts a pattern or audio clip; join (alone) glues pattern clips. A locked clip '
+      'changes only after lock: false.',
       inputSchema: _obj({
         'clip': {..._str, 'description': 'a clip or audio clip node id (caw_context, caw_read_node)'},
         'start': {...positionSchema, 'description': 'where it starts: ${positionSchema['description']}'},
@@ -94,7 +96,13 @@ final List<(McpTool, AgentCategory?)> moreToolDefs = [
         'name': _str,
         'take': {'description': 'a take number (1 the oldest), "next" or "prev"', 'anyOf': [{'type': 'integer', 'minimum': 1},
           {'type': 'string', 'enum': ['next', 'prev']}]},
-        'split_at': {...positionSchema, 'description': 'split it here (song time): the right part gets its own pattern'},
+        'split_at': {...positionSchema, 'description': 'split it here (song time); a pattern clip\'s right part gets '
+            'its own pattern'},
+        'reverse': {'type': 'boolean', 'description': 'an audio clip played backwards'},
+        'pitch_semitones': {'type': 'number', 'minimum': -24, 'maximum': 24},
+        'pitch_cents': {'type': 'number', 'minimum': -100, 'maximum': 100},
+        'copy_to': {...positionSchema, 'description': 'an audio clip: another clip of the same audio, placed here'},
+        'copy_track': {..._str, 'description': 'the track for copy_to (default its own)'},
         'join': {'type': 'array', 'items': _str, 'maxItems': 64, 'description': 'clips on its track to glue to it'},
       }, ['clip']), idempotent: true), null),
   (McpTool(name: 'caw_set_tempo', title: 'Set the tempo', description: 'Sets the tempo (bpm; with at, a change '
@@ -291,11 +299,18 @@ const fadeCurves = ['linear', 'slow', 'fast', 's_curve', 'equal_power'];
       final List l when l.isNotEmpty && l.length <= 64 && l.every((x) => x is String) => l.cast<String>(),
       _ => throw ArgumentError('join is a list of 1-64 clip node ids'),
     },
+    reverse: flag('reverse'),
+    pitchSemitones: number('pitch_semitones', -24, 24),
+    pitchCents: number('pitch_cents', -100, 100),
+    copyTo: a['copy_to'] == null ? null : AgentPosition.parse(a['copy_to']),
+    copyTrack: _text(a, 'copy_track', required: false),
   );
+  if (a['copy_track'] != null && a['copy_to'] == null) throw ArgumentError('copy_track goes with copy_to');
   if (a.keys.every((k) => k == 'clip')) throw ArgumentError('give at least one thing to change');
   if ((a['split_at'] != null || a['join'] != null) && a.length > 2) throw ArgumentError('split_at and join each go alone');
   return (action, a['split_at'] != null ? 'Split clip $clip ${_where(action.splitAt!)}'
-      : a['join'] != null ? 'Join ${action.join.length + 1} clips' : 'Change clip $clip');
+      : a['join'] != null ? 'Join ${action.join.length + 1} clips'
+      : action.copyTo != null ? 'Copy audio clip $clip ${_where(action.copyTo!)}' : 'Change clip $clip');
 }
 
 (AgentAction, String) _setTempo(Map<String, Object?> a) {

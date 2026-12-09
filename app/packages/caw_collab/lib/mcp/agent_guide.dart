@@ -174,9 +174,11 @@ const Map<String, ToolHelp> cawToolHelp = {
       '{"action": "move", "track": "l0k3x9q2a", "at": {"bar": 9}, "notes": [{"pitch": 52, "start_beats": 0}], "by_semitones": -1}',
       'Changes the pattern: every clip of it hears the change. delete asks the user.'),
   'caw_set_clip': ToolHelp('Move, trim, loop, offset, mute, fade or rename a clip, pick a take, split it (split_at) '
-      'or glue clips (join).',
+      'or glue clips (join); an audio clip also reverses, re-pitches (pitch_semitones, pitch_cents) and copies '
+      '(copy_to: another clip of the same audio there).',
       '{"clip": "c0k3x9q2a", "start": {"bar": 9}, "length_beats": 32, "loop_beats": 16}',
-      'A locked clip changes only after lock: false. join deletes the clips it glues, so it asks.'),
+      'A locked clip changes only after lock: false. join deletes the clips it glues, so it asks. To chop and stutter '
+      'a bounce: split_at, then copy_to a slice where it repeats.'),
   'caw_set_tempo': ToolHelp('The tempo, tempo changes and time signatures.', '{"bpm": 92}'),
   'caw_set_automation': ToolHelp('Points of a volume, pan or parameter lane.',
       '{"action": "set", "track": "l0k3x9q2a", "target": "volume", "points": [{"at": {"bar": 9}, "value": 0.5}]}',

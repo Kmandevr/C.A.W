@@ -439,8 +439,24 @@ class EditNotesAction extends AgentAction {
 class SetClipAction extends AgentAction {
   const SetClipAction({required this.clip, this.start, this.track, this.lengthBeats, this.loop, this.loopBeats,
       this.offsetBeats, this.fadeIn, this.fadeOut, this.fadeInCurve, this.fadeOutCurve, this.gainDb, this.mute, this.lock,
-      this.name, this.take, this.splitAt, this.join = const []});
+      this.name, this.take, this.splitAt, this.join = const [], this.reverse, this.pitchSemitones, this.pitchCents,
+      this.copyTo, this.copyTrack});
   final String clip;
+
+  /// An audio clip: played backwards (true) or forwards, as the clip tab's Reverse turns it.
+  final bool? reverse;
+
+  /// An audio clip's pitch: whole or fractional semitones (-24..24) and cents (-100..100), added; one left out keeps
+  /// that part of the pitch it has.
+  final double? pitchSemitones, pitchCents;
+
+  /// An audio clip: another clip of the same file, the same window and settings, placed here (on [copyTrack], else
+  /// its own track).
+  final AgentPosition? copyTo;
+  final String? copyTrack;
+
+  /// Whether this changes what only an audio clip has (the reverse, the pitch, a copy).
+  bool get audioOnly => reverse != null || pitchSemitones != null || pitchCents != null || copyTo != null;
 
   /// The take it plays: 1-based among its takes, or "next" / "prev".
   final Object? take;

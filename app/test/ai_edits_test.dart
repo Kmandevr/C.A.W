@@ -141,6 +141,49 @@ void main() {
         reason: 'the later edit changed the clip since');
   });
 
+  test('caw_set_clip reverses, re-pitches, splits and copies an audio clip (chop and stutter a bounce)', () async {
+    final id = node('audio_clip', 'ac1');
+    List<AudioClipDoc> clips() => host.project.layers.last.audioClips;
+    await clip({'clip': id, 'fade_in_seconds': 0.25, 'reverse': true});
+    var c = clips().single;
+    // As the clip tab's Reverse: it reads the end of the 4 s file backwards; the fade given applies to the result.
+    expect((c.reverse, c.offsetSeconds, c.fadeIn, c.fadeOut), (true, 2.0, 0.25, 0.0));
+    // Already reversed: nothing turns, and the call says so.
+    expect((await tools.call('caw_set_clip', {'clip': id, 'reverse': true}, caller)).text, contains('changes nothing'));
+    expect(clips().single.reverse, true);
+    await clip({'clip': id, 'pitch_semitones': -5, 'pitch_cents': 25});
+    expect(clips().single.pitch, closeTo(-4.75, 1e-9));
+    await clip({'clip': id, 'pitch_cents': -10});  // the semitones kept
+    expect(clips().single.pitch, closeTo(-4.1, 1e-9));
+    await clip({'clip': id, 'reverse': false, 'pitch_semitones': 0, 'pitch_cents': 0});
+    c = clips().single;
+    expect((c.reverse, c.pitch, c.offsetSeconds), (false, 0.0, 0.0));
+    // Split at beat 2 (step 4, 0.5 s): the right part reads on from where the left stops.
+    await clip({'clip': id, 'split_at': {'bar': 1, 'beat': 2}});
+    expect([for (final x in clips()) (x.startSteps, x.lengthSeconds, x.offsetSeconds)], [(0.0, 0.5, 0.0), (4.0, 1.5, 0.5)]);
+    // A stutter: the first slice copied twice after it, on the same track.
+    for (final at in [8, 10]) {
+      await clip({'clip': id, 'copy_to': {'steps': at}});
+    }
+    expect([for (final x in clips()) (x.startSteps, x.offsetSeconds, x.assetId)],
+        [(0.0, 0.0, 'a1'), (4.0, 0.5, 'a1'), (8.0, 0.0, 'a1'), (10.0, 0.0, 'a1')]);
+    final bad = [
+      {'clip': id, 'split_at': {'bar': 4}},
+      {'clip': id, 'copy_to': {'steps': 8}, 'copy_track': node('track', 'drums')},
+      {'clip': id, 'pitch_semitones': 24, 'pitch_cents': 50},
+    ];
+    for (final a in bad) {
+      final r = await tools.call('caw_set_clip', a, caller);
+      expect(r.isError, true, reason: '$a: ${r.text}');
+    }
+    for (final a in [
+      {'clip': id, 'copy_track': node('track', 'bass')},
+      {'clip': id, 'split_at': {'steps': 2}, 'reverse': true},
+    ]) {
+      await expectLater(tools.call('caw_set_clip', a, caller), throwsArgumentError, reason: '$a');
+    }
+  });
+
   test('caw_set_clip fades, gains and trims an audio clip, within its file and its length', () async {
     final id = node('audio_clip', 'ac1');
     await clip({'clip': id, 'fade_in_seconds': 0.5, 'fade_out_seconds': 1, 'fade_out_curve': 'equal_power', 'gain_db': -6});

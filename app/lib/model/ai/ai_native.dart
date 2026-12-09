@@ -7,6 +7,7 @@ import 'package:caw_collab/caw_collab.dart';
 import 'package:caw_collab/mcp.dart';
 
 import '../arrange_edit.dart' show clipNotes, kClipEditMaxNotes;
+import '../audio_clips.dart' show reverseAudioClip, setAudioClipPitch, splitAudioClip;
 import '../collab/project_ops.dart';
 import '../music_key.dart';
 import '../pattern_doc.dart';
@@ -239,6 +240,47 @@ void applyDeviceMove(ProjectDoc copy, CollabTree current, SetDeviceAction a) {
       : spot.chain == DeviceChain.noteComponents ? spot.layer!.noteComponents : spot.layer!.components);
   final at = a.index ?? (same ? chain.length - 1 : chain.length);
   if (copy.applyOp(ProjectMove(a.device, parent, list, at)) == null) throw ArgumentError('Device ${a.device} can\'t go there');
+}
+
+/// An audio clip's reverse, pitch, split and copy ([SetClipAction.reverse], [SetClipAction.pitchSemitones] and
+/// [SetClipAction.pitchCents], [SetClipAction.splitAt], [SetClipAction.copyTo]), as the clip tab and Split make them.
+void applyAudioClipNative(ProjectDoc copy, CollabTree current, SetClipAction a, AgentView view) {
+  final own = current.node(a.clip)?.fields['id'];
+  final l = copy.layers.where((l) => l.audioClips.any((c) => c.id == own)).firstOrNull;
+  if (l == null) throw ArgumentError('No audio clip ${a.clip}');
+  final clip = l.audioClips.firstWhere((c) => c.id == own);
+  final asset = copy.asset(clip.assetId);
+  final seconds = asset?.seconds ?? 0, assetBpm = asset?.bpm;
+  if (clip.lock && (a.audioOnly && a.copyTo == null || a.splitAt != null)) {
+    throw ArgumentError('Clip ${a.clip} is locked: unlock it first (lock: false)');
+  }
+  if (a.splitAt != null && (a.audioOnly || a.join.isNotEmpty)) throw ArgumentError('split_at goes alone');
+  if (a.splitAt case final at?) {
+    final step = resolvePosition(copy, at, view);
+    final right = splitAudioClip(clip, step, newId('ac'), bpm: copy.bpm, assetBpm: assetBpm, assetSeconds: seconds);
+    if (right == null) throw ArgumentError('The split must fall inside the clip');
+    l.audioClips.add(right);
+    return;
+  }
+  if (a.reverse case final r? when r != clip.reverse) {
+    reverseAudioClip(clip, seconds, bpm: copy.bpm, assetBpm: assetBpm);
+  }
+  if (a.pitchSemitones != null || a.pitchCents != null) {
+    final whole = clip.pitch.truncateToDouble();
+    final semis = a.pitchSemitones ?? whole, cents = a.pitchCents ?? (clip.pitch - whole) * 100;
+    final total = semis + cents / 100;
+    if (total < -24 || total > 24) throw ArgumentError('The pitch must stay within -24 to 24 semitones');
+    setAudioClipPitch(clip, total);
+  }
+  if (a.copyTo case final at?) {
+    final step = resolvePosition(copy, at, view);
+    if (step < 0 || step >= copy.maxArrangementSteps) throw ArgumentError('That place is outside the song');
+    final to = a.copyTrack == null ? l : trackOf(copy, current, a.copyTrack!);
+    if (to.isFolder) throw ArgumentError('A folder track holds no clips');
+    // As a paste lands: audio goes on an audio track (or an empty one), never beside pattern clips.
+    if (to.clips.isNotEmpty) throw ArgumentError('Track ${a.copyTrack} plays patterns: put the audio on an audio track');
+    to.audioClips.add(clip.copyWith(id: newId('ac'), startSteps: step)..lock = false);
+  }
 }
 
 /// A clip's take, a split or a glue ([SetClipAction.take], [SetClipAction.splitAt], [SetClipAction.join]).

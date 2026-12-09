@@ -895,6 +895,9 @@ class AppAgentWorkspace implements AgentWorkspace, AgentTransport, AgentProjectL
         applyPlace(copy, current, action, host.view);
       case EditNotesAction():
         applyEditNotes(copy, current, action, host.view);
+      case SetClipAction() when current.node(action.clip)?.kind == 'audio_clip' && (action.audioOnly || action.splitAt != null):
+        applyAudioClipNative(copy, current, action, host.view);
+        if (action.splitAt == null && _hasClipChanges(action)) applySetClip(copy, current, action, host.view);
       case SetClipAction(:final take, :final splitAt, :final join) when take != null || splitAt != null || join.isNotEmpty:
         applyClipNative(copy, current, action, host.view);
         if (splitAt == null && join.isEmpty && _hasClipChanges(action)) applySetClip(copy, current, action, host.view);
