@@ -13,17 +13,7 @@ C.A.W to 2.0 in the owner's order (AutoStacc-Hub docs/caw/roadmap.md; the night'
 - Hub: collaboration design statuses checked against the code (74dadfa): G1-G17 built except G10, G4 and G5 partly; text chat and E1 were missing.
 
 ## In progress
-- Text chat, worktree .claude/worktrees/collab-chat (branch collab-chat, first commit 4da55e6). Its builder is fixing the security and code review findings:
-  - hidden Cf/tag characters;
-  - the approval prompt showing the text, with the allow bound to it;
-  - one rate bucket per owner;
-  - a line-break cap;
-  - agent refusals routed to the agent;
-  - badge notify;
-  - history not counted as unread;
-  - history at most 200;
-  - the bring() helper.
-  Merge it once the fixes and tests pass.
+- Text chat, worktree .claude/worktrees/collab-chat (branch collab-chat, first commit 4da55e6). Its builder is fixing the review findings (hidden Cf/tag characters; the approval showing the text, bound to it; one rate bucket per owner; a line-break cap; agent refusals to the agent; badge notify; history not unread; history at most 200; the bring() helper). Merge once fixed and tested.
 - E1 `caw_engine_play_at_time`, worktree .claude/worktrees/play-at-time (branch play-at-time). The engine API, binding and tests, with an audio-reviewer.
 
 ## Next
@@ -33,20 +23,6 @@ C.A.W to 2.0 in the owner's order (AutoStacc-Hub docs/caw/roadmap.md; the night'
 4. G10: measure set_project in the engine benchmark.
 
 ## Open
-- **Owner questions:**
-  - the 808 kick's attack;
-  - transient shaper peaks;
-  - AI notes sync;
-  - swing snap by ear;
-  - MIDI note effects;
-  - VCA fader trim;
-  - the small-clip edge gesture;
-  - the edit menu vs the ring setting;
-  - whether play together stays in 1.1.4.
+- **Owner questions:** the 808 kick's attack; transient shaper peaks; AI notes sync; swing snap by ear; MIDI note effects; VCA fader trim; the small-clip edge gesture; the edit menu vs the ring setting; whether play together stays in 1.1.4.
 - **Known:** collab_net_transport "never welcomed" is flaky on CI; the sample browser's search field can't take Space.
-- CI lessons 2026-12-09:
-  - the crow sleeps 2-5 am (goldens fix its clock);
-  - sanitizer play-ahead bounds are measured;
-  - Arm64 cost ceilings can read 5-20 % high on a fast-reference runner;
-  - release notes must be ≤ 8000 characters;
-  - the handoff needs a "Done and verified" section (docs check).
+- CI lessons 2026-12-09: the crow sleeps 2-5 am (goldens fix its clock); sanitizer play-ahead bounds are measured; Arm64 cost ceilings can read 5-20 % high; release notes ≤ 8000 characters; the handoff needs "Done and verified" and ≤ 40 lines.
