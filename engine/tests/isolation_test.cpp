@@ -572,10 +572,10 @@ TEST(isolation_out_of_range_indices) {
     CHECK(consumer.faults() >= 6);
     // Events out of range are refused one by one.
     auto* events = reinterpret_cast<BlockEvent*>(reinterpret_cast<unsigned char*>(s) + layout.eventsOffset);
-    events[0] = BlockEvent{63, 3, {1, 2, 3}};
-    events[1] = BlockEvent{64, 3, {}};
-    events[2] = BlockEvent{0, 9, {}};
-    events[3] = BlockEvent{0xFFFFFFFFu, 0, {}};
+    events[0] = BlockEvent{63, 3, 0, {1, 2, 3}};
+    events[1] = BlockEvent{64, 3, 0, {}};
+    events[2] = BlockEvent{0, 9, 0, {}};
+    events[3] = BlockEvent{0xFFFFFFFFu, 0, 0, {}};
     CHECK(consumer.front(&b) == BlockConsumer::Status::Ok);
     BlockEvent e;
     CHECK(b.event(0, &e));
@@ -583,6 +583,21 @@ TEST(isolation_out_of_range_indices) {
     CHECK(!b.event(2, &e));
     CHECK(!b.event(3, &e));
     CHECK(!b.event(4, &e));  // past the count
+    // A kind this side does not know, and a Parameter event of the wrong size, are refused too.
+    events[1] = BlockEvent{1, 3, 2, {}};
+    events[2] = parameterEvent(2, 7, 0.5f);
+    events[3] = parameterEvent(3, 7, 0.5f);
+    events[3].size = 4;
+    CHECK(consumer.front(&b) == BlockConsumer::Status::Ok);
+    CHECK(!b.event(1, &e));
+    CHECK(b.event(2, &e));
+    uint32_t index = 0;
+    float value = 0.0f;
+    CHECK(readParameterEvent(e, &index, &value));
+    CHECK_EQ(index, 7u);
+    CHECK_EQ(value, 0.5f);
+    CHECK(!b.event(3, &e));
+    CHECK(!readParameterEvent(events[0], &index, &value));  // a MIDI event is not one
     consumer.pop();
     CHECK_EQ(ring.control->readSeq.load(), uint64_t{1});
 

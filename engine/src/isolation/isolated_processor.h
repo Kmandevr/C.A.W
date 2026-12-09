@@ -2,12 +2,14 @@
 #pragma once
 
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "isolation/block_exchange.h"
 #include "isolation/control_protocol.h"
@@ -18,7 +20,8 @@
 // Built, not wired (CAW_ISOLATED_HOST): nothing in the loader, the C API or the app uses it yet.
 //
 // start() makes the shared region (ShmRegion::createIsolated) and the audio side once, for the processor's lifetime,
-// and a supervisor thread that starts caw_plugin_host (HostProcess), says Hello, loads the component and prepares it.
+// and a supervisor thread that starts caw_plugin_host (HostProcess), says Hello, loads the component, asks for its
+// description (Describe, page by page, every field checked: descriptor()) and prepares it.
 // process() is the audio callback's call: AudioSide::process alone, so it never waits on the host; while the host is
 // dead, hung or restarting, its blocks miss and play the dry delay (or silence), faded in and out (block_exchange.h).
 // The supervisor checks every 5 ms whether the host has exited and whether its heartbeat (counted by the host's audio
@@ -28,8 +31,11 @@
 // was frozen) restarts the heartbeat's timeout instead of counting the freeze. Each crash is forgiven after
 // crashDecayMs with no other; at maxCrashes unforgiven crashes it gives up (Failed): the audio keeps bypassing until
 // stop(). Before each restart the region's header must still be what this side wrote; a host that changed it leaves
-// the processor Failed. stop() cuts a control request short (Load included). status() is for a later UI. Restarts do
-// not restore the component's state (none is kept yet).
+// the processor Failed. stop() cuts a control request short (Load included). status() is for a later UI.
+// A restarted host must describe the same component; before its Prepare it is given the last state saved or loaded
+// here (saveState, loadState: kept in this process) and the last parameter values the audio thread sent, so a crash
+// loses only what changed since. Parameters change from the audio thread, as ring events (parameterEvent,
+// spsc_ring.h) in the descriptor's order; process() keeps each one's last value in a preallocated array of atomics.
 // The supervisor starts every host itself, so Linux's PR_SET_PDEATHSIG (tied to the starting thread) lasts as long
 // as the processor.
 namespace caw::isolation {
@@ -78,10 +84,33 @@ public:
     // Asks the host to shut down (killing it when it does not), then joins the supervisor. Not while process() runs.
     void stop();
 
-    // The audio callback's step (AudioSide::process): never allocates, locks, waits, logs or does I/O.
+    // The audio callback's step (AudioSide::process): never allocates, locks, waits, logs or does I/O. Parameter
+    // events among `events` also set the values a restarted host is given.
     void process(const float* const* in, float* const* out, uint32_t channels, uint32_t frames,
                  const BlockEvent* events = nullptr, uint32_t eventCount = 0) noexcept {
+        noteParameters(events, eventCount);
         audio_.process(in, out, channels, frames, events, eventCount);
+    }
+    // A worker thread's step (play-ahead, export; never the audio callback): AudioSide::processWaiting, which waits up
+    // to `timeoutUs` for the host's output before bypassing.
+    void processWaiting(const float* const* in, float* const* out, uint32_t channels, uint32_t frames,
+                        uint32_t timeoutUs, const BlockEvent* events = nullptr, uint32_t eventCount = 0) noexcept {
+        noteParameters(events, eventCount);
+        audio_.processWaiting(in, out, channels, frames, events, eventCount, timeoutUs);
+    }
+
+    // After a start() that succeeded: the component as its host described it, checked; the same for the processor's
+    // lifetime. Its parameters' order is the Parameter events' index.
+    const IsolatedDescriptor& descriptor() const noexcept { return descriptor_; }
+    // Off the audio thread, while the host runs: the component's state (at most the description's maxStateBytes,
+    // itself at most kMaxIsolatedStateBytes), read in chunks and checked; kept here for a restart.
+    bool saveState(std::vector<uint8_t>* out, uint32_t* version, std::string* error);
+    // Off the audio thread, while the host runs: sends a state for the component to load (the host pauses its audio
+    // for it); once it is loaded it is kept here for a restart. A refused state changes nothing kept.
+    bool loadState(const uint8_t* data, std::size_t size, uint32_t version, std::string* error);
+    // The last parameter value process() sent for parameter `index` (the default before any), for tests and a UI.
+    float parameterValue(uint32_t index) const noexcept {
+        return index < paramCount_ ? paramValues_[index].load(std::memory_order_relaxed) : 0.0f;
     }
 
     HostState state() const noexcept { return state_.load(std::memory_order_acquire); }
@@ -100,8 +129,22 @@ private:
     void failed(const std::string& why);  // gives up at once, not a crash
     void shutdownHost();
     bool headerIntact(std::string* why) const;
+    // One request and its Reply; `body` gets the Reply's body (without it, a body is malformed).
     bool request(ControlType type, const ControlWriter& payload, uint64_t* value, std::string* error,
-                 uint32_t timeoutMs, bool cancellable);
+                 uint32_t timeoutMs, bool cancellable, std::vector<unsigned char>* body = nullptr);
+    bool describe(IsolatedDescriptor* out, std::string* error);         // the supervisor's (launch)
+    bool sendState(const uint8_t* data, std::size_t size, uint32_t version, std::string* error);
+    bool sendParameters(std::string* error);
+    // saveState / loadState: a host whose channel went out of step is killed, so the supervisor restarts it.
+    void dropOutOfStepHost();
+    void noteParameters(const BlockEvent* events, uint32_t count) noexcept {
+        for (uint32_t i = 0; events && i < count; ++i) {
+            uint32_t index = 0;
+            float v = 0.0f;
+            if (readParameterEvent(events[i], &index, &v) && index < paramCount_ && std::isfinite(v))
+                paramValues_[index].store(v, std::memory_order_relaxed);
+        }
+    }
     void setState(HostState s) noexcept { state_.store(s, std::memory_order_release); }
 
     IsolatedConfig config_;
@@ -116,6 +159,14 @@ private:
     ControlChannel channel_;
     uint32_t nextRequest_ = 1;
     bool channelBroken_ = false;  // a request was cut short or answered wrongly: the channel is out of step
+    // The description (set by the first launch; a restart must match it) and the state kept for a restart.
+    IsolatedDescriptor descriptor_;
+    std::vector<uint8_t> savedState_;
+    uint32_t savedVersion_ = 0;
+    bool haveSavedState_ = false;
+    // The last value of each parameter process() sent (allocated by the first launch, before process may run).
+    std::unique_ptr<std::atomic<float>[]> paramValues_;
+    uint32_t paramCount_ = 0;
     std::atomic<bool> cancel_{false};  // stop() has begun
     std::atomic<uint32_t> stallForTest_{0};
 

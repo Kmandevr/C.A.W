@@ -27,7 +27,7 @@
 namespace caw::isolation {
 
 inline constexpr uint32_t kRegionMagic = 0x49574143u;  // "CAWI" in little-endian byte order
-inline constexpr uint32_t kRegionVersion = 2;  // 2: the host's heartbeat in ring 1's control
+inline constexpr uint32_t kRegionVersion = 3;  // 2: the host's heartbeat in ring 1's control; 3: event kinds
 inline constexpr std::size_t kCacheLine = 64;
 // Hard limits a header is checked against on attach.
 inline constexpr uint32_t kMaxRingChannels = 16;
@@ -42,13 +42,24 @@ struct RingParams {
     uint32_t slots = 4;     // blocks each ring holds
 };
 
+// What a BlockEvent carries.
+enum class BlockEventKind : uint16_t {
+    Midi = 0,       // a short MIDI message: `size` bytes (at most 8)
+    Parameter = 1,  // engine to host: a parameter's new plain value from its frame on; size 8, bytes = u32 index (in
+                    // the described parameter list's order) and f32 value, both little-endian (parameterEvent)
+};
 // A short MIDI or event message at a frame of its block.
 struct BlockEvent {
     uint32_t frame = 0;  // within the block: below its frame count
-    uint32_t size = 0;   // bytes used, at most 8
+    uint16_t size = 0;   // bytes used, at most 8
+    uint16_t kind = 0;   // BlockEventKind
     uint8_t bytes[8] = {};
 };
 static_assert(sizeof(BlockEvent) == 16);
+// A Parameter event; real-time safe.
+BlockEvent parameterEvent(uint32_t frame, uint32_t index, float value) noexcept;
+// A Parameter event's index and value; false for another kind or a wrong size (the value is not checked here).
+bool readParameterEvent(const BlockEvent& e, uint32_t* index, float* value) noexcept;
 
 struct RegionHeader {
     uint32_t magic;
@@ -128,7 +139,8 @@ struct BlockView {
     const float* channel(uint32_t c) const noexcept {
         return reinterpret_cast<const float*>(audio_ + c * stride_);
     }
-    // Copies event i (below eventCount) and checks it: false when its frame or size is out of range.
+    // Copies event i (below eventCount) and checks it: false when its frame, size or kind is out of range (a Parameter
+    // event must have size 8).
     bool event(uint32_t i, BlockEvent* out) const noexcept;
 
 private:

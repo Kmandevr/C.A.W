@@ -2,7 +2,9 @@
 #include "isolation/block_exchange.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 namespace caw::isolation {
 
@@ -146,8 +148,33 @@ void AudioSide::take(const BlockView& b) noexcept {
     }
 }
 
+void AudioSide::drain() noexcept {
+    for (uint32_t i = 0; i < params_.slots; ++i) {
+        BlockView b;
+        const auto status = fromHost_.front(&b);
+        if (status == BlockConsumer::Status::Empty) break;
+        if (status == BlockConsumer::Status::Corrupt) {
+            bump(stats_.faults);
+            fromHost_.pop();  // skips a bad slot; does nothing when the counters themselves are out of range
+            continue;
+        }
+        take(b);
+        fromHost_.pop();
+    }
+}
+
 void AudioSide::process(const float* const* in, float* const* out, uint32_t channels, uint32_t frames,
                         const BlockEvent* events, uint32_t eventCount) noexcept {
+    run(in, out, channels, frames, events, eventCount, 0);
+}
+
+void AudioSide::processWaiting(const float* const* in, float* const* out, uint32_t channels, uint32_t frames,
+                               const BlockEvent* events, uint32_t eventCount, uint32_t timeoutUs) noexcept {
+    run(in, out, channels, frames, events, eventCount, timeoutUs);
+}
+
+void AudioSide::run(const float* const* in, float* const* out, uint32_t channels, uint32_t frames,
+                    const BlockEvent* events, uint32_t eventCount, uint32_t waitUs) noexcept {
     bump(stats_.blocks);
     outEventCount_ = 0;
     faded_ = 0;
@@ -181,21 +208,21 @@ void AudioSide::process(const float* const* in, float* const* out, uint32_t chan
     s.sent = toHost_.push(seq, in, channels, frames, events, eventCount);
     if (!s.sent) bump(toHost_.faults() != producerFaults ? stats_.faults : stats_.dropped);
     if (s.sent) waker_.notify();  // nothing new for a host that has not kept up
-    // 3. Take whatever the host has finished (at most a ring's worth: bounded).
-    for (uint32_t i = 0; i < params_.slots; ++i) {
-        BlockView b;
-        const auto status = fromHost_.front(&b);
-        if (status == BlockConsumer::Status::Empty) break;
-        if (status == BlockConsumer::Status::Corrupt) {
-            bump(stats_.faults);
-            fromHost_.pop();  // skips a bad slot; does nothing when the counters themselves are out of range
-            continue;
+    // 3. Take whatever the host has finished (at most a ring's worth: bounded). processWaiting only: until this
+    // block's span is there or the timeout passes (a worker thread's wait; process() never comes in here).
+    drain();
+    if (waitUs && !spanReady(frames)) {
+        using Clock = std::chrono::steady_clock;
+        const auto deadline = Clock::now() + std::chrono::microseconds(waitUs);
+        for (uint32_t spins = 0; !spanReady(frames); ++spins) {
+            if (Clock::now() >= deadline) break;
+            if (spins < 64) std::this_thread::yield();
+            else std::this_thread::sleep_for(std::chrono::microseconds(50));
+            drain();
         }
-        take(b);
-        fromHost_.pop();
     }
     // 4. This block's span: the host's output, or the bypass (the input `latency_` frames late, or silence).
-    const bool hit = writePos_ >= pos_ + frames && validFrom_ <= pos_;
+    const bool hit = spanReady(frames);
     const bool dryBypass = policy_.load(std::memory_order_relaxed) == MissPolicy::Dry;
     if (hit && !lastHit_) xfade_ = 0;  // bypass to host: crossfade, both sides are here
     if (!hit) xfade_ = kFadeFrames;
