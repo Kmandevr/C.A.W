@@ -772,6 +772,29 @@ bool ModuleRegistry::unload(std::string_view id) {
     return false;
 }
 
+LentComponents ModuleRegistry::lend() const {
+    std::vector<ModuleRegistration> out;
+    for (const ModuleRegistration& r : registrations_)
+        if (r.descriptor && (r.component || r.isolated)) out.push_back(r);
+    if (out.empty()) return {};
+    return std::make_shared<const std::vector<ModuleRegistration>>(std::move(out));
+}
+
+void ModuleRegistry::borrow(const LentComponents& lent) {
+    if (!lent) return;
+    for (const ModuleRegistration& r : *lent) {
+        if (!r.descriptor || !(r.component || r.isolated) || find(r.descriptor->id)) continue;
+        ModuleRegistration copy = r;
+        if (r.isolated) {
+            // As registerIsolated: this registry's own reference (aliased to the same description), so use_count()
+            // here counts this entry and its instances, while the holder keeps the lender's entry in use.
+            auto holder = std::make_shared<std::shared_ptr<void>>(r.foreignOwner);
+            copy.foreignOwner = std::shared_ptr<void>(holder, r.foreignOwner.get());
+        }
+        registrations_.push_back(std::move(copy));
+    }
+}
+
 const ModuleDescriptor* ModuleRegistry::find(std::string_view id) const noexcept {
     for (const ModuleRegistration& registration : registrations_)
         if (registration.descriptor && registration.descriptor->id == id)

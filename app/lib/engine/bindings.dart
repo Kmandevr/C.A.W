@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
-const int cawApiVersion = 57;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
+const int cawApiVersion = 58;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
 
 /// caw_engine_load_component_ex and caw_engine_scan_component flags (caw.h, API 37).
 const int cawLoadLegacyGrace = 1;
@@ -482,10 +482,13 @@ class Bindings {
         workerPoolSubmitProject = lib.lookupFunction<
             Pointer<Void> Function(Pointer<Void>, Pointer<Void>, Pointer<Utf8>, Int32),
             Pointer<Void> Function(Pointer<Void>, Pointer<Void>, Pointer<Utf8>, int)>('caw_worker_pool_submit_project'),
+        // API 58: with the live engine, whose loaded components the render borrows (nullptr: built-ins only).
         workerPoolSubmitRender = lib.lookupFunction<
-            Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>, Pointer<CawRenderOptionsStruct>, Pointer<Utf8>, Int32),
-            Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>, Pointer<CawRenderOptionsStruct>, Pointer<Utf8>, int)>(
-            'caw_worker_pool_submit_render'),
+            Pointer<Void> Function(
+                Pointer<Void>, Pointer<Void>, Pointer<Utf8>, Pointer<CawRenderOptionsStruct>, Pointer<Utf8>, Int32),
+            Pointer<Void> Function(
+                Pointer<Void>, Pointer<Void>, Pointer<Utf8>, Pointer<CawRenderOptionsStruct>, Pointer<Utf8>, int)>(
+            'caw_worker_pool_submit_render_with_engine'),
         jobWait = lib.lookupFunction<Int32 Function(Pointer<Void>, Uint32), int Function(Pointer<Void>, int)>(
             'caw_job_wait'),
         jobGetStatus = lib.lookupFunction<
@@ -545,8 +548,9 @@ class Bindings {
             Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Int32>, Pointer<Int32>),
             Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Int32>, Pointer<Int32>)>('caw_render_song'),
         workerPoolSubmitSong = lib.lookupFunction<
-            Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Int32),
-            Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, int)>('caw_worker_pool_submit_song');
+            Pointer<Void> Function(Pointer<Void>, Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Int32),
+            Pointer<Void> Function(Pointer<Void>, Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, int)>(
+            'caw_worker_pool_submit_song_with_engine');
 
   static Bindings? _instance;
 
@@ -770,7 +774,8 @@ class Bindings {
   final void Function(Pointer<Void>) workerPoolDestroy;
   final int Function(Pointer<Void>, Pointer<CawExecutionRequestStruct>, Pointer<CawExecutionPlanStruct>) workerPoolApply;
   final Pointer<Void> Function(Pointer<Void>, Pointer<Void>, Pointer<Utf8>, int) workerPoolSubmitProject;
-  final Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>, Pointer<CawRenderOptionsStruct>, Pointer<Utf8>, int)
+  final Pointer<Void> Function(
+      Pointer<Void>, Pointer<Void>, Pointer<Utf8>, Pointer<CawRenderOptionsStruct>, Pointer<Utf8>, int)
       workerPoolSubmitRender;
   final int Function(Pointer<Void>, int) jobWait;
   final int Function(Pointer<Void>, Pointer<CawJobStatusStruct>) jobGetStatus;
@@ -798,5 +803,5 @@ class Bindings {
   final Pointer<Utf8> Function(Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>) componentTest;
   final Pointer<Utf8> Function(Pointer<Utf8>, int, Pointer<Int32>, Pointer<Int32>) samplePackRender;
   final Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Int32>, Pointer<Int32>) renderSong;
-  final Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, int) workerPoolSubmitSong;
+  final Pointer<Void> Function(Pointer<Void>, Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, int) workerPoolSubmitSong;
 }

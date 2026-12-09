@@ -45,7 +45,10 @@ struct WorkItem {
     std::string param;
     std::string request;  // Song: the render request JSON
     CawRenderOptions options{};
-    CawEngine* engine = nullptr;
+    CawEngine* engine = nullptr;  // Project: the engine updated
+    // Render, Song (API 58): the live engine's lend gate, and what it lent when the job started.
+    std::shared_ptr<CawEngine::LendGate> lender;
+    caw::LentComponents lent;
     std::shared_ptr<caw::stress::Job> stress;
     caw::bench::Request bench;  // ComponentBench
     ~WorkItem() { if (engine) engine->releaseAsync(); }
@@ -108,6 +111,12 @@ void execute(void* raw) noexcept {
         return;
     }
     try {
+        if (item->lender) {
+            // The live engine's loaded components as they are now, under the trust they were loaded with (none once
+            // the engine is being destroyed); the libraries stay loaded by reference until the render ends.
+            std::lock_guard<std::mutex> lock(item->lender->mutex);
+            if (item->lender->engine) item->lent = item->lender->engine->lendLoadedComponents();
+        }
         if (item->kind == TaskKind::Project) {
             char* output = caw_engine_set_project(item->engine, item->projectJson.c_str());
             if (!output) {
@@ -166,8 +175,8 @@ void execute(void* raw) noexcept {
         }
 
         if (item->kind == TaskKind::Song) {
-            char* output = caw_render_song(item->projectJson.c_str(), item->request.c_str(), &state->progress,
-                                           &state->cancel);
+            char* output = cawRenderSongLent(item->projectJson.c_str(), item->request.c_str(), &state->progress,
+                                             &state->cancel, item->lent);
             const std::string text = output ? output : "";
             caw_free(output);
             caw::Json parsed;
@@ -187,8 +196,8 @@ void execute(void* raw) noexcept {
         item->options.target = item->target.empty() ? nullptr : item->target.c_str();
         item->options.param = item->param.empty() ? nullptr : item->param.c_str();
         char error[512] = {};
-        const int32_t code = caw_render(item->projectJson.c_str(), &item->options, item->outPath.c_str(),
-                                        &state->progress, &state->cancel, error, sizeof(error));
+        const int32_t code = cawRenderLent(item->projectJson.c_str(), &item->options, item->outPath.c_str(),
+                                           &state->progress, &state->cancel, error, sizeof(error), item->lent);
         state->resultCode.store(code, std::memory_order_relaxed);
         if (code != 0) {
             std::lock_guard<std::mutex> lock(state->mutex);
@@ -319,7 +328,13 @@ CawJob* caw_worker_pool_submit_project(CawWorkerPool* pool, CawEngine* engine, c
 
 CawJob* caw_worker_pool_submit_render(CawWorkerPool* pool, const char* project_json,
                                        const CawRenderOptions* options, const char* out_path,
-                                       int32_t priority) try {
+                                       int32_t priority) {
+    return caw_worker_pool_submit_render_with_engine(pool, nullptr, project_json, options, out_path, priority);
+}
+
+CawJob* caw_worker_pool_submit_render_with_engine(CawWorkerPool* pool, CawEngine* engine, const char* project_json,
+                                                  const CawRenderOptions* options, const char* out_path,
+                                                  int32_t priority) try {
     if (!pool || !project_json || !options || !out_path) return nullptr;
     auto item = std::make_unique<WorkItem>();
     item->state = std::make_shared<JobState>();
@@ -329,19 +344,26 @@ CawJob* caw_worker_pool_submit_render(CawWorkerPool* pool, const char* project_j
     item->options = *options;
     if (options->target) item->target = options->target;
     if (options->param) item->param = options->param;
+    if (engine) item->lender = engine->lendGate;
     return submit(pool, std::move(item), priority);
 } catch (...) {
     return nullptr;
 }
 
 CawJob* caw_worker_pool_submit_song(CawWorkerPool* pool, const char* project_json, const char* request_json,
-                                    int32_t priority) try {
+                                    int32_t priority) {
+    return caw_worker_pool_submit_song_with_engine(pool, nullptr, project_json, request_json, priority);
+}
+
+CawJob* caw_worker_pool_submit_song_with_engine(CawWorkerPool* pool, CawEngine* engine, const char* project_json,
+                                                const char* request_json, int32_t priority) try {
     if (!pool || !project_json || !request_json) return nullptr;
     auto item = std::make_unique<WorkItem>();
     item->state = std::make_shared<JobState>();
     item->kind = TaskKind::Song;
     item->projectJson = project_json;
     item->request = request_json;
+    if (engine) item->lender = engine->lendGate;
     return submit(pool, std::move(item), priority);
 } catch (...) {
     return nullptr;

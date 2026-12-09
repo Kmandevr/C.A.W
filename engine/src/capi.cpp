@@ -63,6 +63,7 @@ CawEngine* caw_engine_create(int32_t sample_rate) try {
     if (sample_rate < 8000 || sample_rate > 192000) return nullptr;
     auto e = std::make_unique<CawEngine>();
     e->engine = std::make_unique<caw::Engine>(sample_rate);
+    e->lendGate->engine = e->engine.get();
 #if CAW_PLUGIN_LOADER
     e->plugins = std::make_shared<caw::PluginLoader>(*e->engine);  // no thread until the first plug-in loads
 #endif
@@ -76,6 +77,10 @@ void caw_engine_destroy(CawEngine* e) {
     if (!e) return;
     caw::midiSender().detachIf(e->engine.get(), caw::Engine::midiClockNs());  // API 48: no sender pump reaches it after this
     caw_audio_stop(e);
+    {
+        std::lock_guard<std::mutex> lock(e->lendGate->mutex);  // no render job borrows from it after this
+        e->lendGate->engine = nullptr;
+    }
     e->waitAsync();
     delete e;
 }
@@ -522,7 +527,13 @@ void caw_engine_process(CawEngine* e, float* left, float* right, int32_t frames)
 }
 
 int32_t caw_render(const char* project_json, const CawRenderOptions* o, const char* out_path, int32_t* progress,
-                   int32_t* cancel, char* error, int32_t error_len) try {
+                   int32_t* cancel, char* error, int32_t error_len) {
+    return cawRenderLent(project_json, o, out_path, progress, cancel, error, error_len, {});
+}
+}  // extern "C"
+
+int32_t cawRenderLent(const char* project_json, const CawRenderOptions* o, const char* out_path, int32_t* progress,
+                      int32_t* cancel, char* error, int32_t error_len, const caw::LentComponents& lent) try {
     using namespace caw;
     if (!project_json || !o || !out_path) {
         copyError("missing argument", error, error_len);
@@ -544,6 +555,7 @@ int32_t caw_render(const char* project_json, const CawRenderOptions* o, const ch
     opts.frames = o->frames;
     if (o->target) opts.target = o->target;
     if (o->param) opts.param = o->param;
+    opts.components = lent;
     // Streams loop and free exports to the file, so a long song needs no more memory than a short one (F7.2).
     if (!renderExportToWav(p, opts, out_path, o->float32 != 0, err, progress, cancel)) {
         copyError(err, error, error_len);
@@ -554,6 +566,8 @@ int32_t caw_render(const char* project_json, const CawRenderOptions* o, const ch
     copyError(kOutOfMemory, error, error_len);
     return 1;
 }
+
+extern "C" {
 
 namespace {
 
@@ -870,7 +884,12 @@ extern "C" double caw_engine_midi_clock_in_bpm(CawEngine* e) {
 }
 
 extern "C" char* caw_render_song(const char* project_json, const char* request_json, int32_t* progress,
-                                 int32_t* cancel) try {
+                                 int32_t* cancel) {
+    return cawRenderSongLent(project_json, request_json, progress, cancel, {});
+}
+
+char* cawRenderSongLent(const char* project_json, const char* request_json, int32_t* progress, int32_t* cancel,
+                        const caw::LentComponents& lent) try {
     caw::SongRenderResult r;
     if (!project_json || !request_json) {
         r.error = "missing argument";
@@ -880,6 +899,7 @@ extern "C" char* caw_render_song(const char* project_json, const char* request_j
     caw::SongRenderRequest req;
     if (!caw::parseProject(project_json, p, r.error) || !caw::parseSongRenderRequest(request_json, req, r.error))
         return dup(caw::songRenderResultJson(r));
+    req.components = lent;
     caw::renderSong(p, req, r, progress, cancel);
     return dup(caw::songRenderResultJson(r));
 } catch (const std::bad_alloc&) {

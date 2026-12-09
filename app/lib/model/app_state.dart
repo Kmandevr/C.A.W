@@ -192,11 +192,13 @@ class AppState extends ChangeNotifier implements StressHost {
   String? _openedDeviceId;
   StreamSubscription<void>? _routeSub;
 
-  /// The sound engine (null until it loads). A new one takes the play-ahead holds the app has now ([aheadIntent]).
+  /// The sound engine (null until it loads). A new one takes the play-ahead holds the app has now ([aheadIntent]) and
+  /// lends its loaded C++ components to every offline render.
   Engine? get engine => _engine;
   set engine(Engine? e) {
     if (identical(e, _engine)) return;
     _engine = e;
+    e?.lendComponentsToRenders();  // renders play the C++ components it loaded (the export gap, API 58)
     aheadIntent.resend();
   }
 

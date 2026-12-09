@@ -13,6 +13,7 @@
 #include "fx_merged.h"
 #include "fx_migrate.h"
 #include "pattern.h"
+#include "quality.h"
 #include "sample_time.h"
 #include "wav.h"
 
@@ -74,9 +75,10 @@ bool fitsWav(int64_t frames, int sr, std::string& error) {
 // Plays the project from the start for `total` frames and hands those from `keepFrom` on to `sink`, interleaved,
 // a chunk at a time. A sink returning false stops the render.
 template <class Sink>
-bool recordTo(const ProjectSpec& p, int sr, int64_t keepFrom, int64_t total, Sink&& sink, std::string& error,
+bool recordTo(const ProjectSpec& p, int sr, const LentComponents& lent, int64_t keepFrom, int64_t total, Sink&& sink, std::string& error,
               int32_t* progress, int32_t* cancel) {
     Engine eng(sr);
+    eng.borrowComponents(lent);  // the live engine's loaded components, under the trust they were loaded with
     eng.useOfflineMixPool();  // the mix graph on several threads unless a live device runs (speed phase 5c)
     const std::string projectResult = eng.setProjectOffline(p);
     if (projectResult.find("\"ok\":true") == std::string::npos) {
@@ -112,7 +114,7 @@ bool recordTo(const ProjectSpec& p, int sr, int64_t keepFrom, int64_t total, Sin
 }
 
 // recordTo into memory.
-bool record(const ProjectSpec& p, int sr, int64_t keepFrom, int64_t total, RenderResult& out, int32_t* progress,
+bool record(const ProjectSpec& p, int sr, const LentComponents& lent, int64_t keepFrom, int64_t total, RenderResult& out, int32_t* progress,
             int32_t* cancel) {
     const int64_t keep = total - keepFrom;
     if (!fitsWav(keep, sr, out.error)) return false;
@@ -121,7 +123,7 @@ bool record(const ProjectSpec& p, int sr, int64_t keepFrom, int64_t total, Rende
     out.channels = 2;
     out.sampleRate = sr;
     out.frames = keep;
-    return recordTo(p, sr, keepFrom, total, [&](const float* lr, int n) {
+    return recordTo(p, sr, lent, keepFrom, total, [&](const float* lr, int n) {
         out.samples.insert(out.samples.end(), lr, lr + static_cast<size_t>(n) * 2);
         return true;
     }, out.error, progress, cancel);
@@ -168,6 +170,9 @@ bool renderComponentWavetable(TestComponent c, const ExportOptions& o, RenderRes
                               int32_t* cancel) {
     ModuleRegistry registry;
     registerBuiltinComponents(registry);
+    registry.borrow(o.components);  // a C++ instrument the live engine loaded
+    // A loaded component renders as in an export (an Isolated one waits for its host's every block); built-ins as before.
+    const BuildingOffline offline(registry.isLoadedComponent(c.id));
     if (c.library.empty()) fx::migrateLegacyId(c.id, c.params);  // a retired effect id: its merged device (fx_migrate.h)
     const ModuleDescriptor* d = findComponentDescriptor(registry, c.id, c.params);
     if (!d) {
@@ -294,7 +299,7 @@ bool renderInstrumentNote(ProjectSpec& p, LayerSpec only, const ExportOptions& o
     const int64_t noteEnd = static_cast<int64_t>(std::ceil(held * sr));
     int64_t frame = 0, lastLoud = 0;
     bool finished = false;
-    const bool ok = recordTo(p, sr, 0, most, [&](const float* lr, int n) {
+    const bool ok = recordTo(p, sr, o.components, 0, most, [&](const float* lr, int n) {
         for (int i = 0; i < n; ++i, ++frame) {
             if (std::fabs(lr[i * 2]) > 1e-4f || std::fabs(lr[i * 2 + 1]) > 1e-4f) lastLoud = frame;
             out.samples.push_back(lr[i * 2]);
@@ -326,7 +331,7 @@ bool renderExport(const ProjectSpec& in, const ExportOptions& o, RenderResult& o
             int64_t keepFrom = 0, total = 0;
             playedSpan(p, o, keepFrom, total);
             out.loop = o.kind == ExportKind::Loop;
-            return record(p, sr, keepFrom, total, out, progress, cancel);
+            return record(p, sr, o.components, keepFrom, total, out, progress, cancel);
         }
         case ExportKind::OneShot: {
             const LayerSpec* layer = nullptr;
@@ -363,7 +368,7 @@ bool renderExport(const ProjectSpec& in, const ExportOptions& o, RenderResult& o
             len = std::min<int64_t>(len, static_cast<int64_t>(30) * sr);
             p.layers = {only};
             p.vcaGroups.clear();  // as its own mute, solo and folder: a VCA group's don't reach a one-shot
-            if (!record(p, sr, 0, len, out, progress, cancel)) return false;
+            if (!record(p, sr, o.components, 0, len, out, progress, cancel)) return false;
             trimSilentEnd(out, sr);
             return true;
         }
@@ -389,7 +394,7 @@ bool renderExportToWav(const ProjectSpec& in, const ExportOptions& o, const std:
         spec.loop = o.kind == ExportKind::Loop;
         WavFileWriter wav;
         if (!wav.open(path, spec, total - keepFrom, error)) return false;
-        if (!recordTo(p, o.sampleRate, keepFrom, total, [&](const float* lr, int n) { return wav.write(lr, n); },
+        if (!recordTo(p, o.sampleRate, o.components, keepFrom, total, [&](const float* lr, int n) { return wav.write(lr, n); },
                       error, progress, cancel)) {
             wav.abandon();
             return false;

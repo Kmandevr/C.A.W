@@ -88,6 +88,10 @@ struct ModuleRegistration {
     bool isolated = false;
 };
 
+// A live engine's loaded components lent to an offline render's engine (ModuleRegistry::lend and borrow): copies of
+// their registrations, each sharing its library or isolated description, so the libraries stay loaded while it lives.
+using LentComponents = std::shared_ptr<const std::vector<ModuleRegistration>>;
+
 class ModuleRegistry {
 public:
     // Static registrations use host-side delete. Dynamic components must export their own destroy function.
@@ -138,6 +142,16 @@ public:
     // Unloads a loaded library's component, Trusted or Isolated (never another foreign registration); false while a
     // created processor holds it.
     bool unload(std::string_view id);
+
+    // The loaded libraries' components, Trusted and Isolated, under the trust they were loaded with: for an offline
+    // render of this engine's project (an export, stems, freeze) to borrow. Hosted plug-ins' foreign registrations are
+    // left out (their loader's thread and latency updates belong to its own engine). While the result lives, unload
+    // of a lent id is refused, as while an instance of it lives. Null when nothing is loaded.
+    LentComponents lend() const;
+    // Adds what another registry lent (lend()): nothing is opened or loaded again, and the trust stays the one the
+    // user chose. An id this registry already has is skipped. A borrowed Isolated entry gets this registry's own
+    // reference to its description, so this registry counts only its own instances (each still has its own host).
+    void borrow(const LentComponents& lent);
 
     const ModuleDescriptor* find(std::string_view id) const noexcept;
     // Whether create(id) makes a dynamically loaded (third-party) component or a foreign one, not a built-in.

@@ -370,6 +370,16 @@ bool Engine::unloadNativeComponent(const std::string& id) {
     return nativeModules_.unload(id);
 }
 
+LentComponents Engine::lendLoadedComponents() {
+    std::lock_guard<std::mutex> lock(ctl_);
+    return nativeModules_.lend();
+}
+
+void Engine::borrowComponents(const LentComponents& lent) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    nativeModules_.borrow(lent);
+}
+
 ModuleLoadResult Engine::registerForeignComponent(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner,
                                                   ForeignCreate create) {
     std::lock_guard<std::mutex> lock(ctl_);

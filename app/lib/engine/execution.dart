@@ -158,6 +158,15 @@ class NativeEngineWorkPool {
   final Bindings _bindings;
   final Pointer<Void> _handle;
   bool _disposed = false;
+
+  /// The live engine whose loaded C++ components every render borrows (API 58; nullptr: built-ins only). Without it
+  /// a render's engine, made from the project JSON alone, would miss them and fail "not loaded" ([Engine] sets it).
+  static Pointer<Void> _lender = nullptr;
+  static void lendFrom(Pointer<Void> engine) => _lender = engine;
+  static void stopLending(Pointer<Void> engine) {
+    if (_lender == engine) _lender = nullptr;
+  }
+  static Pointer<Void> get lender => _lender;
   int _previewJobs = 0;
   int _renderJobs = 0;
 
@@ -268,7 +277,7 @@ class NativeEngineWorkPool {
         _beginWorkload(workload);
         began = true;
         final handle = _bindings.workerPoolSubmitRender(
-          _handle, json, options, path, NativeJobPriority.offline.index,
+          _handle, _lender, json, options, path, NativeJobPriority.offline.index,
         );
         if (handle == nullptr) throw StateError('native render queue is full or has no available capacity');
         final job = NativeEngineJob._(_bindings, handle, includeResult: false);
@@ -301,7 +310,7 @@ class NativeEngineWorkPool {
       try {
         _beginWorkload(workload);
         began = true;
-        final handle = _bindings.workerPoolSubmitSong(_handle, json, request, NativeJobPriority.offline.index);
+        final handle = _bindings.workerPoolSubmitSong(_handle, _lender, json, request, NativeJobPriority.offline.index);
         if (handle == nullptr) throw StateError('native render queue is full or has no available capacity');
         final job = NativeEngineJob._(_bindings, handle, includeResult: true);
         _trackJob(job, workload);

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "module_registry.h"
 #include "project.h"
 
 namespace caw {
@@ -20,6 +21,9 @@ struct ExportOptions {
     int frames = 64;       // Wavetable frame count
     // OneShot of a C++ instrument layer with no notes of its own (no pattern, clips or length): the note it plays.
     double note = 60, velocity = 1.0, noteSeconds = 0.5;  // MIDI pitch, 0..1, seconds held
+    // The live engine's loaded components (Engine::lendLoadedComponents; API 58), borrowed by the render's Engine so a
+    // project using them exports as it plays. Null: built-ins only.
+    LentComponents components;
 };
 
 // The most frames a WAV file holds at the widest format (stereo 32-bit float), whose sizes are 32-bit.
