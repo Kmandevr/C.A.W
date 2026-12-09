@@ -15,8 +15,10 @@ namespace caw {
 
 using ModuleFactory = ModuleProcessor* (*)() noexcept;
 using ModuleDestroy = void (*)(ModuleProcessor*) noexcept;
-// Makes an instance of a foreign registration (ModuleRegistry::addForeign) from its owner. The instance keeps a copy
-// of `owner` until it is destroyed (that copy is what keeps the entry from unloading under it); null on failure.
+// Makes an instance of a foreign registration (ModuleRegistry::addForeign) from its owner; null on failure. The
+// instance keeps a copy of `owner` until it is destroyed: that copy is what keeps the entry from being removed under
+// it, and create() refuses an instance that took none. The copy must be the instance's first member (destroyed last)
+// or be released last in its destructor, so nothing of the instance runs after the owner may be freed.
 using ForeignCreate = std::unique_ptr<ModuleProcessor> (*)(const std::shared_ptr<void>& owner) noexcept;
 
 enum class NativeModuleTrust : uint8_t {
@@ -107,13 +109,14 @@ public:
     // A foreign registration: a processor made outside the C component interface, by a loader that owns what it
     // runs (a hosted plug-in's open bundle). `owner` stays alive while the entry or any instance of it does;
     // `descriptor` lives at least as long as `owner`. Listed, created and unloaded as a loaded component
-    // (isLoadedComponent, loadedComponents). Refused: a null owner or create (InvalidArgument), an invalid
+    // (isLoadedComponent, loadedComponents), but removed only by removeForeign, never by unload (the loader keeps
+    // its own bookkeeping). Refused: a null owner or create (InvalidArgument), an invalid
     // descriptor or an id in the reserved org.caw. namespace (InvalidDescriptor), an id already registered
     // (DuplicateId). Control thread only, under the lock that guards the registry (Engine::ctl_).
     ModuleLoadResult addForeign(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner, ForeignCreate create);
-    // Removes a foreign registration, as unload does: false while an instance still holds it, or for another kind.
+    // Removes a foreign registration: false while an instance still holds it, or for another kind of entry.
     bool removeForeign(std::string_view id);
-    // Unloads a loaded library's component or a foreign registration; false while a created processor still holds it.
+    // Unloads a loaded library's component (never a foreign registration); false while a created processor holds it.
     bool unload(std::string_view id);
 
     const ModuleDescriptor* find(std::string_view id) const noexcept;
