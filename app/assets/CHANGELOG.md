@@ -3,6 +3,64 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.4-alpha.6 (2026-12-09)
+
+### New
+- **AI activity panel:** while your AI works in C.A.W, a panel shows its short plan (chords, bars, steps), a chip for every change it makes and its short reply.
+  - Each chip says what changed and whether it waits, landed, was undone or refused; Undo takes it back, a tap shows the details, and a waiting change has Allow and Deny right there.
+  - On a phone it rises over the song with a handle: swipe it down to hide it, and the small AI button in the top row brings it back. Tablets, desktop and phone landscape get it on the right.
+  - The AI button shows a badge when the AI needs you; with C.A.W in the background, a question or a change waiting for you comes as an Android notification.
+  - The AI helper sheet has Show activity.
+- **AI bounce to audio:** an AI connected to C.A.W can bounce a track, a folder or the whole mix to audio, over its clips or a bar range, before or after the fader.
+  - The audio lands on a new track, or replaces the source, which is muted with its notes and devices kept, as your own Bounce does. It asks you first, like a render, and is one undoable change.
+  - The AI can then trim, move, loop, fade or set the gain of the new clip.
+- **AI connector, more of the app for your AI:** an AI you connect can now do much more of what you can, and check its work.
+  - It reads the whole song in bars and beats, patterns as text, the harmony and key, and every instrument's and effect's settings by name.
+  - It loads presets, your own included, swaps a track's instrument in place, bypasses effects, sets sidechain keys and puts tracks in folders.
+  - Track volume goes up to +12 dB, as on the faders; an automated volume is never overwritten without saying so.
+  - A render it adds to the project is an edit you can undo; analysing a span keeps nothing and never asks, and reports crest, stereo width and how it would sound on a phone speaker.
+  - A retried request never makes the same edit twice.
+- **AI connector, audio clips:** an AI can reverse, re-pitch, split and copy audio clips, so it can chop and stutter a bounce.
+- **AI connector, duplicate the project:** an AI can copy the open song to try a bigger idea on, the same as Duplicate in the app, and switch to the copy; it asks you first.
+- **AI connector, mixing and mastering:** an AI you connect can now level and master your song, and check the mix.
+  - It sets track levels to a loudness, against another track, or balances them all, measuring before and after; volume automation moves with the fader.
+  - It masters the mix with the built-in EQ, compressor and limiter to a loudness you choose (−14 LUFS by default) under a true-peak ceiling.
+  - A mix check reports clipping, masking, stereo width and how each track sounds on a phone speaker, with suggestions, and changes nothing.
+  - It can also change the key, master volume, loop range, markers and sections, delete things (it asks first), reorder tracks and effects, switch takes, split and join clips, and generate notes (euclidean, random, arpeggios, chords).
+  - It re-reads less: every change answers with what it changed, and it can ask whether anything changed since it last looked.
+  - A value of the wrong kind is refused with the field's name, and a track sending to the bus it already plays into is pointed out.
+- **AI connector, pattern copies and automation points:** an AI can copy a pattern under a new name, transposed or cut to some of its bars, add or remove single automation points, read a lane in bars and beats, and sees the song's markers and sections.
+- **AI connector, listening for timing and loudness over time:** an AI's listen can check each track's hits against its notes (early and late in ms, the worst ones named) and give the loudness and peak of every bar; spans in the middle of a song play two bars first so echoes and reverbs are already going.
+- **AI context:** your AI now has a music guide shipped with C.A.W, and context of yours that stays on your device.
+  - Settings › AI › AI context: write About me and a Persona (how the AI should behave), add or import up to 20 .md or .txt context files, and read or edit Your AI notes.
+  - The AI keeps its notes about your taste and way of working up to date as it learns; every change shows in the activity panel.
+  - Your words win: About me and Persona first, then your files, then the AI's notes, then the guide. None of it is sent with telemetry or feedback.
+- **More for your AI in C.A.W:** it can point you at a spot (loop bars 9-12, move there and play, with a question), make several changes as one undoable step, insert, delete, copy or move whole bars across every track, and add an LFO, envelope, steps, random or macro to a knob in one go.
+  - It can read your other saved projects without opening them, to borrow chords or ideas.
+  - It can hear a track's instrument on its own (brightness, attack, decay, the pitch and the harmonics), and measure the mix before and after a change.
+- **Branches:** try an idea on a copy of your song without risking the original, then merge it back or drop it.
+  - Project menu › Branches… lists your branches; New, Switch, Merge into main and Discard. The top bar shows the branch you're on.
+  - Merging keeps a restore point of main first and is one undo step. When both sides changed, each track comes from the side that changed it.
+  - An AI connected to C.A.W can make a branch before a big change, and tells you how to keep or drop it.
+- **Swing:** a Swing slider for the song in the project settings, from straight to a full triplet feel, on a 1/8 or 1/16 grid.
+  - Tracks, clips and patterns can have their own swing (Swing in the track and clip menus and in the piano roll's menu), or stay straight while the song swings, and Match the song gives them back.
+  - Nothing is written into the notes: moving the slider moves them at once, live and in exports, and the arranger and piano roll show where they play.
+  - Rook's own pad swing and groove now add to the song's swing.
+  - The AI connector sets swing with caw_set_swing and reports it.
+### Changed
+- **AI connector, stereo per track:** the mix check reports each track's stereo width, not only the mix's.
+- **The fader trims volume automation:** on a track with volume automation, the fader now raises or lowers the whole automated level instead of doing nothing, while playing and in exports alike.
+  - A small A on the fader shows that a track's volume is automated.
+  - New volume lanes start flat at 0 dB, and writing volume automation records it relative to the fader.
+  - Older projects open sounding as they did.
+### Fixed
+- **AI connector, low notes:** an AI's listen reads a low bass note as the right note (a D2 bass used to read as C# or F#).
+- **AI connector, built-in presets:** a built-in preset an AI loads now sets the device exactly as the preset browser does, and the AI reads and sets each value against the device's current mode, so a compressor's Bus mode no longer reads as broken.
+- **AI connector, silent measurements:** the mix tools (level, master and mix check) now render again when a track comes back completely silent while its notes play, then say so instead of reporting -200 dB; every AI render waits for the engine to catch up with the latest edits first.
+- **AI connector, undo:** an AI can undo a track it added between other tracks (inside a folder, or a bounce's new track); it used to be refused as changed.
+- **Smoother screen while an AI edits:** the AI connector's edits are gathered into one update every 100 ms and the project is encoded off the UI thread, so the arranger no longer stutters or jumps while an AI works.
+- **Faster fader moves with play-ahead:** moving a track's or bus's fader no longer renders the whole song again; only the tracks that fader feeds come back to live, so big songs keep playing smoothly while you mix.
+
 ## 1.1.4-alpha.5 (2026-12-08)
 
 ### New
