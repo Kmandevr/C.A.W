@@ -471,8 +471,9 @@ bool Engine::aheadFormGroup(int root, int size, bool lead) noexcept {
                 p.keys = p.keys || r.key >= 0;
             }
         p.shadow = p.parent >= 0 || p.routes > 0;
-        p.leaving = p.silent = p.live = false;
-        p.fadeLen = p.fadeLeft = p.fadeStart = 0;
+        p.leaving = p.silent = p.live = p.cut = false;
+        p.fadeLen = p.fadeLeft = 0;
+        p.fadeStart = -1;
         p.seenTarget = p.target;
         p.seenVol = p.vol;
         p.seenPan = p.pan;
@@ -684,7 +685,8 @@ bool Engine::aheadGroupSplit(AheadTrack& t, int from, int route, bool silent) no
         if (!out[k] || q.live || q.leaving) continue;
         q.leaving = true;
         q.silent = silent && k == from;
-        q.fadeLen = q.fadeLeft = q.silent ? 0 : fade;  // a silent one: its own fader takes it to 0
+        q.cut = !q.silent && q.bus && !q.inserts && !q.s->inserts && q.s->insertsFadeLeft == 0;
+        q.fadeLen = q.fadeLeft = q.silent || q.cut ? 0 : fade;  // a silent one: its own fader takes it to 0
         any = true;
     }
     if (any) aheadCount(kAheadEdit);
@@ -702,7 +704,11 @@ bool Engine::aheadGroupDetach(AheadTrack& t, const Slot& planning) noexcept {
     for (int k = 0; k < t.members; ++k) any = any || ready(aheadPlan(*t.member[k]));
     if (!any) return false;
     int idle = 0;
-    if (ahead_->threaded() && !t.producing.compare_exchange_strong(idle, 2, std::memory_order_acq_rel)) return false;
+    // The thread in a chunk: it starts no other until this has run (detachWants), so the next chunk's try succeeds.
+    if (ahead_->threaded()) {
+        t.detachWants.store(true, std::memory_order_release);
+        if (!t.producing.compare_exchange_strong(idle, 2, std::memory_order_acq_rel)) return false;
+    }
     // A staged group's automation tables first (as aheadHandBackGroup's): one without room waits a chunk.
     bool left = false, tables = true;
     if (t.staged)
@@ -726,12 +732,13 @@ bool Engine::aheadGroupDetach(AheadTrack& t, const Slot& planning) noexcept {
         // It stays live while the mix around it moves (aheadGroupCheck), then may rejoin (a regroup).
         s.aheadQuiet = 0;
         s.aheadRejoinNeed = static_cast<int64_t>(kSplitQuietSeconds * sr_);
-        if (!q.silent) {  // (a silent one is planned Silent: it starts afresh when raised, as live's)
+        // (a silent one is planned Silent: it starts afresh when raised, as live's; a bus that only sums carries on)
+        if (!q.silent && !q.cut) {
             if (forget) aheadForgetAhead(s);
             if (!s.bus) s.epoch = -1;  // planTrack starts its pass over at the playhead: held notes go, the rest chased
             s.aheadFadeLen = s.aheadFadeIn = std::max(1, static_cast<int>(std::llround(kSplitFadeSeconds * sr_)));
         }
-        q.silent = false;
+        q.silent = q.cut = false;
         aheadTracks_.fetch_sub(1, std::memory_order_relaxed);
         aheadHandBacks_.fetch_add(1, std::memory_order_relaxed);
         left = left || &s == &planning;
@@ -744,7 +751,10 @@ bool Engine::aheadGroupDetach(AheadTrack& t, const Slot& planning) noexcept {
         for (int j = 0; j < q.routes; ++j) feeds = feeds || !aheadPlan(*t.member[q.route[j].dest]).live;
         q.shadow = feeds;
     }
-    if (ahead_->threaded()) t.producing.store(0, std::memory_order_release);
+    if (ahead_->threaded()) {
+        if (tables) t.detachWants.store(false, std::memory_order_release);
+        t.producing.store(0, std::memory_order_release);
+    }
     routingDirty_ = true;
     return left;
 }

@@ -1712,8 +1712,10 @@ bool Engine::planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept {
     }
     // Members a fader move split off (aheadGroupSplit), their rings faded out: live from this chunk (this one too, if
     // it is one: planned live below, as any slot).
+    // While the group drains too (its rings playing out): one that waited for the drain's end would stay silent until it.
     bool left = false;
-    if (!t.drain.load(std::memory_order_relaxed) && !t.underrun) left = aheadGroupDetach(t, s);
+    if (!t.underrun) left = aheadGroupDetach(t, s);
+    else t.detachWants.store(false, std::memory_order_release);  // all of it comes back: nothing to wait for
     const bool sync = !a.threaded();
     if (sync && t.drain.load(std::memory_order_relaxed)) a.serviceSync(t, 0);
     int st = t.state.load(std::memory_order_acquire);
@@ -1876,7 +1878,7 @@ void Engine::aheadPreGraph(int m) noexcept {
         t.xfadeStart = t.xfadeLeft;
         for (int k = 0; k < t.members; ++k) {  // a member leaving alone (aheadGroupSplit): its own fade out
             AheadMember& p = aheadPlan(*t.member[k]);
-            p.fadeStart = p.leaving && !p.silent ? p.fadeLeft : -1;
+            p.fadeStart = p.leaving && !p.silent && !p.cut ? p.fadeLeft : -1;
         }
     }
 }
@@ -2013,6 +2015,8 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
             continue;
         }
         ++back;
+        // Split off but still fading (or faded) out: back from silence, so in over 5 ms whatever the hand-back.
+        const bool faded = aheadPlan(e).leaving && aheadPlan(e).fadeStart >= 0;
         aheadKeepThreadShare(t, s, liveSum > 0 ? s.aheadCost / liveSum : 1.0 / n);
         s.aheadOwned.store(false, std::memory_order_seq_cst);
         s.aheadStaged.store(false, std::memory_order_seq_cst);
@@ -2024,6 +2028,7 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
             if (!aligned) s.epoch = -1;  // planTrack starts the pass over at the playhead: held notes go, the rest chased
             if (fade) s.aheadFadeLen = s.aheadFadeIn = std::max(1, static_cast<int>(std::llround(kAheadFadeSeconds * sr_)));
         }
+        if (faded) s.aheadFadeLen = s.aheadFadeIn = std::max(1, static_cast<int>(std::llround(kAheadFadeSeconds * sr_)));
         if (k > 0) {
             e.slot = -1;
             e.slotRef = nullptr;

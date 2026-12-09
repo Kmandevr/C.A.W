@@ -453,8 +453,10 @@ struct Engine::AheadMember {
     // Split off (aheadGroupSplit): `leaving` while its ring fades out (or, `silent`, its fader at 0, until its gain
     // is), then `live`: its node runs live and the producer renders nothing of it (aheadGroupDetach); its ring stays
     // the group's until the group comes back. The producer reads `live` and `shadow` only, set while it is in no chunk.
-    bool leaving = false, silent = false, live = false;
-    int fadeLen = 0, fadeLeft = 0, fadeStart = 0;  // its ring's fade out (aheadPullMember, aheadPostGraph)
+    // `cut`: a folder bus with no inserts (its ring only sums its inputs, which live sums the same): it switches to
+    // live on a chunk boundary with no fade either way.
+    bool leaving = false, silent = false, live = false, cut = false;
+    int fadeLen = 0, fadeLeft = 0, fadeStart = -1;  // its ring's fade out (aheadPullMember, aheadPostGraph; -1: none)
     double seenTarget = 0, seenVol = 0, seenPan = 0;  // the callback's last look at its mix (aheadGroupCheck)
     bool keys = false;    // some route keys another member
     double target = 0, vol = 0, pan = 0, gain = 0, gl = 0, gr = 0;
