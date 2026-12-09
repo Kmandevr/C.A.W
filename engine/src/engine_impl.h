@@ -208,6 +208,9 @@ struct Engine::Slot {
     // The quiet time it needs before going ahead (frames): long after notes played into it (a device, a preview) or a
     // hold, so a player's phrases never meet an ahead track; 0 (the short one) after Play, a jump or once ahead.
     int64_t aheadQuietNeed = 0;
+    // ... and, split off its group by a fader move upstream (Engine::aheadGroupSplit), the still mix it needs before it
+    // rejoins, with the thread or not (the next move would split it off again); 0 after Play or once ahead.
+    int64_t aheadRejoinNeed = 0;
     int64_t aheadStartMissAt = -1;  // Engine::aheadNow_ at its last underrun before a ring first grew (-1: none)
     uint32_t aheadTouchSeen = 0;
     // A value edit on the control thread bumps aheadTouch and then reads aheadOwned; the audio thread sets aheadOwned
@@ -428,7 +431,8 @@ struct Engine::Cmd {
 
 // Play-ahead: one member of a group of routed tracks (Engine::aheadForm), as its producer renders it: the slot, where
 // its audio goes inside the group (its folder bus, its sends and keys) and, for those, its mix as it was when the group
-// formed (any change to it drains the group: aheadGroupCheck). Per PlayAhead track, made with the rings.
+// formed (a change to it brings back what it feeds: aheadGroupCheck, aheadGroupSplit). Per PlayAhead track, made with
+// the rings.
 struct Engine::AheadMember {
     static constexpr int kRoutes = 8;  // sends and keys into the group a member may have
     struct Route {
@@ -445,7 +449,13 @@ struct Engine::AheadMember {
     Slot* s = nullptr;
     bool bus = false, inserts = false;
     int parent = -1;      // the member its output goes to (its folder bus), or -1
-    bool shadow = false;  // it feeds another member: its fader runs here too (as runTrackNode/runBusNode's)
+    bool shadow = false;  // it feeds another member still ahead: its fader runs here too (as runTrackNode/runBusNode's)
+    // Split off (aheadGroupSplit): `leaving` while its ring fades out (or, `silent`, its fader at 0, until its gain
+    // is), then `live`: its node runs live and the producer renders nothing of it (aheadGroupDetach); its ring stays
+    // the group's until the group comes back. The producer reads `live` and `shadow` only, set while it is in no chunk.
+    bool leaving = false, silent = false, live = false;
+    int fadeLen = 0, fadeLeft = 0, fadeStart = 0;  // its ring's fade out (aheadPullMember, aheadPostGraph)
+    double seenTarget = 0, seenVol = 0, seenPan = 0;  // the callback's last look at its mix (aheadGroupCheck)
     bool keys = false;    // some route keys another member
     double target = 0, vol = 0, pan = 0, gain = 0, gl = 0, gr = 0;
     int routes = 0;
