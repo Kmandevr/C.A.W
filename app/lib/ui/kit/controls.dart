@@ -5,3 +5,4 @@ export 'kit_copy_field.dart';
 export 'kit_edit_menu.dart';
 export 'kit_segmented.dart';
 export 'kit_switch.dart';
+export 'kit_value_field.dart';
