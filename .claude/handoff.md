@@ -12,15 +12,19 @@ C.A.W to 2.0 in the owner's order (AutoStacc-Hub docs/caw/roadmap.md). The owner
 
 Deadline 2026-12-11: the AI collaborator working on the S22+ over mobile data. Ask the owner only about UI looks; record decisions in Hub docs/caw/decisions.md.
 
-## In progress: UI audit step 1, Measure (uncommitted on the session branch)
-- layout_fit_test.dart: tap-target check raised from 44 to 48 dp.
-- New `.github/workflows/layout-fit.yml` (Main pushes touching app/lib/ui, or on demand) and `scripts/fit-report.js` (+ test, in app.yml's script tests): contact sheet `index.html`, `summary.md`, job summary.
-- B13 doc fixes: the "Mix" preset gone from docs/ui.md and docs/app.md; shell.dart's "More" comment; pitch editor, routing and trust sheet no longer called UI-less (docs/app.md, docs/engine-build-status.md).
-- Local run: `FIT_SHOTS=/tmp/claude-0/fit flutter test test/layout_fit_test.dart`, then `node scripts/fit-report.js /tmp/claude-0/fit`; record the starting list in Hub ui-audit.md and publish the contact sheet for the owner.
+## Done and verified
+- UI audit step 1, Measure (PR #352):
+  - layout_fit_test.dart checks 48 dp targets;
+  - `.github/workflows/layout-fit.yml` and `scripts/fit-report.js` (with its test) build a contact sheet and a summary;
+  - B13 doc fixes.
+- Local run: `FIT_SHOTS=/tmp/claude-0/fit flutter test test/layout_fit_test.dart` passed 430 tests in 3.5 min. `node scripts/fit-report.js /tmp/claude-0/fit` found 77 screens, 2616 targets under 48 dp, 340 truncated texts and 0 errors. This starting list is in Hub ui-audit.md (c164e0d).
+
+## In progress
+- Agents build the kit's value field and one edit menu in .claude/worktrees/kit-value and kit-edit-menu (branches of the same names). Merge each into the session branch, then run flutter analyze and the kit tests.
 
 ## Next
 1. Release 48261896999: when it finishes, send the APK link and #20 test steps to the tester session (session_01E2ccbZEKd2DtvzNUtrCVn1) and the owner.
-2. Commit Measure, open the PR, merge when green.
+2. Merge PR #352 when green.
 3. Audit step 3: build the kit pieces as shared widgets with goldens (app/lib/ui/kit/ has button, card, copy field, segmented, switch; the value field and the one edit menu are next).
 
 ## Open
