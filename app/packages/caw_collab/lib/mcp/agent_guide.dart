@@ -198,6 +198,13 @@ const Map<String, ToolHelp> cawToolHelp = {
       'doesn\'t fix a mix. Re-running tunes the same devices.'),
   'caw_mix_check': ToolHelp('A read-only report: clipping, loudness, phone-speaker audibility, masking and stereo.',
       '{"start": {"bar": 9}, "end": {"bar": 17}}', 'Suggestions name the tool that fixes each problem.'),
+  'caw_bounce': ToolHelp('Bounce to audio: a track, a folder (its bus) or the master, over its clips or a span, '
+      'into an audio clip on a new track (result new_track) or in place of the source (replace mutes it, its notes '
+      'and devices kept). tap pre (default) is before the fader, post after it. Then chop, trim, fade or set the gain '
+      'of the clip with caw_set_clip.',
+      '{"source": "t0k3x9q2a", "start": {"bar": 9}, "end": {"bar": 13}, "result": "new_track"}',
+      'Asks like a render; one bounce at a time. A folder must be a bus. A "rendering" answer gives a job: call again '
+      'with {"job": id}.'),
   'caw_edit_status': ToolHelp('Where a pending request stands.', '{"id": "r1"}'),
   'caw_list_edits': ToolHelp('Your recent requests and edits.', '{}'),
   'caw_undo_edit': ToolHelp('Undo one of your applied edits.', '{"id": "r1"}',

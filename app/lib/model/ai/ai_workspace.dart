@@ -27,6 +27,7 @@ import '../collab/rights.dart' show sessionOnlyReason;
 import '../device_names.dart';
 import '../field_guides.dart';
 import 'ai_actions.dart';
+import 'ai_bounce.dart' show applyBounce;
 import 'ai_edits.dart';
 import 'ai_mix.dart' show applyLevel, applyMasterChain;
 import 'ai_native.dart';
@@ -831,6 +832,8 @@ class AppAgentWorkspace implements AgentWorkspace {
           l.audioClips.add(AudioClipDoc(id: audio.clipId ?? newId('ac'), assetId: asset.id, startSteps: audio.atStep ?? 0,
               lengthSeconds: asset.seconds, name: audio.name));
         }
+      case BounceAction():
+        applyBounce(copy, action);
       case SetDeviceAction(:final device, :final preset, :final bypass, :final key, :final clearKey):
         final use = _devices(copy).where((d) => d.uid == device).firstOrNull;
         if (use == null) throw ArgumentError('No device $device (caw_context lists them)');

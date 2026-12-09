@@ -10,6 +10,7 @@ import '../ids.dart' show rootId;
 import '../tree.dart';
 import '../ops.dart' show InsertOp, MoveOp, Op, SetOp, TextOp;
 import 'agent_guide.dart';
+import 'bounce_tools.dart';
 import 'branch_tools.dart';
 import 'context_tools.dart';
 import 'edits.dart';
@@ -289,6 +290,7 @@ class CawAgentTools implements McpToolHost {
       ...moreToolDefs,
       ...nativeToolDefs,
       (branchTool, null),
+      (bounceTool, AgentCategory.render),
       ...mixToolDefs,
       (cawNoteTool, null),
       ...contextToolDefs,
@@ -388,7 +390,8 @@ class CawAgentTools implements McpToolHost {
   Future<ToolResult> _call(String name, Map<String, Object?> a, McpCaller caller) async {
     final category = categoryOf(name);
     // Asking for a render's result is no new render: it was allowed when it started.
-    final polling = (name == 'caw_render' || name == 'caw_analyse' || _mixTools.contains(name)) && a.length == 1 &&
+    final polling = (name == 'caw_render' || name == 'caw_analyse' || name == 'caw_bounce' || _mixTools.contains(name)) &&
+        a.length == 1 &&
         a['job'] != null;
     if (category != null && !polling) {
       final Gate g;
@@ -427,6 +430,7 @@ class CawAgentTools implements McpToolHost {
       'caw_read_node' || 'caw_read_code' || 'caw_read_notes' => id is String ? 'Read $id' : 'Read the patterns',
       'caw_harmony' => 'Read the harmony',
       'caw_render' => 'Render audio',
+      'caw_bounce' => 'Bounce ${a['source'] is String ? plainAiText(a['source'] as String, 40) : ''} to audio',
       'caw_analyse' => 'Analyse audio',
       _ => 'Read: $tool',
     };
@@ -644,7 +648,7 @@ class CawAgentTools implements McpToolHost {
         final u = book.undo(_text(a, 'id')!, byUser: false, agent: agent, client: caller.label);
         await book.waitFor(u, Duration(seconds: settings().approvalWaitSeconds));
         return _request(u);
-      case 'caw_render' || 'caw_analyse':
+      case 'caw_render' || 'caw_analyse' || 'caw_bounce':
         final job = a['job'];
         if (job != null) {
           if (a.length != 1) throw ArgumentError('job goes alone');
@@ -652,7 +656,15 @@ class CawAgentTools implements McpToolHost {
           if (f == null) return ToolResult.error('No render job $job (a job\'s result is given once)');
           return _awaitRender(f, name, caller, job as String);
         }
-        return _awaitRender(name == 'caw_render' ? workspace.renderer.render(a) : workspace.renderer.analyse(a), name, caller);
+        final r = workspace.renderer;
+        if (name == 'caw_bounce' && r is! AgentBouncer) {
+          return _render(const RenderOutcome.unavailable('C.A.W has no renderer here to bounce with'));
+        }
+        return _awaitRender(switch (name) {
+          'caw_render' => r.render(a),
+          'caw_bounce' => (r as AgentBouncer).bounce(a),
+          _ => r.analyse(a),
+        }, name, caller);
       case 'caw_level' || 'caw_master' || 'caw_mix_check':
         return _mix(name, a, caller);
       case 'caw_branch':
@@ -1090,6 +1102,17 @@ class CawAgentTools implements McpToolHost {
         'next': 'Still rendering in C.A.W. Call $tool with {"job": "$id"} for the result.'});
     }
     if (job != null) _jobs.remove(job);
+    // A bounce's edit (caw_bounce): the file and its track in one undoable edit; the render was allowed, so it applies.
+    if (out.action case final BounceAction bounce when out.available) {
+      try {
+        final p = book.previewAction(bounce, agent);
+        final r = book.submit(p, label: out.actionLabel ?? 'Bounce to audio', tool: tool, agent: agent,
+            client: caller.label, preAllowed: true);
+        return _data({...out.toJson(), 'edit': r.id, 'status': r.status.wire, if (r.reason != null) 'reason': r.reason});
+      } on EditRefused catch (e) {
+        return ToolResult.error('The bounce rendered but could not go into the project: ${e.message}');
+      }
+    }
     final audio = out.addToProject;
     if (audio == null) return _render(out);
     // The file goes into the project as one of the AI's edits: in caw_list_edits, undone with caw_undo_edit (which

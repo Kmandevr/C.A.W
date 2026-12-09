@@ -248,6 +248,20 @@ class AddAudioAction extends AgentAction {
   final RenderedAudio audio;
 }
 
+/// A bounce (caw_bounce, bounce_tools.dart) put into the project as one edit: rendered file [asset] (the project
+/// file's form) as audio clip [clipId] at song step [atStep] on new track [trackId] after [source] (a track's or
+/// folder's project id; null: the master, at the end), which [replace] mutes (its notes and devices kept). [tap] is
+/// where it was heard: `pre` (the new track takes the source's fader, pan, sends and volume lane) or `post`.
+class BounceAction extends AgentAction {
+  const BounceAction({required this.asset, required this.source, required this.trackId, required this.clipId,
+      required this.atStep, this.replace = false, this.tap = 'pre', this.name = ''});
+  final Map<String, Object?> asset;
+  final String? source;
+  final String trackId, clipId, tap, name;
+  final double atStep;
+  final bool replace;
+}
+
 /// A sidechain key: track [track] (its node id) heard [pre] or post its fader.
 class AgentKey {
   const AgentKey(this.track, {this.pre = true});
