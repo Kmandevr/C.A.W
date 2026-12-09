@@ -482,8 +482,8 @@ class _ShellState extends State<Shell> {
       ]));
 
   /// Phones: one section at a time. Portrait has the status row on top and the transport and section bar at the
-  /// bottom (both hide while the keyboard is open); landscape has a narrow rail on the left with the project and More,
-  /// the tempo and CPU in the transport, and no status row, so the tracks get the height (owner, 2026-11-10). The
+  /// bottom (both hide while the keyboard is open); landscape has a narrow rail on the left with the project menu and
+  /// the sections, the tempo and CPU in the transport, and no status row, so the tracks get the height (owner, 2026-11-10). The
   /// top bars hide when their grip is pulled up and come back when it is pulled down (or its tab tapped).
   Widget _phone(BuildContext context, Map<String, Widget> screens, EdgeInsets pad, {required bool landscape}) {
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;

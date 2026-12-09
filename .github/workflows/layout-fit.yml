@@ -1,0 +1,72 @@
+# Layout fit screenshots: every main screen and sheet at phone, tablet and desktop sizes, dark and light, with a contact sheet and the list of tap targets under 48 dp, truncated text and layout errors.
+name: Layout fit
+
+on:
+  push:
+    branches: [Main]
+    paths:
+      - "app/lib/ui/**"
+      - "app/test/layout_fit_test.dart"
+      - "scripts/fit-report.js"
+      - ".github/workflows/layout-fit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: layout-fit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shots:
+    name: Layout fit screenshots
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read the Flutter version and checksum from app.yml
+        run: |
+          v=$(sed -n 's/^  FLUTTER_VERSION: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' .github/workflows/app.yml)
+          sha=$(sed -n 's/^  FLUTTER_SHA_LINUX: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' .github/workflows/app.yml)
+          if [ -z "$v" ] || [ -z "$sha" ]; then echo "::error::Could not read FLUTTER_VERSION and FLUTTER_SHA_LINUX from app.yml"; exit 1; fi
+          echo "FLUTTER_VERSION=$v" >> "$GITHUB_ENV"
+          echo "FLUTTER_SHA_LINUX=$sha" >> "$GITHUB_ENV"
+      - name: Restore Flutter SDK
+        id: flutter-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/flutter
+          key: flutter-linux-${{ env.FLUTTER_VERSION }}-${{ env.FLUTTER_SHA_LINUX }}
+      - name: Install Flutter
+        if: steps.flutter-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL -o flutter.tar.xz "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz"
+          echo "${FLUTTER_SHA_LINUX}  flutter.tar.xz" | sha256sum -c -
+          tar xf flutter.tar.xz -C "$RUNNER_TEMP" && rm flutter.tar.xz
+      - name: Add Flutter to PATH
+        run: echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Restore Dart packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-linux-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: pub-linux-
+      - name: Screenshots
+        id: shots
+        working-directory: app
+        env:
+          FIT_SHOTS: ${{ runner.temp }}/layout-fit
+        run: |
+          mkdir -p "$FIT_SHOTS"
+          flutter --disable-analytics
+          flutter pub get
+          flutter test test/layout_fit_test.dart
+      - name: Contact sheet and summary
+        if: always() && steps.shots.outcome != 'skipped'
+        run: node scripts/fit-report.js "$RUNNER_TEMP/layout-fit" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.shots.outcome != 'skipped'
+        with:
+          name: layout-fit
+          path: ${{ runner.temp }}/layout-fit
+          retention-days: 30
