@@ -1541,6 +1541,8 @@ TEST(mix_pool_engine_offloads_one_heavy_track_from_a_little_core_with_the_same_b
             CHECK(e.startMixPool(2));
             e.setMixParallel(Engine::MixParallel::Auto);
             e.mixPoolForTest()->setCallbackKindForTest(tuning::CoreKind::Little);
+            // This test drives the Engine's side; a worker the host deschedules (a busy runner) must not decide it.
+            e.mixPoolForTest()->setOffloadTimingScaleForTest(200);
         } else {
             e.setMixParallel(Engine::MixParallel::Never);
         }

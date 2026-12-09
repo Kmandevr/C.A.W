@@ -97,8 +97,9 @@ public:
     // preempted one holds the callback up).
     void setOffload(bool on, int64_t stallNs, int64_t lateNs) noexcept {
         offload_ = on;
-        stallNs_ = stallNs;
-        lateNs_ = lateNs;
+        const int64_t scale = test_.timingScale.load(std::memory_order_relaxed);
+        stallNs_ = scale > 1 ? stallNs * scale : stallNs;
+        lateNs_ = scale > 1 ? lateNs * scale : lateNs;
     }
     bool offloading() const noexcept { return offload_; }
     uint32_t minTasks() const noexcept override { return offload_ && count_ != 0 ? 1u : 2u; }
@@ -155,7 +156,7 @@ public:
     }
     // Tests only: tasks the workers (not the caller) have run since start().
     uint64_t workerTasksForTest() const noexcept { return workerTasks_.load(std::memory_order_relaxed); }
-    // The little-core offload's test hooks (tests and caw_bench --little; never set by the app: all three default to
+    // The little-core offload's test hooks (tests and caw_bench --little; never set by the app: all of them default to
     // off and cost the audio thread one relaxed load each): the callback's core kind (Unknown: the sampled core's),
     // the kind the workers report after an offloaded task (Unknown: their own core's), and a callback that is
     // `factor` times slower than it is: at endCallback it spins (factor - 1) times its own time in the callback (its
@@ -163,6 +164,9 @@ public:
     void setCallbackKindForTest(tuning::CoreKind kind) noexcept { test_.callbackKind.store(static_cast<uint8_t>(kind), std::memory_order_relaxed); }
     void setWorkerKindForTest(tuning::CoreKind kind) noexcept { test_.workerKind.store(static_cast<uint8_t>(kind), std::memory_order_relaxed); }
     void setCallbackSlowForTest(double factor) noexcept { test_.slow.store(static_cast<float>(factor), std::memory_order_relaxed); }
+    // Engine-level tests on a shared machine: stretch the stall and late caps `scale` times, so a worker the host
+    // descheduled isn't read as a slow core (the rule's handling of steals and late callbacks has its own tests).
+    void setOffloadTimingScaleForTest(int64_t scale) noexcept { test_.timingScale.store(scale, std::memory_order_relaxed); }
 
 private:
     void loop(uint32_t lane) noexcept;
@@ -203,6 +207,7 @@ private:
     struct OffloadTestHooks {
         std::atomic<uint8_t> callbackKind{0}, workerKind{0};
         std::atomic<float> slow{0.0f};
+        std::atomic<int64_t> timingScale{0};
     };
     OffloadTestHooks test_;
     // Audio thread: this callback's start (the offload's late cap) and its waits (setCallbackSlowForTest).
