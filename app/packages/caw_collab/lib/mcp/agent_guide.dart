@@ -50,6 +50,10 @@ Facts:
   loop_steps loops by the pattern's own length (the header's "length: 16" is 16 steps, "length: 4 bars" four bars;
   without one, the whole bars that cover its notes). Patterns can differ in length; caw_place with "at":
   {"loop": true} fills the loop range with the loop length the other clips use.
+- Swing is a playback setting, never written into the notes: the song's (caw_set_song or caw_set_swing project),
+  and a track's, pattern's or clip's own (nearest first: clip, pattern, track, song; "off" keeps a part straight).
+  0-100 %, 100 a full triplet feel, on a 1/8 or 1/16 grid; pattern text and caw_read_notes keep the written places.
+  Write straight notes and set swing rather than writing swung positions. caw_context gives the swing in effect.
 - A track's own length_steps (sixteenths, 0 follows the loop) matters only to an old track with no clips; clips set
   what plays. "bus": true on a folder track mixes its tracks through the folder's volume, effects and sends; false
   makes it only a group. Other tracks ignore it.
@@ -142,8 +146,8 @@ const Map<String, ToolHelp> cawToolHelp = {
       'Keep the header; at and len are sixteenth steps. A new pattern plays only once a clip uses it (caw_place).'),
   'caw_set_parameter': ToolHelp('One device parameter, in its range.', '{"device": "d0k3x9q2a", "param": "cutoff", "value": 0.4}',
       'A choice parameter takes its value\'s index: caw_list_components with ids gives the labels.'),
-  'caw_set_track': ToolHelp('A track\'s name, volume, pan, mute, solo, colour, output, sends, folder (parent) and '
-      'place among its folder\'s tracks (index).',
+  'caw_set_track': ToolHelp('A track\'s name, volume, pan, mute, solo, colour, output, sends, swing, folder (parent) '
+      'and place among its folder\'s tracks (index).',
       '{"track": "l0k3x9q2a", "volume": 0.6, "pan": -0.2, "index": 0}',
       'On a track with volume automation the volume trims the lane. Removing a send asks the user.'),
   'caw_add_device': ToolHelp('An instrument or effect on a track, or an effect on the master, optionally from a '
@@ -175,7 +179,12 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_set_automation': ToolHelp('Points of a volume, pan or parameter lane.',
       '{"action": "set", "track": "l0k3x9q2a", "target": "volume", "points": [{"at": {"bar": 9}, "value": 0.5}]}',
       'A volume lane is relative: the track\'s fader trims it (1 plays at the fader). Clearing a whole lane asks the user.'),
-  'caw_set_song': ToolHelp('The song\'s key label, master volume, loop range, markers and sections, and the AI note.',
+  'caw_set_swing': ToolHelp('Swing the song, or tracks, clips or patterns: off-beats play late on a 1/8 or 1/16 grid, '
+      '0-100 % (100 a full triplet feel). Nothing in the notes moves, so it can be changed or taken back any time.',
+      '{"ids": ["l0k3x9q2a"], "swing": {"amount": 60, "grid": "1/16"}}',
+      'Nearest first: clip, pattern, track, song. "off" keeps a part straight (a hi-hat over a swung song); "follow" '
+      'gives it back to the next scope out. caw_context and caw_read_notes report the swing each part plays with.'),
+  'caw_set_song': ToolHelp('The song\'s key label, master volume, loop range, markers and sections, swing, and the AI note.',
       '{"loop": {"start": {"bar": 9}, "end": {"bar": 17}}, "markers": [{"at": {"bar": 9}, "end": {"bar": 17}, "name": "Chorus"}]}',
       'Sections never overlap; removing a marker asks. ai_note replaces the whole note: rewrite it, keeping what still '
       'holds.'),

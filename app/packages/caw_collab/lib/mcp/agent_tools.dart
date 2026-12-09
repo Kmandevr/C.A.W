@@ -221,7 +221,7 @@ class CawAgentTools implements McpToolHost {
             'value': {'type': 'number'}}, ['device', 'value']),
           idempotent: true), null),
       (McpTool(name: 'caw_set_track', title: 'Set a track', description: 'Changes only the given parts of a track: name, '
-          'volume and pan, mute, solo, colour, output (a bus folder\'s track id, "master" or "default") and sends. '
+          'volume and pan, mute, solo, colour, output (a bus folder\'s track id, "master" or "default"), sends and swing. '
           'Gains are linear: 1 is 0 dB, 0.5 about -6 dB, 3.98 the most (+12 dB). Routing that would loop is refused.',
           inputSchema: _obj({'track': _str, 'name': _str, 'volume': {'type': 'number', 'minimum': 0, 'maximum': agentMaxTrackGain, 'description': 'Linear gain: 1 is 0 dB, 0 silent, 3.98 is +12 dB.'},
             'pan': {'type': 'number', 'minimum': -1, 'maximum': 1},
@@ -230,6 +230,7 @@ class CawAgentTools implements McpToolHost {
             'parent': {..._str, 'description': 'a folder track\'s id to move it into, or "root" to take it out'},
             'index': {'type': 'integer', 'minimum': 0, 'description': 'its place among its folder\'s tracks, 0 first'},
             'length_beats': {'type': 'number', 'minimum': 0, 'description': 'an old clipless track\'s length; 0 follows the loop'},
+            'swing': AgentSwing.schema,
             'sends': {'type': 'array', 'maxItems': 8, 'items': _obj({'to': _str,
               'level': {'type': 'number', 'minimum': 0, 'maximum': AgentSend.maxLevel, 'description': 'Linear gain as volume.'},
               'pre': {'type': 'boolean', 'description': 'Pre fader.'}, 'mute': {'type': 'boolean'},
@@ -592,7 +593,8 @@ class CawAgentTools implements McpToolHost {
                 output: _text(a, 'output', required: false),
                 sends: [for (final s in (sends as List?) ?? const []) AgentSend.parse(s)],
                 parent: _text(a, 'parent', required: false),
-                index: _int(a, 'index'), lengthBeats: num01('length_beats', 0, 1048576)),
+                index: _int(a, 'index'), lengthBeats: num01('length_beats', 0, 1048576),
+                swing: a['swing'] == null ? null : AgentSwing.parse(a['swing'])),
             'Change ${_nameOf(track)}: ${_trackChanges(a)}', name, caller);
       case 'caw_add_device':
         final inst = _flag(a, 'instrument'), replace = _flag(a, 'replace');
@@ -936,6 +938,7 @@ class CawAgentTools implements McpToolHost {
         if (a['mute'] is bool) 'mute ${a['mute'] == true ? 'on' : 'off'}',
         if (a['solo'] is bool) 'solo ${a['solo'] == true ? 'on' : 'off'}',
         if (a['color'] is int) 'colour ${a['color']}',
+        if (a['swing'] != null) 'swing ${AgentSwing.parse(a['swing']).label}',
         if (a['parent'] is String) a['parent'] == 'root' ? 'out of its folder' : 'into ${_nameOf(a['parent'] as String)}',
         if (a['output'] is String) 'output ${a['output'] == 'master' || a['output'] == 'default' ? a['output'] : _nameOf(a['output'] as String)}',
         for (final x in (a['sends'] as List?) ?? const [])

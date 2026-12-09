@@ -1,10 +1,11 @@
-// Arrange's project settings sheet: tempo and tap tempo, time signature, key, seed, master level, loop crossfades and
-// the AI note.
+// Arrange's project settings sheet: tempo and tap tempo, time signature, key, seed, swing, master level, loop
+// crossfades and the AI note.
 import 'package:flutter/material.dart';
 
 import '../../model/app_state.dart';
 import '../../model/project.dart' show ProjectDoc;
 import '../theme.dart';
+import '../swing_control.dart';
 import '../widgets.dart';
 import '../volume_fader.dart';
 
@@ -140,6 +141,15 @@ class _ProjectSettingsState extends State<ProjectSettingsSheet> {
           ),
           Text('${p.songSeconds.toStringAsFixed(2)} s song', style: const TextStyle(color: Neon.dim)),
         ]),
+        // The song's swing: every pattern clip plays with it unless its track, pattern or clip has its own.
+        SwingControl(
+          key: const ValueKey('project-swing'),
+          value: p.swing,
+          inherited: p.swing,
+          onChangeStart: s.endUndoStep,
+          onChangeEnd: s.endUndoStep,
+          onChanged: (v) => s.editProject((p) => p.swing = v),
+        ),
         Row(children: [
           const SizedBox(width: 56, child: Text('Master', style: TextStyle(color: Neon.dim))),
           Expanded(

@@ -40,6 +40,8 @@ import 'arrange/edit_cues.dart';
 import 'arrange/ruler.dart' show LoopBand, zoomFade;
 import 'arrange/track_color.dart';
 import 'clip_roll_parts.dart';
+import 'swing_control.dart';
+import '../model/swing.dart';
 import 'glass.dart';
 import 'adaptive_sheet.dart';
 import 'follow_gate.dart';
@@ -602,6 +604,25 @@ class _PatternEditorState extends State<PatternEditor> with TickerProviderStateM
 
   AppState get s => widget.state;
 
+  /// The swing the roll's notes play with: its clip's, the pattern's, its track's, else the song's (by id, so an
+  /// undo that replaced the objects still reads the project's).
+  Swing get _swing {
+    final p = s.project;
+    final layer = widget.layer == null ? null : p.layers.where((l) => l.id == widget.layer!.id).firstOrNull;
+    final clip = widget.clip == null ? null : layer?.clips.where((c) => c.id == widget.clip!.id).firstOrNull;
+    return resolveSwing([clip?.swing, p.module(widget.module.id)?.swing, layer?.swing, p.swing]);
+  }
+
+  /// The roll's Swing sheet: the pattern's own swing (every clip of it plays with it unless the clip has its own).
+  Future<void> _openSwing() {
+    final id = widget.module.id, layerId = widget.layer?.id;
+    return showSwingSheet(context, s, title: 'Swing · ${widget.module.name}',
+        inheritedLabel: layerId == null ? 'the song' : 'its track',
+        read: (p) => p.module(id)?.swing,
+        inherited: (p) => resolveSwing([p.layers.where((l) => l.id == layerId).firstOrNull?.swing, p.swing]),
+        write: (p, value) => p.module(id)?.swing = value);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1093,6 +1114,8 @@ class _PatternEditorState extends State<PatternEditor> with TickerProviderStateM
             s.settings.update((x) => x.roll = x.roll.copyWith(hearNotes: !x.roll.hearNotes));
           case 'note':
             _openExtras();
+          case 'swing':
+            _openSwing();
         }
       },
       velLane: _velLane,
@@ -1251,6 +1274,7 @@ class _PatternEditorState extends State<PatternEditor> with TickerProviderStateM
                         lengthOf: _edge != 0 ? _dragNote : null,
                         ghost: _ghost,
                         motion: _motion,
+                        swing: _swing,
                       ),
                     ),
                   ),

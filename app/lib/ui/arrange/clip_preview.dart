@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 
 import '../../model/pattern_doc.dart';
 import '../../model/project.dart';
+import '../../model/swing.dart';
 import '../note_expression.dart' show displayCurveAt;
 
 /// Draws a clip's content into its body, `size` being the clip's whole visible box (time runs left to right from
@@ -125,8 +126,9 @@ class ClipPictureCache {
 
   /// The picture of one cycle of the pattern, [stepW] px per step and [height] high: recorded once per key.
   ui.Picture picture(String patternId, ParsedPattern p, {required double stepW, required double height, required Color color,
-      bool drums = false}) {
-    final key = '$patternId|${p.lengthSteps}|${stepW.toStringAsFixed(3)}|${height.toStringAsFixed(1)}|${color.toARGB32()}|$drums';
+      bool drums = false, Swing swing = Swing.straight}) {
+    final key = '$patternId|${p.lengthSteps}|${stepW.toStringAsFixed(3)}|${height.toStringAsFixed(1)}|${color.toARGB32()}|$drums'
+        '|${swing.on ? '${swing.amount}/${swing.grid}/${swing.snaps}' : ''}';
     final hit = _pictures.remove(key);
     if (hit != null && (identical(hit.$1, p.source) || hit.$1 == p.source)) {
       _pictures[key] = hit; // most recently used last
@@ -135,7 +137,7 @@ class ClipPictureCache {
     hit?.$2.dispose();
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    paintNotes(canvas, p, stepW, height, color, drums: drums);
+    paintNotes(canvas, p, stepW, height, color, drums: drums, swing: swing);
     final picture = recorder.endRecording();
     recorded++;
     _pictures[key] = (p.source, picture);
@@ -151,23 +153,31 @@ class ClipPictureCache {
   /// a short tick at each hit instead. Nothing depends on the zoom but the x positions, so zooming changes it
   /// smoothly; a note narrower than a pixel stays a pixel wide.
   @visibleForTesting
-  static void paintNotes(Canvas canvas, ParsedPattern p, double stepW, double height, Color color, {bool drums = false}) {
+  static void paintNotes(Canvas canvas, ParsedPattern p, double stepW, double height, Color color, {bool drums = false,
+      Swing swing = Swing.straight}) {
     final notes = p.doc?.notes ?? const <PatternNote>[];
     if (notes.isEmpty) return;
+    // Swing: each note where it plays (a playback setting; the pattern keeps its written places).
+    final played = swing.on
+        ? swungNotes([for (final n in notes) (at: n.at.toDouble(), len: n.len.toDouble(), pitch: n.pitch, slideTo: -1)], swing,
+            limit: p.lengthSteps.toDouble())
+        : null;
+    var i = -1;
     final l = noteLineLayout(p.lo, p.hi, height);
     final t = l.thickness;
     double yOf(double pitch) => l.top + ((p.hi - pitch) / l.perLine).floorToDouble() * l.row;
     double yBent(double pitch) => l.top + (p.hi - pitch) / l.perLine * l.row;
     final path = Path();
     for (final n in notes) {
-      final x0 = n.at.toDouble() * stepW;
+      i++;
+      final x0 = (played?[i].at ?? n.at.toDouble()) * stepW;
       if (drums) {
         final y = (yOf(n.pitch) + t / 2 - kDrumTickHeight / 2).clamp(0.0, math.max(0.0, height - kDrumTickHeight));
         path.addRect(Rect.fromLTWH(x0, y.toDouble(), math.min(kNoteLineMax, math.max(kNoteLineMin, stepW * 0.5)),
             math.min(kDrumTickHeight, height)));
         continue;
       }
-      final w = math.max(1.0, n.len.toDouble() * stepW - (stepW >= 4 ? 0.5 : 0));
+      final w = math.max(1.0, (played?[i].len ?? n.len.toDouble()) * stepW - (stepW >= 4 ? 0.5 : 0));
       if (n.expr.bend.isEmpty) {
         path.addRect(Rect.fromLTWH(x0, yOf(n.pitch), w, t));
         continue;
@@ -191,7 +201,7 @@ class ClipPictureCache {
 class MidiClipPreview extends ClipPreview {
   MidiClipPreview({required this.patternId, required this.source, required this.runSource, required this.beatsPerBar,
       required this.sourceOffsetSteps, required this.loop, required this.stepW, required this.top, required this.color,
-      ClipPictureCache? cache, this.loopSteps, this.drums = false})
+      ClipPictureCache? cache, this.loopSteps, this.drums = false, this.swing = Swing.straight})
       : cache = cache ?? ClipPictureCache.instance;
 
   /// The preview of [clip] from its pattern in [project], or null when the pattern is gone. [trim]: the clip's start
@@ -200,10 +210,14 @@ class MidiClipPreview extends ClipPreview {
       required Color color, ClipPictureCache? cache, int trim = 0, bool drums = false}) {
     final m = project.module(clip.patternId);
     if (m == null) return null;
+    final layer = project.layers.where((l) => l.clips.any((c) => c.id == clip.id)).firstOrNull;
     return MidiClipPreview(patternId: m.id, source: m.source, runSource: m.runSource, beatsPerBar: project.beatsPerBar,
         sourceOffsetSteps: clip.sourceOffsetSteps + trim, loop: clip.loop, stepW: stepW, top: top, color: color, cache: cache,
-        loopSteps: clip.loopSteps, drums: drums);
+        loopSteps: clip.loopSteps, drums: drums, swing: resolveSwing([clip.swing, m.swing, layer?.swing, project.swing]));
   }
+
+  /// The swing the clip plays with: its notes are drawn where they play.
+  final Swing swing;
 
   final String patternId, source, runSource;
   final int beatsPerBar, sourceOffsetSteps;
@@ -230,7 +244,7 @@ class MidiClipPreview extends ClipPreview {
     // Recorded at the nearest zoom level and stretched the rest of the way (at most 4.4%), so a zoom replays a few
     // cached pictures instead of recording one per pattern every frame (owner, 2026-11-18: zooming smooth).
     final level = ClipPictureCache.levelOf(stepW);
-    final picture = cache.picture(patternId, p, stepW: level, height: h, color: color, drums: drums);
+    final picture = cache.picture(patternId, p, stepW: level, height: h, color: color, drums: drums, swing: swing);
     final loopLength = (loopSteps ?? 0) > 0 ? loopSteps! : p.lengthSteps;
     final cycle = loopLength * stepW;
     // A loop narrower than a pixel or so shows nothing a line could: its repeats aren't drawn one by one.
@@ -260,7 +274,7 @@ class MidiClipPreview extends ClipPreview {
       other is MidiClipPreview && other.patternId == patternId && identical(other.source, source) &&
       other.beatsPerBar == beatsPerBar && other.sourceOffsetSteps == sourceOffsetSteps && other.loop == loop &&
       other.stepW == stepW && other.top == top && other.color == color && other.loopSteps == loopSteps &&
-      other.drums == drums;
+      other.drums == drums && other.swing == swing;
 }
 
 /// An audio clip's waveform from peak data: [peaks] holds a (min, max) pair per bucket, -1..1, each bucket

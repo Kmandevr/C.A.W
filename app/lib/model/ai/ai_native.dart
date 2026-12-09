@@ -13,6 +13,7 @@ import '../pattern_doc.dart';
 import '../project.dart';
 import 'ai_actions.dart';
 import 'ai_edits.dart' show trackOf;
+import 'ai_swing.dart';
 
 /// [SetSongAction] on [copy].
 void applySetSong(ProjectDoc copy, SetSongAction a, AgentView view) {
@@ -23,6 +24,10 @@ void applySetSong(ProjectDoc copy, SetSongAction a, AgentView view) {
   }
   if (a.masterVolume case final v?) copy.master = v.clamp(0.0, kMaxMixGain).toDouble();
   if (a.aiNote case final n?) copy.aiNote = n.trim().isEmpty ? null : n;
+  if (a.swing case final s?) {
+    if (s.follow) throw ArgumentError('the song has nothing to follow: give "off" or an amount');
+    copy.swing = swingSetting(s) ?? copy.swing;
+  }
   final max = copy.maxArrangementSteps;
   int step(AgentPosition p) => resolvePosition(copy, p, view).round().clamp(0, max).toInt();
   if (a.clearLoop) {

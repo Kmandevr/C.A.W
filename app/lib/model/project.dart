@@ -17,6 +17,7 @@ import 'midi_mapping.dart';
 import 'modulation.dart';
 import 'pattern_doc.dart';
 import 'routing.dart';
+import 'swing.dart';
 import 'tempo_map.dart';
 import 'vca.dart';
 import '../version.dart';
@@ -39,6 +40,7 @@ class ModuleDoc {
     String? runSource,
     this.folderPath = '',
     List<String>? tags,
+    this.swing,
   })  : runSource = runSource ?? source,
         tags = tags ?? [];
 
@@ -48,6 +50,10 @@ class ModuleDoc {
   String runSource;
   String folderPath;
   List<String> tags;
+
+  /// The pattern's own swing wherever it plays, unless its clip has one (null: its track's, else the song's;
+  /// lib/model/swing.dart).
+  Swing? swing;
 
   bool get edited => source != runSource;
 
@@ -71,7 +77,7 @@ class ModuleDoc {
     final r = runMidi;
     return {
       'id': id, 'name': name, 'midi': base64.encode(m), if (r != null) 'run_midi': base64.encode(r),
-      'folder_path': folderPath, 'tags': tags,
+      'folder_path': folderPath, 'tags': tags, if (swing != null) 'swing': swing!.toJson(),
     };
   }
 
@@ -89,7 +95,8 @@ class ModuleDoc {
       try {
         final source = clipTextFromMidi(_midiField(midi), key: midi);
         return ModuleDoc(id: id, name: name, source: source,
-            runSource: run is String ? clipTextFromMidi(_midiField(run), key: run) : null, folderPath: folder, tags: tags);
+            runSource: run is String ? clipTextFromMidi(_midiField(run), key: run) : null, folderPath: folder, tags: tags,
+            swing: Swing.fromJson(j['swing']));
       } on FormatException catch (e) {
         throw FormatException('The clip "$name" can\'t be read: ${e.message}');
       }
@@ -102,7 +109,7 @@ class ModuleDoc {
     final source = (j['source'] as String?) ?? '';
     final run = j['run_source'] as String?;
     return ModuleDoc(id: id, name: name, source: migrate(source), runSource: run == null ? null : migrate(run),
-        folderPath: folder, tags: tags);
+        folderPath: folder, tags: tags, swing: Swing.fromJson(j['swing']));
   }
 
   /// Whether a project file's module entry (v5 MIDI or v4 text) holds a pattern, without reading it.
@@ -133,7 +140,7 @@ Uint8List _midiField(String b64) {
 class ClipDoc {
   ClipDoc({required this.id, required this.patternId, this.startSteps = 0, this.lengthSteps = 64, this.sourceOffsetSteps = 0,
     this.loop = true, this.linked = false, this.name, this.color, this.mute = false, this.lock = false, List<String>? takes,
-    this.loopSteps, List<ClipAutomationLaneDoc>? automation, List<CompPartDoc>? comp})
+    this.loopSteps, List<ClipAutomationLaneDoc>? automation, List<CompPartDoc>? comp, this.swing})
       : takes = takes ?? [], automation = automation ?? [], comp = comp ?? [];
 
   /// Unique in the project: a repeated one (an untrusted file) is replaced on load ([ProjectInstanceIds.settleIds]).
@@ -176,6 +183,9 @@ class ClipDoc {
   /// A locked clip can't be moved, trimmed, split, glued or deleted until it is unlocked (REAPER's item lock).
   bool lock;
 
+  /// The clip's own swing (null: its pattern's, its track's, else the song's; lib/model/swing.dart).
+  Swing? swing;
+
   /// [withIds]: its automation lanes' and points' instance ids too (the project file; a copy leaves them out).
   Map<String, dynamic> toJson({bool withIds = false}) => {
         'id': id, 'pattern': patternId, 'start_steps': startSteps,
@@ -188,6 +198,7 @@ class ClipDoc {
         if (comp.isNotEmpty) 'comp': [for (final p in comp) p.toJson()],
         if ((loopSteps ?? 0) > 0) 'loop_steps': loopSteps,
         if (automation.isNotEmpty) 'automation': [for (final a in automation) a.toJson(withIds: withIds)],
+        if (swing != null) 'swing': swing!.toJson(),
       };
 
   static ClipDoc fromJson(Map<String, dynamic> j) {
@@ -210,6 +221,7 @@ class ClipDoc {
         takes: takes,
         comp: comp,
         loopSteps: switch (j['loop_steps']) { final num n when n >= 1 => n.toInt(), _ => null },
+        swing: Swing.fromJson(j['swing']),
         automation: [
           for (final a in (j['automation'] as List?) ?? const [])
             if (a is Map<String, dynamic>) ?ClipAutomationLaneDoc.fromJson(a),
@@ -696,6 +708,7 @@ class LayerDoc {
     this.frozenAsset,
     this.frozenContext,
     this.midiOut,
+    this.swing,
   }) : clips = clips ?? [], automation = automation ?? [], components = components ?? [],
         noteComponents = noteComponents ?? [], sends = sends ?? [], audioClips = audioClips ?? [];
 
@@ -745,6 +758,10 @@ class LayerDoc {
   int lengthSteps; // 16ths; 0 follows the project loop
   double volume, pan;
   bool mute, solo;
+
+  /// The track's own swing: null follows the song's, [Swing.straight] plays straight (a hi-hat), else its own.
+  /// A clip or pattern with its own swing keeps it (lib/model/swing.dart).
+  Swing? swing;
   List<ClipDoc> clips;
   List<AutomationLaneDoc> automation;
   List<ComponentUseDoc> components; // native C++ effects after the instrument, before volume and pan (a bus folder's too)
@@ -855,6 +872,7 @@ class LayerDoc {
         'pan': pan,
         'mute': mute,
         'solo': solo,
+        if (swing != null) 'swing': swing!.toJson(),
         'clips': [for (final c in clips) c.toJson(withIds: withIds)],
         'automation': [for (final a in automation) a.toJson(withIds: withIds)],
         if (components.isNotEmpty) 'components': [for (final c in components) c.toJson(withIds: withIds)],
@@ -911,6 +929,7 @@ class LayerDoc {
         pan: (j['pan'] as num?)?.toDouble() ?? 0,
         mute: j['mute'] == true,
         solo: j['solo'] == true,
+        swing: Swing.fromJson(j['swing']),
         clips: ((j['clips'] as List?) ?? const []).map((c) => ClipDoc.fromJson(c as Map<String, dynamic>)).toList(),
         automation: ((j['automation'] as List?) ?? const []).map((a) => AutomationLaneDoc.fromJson(a as Map<String, dynamic>)).toList(),
         components: ComponentUseDoc.listFromJson(j['components'], j['component_uids']),
@@ -1021,6 +1040,7 @@ class ProjectDoc {
     this.seed = 0x7f3a,
     this.master = 0.7,
     this.seamCrossfade = true,
+    this.swing = Swing.straight,
     List<ModuleDoc>? modules,
     List<LayerDoc>? layers,
     List<ProjectAutomationLaneDoc>? automation,
@@ -1187,6 +1207,10 @@ class ProjectDoc {
   int seed;
   double master;
   bool seamCrossfade;
+
+  /// The song's swing (lib/model/swing.dart): every pattern clip plays with it unless its track, pattern or clip has
+  /// its own. A playback setting: no note moves in the file.
+  Swing swing;
 
   /// "Automation follows clips" (#230, the arranger's options): a clip moved along its track takes the points of
   /// the track's lanes over it with it. Off by default.
@@ -1449,13 +1473,15 @@ class ProjectDoc {
         'seed': seed,
         'master': master,
         'seam_crossfade': seamCrossfade,
+        if (swing.on) 'swing': swing.toJson(),
         'voices': voices,
         'swap': swap,
         if (keyNumbers case (final root, final scale)) ...{'key_root': root, 'key_scale': scale},
         'automation': engineAutomation,
         'modules': [
           for (final m in modules)
-            {'id': m.id, 'name': m.name, 'source': sourceOverrides?[m.id] ?? m.runSource},
+            {'id': m.id, 'name': m.name, 'source': sourceOverrides?[m.id] ?? m.runSource,
+              if (m.swing != null) 'swing': m.swing!.toJson()},
         ],
         'master_components': [for (final c in playable(masterComponents)) c.toJson()],
         if (assets.isNotEmpty) 'assets': [for (final a in assets) a.toEngineJson()],
@@ -1509,6 +1535,7 @@ class ProjectDoc {
                       if (!suspendLanes.contains(automationKey('track', target, layerId: l.id)))
                         AutomationLaneDoc(target: target, points: u.points).toJson(),
               ],
+              if (l.swing != null) 'swing': l.swing!.toJson(),
               if (l.clips.isEmpty && l.patternId != null) 'pattern': l.patternId,
               if (l.clips.isNotEmpty) 'clips': [
                 for (final clip in l.clips) {
@@ -1517,6 +1544,7 @@ class ProjectDoc {
                   'loop': clip.loop,
                   if ((clip.loopSteps ?? 0) > 0) 'loop_steps': clip.loopSteps,
                   if (clip.mute) 'mute': true,
+                  if (clip.swing != null) 'swing': clip.swing!.toJson(),
                 },
               ],
               'length_steps': l.clips.isNotEmpty || l.isAudio ? 0 : l.lengthSteps,
@@ -1563,6 +1591,7 @@ class ProjectDoc {
         'seed': seed,
         'master': master,
         'seam_crossfade': seamCrossfade,
+        if (swing.on) 'swing': swing.toJson(),
         'automation': [for (final lane in automation) lane.toJson(withIds: true)],
         'modules': [for (final m in modules) ?m.toJson()],
         'layers': [for (final l in layers) l.toJson(rateOf: (id) => asset(id)?.sourceRate ?? 0, withIds: true)],
@@ -1725,6 +1754,7 @@ class ProjectDoc {
       seed: (j['seed'] as num?)?.toInt() ?? 0,
       master: (j['master'] as num?)?.toDouble() ?? 0.7,
       seamCrossfade: j['seam_crossfade'] != false,
+      swing: Swing.fromJson(j['swing']) ?? Swing.straight,
       automation: ((j['automation'] as List?) ?? const []).map((lane) => ProjectAutomationLaneDoc.fromJson(lane as Map<String, dynamic>)).toList(),
       modules: [
         for (final raw in ((j['modules'] as List?) ?? const []).whereType<Map<String, dynamic>>())

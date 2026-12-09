@@ -10,6 +10,7 @@
 #include "component_samples.h"
 
 #include "dependency.h"
+#include "swing.h"
 #include "tempo_map.h"
 
 namespace caw {
@@ -20,6 +21,7 @@ struct AudioTrackSpec;  // audio_clips.h
 struct ModuleSpec {
     std::string id;
     std::string source;
+    SwingSetting swing;  // "swing": the pattern's own swing (wherever it plays, unless its clip has one)
 };
 
 // Where a component with a sidechain input (a ducker, a compressor or gate keyed by another track) hears its
@@ -59,6 +61,7 @@ struct ClipSpec {
     bool loop = true;
     bool mute = false;  // kept on the timeline (the layer stays arranged) but plays nothing
     int loopSteps = 0;  // where the clip's own loop repeats (REAPER-like loop point); 0: at its pattern's length
+    SwingSetting swing;  // "swing": the clip's own (nearest first: clip, pattern, track, song; docs/engine.md "Swing")
 };
 
 // curve: the AutomationCurve (params.h) to the next point, tension -1..1 (JSON "curve" and "tension", #230).
@@ -139,6 +142,7 @@ struct LayerSpec {
     std::vector<ComponentSpec> midiComponents;
     double volume = 0.8, pan = 0.0;
     bool mute = false, solo = false;
+    SwingSetting swing;  // "swing": the track's own ("off": straight, as a hi-hat) or absent: the song's
 };
 
 // A VCA group (REAPER-style; vca.h, docs/engine.md "VCA groups"): one fader that scales its members' levels, and a
@@ -203,6 +207,7 @@ struct ProjectSpec {
     int loopStartSteps = 0, loopEndSteps = 0;
     uint32_t seed = 0;
     double master = 0.7;
+    SwingSetting swing;  // "swing": the song's, which every pattern clip plays with unless a part has its own
     std::vector<DependencyRef> dependencies;
     std::vector<ModuleSpec> modules;
     std::vector<ComponentSpec> masterComponents;  // explicitly loaded native stereo effects, in master-chain order

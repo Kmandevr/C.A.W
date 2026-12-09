@@ -29,7 +29,17 @@ final List<(McpTool, AgentCategory?)> nativeToolDefs = [
           'remove': {'type': 'boolean'}})},
         'ai_note': {..._str, 'maxLength': 4000, 'description': 'the whole AI note: what you learnt about this song and '
             'the user\'s style, for the next AI ("" clears it)'},
+        'swing': AgentSwing.schema,
       }), destructive: true, idempotent: true), null),
+  (McpTool(name: 'caw_set_swing', title: 'Swing', description: 'Swing as a playback setting: the song\'s (project: '
+      'true) and the own swing of tracks, clips or patterns by node id. Off-beat notes play late on a 1/8 or 1/16 grid; '
+      'no note moves in a pattern, so "follow" or another amount puts it back. A part\'s own swing wins over the '
+      'song\'s (nearest first: clip, pattern, track, song). One undoable edit.',
+      inputSchema: _obj({
+        'project': {'type': 'boolean', 'description': 'set the song\'s swing'},
+        'ids': {'type': 'array', 'maxItems': 64, 'items': _str, 'description': 'track, clip or pattern node ids'},
+        'swing': AgentSwing.schema,
+      }, ['swing']), idempotent: true), null),
   (McpTool(name: 'caw_delete', title: 'Delete', description: 'Deletes by node id: tracks (tracks in a deleted folder '
       'move up), clips, audio clips, devices, patterns no clip plays, automation lanes, sends, and markers by their '
       'id. Asks the user like any delete; one undoable edit.',
@@ -78,6 +88,7 @@ final List<(McpTool, AgentCategory?)> mixToolDefs = [
   switch (name) {
     case 'caw_set_song':
       final key = a['key'], volume = a['master_volume'], loop = a['loop'], markers = a['markers'], note = a['ai_note'];
+      final swing = a['swing'] == null ? null : AgentSwing.parse(a['swing']);
       if (note != null && (note is! String || note.length > 4000)) throw ArgumentError('ai_note is text of at most 4000 characters');
       if (key != null && (key is! String || key.isEmpty || key.length > 24)) throw ArgumentError('key is like "A minor"');
       if (volume != null && (volume is! num || !volume.isFinite || volume < 0 || volume > agentMaxTrackGain)) {
@@ -97,9 +108,10 @@ final List<(McpTool, AgentCategory?)> mixToolDefs = [
         loopEnd: l?['end'] == null ? null : AgentPosition.parse(l!['end']),
         markers: [for (final m in (markers as List?) ?? const []) AgentMarker.parse(m)],
         aiNote: note as String?,
+        swing: swing,
       );
-      if (key == null && volume == null && loop == null && action.markers.isEmpty && note == null) {
-        throw ArgumentError('give key, master_volume, loop, markers or ai_note');
+      if (key == null && volume == null && loop == null && action.markers.isEmpty && note == null && swing == null) {
+        throw ArgumentError('give key, master_volume, loop, markers, ai_note or swing');
       }
       return (action, [
         if (key != null) 'Key $key',
@@ -107,6 +119,21 @@ final List<(McpTool, AgentCategory?)> mixToolDefs = [
         if (loop == false) 'Remove the loop range' else if (loop != null) 'Loop range',
         if (action.markers.isNotEmpty) '${action.markers.length} marker change${action.markers.length == 1 ? '' : 's'}',
         if (note != null) 'Update the AI note',
+        if (swing != null) 'Swing ${swing.label}',
+      ].join('; '));
+    case 'caw_set_swing':
+      final swing = AgentSwing.parse(a['swing']);
+      final project = a['project'], ids = a['ids'];
+      if (project != null && project is! bool) throw ArgumentError('project is true or false');
+      if (ids != null && (ids is! List || ids.length > 64 || ids.any((x) => x is! String || x.isEmpty))) {
+        throw ArgumentError('ids is a list of up to 64 node ids (tracks, clips or patterns)');
+      }
+      final list = ((ids as List?) ?? const []).cast<String>().toSet().toList();
+      if (project != true && list.isEmpty) throw ArgumentError('give project: true or ids');
+      if (project == true && swing.follow) throw ArgumentError('the song has nothing to follow: give "off" or an amount');
+      return (SetSwingAction(project: project == true, ids: list, swing: swing), [
+        if (project == true) 'Song swing ${swing.label}',
+        if (list.isNotEmpty) 'Swing ${swing.label} on ${list.length == 1 ? list.single : '${list.length} parts'}',
       ].join('; '));
     case 'caw_delete':
       final ids = a['ids'];

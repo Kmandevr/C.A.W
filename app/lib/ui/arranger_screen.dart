@@ -74,6 +74,8 @@ import 'glass.dart';
 import 'key_router.dart';
 import 'midi_file_actions.dart';
 import 'arranger_screen/project_settings.dart';
+import 'swing_control.dart';
+import '../model/swing.dart';
 
 part 'arranger_screen/arrange_input.dart';
 part 'arranger_screen/arrange_layout.dart';

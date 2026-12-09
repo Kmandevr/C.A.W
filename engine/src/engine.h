@@ -1013,6 +1013,9 @@ private:
         std::shared_ptr<const Pattern> pattern;  // the last version that parsed
         std::string error;
         int line = 0, col = 0;
+        SwingSetting swing;  // the pattern's own swing setting
+        // `pattern` as it plays with each swing used (Swing::key() + "@" + its length), built once (swing.h)
+        std::map<std::string, std::shared_ptr<const Pattern>> swung;
     };
     struct LayerState {
         int slot = -1;

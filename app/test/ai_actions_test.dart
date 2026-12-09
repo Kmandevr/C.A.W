@@ -49,7 +49,7 @@ void main() {
     expect(((c['loop'] as Map)['end'] as Map)['bar'], 4);
     expect(((c['timeSelection'] as Map)['end'] as Map)['beat'], 3.0);
     final sel = c['selection'] as Map;
-    expect(sel['tracks'], [{'id': node('track', 'drums'), 'name': 'Drums'}]);
+    expect(sel['tracks'], [{'id': node('track', 'drums'), 'name': 'Drums', 'swing': 'straight'}]);
     final clip = (sel['clips'] as List).single as Map;
     expect(clip['id'], node('clip', 'clip1'));
     expect(clip['pattern'], node('pattern', 'pat'));

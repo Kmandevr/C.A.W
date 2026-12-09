@@ -2033,6 +2033,7 @@ void Engine::runInstrument(Slot& s, int m, const TrackClock& c) noexcept {
     ChainTime time{c.g, c.stepLen, c.touchEpoch, c.bpm, static_cast<uint32_t>(c.beatsPerBar), c.playing && !c.previewChunk};
     time.song = c.song;  // the tempo map at the playhead (1.0.3)
     time.steps = c.timeConstant ? nullptr : c.steps;  // the chunk's song steps (from c.g)
+    if (s.pat) time.swingAmount = s.pat->swingAmount, time.swingGrid = s.pat->swingGrid;
     // The track clock's loop (an audio track pre-rolls the loop's start by it) and whether it renders ahead (no device
     // input then): live, what the Engine sets its LiveAudio to for the chunk; ahead, the producer's own.
     time.loopKnown = true;

@@ -15,14 +15,15 @@ constexpr size_t kMaxProjectComponents = 256;  // native component instances in 
 constexpr int64_t kMaxCompensationFrames = 1 << 15;  // latency compensation up to about 0.7 s at 48 kHz
 
  // An upper bound on the bytes compileArrangement builds, so a huge looping clip is refused before it is expanded.
+// `sources`: each clip's pattern as it plays (swung or not; null when it has none), in clip order.
 double arrangementBytes(const std::vector<ClipSpec>& clips,
-    const std::map<std::string, std::shared_ptr<const Pattern>>& sources, int beatsPerBar) {
+    const std::vector<std::shared_ptr<const Pattern>>& sources, int beatsPerBar) {
     double total = 0;
-    for (const ClipSpec& clip : clips) {
+    for (size_t k = 0; k < clips.size(); ++k) {
+        const ClipSpec& clip = clips[k];
         if (clip.mute) continue;
-        const auto found = sources.find(clip.pattern);
-        if (found == sources.end() || !found->second || found->second->notes.empty()) continue;
-        const Pattern& src = *found->second;
+        if (!sources[k] || sources[k]->notes.empty()) continue;
+        const Pattern& src = *sources[k];
         const double sourceLength = clip.loopSteps > 0 ? clip.loopSteps : std::max(1, src.steps(beatsPerBar));
         const double passes = clip.loop ? 2.0 + std::floor(clip.lengthSteps / sourceLength) : 1.0;
         double ratchets = 0;
@@ -35,17 +36,20 @@ double arrangementBytes(const std::vector<ClipSpec>& clips,
  // Compile clip instances off the audio thread into one immutable, absolute-time event stream.
 std::shared_ptr<const Pattern> compileArrangement(
     const std::vector<ClipSpec>& clips,
-    const std::map<std::string, std::shared_ptr<const Pattern>>& sources,
+    const std::vector<std::shared_ptr<const Pattern>>& sources,
     int beatsPerBar,
-    int projectLengthSteps) {
+    int projectLengthSteps,
+    const Swing& trackSwing) {
     auto out = std::make_shared<Pattern>();
     out->name = "Arrangement";
     out->lengthSteps = projectLengthSteps;
-    for (const ClipSpec& clip : clips) {
+    out->swingAmount = trackSwing.amount;
+    out->swingGrid = trackSwing.grid;
+    for (size_t k = 0; k < clips.size(); ++k) {
+        const ClipSpec& clip = clips[k];
         if (clip.mute) continue;  // a muted clip plays nothing; the layer still follows the arrangement
-        const auto found = sources.find(clip.pattern);
-        if (found == sources.end() || !found->second) continue;
-        const Pattern& src = *found->second;
+        if (!sources[k]) continue;
+        const Pattern& src = *sources[k];
         if (src.notes.empty()) continue;  // nothing to place, however often the clip repeats it
         // The clip's own loop point (0: the pattern's length): notes past it never play, and a loop past the
         // pattern's end plays silence up to it before repeating.
@@ -640,6 +644,7 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
         if (it == modules_.end() || st.source != m.source || (!st.pattern && st.error.empty())) {
             PatternResult r = parsePattern(m.source);
             st.source = m.source;
+            st.swung.clear();
             if (r.pattern) {
                 st.pattern = r.pattern;
                 st.error.clear();
@@ -651,6 +656,7 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
             }
         }
         if (!st.error.empty()) allOk = false;
+        st.swing = m.swing;
         next[m.id] = std::move(st);
     }
     modules_ = std::move(next);
@@ -675,6 +681,23 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
         // versions (ArmedVersion); an export never does.
         bool armed = false;
         const MidiOutSpec* midiOut = nullptr;  // a MIDI-out layer (API 47): its notes go out as MIDI, not to an instrument
+        const SwingSetting* swing = nullptr;   // the layer's own swing setting (null: the song's)
+    };
+    // A pattern as it plays with the swing in effect for it (nearest first: the clip's, the pattern's, the track's,
+    // the song's; swing.h), built once per pattern and swing and kept with the module; `key` gets the swing's text.
+    auto swungPattern = [&](ModuleState& module, const SwingSetting* clip, const SwingSetting* layer,
+                            std::string& key) -> std::shared_ptr<const Pattern> {
+        key.clear();
+        if (!module.pattern) return nullptr;
+        const Swing swing = resolveSwing({clip, &module.swing, layer, &p.swing});
+        if (!swing.on()) return module.pattern;
+        const int limit = module.pattern->steps(p.beatsPerBar);
+        key = swing.key() + "@" + std::to_string(limit);
+        auto found = module.swung.find(key);
+        if (found != module.swung.end()) return found->second;
+        auto built = swingPattern(*module.pattern, swing, limit);
+        module.swung.emplace(key, built);
+        return built;
     };
     std::vector<Want> wants;
     int order = 0;
@@ -691,6 +714,7 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
         wants.back().armed = !offline && !l.folder && track && track->input.present && track->input.armed &&
                              track->input.monitor != 0;
         wants.back().midiOut = l.hasMidiOut && !l.folder ? &l.midiOut : nullptr;
+        wants.back().swing = &l.swing;
     }
 
     // Pass 1: whether each layer plays (a track needs an instrument), its notes, and its slot.
@@ -746,17 +770,20 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
         // Arrangement clips are compiled into an immutable absolute-time event stream here,
         // on the control thread. A layer still plays them on one instrument through one chain.
         if (!w.clips.empty() && pl.track) {
-            pl.arrangementSig = std::to_string(p.beatsPerBar) + "|" + std::to_string(p.loopSteps()) + "|";
-            std::map<std::string, std::shared_ptr<const Pattern>> sources;
-            for (const auto& [moduleId, module] : modules_)
-                if (module.pattern) sources.emplace(moduleId, module.pattern);
+            pl.arrangementSig = std::to_string(p.beatsPerBar) + "|" + std::to_string(p.loopSteps()) + "|" +
+                resolveSwing({w.swing, &p.swing}).key() + "|";
+            std::vector<std::shared_ptr<const Pattern>> sources;  // each clip's pattern as it plays (swung)
+            sources.reserve(w.clips.size());
             for (const ClipSpec& clip : w.clips) {
                 pl.arrangementSig += clip.id + "|" + clip.pattern + "|" + std::to_string(clip.startSteps) + "|" +
                     std::to_string(clip.lengthSteps) + "|" + std::to_string(clip.sourceOffsetSteps) + "|" +
                     std::to_string(clip.loopSteps) + "|" + (clip.loop ? "1" : "0") + (clip.mute ? "m" : "") + "|";
                 auto source = modules_.find(clip.pattern);
+                std::string swingKey;
+                sources.push_back(source != modules_.end() ? swungPattern(source->second, &clip.swing, w.swing, swingKey)
+                                                           : nullptr);
                 if (source != modules_.end()) pl.arrangementSig += source->second.source;
-                pl.arrangementSig += "\x1e";
+                pl.arrangementSig += "|" + swingKey + "\x1e";
             }
             // The expanded clips are project state: refuse them, before building them, past the budget left after
             // the project so far. Building takes about three times the result (vectors grow by doubling and the sort
@@ -776,7 +803,7 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
                     previous->second.pattern) {
                     pl.pattern = previous->second.pattern;
                 } else {
-                    pl.pattern = compileArrangement(w.clips, sources, p.beatsPerBar, p.loopSteps());
+                    pl.pattern = compileArrangement(w.clips, sources, p.beatsPerBar, p.loopSteps(), resolveSwing({w.swing, &p.swing}));
                 }
                 pl.w.steps = 0;  // arrangement follows the project transport, not an individual clip loop
                 layerStateBytes = static_cast<uint64_t>(std::ceil(expanded));
@@ -784,8 +811,9 @@ std::string Engine::setProjectImpl(const ProjectSpec& p, bool offline) {
         } else if (!w.pattern.empty() && pl.track) {
             auto it = modules_.find(w.pattern);
             if (it != modules_.end() && it->second.pattern) {
-                pl.pattern = it->second.pattern;
-                pl.w.steps = pl.pattern->steps(p.beatsPerBar);
+                std::string swingKey;
+                pl.pattern = swungPattern(it->second, nullptr, w.swing, swingKey);
+                pl.w.steps = it->second.pattern->steps(p.beatsPerBar);
             } else {
                 warnings["project"].push_back("layer '" + w.id + "': pattern '" + w.pattern +
                                               "' is missing or has an error, so it plays without one");
