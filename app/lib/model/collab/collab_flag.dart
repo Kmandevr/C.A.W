@@ -1,5 +1,5 @@
-// The hidden switch for live collaboration's UI: off in every build until switch-on, on only in a build made with
-// `--dart-define=CAW_COLLAB=true` (or under a test's override). Nothing a user can set turns it on.
+// The switch for live collaboration's UI: on in a build made with `--dart-define=CAW_COLLAB=true` (the Android and
+// Windows release builds since the switch-on of 2026-12-04) or under a test's override. Nothing a user can set changes it.
 abstract final class CollabFlag {
   static const bool _built = bool.fromEnvironment('CAW_COLLAB');
 
