@@ -24,6 +24,7 @@ Implemented UI/workflow foundations include:
 - Mixer controls for tracks and master output; engine diagnostics (in the Play build there is no Updates card, and the privacy, feedback and My data pages reach the relay through the companion link when one is present, [companion protocol](companion-protocol.md); with copyable Display modes and Audio clock blocks: [app](app.md), Frame rate), What's new (the bundled changelog, also shown once after an update), Privacy (telemetry, My data) and Send feedback in Settings › About and beta, whose version row carries the startup screen's open-alpha line.
 - Track/folder volume-pan automation.
 - The live session UI (session sheet, consent, presence marks), hidden behind the collaboration flag until switch-on ([app](app.md), "The live session UI").
+- The control kit's value field and one edit menu (2026-12-09, `lib/ui/kit/`; the menu on the long-press menu helper and glass sheet): built and tested, used by no screen until the rework ([UI design](ui.md#control-kit)).
 - The AI connector's screens (2026-12-08): Settings › AI, the project menu's AI helper… sheet, the permission bottom sheet over any screen and the AI activity panel (a bottom panel on phones, a side panel on wide screens, its button in the status row and transports), on the first control kit pieces (`lib/ui/kit/`; [AI connector](ai-connector.md#screens), [UI design](ui.md#control-kit)).
 - Freeze, Unfreeze and Bounce to audio from the track and clip hold menus (1.0.5, [app](app.md)).
 - Export of WAV loop/free-length/one-shot/wavetable outputs and MIDI patterns, with profiles, history and an in-memory queue; saving copies the finished file to the picked place in chunks. The Music video sheet (Export page and project menu) renders the arrangement as an MP4, cut by an auto director or edited as shots on a lane with layouts, looks, effects, transitions, camera moves, text and images, in Shots, Look, Text & media and Export tabs with a pinned export bar ([app](app.md)).
@@ -50,7 +51,7 @@ The owner's UI redesign (2026-11-04) is specified in the private UI plan, with s
 
 - Correlation, phase and loudness meters: there are only peak meters (dB) and scopes.
 - A VCA group screen (the engine and model hold VCA groups since 2026-11-27, [app](app.md); the look waits for the owner, Hub #35).
-- Screens for general routing (output overrides, sends into tracks, feedback sends; the model holds them since 2026-11-18, [app](app.md) Routing), parallel mixer paths and master effect chains. Sends to buses and sidechain keys have screens.
+- Screens for the rest of general routing (sends into tracks, feedback sends; the model holds them since 2026-11-18, [app](app.md) Routing), parallel mixer paths and master effect chains. Sends to buses, sidechain keys and a track's output (the routing view's picker: a bus or the master) have screens.
 - Input health shows only as the *Microphone in use by another app* note in place of the input meters (`audio_input_ui.dart`); background playback has no in-app control beyond the Android notification.
 - Multisample mapping and authoring beyond the sampler's zones (the sample editor and Slice to MIDI are built, batch 1.0.4: [app](app.md)).
 - USB/Bluetooth MIDI device discovery/connection, controller mapping and live Engine voice routing.

@@ -226,7 +226,7 @@ Future<T?> showGlassSheet<T>({
     // The sheet's surface reaches the screen's edge; its content stays clear of the system navigation bar (the app
     // draws edge to edge), so a sheet's last row or button is never under it.
     builder: glass
-        ? (c) => _GlassSheet(handle: showDragHandle, child: SafeArea(top: false, child: builder(c)))
+        ? (c) => GlassSheetSurface(handle: showDragHandle, child: SafeArea(top: false, child: builder(c)))
         : (c) => SafeArea(top: false, child: builder(c)),
   );
 }
@@ -271,8 +271,10 @@ Decoration _unblurred(double radius, BorderSide side, {bool top = false}) => sur
       ),
     );
 
-class _GlassSheet extends StatelessWidget {
-  const _GlassSheet({required this.child, this.handle = false});
+/// A bottom sheet's frosted surface (top corners shaped, an optional drag handle): what [showGlassSheet] draws, for a
+/// sheet shown some other way (the kit's menus).
+class GlassSheetSurface extends StatelessWidget {
+  const GlassSheetSurface({super.key, required this.child, this.handle = false});
 
   final Widget child;
   final bool handle;

@@ -1,5 +1,6 @@
 // Long-press menus (owner, 2026-11-09): a compact glass list near the finger, or a Bitwig-style ring as a setting;
-// grouped into sections, numbers with a big slider, a type-in field and a reset (owner, 2026-11-11).
+// grouped into sections, numbers with a big slider, a type-in field and a reset (owner, 2026-11-11); the kit's
+// layout (owner, 2026-12-08): a glass bottom sheet on a phone, a popover with shortcut hints elsewhere.
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -8,18 +9,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../model/settings.dart';
+import '../adaptive_sheet.dart' show sheetBelowWidth;
 import '../glass.dart';
 import '../motion.dart';
 import '../panel_motion.dart';
 import '../theme.dart';
+import '../tokens.dart';
 
 /// One entry of a long-press menu: an icon and a short name, optionally ticked, disabled or destructive. Entries
 /// with a [section] are grouped under its header in the list (the ring keeps their order); a [number] entry edits a
-/// value in place instead of closing the menu.
+/// value in place instead of closing the menu. The kit's layout ([MenuLayout.sheetOrPopover]) also shows a
+/// [shortcut] and a line above a [divided] entry.
 @immutable
 class MenuAction<T> {
   const MenuAction(this.value, this.label, this.icon,
-      {this.enabled = true, this.danger = false, this.checked = false, this.hint, this.section, this.number});
+      {this.enabled = true, this.danger = false, this.checked = false, this.hint, this.section, this.number,
+      this.shortcut, this.divided = false});
   final T value;
   final String label;
   final IconData icon;
@@ -34,7 +39,20 @@ class MenuAction<T> {
   /// A value this entry edits: a big slider, a type-in field and a reset in the list; the ring opens the same
   /// editor over itself.
   final MenuNumber? number;
+
+  /// The keys that do the same, shown on the right in the popover (not in the phone's sheet).
+  final String? shortcut;
+
+  /// A separator line above this entry.
+  final bool divided;
 }
+
+/// Where a menu opens. [nearFinger]: the long-press list (or the ring, as the setting says) beside the finger.
+/// [sheetOrPopover] (the control kit's menus, owner 2026-12-08): on a phone a glass bottom sheet with a handle
+/// (dragged down, it closes) and the title as a dim subtitle; wider, a glass popover at the pointer with 38 dp rows
+/// (48 dp when a finger opened it) and the entries' shortcuts. Arrow keys move between entries, Enter picks one,
+/// Esc closes; the style setting does not apply.
+enum MenuLayout { nearFinger, sheetOrPopover }
 
 /// A number a menu entry edits. [onChanged] follows the slider (null: only [onChangeEnd] applies it, for an edit
 /// that rebuilds the project); [onChangeEnd] runs when a drag ends, a typed value is entered or reset is pressed.
@@ -74,28 +92,47 @@ List<Object> _rowsOf<T>(List<MenuAction<T>> actions) {
 /// Opened by a finger's hold ([HoldToMove.start] just before), the menu sits in the overlay rather than on a new
 /// route, so the finger that is still down keeps its gesture: moving on closes the menu and moves the item (owner,
 /// 2026-11-12). It looks and closes the same way: a tap outside, Esc, Back or a choice.
+///
+/// [layout] picks the long-press list or the kit's sheet or popover; [touch] says a finger opened it (bigger rows
+/// in the popover, no first entry focused), by default whether a hold did.
 Future<T?> showLongPressMenu<T>(BuildContext context,
     {required Offset at, required List<MenuAction<T>> actions, LongPressMenuStyle style = LongPressMenuStyle.list,
-    String? title}) {
+    String? title, MenuLayout layout = MenuLayout.nearFinger, bool? touch}) {
   final held = HoldToMove._opens;
   HoldToMove._opens = false;
   if (actions.isEmpty) return Future.value(null);
   Motion.tick();
-  final barrier = Colors.black.withValues(alpha: style == LongPressMenuStyle.ring ? 0.25 : 0.08);
-  Widget menu() => style == LongPressMenuStyle.ring
-      ? _RingMenu<T>(at: at, actions: actions, title: title)
-      : _ListMenu<T>(at: at, actions: actions, title: title);
-  if (held) return _showHeldMenu<T>(context, menu: menu, barrier: barrier);
+  final kit = layout == MenuLayout.sheetOrPopover;
+  final sheet = kit && MediaQuery.sizeOf(context).width < sheetBelowWidth;
+  final barrier = sheet
+      ? Colors.black.withValues(alpha: 0.45)
+      : kit ? Colors.transparent : Colors.black.withValues(alpha: style == LongPressMenuStyle.ring ? 0.25 : 0.08);
+  Widget menu() => kit
+      ? _KitMenu<T>(at: at, actions: actions, title: title, sheet: sheet, touch: touch ?? held)
+      : style == LongPressMenuStyle.ring
+          ? _RingMenu<T>(at: at, actions: actions, title: title)
+          : _ListMenu<T>(at: at, actions: actions, title: title);
+  if (held) return _showHeldMenu<T>(context, menu: menu, barrier: barrier, sheet: sheet);
   return showGeneralDialog<T>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Close menu',
     barrierColor: barrier,
-    transitionDuration: Motion.fade(Motion.small, Motion.of(context)),
+    transitionDuration: Motion.fade(sheet ? Motion.panel : Motion.small, Motion.of(context)),
     pageBuilder: (context, _, _) => _MenuClose<T>(close: (v) => Navigator.of(context).pop(v), child: menu()),
-    // In and out with the theme's entrance and exit kinds; a tap outside or Esc runs the exit too.
-    transitionBuilder: (context, animation, _, child) => popupTransition(context, animation, child),
+    // In and out with the theme's entrance and exit kinds (a sheet rises); a tap outside or Esc runs the exit too.
+    transitionBuilder: (context, animation, _, child) =>
+        sheet ? _sheetTransition(context, animation, child) : popupTransition(context, animation, child),
   );
+}
+
+/// A sheet's way in and out: it rises from the bottom edge with full motion, fades with Reduced.
+Widget _sheetTransition(BuildContext context, Animation<double> animation, Widget child) {
+  if (Motion.of(context) != MotionLevel.full) return FadeTransition(opacity: animation, child: child);
+  return SlideTransition(
+    position: Tween(begin: const Offset(0, 1), end: Offset.zero).animate(CurvedAnimation(parent: animation,
+        curve: EditMotion.curveOr(Curves.easeOutCubic), reverseCurve: EditMotion.exitCurve)),
+    child: child);
 }
 
 /// How a menu's entries close it with their value: its route's pop, or the held menu's own exit.
@@ -120,7 +157,8 @@ bool get longPressMenuOpen => _closeHeld != null;
 /// motion setting).
 void closeLongPressMenu() => _closeHeld?.call();
 
-Future<T?> _showHeldMenu<T>(BuildContext context, {required Widget Function() menu, required Color barrier}) {
+Future<T?> _showHeldMenu<T>(BuildContext context,
+    {required Widget Function() menu, required Color barrier, bool sheet = false}) {
   final done = Completer<T?>();
   final overlay = Overlay.of(context, rootOverlay: true);
   final route = ModalRoute.of(context);
@@ -138,7 +176,8 @@ Future<T?> _showHeldMenu<T>(BuildContext context, {required Widget Function() me
     if (identical(_closeHeld, closer)) _closeHeld = null;
     done.complete(v);
   }
-  entry = OverlayEntry(builder: (_) => _HeldMenu<T>(key: key, barrier: barrier, onClosed: closed, child: menu()));
+  entry = OverlayEntry(builder: (_) => _HeldMenu<T>(key: key, barrier: barrier, sheet: sheet, onClosed: closed,
+      child: menu()));
   // Back closes the menu first, as it would a menu's route.
   if (route != null) {
     back = LocalHistoryEntry(impliesAppBarDismissal: false, onRemove: () {
@@ -154,8 +193,9 @@ Future<T?> _showHeldMenu<T>(BuildContext context, {required Widget Function() me
 
 /// A held menu over the page: a barrier that closes it on a tap, Esc to close, and the popup's way in and out.
 class _HeldMenu<T> extends StatefulWidget {
-  const _HeldMenu({super.key, required this.barrier, required this.onClosed, required this.child});
+  const _HeldMenu({super.key, required this.barrier, required this.onClosed, required this.child, this.sheet = false});
   final Color barrier;
+  final bool sheet;
   final void Function(T? value) onClosed;
   final Widget child;
 
@@ -183,7 +223,7 @@ class _HeldMenuState<T> extends State<_HeldMenu<T>> with SingleTickerProviderSta
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_in.status != AnimationStatus.dismissed || _closing) return;
-    final d = Motion.fade(Motion.small, Motion.of(context));
+    final d = Motion.fade(widget.sheet ? Motion.panel : Motion.small, Motion.of(context));
     _in.duration = d;
     d == Duration.zero ? _in.value = 1 : _in.forward();
   }
@@ -193,7 +233,7 @@ class _HeldMenuState<T> extends State<_HeldMenu<T>> with SingleTickerProviderSta
     _closing = true;
     final before = _before;
     if (_focus.hasFocus && before != null && before.context != null) before.requestFocus();
-    final d = Motion.fade(Motion.small, Motion.of(context));
+    final d = Motion.fade(widget.sheet ? Motion.panel : Motion.small, Motion.of(context));
     if (d == Duration.zero) return widget.onClosed(value);
     _in.reverseDuration = d;
     _in.reverse().whenCompleteOrCancel(() => widget.onClosed(value));
@@ -221,7 +261,9 @@ class _HeldMenuState<T> extends State<_HeldMenu<T>> with SingleTickerProviderSta
         behavior: HitTestBehavior.opaque,
         onTap: () => close(null),
         child: FadeTransition(opacity: _in, child: ColoredBox(color: widget.barrier))))),
-      Positioned.fill(child: IgnorePointer(ignoring: _closing, child: popupTransition(context, _in, widget.child))),
+      Positioned.fill(child: IgnorePointer(ignoring: _closing, child: widget.sheet
+          ? _sheetTransition(context, _in, widget.child)
+          : popupTransition(context, _in, widget.child))),
     ])));
 }
 
@@ -373,6 +415,224 @@ class _ListMenu<T> extends StatelessWidget {
             ])),
             if (a.checked) const Icon(Icons.check, size: 16, color: Neon.green),
           ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// The kit's menu ([MenuLayout.sheetOrPopover]): a glass bottom sheet on a phone, a popover at [at] elsewhere.
+class _KitMenu<T> extends StatefulWidget {
+  const _KitMenu({required this.at, required this.actions, required this.sheet, required this.touch, this.title});
+  final Offset at;
+  final List<MenuAction<T>> actions;
+  final String? title;
+  final bool sheet, touch;
+
+  static const width = 256.0, row = 38.0, touchRow = 48.0, header = 24.0, numberRow = 104.0, line = 9.0;
+
+  @override
+  State<_KitMenu<T>> createState() => _KitMenuState<T>();
+}
+
+class _KitMenuState<T> extends State<_KitMenu<T>> {
+  // One focus node per entry a key can reach (enabled, not a number); the rest have none.
+  late final List<FocusNode?> _nodes = [
+    for (final a in widget.actions)
+      a.enabled && a.number == null ? FocusNode(debugLabel: 'menu ${a.label}') : null,
+  ];
+  final _menuFocus = FocusNode(debugLabel: 'kit menu');
+  double _drag = 0;
+  bool _dragging = false;
+
+  bool get _sheet => widget.sheet;
+  // Finger-sized rows in the sheet and when a finger opened the popover.
+  double get _row => _sheet || widget.touch ? _KitMenu.touchRow : _KitMenu.row;
+  double get _side => _sheet ? Space.l : 14;
+
+  @override
+  void initState() {
+    super.initState();
+    // Opened by a mouse or a key, the first entry takes the keyboard (Enter picks it); a finger focuses nothing.
+    if (!widget.touch) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final first = _nodes.whereType<FocusNode>().firstOrNull;
+        (first ?? _menuFocus).requestFocus();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final n in _nodes) {
+      n?.dispose();
+    }
+    _menuFocus.dispose();
+    super.dispose();
+  }
+
+  KeyEventResult _key(FocusNode _, KeyEvent e) {
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
+    if (e.logicalKey == LogicalKeyboardKey.escape) {
+      _MenuClose.of<T>(context, null);
+      return KeyEventResult.handled;
+    }
+    final down = e.logicalKey == LogicalKeyboardKey.arrowDown, up = e.logicalKey == LogicalKeyboardKey.arrowUp;
+    if (!down && !up) return KeyEventResult.ignored;
+    final nodes = _nodes.whereType<FocusNode>().toList();
+    if (nodes.isEmpty) return KeyEventResult.handled;
+    final i = nodes.indexWhere((n) => n.hasFocus);
+    final next = i < 0 ? (down ? 0 : nodes.length - 1) : (i + (down ? 1 : -1) + nodes.length) % nodes.length;
+    nodes[next].requestFocus();
+    return KeyEventResult.handled;
+  }
+
+  double _height(MenuAction<T> a) =>
+      (a.number != null ? _KitMenu.numberRow : _row + (a.hint != null && !a.enabled ? 12 : 0)) +
+      (a.divided ? _KitMenu.line : 0);
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = _rowsOf(widget.actions);
+    var i = 0;
+    final list = <Widget>[];
+    for (final r in rows) {
+      if (r is String) {
+        list.add(_header(r));
+        continue;
+      }
+      final a = r as MenuAction<T>;
+      if (a.divided) list.add(_line());
+      list.add(a.number != null
+          ? SizedBox(height: _KitMenu.numberRow,
+              child: MenuNumberEditor(label: a.label, icon: a.icon, number: a.number!, enabled: a.enabled))
+          : _item(context, a, _nodes[i]));
+      i++;
+    }
+    final subtitle = widget.title == null ? null : Padding(
+      padding: _sheet ? EdgeInsets.fromLTRB(_side, 0, _side, Space.s) : EdgeInsets.fromLTRB(_side, 8, _side, 4),
+      child: Text(widget.title!, key: const ValueKey('kit-menu-subtitle'), maxLines: 1, overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: TypeScale.label, color: Neon.dim)));
+    return Focus(focusNode: _menuFocus, onKeyEvent: _key, child: Material(
+      type: MaterialType.transparency,
+      child: _sheet ? _sheetBody(context, subtitle, list) : _popover(context, subtitle, list, rows)));
+  }
+
+  Widget _popover(BuildContext context, Widget? subtitle, List<Widget> list, List<Object> rows) {
+    final screen = MediaQuery.sizeOf(context);
+    final pad = MediaQuery.paddingOf(context);
+    final content = rows.fold<double>(0, (h, r) => h + switch (r) {
+      String _ => _KitMenu.header,
+      MenuAction<T> a => _height(a),
+      _ => 0,
+    });
+    final height = math.min(screen.height - pad.vertical - 16, content + (subtitle == null ? 0 : 32) + 8);
+    // At the pointer, kept on screen; above it when there is no room below.
+    var left = widget.at.dx;
+    if (left + _KitMenu.width > screen.width - 8) left = screen.width - 8 - _KitMenu.width;
+    var top = widget.at.dy;
+    if (top + height > screen.height - pad.bottom - 8) top = widget.at.dy - height;
+    left = math.max(8.0, left);
+    top = math.max(pad.top + 8, top);
+    return Stack(children: [
+      Positioned(left: left, top: top, width: _KitMenu.width, height: height, child: GlassOverlay(
+        key: const ValueKey('kit-menu-popover'),
+        radius: Radii.m,
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          ?subtitle,
+          Expanded(child: ListView(padding: EdgeInsets.zero, children: list)),
+        ]),
+      )),
+    ]);
+  }
+
+  Widget _sheetBody(BuildContext context, Widget? subtitle, List<Widget> list) {
+    final screen = MediaQuery.sizeOf(context);
+    void end(double velocity) {
+      // Dragged far enough down, or flung, it closes; otherwise it settles back.
+      if (_drag > 60 || velocity > 700) {
+        _MenuClose.of<T>(context, null);
+      } else {
+        setState(() {
+          _dragging = false;
+          _drag = 0;
+        });
+      }
+    }
+    return Align(alignment: Alignment.bottomCenter, child: ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: screen.height * 0.8),
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(end: _drag),
+        duration: _dragging ? Duration.zero : Motion.fade(Motion.small, Motion.of(context)),
+        builder: (context, dy, child) => Transform.translate(offset: Offset(0, dy), child: child),
+        child: GlassSheetSurface(key: const ValueKey('kit-menu-sheet'), child: SafeArea(top: false, child: Column(
+          mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            // The handle: dragged down, the sheet follows the finger and closes.
+            GestureDetector(
+              key: const ValueKey('kit-menu-handle'),
+              behavior: HitTestBehavior.opaque,
+              onVerticalDragStart: (_) => setState(() => _dragging = true),
+              onVerticalDragUpdate: (d) => setState(() => _drag = math.max(0, _drag + d.delta.dy)),
+              onVerticalDragEnd: (d) => end(d.primaryVelocity ?? 0),
+              onVerticalDragCancel: () => end(0),
+              child: SizedBox(height: 24, child: Center(child: Container(width: 32, height: 4,
+                decoration: BoxDecoration(color: Neon.dim, borderRadius: BorderRadius.circular(2))))),
+            ),
+            ?subtitle,
+            Flexible(child: ListView(shrinkWrap: true, padding: const EdgeInsets.only(bottom: Space.s), children: list)),
+          ]))),
+      ),
+    ));
+  }
+
+  Widget _header(String text) => SizedBox(height: _KitMenu.header, child: Padding(
+    padding: EdgeInsets.fromLTRB(_side, 8, _side, 0),
+    child: Row(children: [
+      Text(text.toUpperCase(), key: ValueKey('menu-section-$text'),
+        style: const TextStyle(color: Neon.blue, fontSize: 9, letterSpacing: 1.2, fontWeight: FontWeight.w800)),
+      const SizedBox(width: 6),
+      Expanded(child: Container(height: 1, color: Neon.dim.withValues(alpha: 0.25))),
+    ])));
+
+  Widget _line() => Padding(
+    padding: EdgeInsets.symmetric(horizontal: _side, vertical: 4),
+    child: Container(height: 1, color: Neon.line));
+
+  Widget _item(BuildContext context, MenuAction<T> a, FocusNode? node) {
+    final color = a.danger ? Neon.pink : Neon.text;
+    final hover = Neon.ink.withValues(alpha: 0.07);
+    final shortcut = a.shortcut != null && !_sheet;
+    return Opacity(
+      opacity: a.enabled ? 1 : 0.38,
+      child: InkWell(
+        key: ValueKey('menu-item-${a.label}'),
+        focusNode: node,
+        canRequestFocus: a.enabled,
+        focusColor: hover,
+        hoverColor: hover,
+        onTap: a.enabled ? () => _MenuClose.of<T>(context, a.value) : null,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: _row),
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: _side),
+            child: Row(children: [
+              Icon(a.icon, size: 20, color: a.danger ? Neon.pink : Neon.dim),
+              const SizedBox(width: Space.m),
+              Expanded(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(a.label, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: _sheet ? TypeScale.body : 13, color: color)),
+                if (!a.enabled && a.hint != null)
+                  Text(a.hint!, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 9, color: Neon.dim)),
+              ])),
+              if (a.checked) const Icon(Icons.check, size: 16, color: Neon.green),
+              if (shortcut) Padding(padding: const EdgeInsets.only(left: Space.s), child: Text(a.shortcut!,
+                key: ValueKey('menu-shortcut-${a.label}'),
+                style: const TextStyle(fontFamily: Neon.mono, fontSize: 11, color: Neon.dim))),
+            ]),
+          ),
         ),
       ),
     );
