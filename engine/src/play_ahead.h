@@ -77,6 +77,9 @@ struct AheadTrack {
     std::atomic<int> producing{0};
     // The callback waits for the thread's chunk to take the next one itself: the thread starts no chunk meanwhile.
     std::atomic<bool> callbackWants{false};
+    // A group member split off waits for the producer to be in no chunk (Engine::aheadGroupDetach): the thread starts
+    // none meanwhile (its own flag: the catch-up rewrites callbackWants every chunk).
+    std::atomic<bool> detachWants{false};
     // A producer thread holds the track for its batch (PlayAhead::service): with several threads, one renders it at a time.
     std::atomic<bool> serving{false};
     int behind = 0;  // the callback's: chunks it rendered for the group after its ring had grown (the thread behind)
@@ -570,6 +573,7 @@ struct AheadTrack {
         stageCatchSeen = stageCatchAt = -1;
         stageCatchLeft = stageCatchRun = 0;
         callbackWants.store(false, std::memory_order_relaxed);
+        detachWants.store(false, std::memory_order_relaxed);
         chunkNsMost.store(0, std::memory_order_relaxed);
         member[0] = this;
         take = 0;

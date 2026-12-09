@@ -542,6 +542,72 @@ TEST(play_ahead_routed_fader_of_a_feeding_member_brings_back_only_what_it_feeds)
     CHECK(std::fabs(ea - el) <= 0.25 * el);
 }
 
+// A fader move while the group drains (an edit's drain: its rings play out) splits at once all the same: what the
+// lead feeds comes back within a callback or two, its rings faded out and live faded in, never silent until the drain
+// ends and then back at full level with no fade (a click). The rest still drain and come back at their rings' end.
+TEST(play_ahead_routed_fader_move_during_a_drain_splits_at_once) {
+    const ProjectSpec p = routedSong();
+    std::vector<uint64_t> backsAt(400, 0);
+    auto at = [&](Engine& e, int k) {
+        backsAt[static_cast<size_t>(k)] = e.aheadStats().handBacks;
+        if (k == 200) CHECK(e.playAheadIntent("pad", Engine::AheadIntent::Edit));
+        if (k == 201) e.setLayerMix("lead", 0.6, 0.3, false, false);
+    };
+    const std::vector<float> live = render(p, -1, 400, at);
+    const std::vector<float> ahead = render(p, 3000, 400, at);
+    // The split's 3 (low, song, rev) first, alone; then the drain's 5 at the rings' end.
+    const uint64_t base = backsAt[201];
+    int split = -1, drained = -1;
+    for (int k = 202; k < 400; ++k) {
+        const uint64_t b = backsAt[static_cast<size_t>(k)] - base;
+        if (split < 0 && b > 0) split = b == 3 ? k : 0;
+        if (drained < 0 && b > 3) drained = k;
+    }
+    std::printf("     split at callback %d, the rest drained at %d\n", split, drained);
+    CHECK(split > 0 && (sampleAt(split) - sampleAt(201)) / 2 <= 960);
+    CHECK(drained > split);
+    CHECK_EQ(backsAt[399] - base, uint64_t{8});
+    // No click: the largest step between samples stays near live's.
+    auto step = [&](const std::vector<float>& x) {
+        float most = 0;
+        for (size_t i = sampleAt(201) + 2; i < sampleAt(std::max(drained, 202) + 20); ++i) most = std::max(most, std::fabs(x[i] - x[i - 2]));
+        return most;
+    };
+    const float sl = step(live), sa = step(ahead);
+    std::printf("     largest step: live %g, ahead %g\n", sl, sa);
+    CHECK(sa <= 1.5f * sl);
+    const double el = energy(live, sampleAt(203), sampleAt(260)), ea = energy(ahead, sampleAt(203), sampleAt(260));
+    std::printf("     energy: live %g, ahead %g\n", el, ea);
+    CHECK(std::fabs(ea - el) <= 0.25 * el);
+}
+
+// A folder bus with no inserts only sums its inputs, as live does: split off by a child's fader move, it switches to
+// live on a chunk boundary with no fade, and the mix keeps the live bits throughout.
+TEST(play_ahead_routed_fader_into_a_plain_folder_keeps_the_live_bits) {
+    ProjectSpec p = cawtest::testSignalProject({}, 120, 2);
+    p.modules.push_back({"beat", "---\nkind: pattern\nlength: 16\n---\n0 C2 1 1\n4 D2 1 0.8\n8 C2 1 1\n12 D2 1 0.8\n"});
+    p.layers.push_back(folder("f"));
+    for (const char* id : {"a", "b"}) {
+        LayerSpec t = cawtest::testSignalNotesLayer(id, cawtest::Shape::Saw, "beat", {{"level", 0.2}});
+        t.parentId = "f";
+        p.layers.push_back(t);
+    }
+    Engine::AheadStats before, after;
+    auto at = [&](Engine& e, int k) {
+        if (k == 200) before = e.aheadStats();
+        if (k >= 200 && k < 230) e.setLayerMix("a", 0.9 - 0.02 * (k - 200), 0.0, false, false);
+        if (k == 300) after = e.aheadStats();
+    };
+    const std::vector<float> live = render(p, -1, 400, at);
+    const std::vector<float> ahead = render(p, 3000, 400, at);
+    const size_t d = firstDiff(live, ahead);
+    if (d != SIZE_MAX) std::printf("     first differing sample %zu of %zu\n", d, live.size());
+    CHECK(d == SIZE_MAX);
+    CHECK_EQ(before.tracks, 3);
+    CHECK_EQ(after.handBacks - before.handBacks, uint64_t{1});  // the folder alone
+    CHECK_EQ(after.tracks, 2);
+}
+
 // A feeding member's fader pulled to 0 (no mute): what it feeds comes back at once and the track itself goes silent
 // as live's does (its instrument stops: nothing rendered), every other member keeping its ring; raised again it plays
 // live, as live's, while the rest stay ahead. A folder bus at 0 keeps its ring (live runs its inserts on at 0 too):
