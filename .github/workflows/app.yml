@@ -120,7 +120,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Restore Flutter SDK
         id: flutter-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/flutter
           key: flutter-linux-${{ env.FLUTTER_VERSION }}-${{ env.FLUTTER_SHA_LINUX }}
@@ -133,7 +133,7 @@ jobs:
       - name: Add Flutter to PATH
         run: echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - name: Restore Dart packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.pub-cache
           key: pub-linux-${{ hashFiles('app/pubspec.lock') }}
@@ -161,7 +161,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Restore Flutter SDK
         id: flutter-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/flutter
           key: flutter-linux-${{ env.FLUTTER_VERSION }}-${{ env.FLUTTER_SHA_LINUX }}
@@ -174,7 +174,7 @@ jobs:
       - name: Add Flutter to PATH
         run: echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - name: Restore Dart packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.pub-cache
           key: pub-linux-${{ hashFiles('app/pubspec.lock') }}
@@ -188,7 +188,7 @@ jobs:
           fi
           ccache --max-size=500M
       - name: Restore native compiler cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
           key: ccache-linux-app-${{ hashFiles('engine/CMakeLists.txt', 'engine/src/**', 'engine/include/**', 'engine/platform/**') }}
@@ -252,7 +252,7 @@ jobs:
           cache: gradle  # Gradle's dependencies and wrapper, so a build doesn't fetch them again
       - name: Restore Flutter SDK
         id: flutter-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/flutter
           key: flutter-linux-${{ env.FLUTTER_VERSION }}-${{ env.FLUTTER_SHA_LINUX }}
@@ -265,7 +265,7 @@ jobs:
       - name: Add Flutter to PATH
         run: echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - name: Restore Dart packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.pub-cache
           key: pub-linux-${{ hashFiles('app/pubspec.lock') }}
@@ -273,7 +273,7 @@ jobs:
       # The Android SDK packages Gradle installs for the engine build (the pinned CMake and NDK), so they
       # aren't installed again every time.
       - name: Restore Android SDK packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             /usr/local/lib/android/sdk/cmake/3.22.1
@@ -287,7 +287,7 @@ jobs:
           ccache --max-size=500M
           echo "CAW_CCACHE=1" >> "$GITHUB_ENV"
       - name: Restore the native compiler cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
           key: ccache-android-${{ hashFiles('engine/CMakeLists.txt', 'engine/src/**', 'engine/include/**', 'engine/platform/**') }}
@@ -308,14 +308,14 @@ jobs:
       # exists the APK is built without the compiler, and says so.
       - name: Restore the packaged compiler
         id: package-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/compiler-package
           key: caw-compiler-package-llvm-23.1.5-${{ hashFiles('engine/compiler/**', 'engine/include/**', 'engine/CMakeLists.txt', 'engine/cmake/**') }}
       - name: Restore the compiler's LLVM build
         id: llvm-cache
         if: steps.package-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/llvm-install
           key: llvm-23.1.5-android-arm64-${{ hashFiles('engine/compiler/build-llvm.sh') }}
@@ -332,7 +332,7 @@ jobs:
             "$GITHUB_WORKSPACE" "$RUNNER_TEMP/compiler-package"
       - name: Save the packaged compiler
         if: steps.package-cache.outputs.cache-hit != 'true' && steps.llvm-cache.outputs.cache-hit == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/compiler-package
           key: ${{ steps.package-cache.outputs.cache-primary-key }}
@@ -348,7 +348,7 @@ jobs:
       # of this APK with a warning instead of failing it.
       - name: Restore cloudflared for Android
         id: tunnel-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/tunnel-package
           key: cloudflared-${{ env.CLOUDFLARED_VERSION }}-android-arm64-go${{ env.GO_VERSION }}-${{ hashFiles('app/android/cloudflared/*.sh', 'app/assets/legal/CLOUDFLARED-THIRD-PARTY.txt') }}
@@ -366,7 +366,7 @@ jobs:
           app/android/cloudflared/build.sh "$RUNNER_TEMP/android-ndk-r30" "$RUNNER_TEMP/tunnel-package"
       - name: Save cloudflared for Android
         if: steps.tunnel-build.outcome == 'success'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/tunnel-package
           key: ${{ steps.tunnel-cache.outputs.cache-primary-key }}
@@ -446,7 +446,7 @@ jobs:
           cache: gradle
       - name: Restore Flutter SDK
         id: flutter-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/flutter
           key: flutter-linux-${{ env.FLUTTER_VERSION }}-${{ env.FLUTTER_SHA_LINUX }}
@@ -459,13 +459,13 @@ jobs:
       - name: Add Flutter to PATH
         run: echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - name: Restore Dart packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.pub-cache
           key: pub-linux-${{ hashFiles('app/pubspec.lock') }}
           restore-keys: pub-linux-
       - name: Restore Android SDK packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             /usr/local/lib/android/sdk/cmake/3.22.1
@@ -478,7 +478,7 @@ jobs:
           ccache --max-size=500M
           echo "CAW_CCACHE=1" >> "$GITHUB_ENV"
       - name: Restore the native compiler cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ccache
           key: ccache-android-${{ hashFiles('engine/CMakeLists.txt', 'engine/src/**', 'engine/include/**', 'engine/platform/**') }}
@@ -508,7 +508,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Restore Flutter SDK
         id: flutter-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/flutter
           key: flutter-windows-${{ env.FLUTTER_VERSION }}-${{ env.FLUTTER_SHA_WINDOWS }}
@@ -524,7 +524,7 @@ jobs:
         shell: pwsh
         run: '"$env:RUNNER_TEMP\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8'
       - name: Restore Dart packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~\AppData\Local\Pub\Cache
           key: pub-windows-${{ hashFiles('app/pubspec.lock') }}
@@ -556,7 +556,7 @@ jobs:
       # (lib/platform/tunnel_binary.dart), checked by SHA-256 and cached by version.
       - name: Restore cloudflared for Windows
         id: tunnel-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/cloudflared
           key: cloudflared-${{ env.CLOUDFLARED_VERSION }}-windows-amd64-${{ env.CLOUDFLARED_WINDOWS_SHA256 }}
@@ -664,17 +664,17 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: caw-android-apk
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: caw-android-symbols
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: caw-windows-zip
       # caw-server and caw-mcp for each target, each in its own folder (server/caw-server-<target>/).
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: caw-server-*
           path: server
@@ -764,7 +764,7 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: caw-server-linux-*
           path: server
@@ -813,10 +813,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: caw-android-apk
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: caw-windows-zip
       - name: Replace the latest-main release

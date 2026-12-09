@@ -33,7 +33,7 @@ jobs:
           echo "FLUTTER_SHA_LINUX=$sha" >> "$GITHUB_ENV"
       - name: Restore Flutter SDK
         id: flutter-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/flutter
           key: flutter-linux-${{ env.FLUTTER_VERSION }}-${{ env.FLUTTER_SHA_LINUX }}
@@ -46,7 +46,7 @@ jobs:
       - name: Add Flutter to PATH
         run: echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - name: Restore Dart packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.pub-cache
           key: pub-linux-${{ hashFiles('app/pubspec.lock') }}
