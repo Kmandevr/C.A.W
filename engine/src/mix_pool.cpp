@@ -152,19 +152,20 @@ bool MixPool::claimOne(uint32_t lane) noexcept {
                 const int64_t t0 = nowNs();
                 task_(context_, index);
                 const int64_t ran = nowNs() - t0;
+                if (!offloaded) workerNs_.fetch_add(ran, std::memory_order_relaxed);
+                workerTasks_.fetch_add(1, std::memory_order_relaxed);
+                done_.fetch_add(1, std::memory_order_release);
                 if (offloaded) {
-                    // The core it ran on, read after the task (a cheap call): did the offload reach a fast core?
-                    tuning::CoreKind k = static_cast<tuning::CoreKind>(workerKindForTest_.load(std::memory_order_relaxed));
+                    // The core it ran on, read once the task is done (a getcpu system call on Android: the level
+                    // never waits for it): did the offload reach a fast core?
+                    auto k = static_cast<tuning::CoreKind>(test_.workerKind.load(std::memory_order_relaxed));
                     if (k == tuning::CoreKind::Unknown) k = tuning::coreKind(tuning::currentCpu());
                     if (k != tuning::CoreKind::Little) offFast_.fetch_add(1, std::memory_order_relaxed);
                     offTasks_.fetch_add(1, std::memory_order_relaxed);
-                } else {
-                    workerNs_.fetch_add(ran, std::memory_order_relaxed);
                 }
-                workerTasks_.fetch_add(1, std::memory_order_relaxed);
-            } else {
-                task_(context_, index);
+                return true;
             }
+            task_(context_, index);
             done_.fetch_add(1, std::memory_order_release);
             return true;
         }
@@ -214,10 +215,9 @@ void MixPool::beginCallback(bool wake) noexcept {
                 t.priority != cbPriority_.load(std::memory_order_relaxed) || t.nice != cbNice_.load(std::memory_order_relaxed))
                 noteCallbackThread();
         }
-        // Each callback (a cheap call: sched_getcpu, GetCurrentProcessorNumber): the system moves the callback between
-        // cores, and the offload decides from where it runs now.
-        ++callbacks_;
-        callbackCpu_.store(tuning::currentCpu(), std::memory_order_relaxed);
+        // Every kCoreSampleEvery callbacks (mix_pool.h: sched_getcpu is a system call on Android): the system moves
+        // the callback between cores, and the offload decides from where it runs lately.
+        if (callbacks_++ % kCoreSampleEvery == 0) callbackCpu_.store(tuning::currentCpu(), std::memory_order_relaxed);
     }
     cbStartNs_ = nowNs();
     cbWaitNs_ = 0;
@@ -229,13 +229,14 @@ void MixPool::beginCallback(bool wake) noexcept {
 }
 
 void MixPool::endCallback() noexcept {
-    if (const float slow = slowForTest_.load(std::memory_order_relaxed); slow > 1.0f) {
+    if (const float slow = test_.slow.load(std::memory_order_relaxed); slow > 1.0f) {
         // Tests and the bench: a callback on a core `slow` times slower (its own time, not its waits for workers).
         const int64_t now = nowNs();
         const int64_t own = std::max<int64_t>(0, now - cbStartNs_ - cbWaitNs_);
         const int64_t until = now + static_cast<int64_t>(static_cast<double>(own) * (slow - 1.0f));
         while (nowNs() < until) CAW_POOL_PAUSE();
     }
+    cbStartNs_ = 0;  // outside a callback: no late cap (MixPool::setOffload)
     if (count_ == 0) return;
     spinUntil_.store(nowNs() + int64_t{kGraceMicros} * 1000, std::memory_order_relaxed);
 }
@@ -252,14 +253,15 @@ MixPool::OffloadStats MixPool::takeOffloadStats() noexcept {
     st.fastTasks = offFast_.exchange(0, std::memory_order_relaxed);
     st.maxTasks = offMax_;
     st.steals = offSteals_;
+    st.late = offLate_;
     st.waitNs = offWaitNs_;
-    offMax_ = offSteals_ = 0;
+    offMax_ = offSteals_ = offLate_ = 0;
     offWaitNs_ = 0;
     return st;
 }
 
 tuning::CoreKind MixPool::callbackKind() const noexcept {
-    const auto forced = static_cast<tuning::CoreKind>(kindForTest_.load(std::memory_order_relaxed));
+    const auto forced = static_cast<tuning::CoreKind>(test_.callbackKind.load(std::memory_order_relaxed));
     if (forced != tuning::CoreKind::Unknown) return forced;
     return tuning::coreKind(callbackCpu_.load(std::memory_order_relaxed));
 }
@@ -292,8 +294,9 @@ void MixPool::finish() noexcept {
     }
     published_ = false;
     if (runOffload_) {
-        // The little-core offload: the workers run the tasks; this thread spins (no system call, no lock) and claims
-        // one itself only when no task of the run has been claimed for stallNs_.
+        // The little-core offload: the workers run the tasks; this thread spins (no lock, no wait on a kernel
+        // object) and claims one itself only when no task of the run has been claimed for stallNs_. Past its frames'
+        // budget (lateNs_) it is late: it claims what is left, and the callback's later levels run as the pool's do.
         const int64_t t0 = nowNs();
         int64_t moved = t0;
         uint32_t seen = static_cast<uint32_t>(claim_.load(std::memory_order_acquire) & kIndexMask);
@@ -301,7 +304,15 @@ void MixPool::finish() noexcept {
             CAW_POOL_PAUSE();
             if ((n & 15u) != 0) continue;
             const int64_t t = nowNs();
+            if (offload_ && cbStartNs_ != 0 && t - cbStartNs_ >= lateNs_) {
+                offload_ = false;  // this callback only: the engine sets it again before the next
+                ++offLate_;
+            }
             const uint32_t index = static_cast<uint32_t>(claim_.load(std::memory_order_acquire) & kIndexMask);
+            if (!offload_ && index < count) {
+                while (claimOne(0)) ++offSteals_;
+                continue;
+            }
             if (index != seen) {
                 seen = index;
                 moved = t;
@@ -438,6 +449,7 @@ void OffloadRule::reset() noexcept {
     state_ = State::Off;
     dt_ = -1;
     littleShare_ = serialAvg_ = serialWeight_ = peakCount_ = overSeconds_ = 0;
+    onAvg_ = onWeight_ = loseSeconds_ = 0;
     fastShare_ = 1;
     baseline_ = elapsed_ = trialSum_ = trialTime_ = offSeconds_ = waitLeft_ = 0;
     gain_ = 1;
@@ -450,6 +462,7 @@ void OffloadRule::reset() noexcept {
 void OffloadRule::enter(State s, double serial) noexcept {
     state_ = s;
     elapsed_ = trialSum_ = trialTime_ = offSeconds_ = 0;
+    onAvg_ = onWeight_ = loseSeconds_ = 0;
     if (s == State::Trial) {
         baseline_ = serial;
         report_.trials.fetch_add(1, std::memory_order_relaxed);
@@ -461,6 +474,12 @@ void OffloadRule::fail() noexcept {  // a trial not kept, or an offload that sto
     waitLeft_ = retry_;
     retry_ = std::min(kRetryMost, retry_ * 2);
     report_.stops.fetch_add(1, std::memory_order_relaxed);
+}
+
+void OffloadRule::toOff() noexcept {
+    enter(State::Off, 0);
+    overSeconds_ = peakCount_ = 0;
+    serialAvg_ = serialWeight_ = 0;
 }
 
 uint32_t OffloadRule::workers(uint32_t all) const noexcept {
@@ -480,8 +499,10 @@ void OffloadRule::update(const Sample& in) noexcept {
     const double avg = std::isfinite(in.loadAvg) ? std::max(0.0, in.loadAvg) : 0.0;
     const bool little = in.kind == tuning::CoreKind::Little;
     littleShare_ = shareKeep_ * littleShare_ + (1.0 - shareKeep_) * (little ? 1.0 : 0.0);
-    if (in.stats.tasks > 0) {
-        const double fast = static_cast<double>(in.stats.fastTasks) / static_cast<double>(in.stats.tasks);
+    // The offloaded tasks on a fast core; a task the callback took back counts as not fast (it ran on the little
+    // core after a stall), so an offload whose tasks the callback mostly takes back stops paying here too.
+    if (const uint32_t all = in.stats.tasks + in.stats.steals; all > 0) {
+        const double fast = static_cast<double>(in.stats.fastTasks) / static_cast<double>(all);
         fastShare_ = shareKeep_ * fastShare_ + (1.0 - shareKeep_) * fast;
     }
     // The most tasks one level had, over windows of a second (workers()).
@@ -493,6 +514,7 @@ void OffloadRule::update(const Sample& in) noexcept {
         peakWindow_ = 0;
     }
     report_.steals.fetch_add(in.stats.steals, std::memory_order_relaxed);
+    report_.late.fetch_add(in.stats.late, std::memory_order_relaxed);
     const bool offloading = on();
     if (!offloading) {  // the serial load to weigh a trial against (bias-corrected, ~1 s)
         serialAvg_ = shareKeep_ * serialAvg_ + (1.0 - shareKeep_) * load;
@@ -508,6 +530,14 @@ void OffloadRule::update(const Sample& in) noexcept {
             break;
         }
         case State::Trial: {
+            if (in.stats.late > 0) {  // a callback late waiting on a worker: it doesn't pay
+                fail();
+                break;
+            }
+            if (littleShare_ < kLittleShare) {  // off the little core meanwhile: nothing measured, no wait
+                toOff();
+                break;
+            }
             elapsed_ += dt;
             if (elapsed_ <= kSettleSeconds) break;
             trialSum_ += load * dt;
@@ -526,31 +556,29 @@ void OffloadRule::update(const Sample& in) noexcept {
         }
         case State::On: {
             if (littleShare_ < kLeaveShare) {  // the callback is on a fast core now: nothing to move it from
-                enter(State::Off, 0);
-                overSeconds_ = 0;
-                peakCount_ = 0;
+                toOff();
                 break;
             }
-            if (fastShare_ < kFastShare) {  // the workers are on slow cores too
+            // Stops paying: a callback late waiting on a worker, the tasks mostly on slow cores (or taken back), or
+            // the offloaded load above the serial one it was kept against for a while (the big cores throttled or
+            // busy). Auto's own fallbacks (one thread, then shedding) are free again once it stops.
+            onAvg_ = shareKeep_ * onAvg_ + (1.0 - shareKeep_) * load;
+            onWeight_ = shareKeep_ * onWeight_ + (1.0 - shareKeep_);
+            loseSeconds_ = onAvg_ / onWeight_ > baseline_ ? loseSeconds_ + dt : 0.0;
+            if (in.stats.late > 0 || fastShare_ < kFastShare || loseSeconds_ >= kLoseSeconds) {
                 fail();
                 break;
             }
             offSeconds_ = gain_ > 0 && avg / gain_ < kOffLoad ? offSeconds_ + dt : 0.0;
-            if (offSeconds_ >= kOffSeconds) {  // light enough for the little core again
-                enter(State::Off, 0);
-                overSeconds_ = 0;
-                peakCount_ = 0;
-                serialAvg_ = serialWeight_ = 0;
+            if (offSeconds_ >= kOffSeconds) {  // light enough for the little core again: a pause before a new trial
+                enter(State::Wait, 0);
+                waitLeft_ = kRetrySeconds;
             }
             break;
         }
         case State::Wait:
             waitLeft_ -= dt;
-            if (waitLeft_ <= 0) {
-                enter(State::Off, 0);
-                overSeconds_ = 0;
-                peakCount_ = 0;
-            }
+            if (waitLeft_ <= 0) toOff();
             break;
     }
     report_.state.store(static_cast<uint8_t>(state_), std::memory_order_relaxed);

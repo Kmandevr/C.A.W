@@ -1289,7 +1289,7 @@ TEST(mix_pool_offload_hands_even_one_task_to_a_worker_and_takes_it_back_after_a_
     MixPool pool;
     CHECK(pool.start(2));
     CHECK_EQ(pool.minTasks(), 2u);
-    pool.setOffload(true, 1'000'000'000);  // a stall of 1 s: the workers take everything
+    pool.setOffload(true, 1'000'000'000, 1'000'000'000);  // a stall of 1 s: the workers take everything
     CHECK_EQ(pool.minTasks(), 1u);
     uint32_t offCaller = 0;
     for (int run = 0; run < 200; ++run) {
@@ -1326,7 +1326,7 @@ TEST(mix_pool_offload_hands_even_one_task_to_a_worker_and_takes_it_back_after_a_
     pool.setWorkerKindForTest(tuning::CoreKind::Unknown);
     // Workers slow to claim (a delay before each claim of up to 3 ms) and a stall of 0.1 ms: the caller takes tasks.
     pool.setDelayForTest(3000);
-    pool.setOffload(true, 100'000);
+    pool.setOffload(true, 100'000, 1'000'000'000);
     uint32_t onCaller = 0;
     for (int run = 0; run < 100; ++run) {
         Tally t(2);
@@ -1349,7 +1349,24 @@ TEST(mix_pool_offload_hands_even_one_task_to_a_worker_and_takes_it_back_after_a_
     }
     CHECK_EQ(pool.takeOffloadStats().tasks, 0u);
     pool.setActive(2);
-    pool.setOffload(false, 0);
+    // The late cap: a worker preempted mid-task for 5 ms, a budget of 1 ms from the callback's start. The callback is
+    // late, counted once; the rest of the callback runs as the pool's (the offload is off until it is set again).
+    pool.setOffload(true, 1'000'000'000, 1'000'000);
+    pool.setPreemptForTest(5000, 1);
+    pool.beginCallback(true);
+    {
+        Tally t(1);
+        t.caller = std::this_thread::get_id();
+        pool.run(&tallyTask, &t, 1);
+        CHECK_EQ(t.hits[0].load(), 1u);
+    }
+    CHECK(!pool.offloading());
+    CHECK_EQ(pool.minTasks(), 2u);
+    pool.endCallback();
+    pool.setPreemptForTest(0, 0);
+    st = pool.takeOffloadStats();
+    CHECK_EQ(st.late, 1u);
+    pool.setOffload(false, 0, 0);
     CHECK_EQ(pool.minTasks(), 2u);
 }
 
@@ -1362,14 +1379,20 @@ TEST(mix_pool_offload_rule_engages_keeps_what_pays_and_backs_off) {
     Rule rule;
     constexpr double dt = 1024.0 / 48000.0;
     double avg = 0;
-    // `seconds` of callbacks; `offloaded`: the load while offloading (the trial measures it), else `load`.
-    auto run = [&](double seconds, CoreKind kind, double load, double offloaded, CoreKind worker = CoreKind::Big) {
+    // `seconds` of callbacks; `offloaded`: the load while offloading (the trial measures it), else `load`; `steals`
+    // of each callback's 16 tasks taken back by the callback, `late` callbacks late waiting on a worker.
+    auto run = [&](double seconds, CoreKind kind, double load, double offloaded, CoreKind worker = CoreKind::Big,
+                   uint32_t steals = 0, bool late = false) {
         for (int k = 0; k < static_cast<int>(seconds / dt); ++k) {
             const double now = rule.on() ? offloaded : load;
             avg = 0.9 * avg + 0.1 * now;
             Rule::Sample s;
             s.load = now, s.loadAvg = avg, s.dt = dt, s.kind = kind;
-            if (rule.on()) s.stats.tasks = 16, s.stats.fastTasks = worker == CoreKind::Little ? 0 : 16, s.stats.maxTasks = 1;
+            if (rule.on()) {
+                s.stats.tasks = 16 - steals, s.stats.steals = steals, s.stats.maxTasks = 1;
+                s.stats.fastTasks = worker == CoreKind::Little ? 0 : 16 - steals;
+                s.stats.late = late ? 1 : 0;
+            }
             rule.update(s);
         }
     };
@@ -1395,6 +1418,16 @@ TEST(mix_pool_offload_rule_engages_keeps_what_pays_and_backs_off) {
     run(3.0, CoreKind::Little, 0.25, 0.1);
     CHECK(rule.state() == Rule::State::On);  // not before kOffSeconds
     run(4.0, CoreKind::Little, 0.25, 0.1);
+    CHECK(rule.state() == Rule::State::Wait);  // a pause of kRetrySeconds before the next trial (no cycling)
+    CHECK_EQ(rule.report().stops.load(), 0u);  // not a stop: the retry wait doesn't grow
+    run(5.0, CoreKind::Little, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::Wait);  // heavy again at once: still waiting
+    run(5.5, CoreKind::Little, 0.95, 0.4);
+    CHECK(rule.state() != Rule::State::Wait);
+    run(3.0, CoreKind::Little, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::On);
+    run(6.0, CoreKind::Little, 0.25, 0.1);
+    run(Rule::kRetrySeconds + 0.5, CoreKind::Little, 0.25, 0.25);
     CHECK(rule.state() == Rule::State::Off);
     // A trial that doesn't pay (the offloaded load as high as the serial one): a wait of kRetrySeconds, then
     // twice that after the next.
@@ -1434,6 +1467,46 @@ TEST(mix_pool_offload_rule_engages_keeps_what_pays_and_backs_off) {
     CHECK(rule.state() == Rule::State::On);
     run(2.0, CoreKind::Little, 0.95, 0.4, CoreKind::Little);
     CHECK(rule.state() == Rule::State::Wait);
+    // On, then the callback takes most tasks back (steals count as not fast): stop and wait.
+    rule.reset();
+    avg = 0;
+    run(3.0, CoreKind::Little, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::On);
+    run(2.0, CoreKind::Little, 0.95, 0.4, CoreKind::Big, 12);
+    CHECK(rule.state() == Rule::State::Wait);
+    // On, then the offloaded load rises over the trial's serial baseline (big cores throttled): a stop after
+    // about kLoseSeconds, not before.
+    rule.reset();
+    avg = 0;
+    run(3.0, CoreKind::Little, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::On);
+    run(1.0, CoreKind::Little, 0.95, 1.2);
+    CHECK(rule.state() == Rule::State::On);
+    run(2.0, CoreKind::Little, 0.95, 1.2);
+    CHECK(rule.state() == Rule::State::Wait);
+    // A late callback (waiting on a worker past its budget) stops a trial and an offload at once.
+    rule.reset();
+    avg = 0;
+    run(1.4, CoreKind::Little, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::Trial);
+    run(dt, CoreKind::Little, 0.95, 0.4, CoreKind::Big, 0, true);
+    CHECK(rule.state() == Rule::State::Wait);
+    CHECK_EQ(rule.report().late.load(), 1u);
+    rule.reset();
+    avg = 0;
+    run(3.0, CoreKind::Little, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::On);
+    run(dt, CoreKind::Little, 0.95, 0.4, CoreKind::Big, 0, true);
+    CHECK(rule.state() == Rule::State::Wait);
+    // A trial whose callback leaves the little core meanwhile: back to Off, no stop, no wait.
+    rule.reset();
+    avg = 0;
+    run(1.4, CoreKind::Little, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::Trial);
+    const uint32_t stopsBefore = rule.report().stops.load();
+    run(1.0, CoreKind::Big, 0.95, 0.4);
+    CHECK(rule.state() == Rule::State::Off);
+    CHECK_EQ(rule.report().stops.load(), stopsBefore);
 }
 
 namespace {
@@ -1487,7 +1560,14 @@ TEST(mix_pool_engine_offloads_one_heavy_track_from_a_little_core_with_the_same_b
             if (k == kCalls / 2) {
                 sawOn = e.mixOffloadForTest() && e.mixOffloadRule().state() == OffloadRule::State::On;
                 workerTasksOn = e.mixPoolForTest()->workerTasksForTest();
+                // A change of mix mode starts the rule again: Always for a callback, then Auto, never resumes On.
+                e.setMixParallel(Engine::MixParallel::Always);
             }
+            if (k == kCalls / 2 + 1) {
+                CHECK(e.mixOffloadRule().state() == OffloadRule::State::Off);
+                e.setMixParallel(Engine::MixParallel::Auto);
+            }
+            if (k == kCalls / 2 + 2) CHECK(e.mixOffloadRule().state() == OffloadRule::State::Off);
             if (k == kCalls - 1) sawOff = !e.mixOffloadForTest() && e.mixOffloadRule().state() == OffloadRule::State::Off;
         }
         if (pass == 1) {
@@ -1496,7 +1576,7 @@ TEST(mix_pool_engine_offloads_one_heavy_track_from_a_little_core_with_the_same_b
             CHECK(sawOff);
             offloaded = e.mixOffloadCallbacks();
             CHECK(offloaded > static_cast<uint64_t>(kCalls / 3));
-            CHECK_EQ(e.mixOffloadRule().report().kept.load(), 1u);
+            CHECK_EQ(e.mixOffloadRule().report().kept.load(), 2u);  // before the mode change and after
             CHECK(e.audioThreadsJson().find("\"offload\":{\"state\":\"off\",\"callbacks\":" + std::to_string(offloaded)) !=
                   std::string::npos);
         }

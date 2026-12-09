@@ -623,7 +623,7 @@ void graphPlanarBench(double secs) {
 // 4 s untimed after Play so untouched tracks go ahead, then each scenario's ahead_tracks, ahead_underruns and
 // ahead_load on stderr), --little F (with --threads N: the callback taken for one on a little core F times slower than
 // the workers' (MixPool's test hooks: it spins F - 1 times its own time at each callback's end), so the little-core
-// offload can engage on a machine without one; each scenario's offload_pct and state on stderr; 2026-12-09).
+// offload can engage on a machine without one; each scenario's offload_pct and state on stderr; 2026-12-09, docs/engine-performance.md A14).
 // Each run plays every scenario in turn
 // (a fresh Engine each: set up, 0.25 s stopped to apply the project, then Play); a scenario's result is the median
 // of its runs' means and p99s and the largest worst case of any run. docs/engine-performance.md has the numbers.

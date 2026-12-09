@@ -1001,6 +1001,9 @@ private:
     int64_t processNs_ = 0;  // process() time since the last reportLoad (with a pool), for Auto's shares
     bool wantsMixPool() const noexcept;
     bool slotForeign(const Slot& s) noexcept;  // a node in the serial lane: it holds third-party native code
+    // Audio thread, before a chunk's graph: a playing track with nothing running in it (its instrument and inserts
+    // asleep, no crossfade, play tail, fade-in or per-note FX), so the little-core offload keeps it off the workers.
+    bool slotQuiet(const Slot& s) noexcept;
     // Retirements waiting for room in the queue (pendingMax_ entries: two per slot at maxLayers() and
     // some slack; owned, so a throwing constructor cannot leak it).
     std::unique_ptr<Retired[]> pending_;
@@ -1311,11 +1314,15 @@ private:
     bool liveDevice_ = false;  // control thread: startLiveMixPool counted this Engine in liveDevices()
     bool offlinePool_ = false; // useOfflineMixPool's: serial while any live device runs (checked each callback)
     std::unique_ptr<MixPool> pool_;
-    // The little-core offload (audio thread): its decision, this callback's use of it, the tests' alternation.
+    // The little-core offload (audio thread): its decision, this callback's use of it, and the mix mode its rule
+    // last saw (a change starts it again).
     std::unique_ptr<OffloadRule> offload_;
     bool offloadNow_ = false;
-    uint32_t offloadFlip_ = 0;
+    uint8_t offloadMode_ = 0xFF;
     std::atomic<uint64_t> offloadCallbacks_{0};
+    // Its test hook (setMixOffloadForTest, read once here at construction; never set by the app): nonzero, every
+    // other callback of a pool on Always offloads, whatever its core and load (odd: the next one does not).
+    uint32_t offloadFlip_ = 0;
     std::atomic<uint64_t> processCalls_{0};  // one writer: the audio thread
 };
 

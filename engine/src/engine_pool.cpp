@@ -12,7 +12,9 @@ constexpr int kPendingSlack = 126;
 constexpr int kLayerCeiling = 1 << 20;
 
 std::atomic<int> gTestMixThreads{-1};  // tests: every new Engine's pool (setMixThreadsForTest)
-std::atomic<bool> gTestMixOffload{false};  // tests: every new Engine offloads every other callback (setMixOffloadForTest)
+// The little-core offload's test hook (setMixOffloadForTest: caw_tests --mix-offload 1, never the app): every
+// Engine made while it is set offloads every other callback on Always (Engine::offloadFlip_).
+std::atomic<bool> gTestMixOffload{false};
 
 }  // namespace
 
@@ -96,9 +98,10 @@ std::string Engine::audioThreadsJson() const {
     }
     j += ",\"wait_share\":" + std::to_string(waitShare_.load(std::memory_order_relaxed));
     // The little-core offload (mix_pool.h OffloadRule; 2026-12-09): its state ("off", "trial", "on", "wait"), the
-    // callbacks so far that offloaded a level, trials started and kept, stops (a trial not kept, or the workers on
-    // slow cores), tasks the callback took back after a stall, the trial's gain (offloaded load over serial), the
-    // averaged share of callbacks on a little core and of offloaded tasks on a fast one, and the serial load it weighs.
+    // callbacks so far that offloaded a level, trials started and kept, stops (a trial not kept, or an offload that
+    // stopped paying), tasks the callback took back after a stall, callbacks that went late waiting on a worker, the
+    // trial's gain (offloaded load over serial), the averaged share of callbacks on a little core and of offloaded
+    // tasks on a fast one (stolen ones count as not fast), and the serial load it weighs.
     {
         const OffloadRule::Report& o = offload_->report();
         j += ",\"offload\":{\"state\":\"" +
@@ -108,6 +111,7 @@ std::string Engine::audioThreadsJson() const {
              ",\"kept\":" + std::to_string(o.kept.load(std::memory_order_relaxed)) +
              ",\"stops\":" + std::to_string(o.stops.load(std::memory_order_relaxed)) +
              ",\"steals\":" + std::to_string(o.steals.load(std::memory_order_relaxed)) +
+             ",\"late\":" + std::to_string(o.late.load(std::memory_order_relaxed)) +
              ",\"gain\":" + std::to_string(o.gain.load(std::memory_order_relaxed)) +
              ",\"little_share\":" + std::to_string(o.littleShare.load(std::memory_order_relaxed)) +
              ",\"worker_fast_share\":" + std::to_string(o.fastShare.load(std::memory_order_relaxed)) +

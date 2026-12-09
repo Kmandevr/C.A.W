@@ -378,10 +378,9 @@ RunResult run(const RunRequest& r, Progress& progress, LoadHistory* history, con
             RunResult step;
             if (!warmUp(e, r, true, l, rr, step, cancel)) return -1;
             readCore(step.coreStart, step.khzStart, step.maxKHz);
-            const uint64_t pooledFrom = e.mixPooledCallbacks(), offloadFrom = e.mixOffloadCallbacks();
+            const MixMark mixFrom = mixMark(e);
             const int64_t done = timeCallbacks(e, r.frames, calls, us.data(), l.data(), rr.data(), &progress, history, cancel);
-            step.mixPooledPct = done > 0 ? 100.0 * static_cast<double>(e.mixPooledCallbacks() - pooledFrom) / static_cast<double>(done) : 0.0;
-            step.offloadPct = done > 0 ? 100.0 * static_cast<double>(e.mixOffloadCallbacks() - offloadFrom) / static_cast<double>(done) : 0.0;
+            mixDelta(e, mixFrom, step);
             readCore(step.coreEnd, step.khzEnd, step.maxKHz);
             step.mixWorkers = e.mixWorkers();
             step.mixActive = e.mixActiveWorkers();
@@ -456,7 +455,7 @@ RunResult run(const RunRequest& r, Progress& progress, LoadHistory* history, con
     std::vector<uint64_t> partNs(profile ? static_cast<size_t>(calls) * kPartCount : 0);
     if (profile) profile->parts = PartProfile{};  // the warm-up's are not the timed span's
     readCore(out.coreStart, out.khzStart, out.maxKHz);
-    const uint64_t pooledFrom = e.mixPooledCallbacks(), offloadFrom = e.mixOffloadCallbacks();
+    const MixMark mixFrom = mixMark(e);
     const AheadMark aheadFrom = aheadMark(e);
     int64_t n = 0;
     if (r.aheadScript && r.playAhead && r.kind == Kind::Plain) {
@@ -483,8 +482,7 @@ RunResult run(const RunRequest& r, Progress& progress, LoadHistory* history, con
     readCore(out.coreEnd, out.khzEnd, out.maxKHz);
     out.mixWorkers = e.mixWorkers();
     out.mixActive = e.mixActiveWorkers();
-    out.mixPooledPct = n > 0 ? 100.0 * static_cast<double>(e.mixPooledCallbacks() - pooledFrom) / static_cast<double>(n) : 0.0;
-    out.offloadPct = n > 0 ? 100.0 * static_cast<double>(e.mixOffloadCallbacks() - offloadFrom) / static_cast<double>(n) : 0.0;
+    mixDelta(e, mixFrom, out);
     aheadDelta(e, aheadFrom, out, static_cast<double>(n) * r.frames / r.rate);
     e.setProfile(nullptr);
     if (n > 0) fill(out, us, n, r);
@@ -498,6 +496,16 @@ RunResult run(const RunRequest& r, Progress& progress, LoadHistory* history, con
     out.stopReason = n == calls ? "done" : "cancelled";
     progress.permille.store(1000, std::memory_order_relaxed);
     return out;
+}
+
+MixMark mixMark(const Engine& e) noexcept {
+    return {e.mixPooledCallbacks(), e.mixOffloadCallbacks(), e.processCalls()};
+}
+
+void mixDelta(const Engine& e, const MixMark& from, RunResult& out) noexcept {
+    const auto calls = static_cast<double>(e.processCalls() - from.calls);
+    out.mixPooledPct = calls > 0 ? 100.0 * static_cast<double>(e.mixPooledCallbacks() - from.pooled) / calls : 0.0;
+    out.offloadPct = calls > 0 ? 100.0 * static_cast<double>(e.mixOffloadCallbacks() - from.offloaded) / calls : 0.0;
 }
 
 AheadMark aheadMark(const Engine& e) noexcept {

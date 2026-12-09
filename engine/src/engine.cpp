@@ -96,6 +96,13 @@ bool Engine::slotForeign(const Slot& s) noexcept {
     return fx && fx->foreign();
 }
 
+bool Engine::slotQuiet(const Slot& s) noexcept {
+    if (!s.instrument || s.instrumentFading || s.insertsFading || s.instrumentFadeLeft > 0 || s.insertsFadeLeft > 0 ||
+        s.playTailAt < s.playTailLen || s.playFadeIn > 0 || noteFx_->forSlot(s.index))
+        return false;
+    return s.instrument->quiet() && (!s.inserts || s.inserts->quiet());
+}
+
 // Audio thread: slot i joins the in-use list (kept ascending, so loops over it run in index order as
 // the full scans did). It leaves in processChunk once nothing is left for a loop to do there.
 // Stopped: an audio track monitoring its input runs as a held preview would, so its input is heard through its chain.
@@ -2475,7 +2482,9 @@ int Engine::processChunk(float* l, float* r, int maxFrames) noexcept {
     // Speed phase 5c: the pool runs each level's nodes at once, but a node holding third-party native code stays on
     // this thread (the serial lane: such code may not be safe to run twice at once; docs/decisions.md), and so does
     // one with nothing to run this chunk (silent or idle: it only writes zeros), so a level with one busy node isn't
-    // handed to the pool for nothing.
+    // handed to the pool for nothing. Offloading (a level's one node is enough), a playing track known quiet before
+    // the chunk stays here too (slotQuiet), so silent tracks don't wake workers; a note that wakes it this chunk
+    // runs here once, and the next chunk goes to the workers again. Which thread runs a node never changes a bit.
     if (mixParallel_ || offloadNow_) {
         const PartScope pool(parts(), Part::MixPool);
         MixGraph& g = *mixGraph_;
@@ -2484,7 +2493,8 @@ int Engine::processChunk(float* l, float* r, int maxFrames) noexcept {
             const Slot& s = slotAt(i);
             // An ahead slot only copies its ring (a test's fills it in the node: it runs as a live one does).
             const bool aheadHere = s.mode == Slot::Mode::Ahead && !ahead_->threaded();
-            const bool serial = (s.mode != Slot::Mode::Play && s.mode != Slot::Mode::Bus && !aheadHere) || slotForeign(s);
+            const bool serial = (s.mode != Slot::Mode::Play && s.mode != Slot::Mode::Bus && !aheadHere) || slotForeign(s) ||
+                                (offloadNow_ && s.mode == Slot::Mode::Play && slotQuiet(s));
             g.executor.setNodeSerial(g.trackNode(i), serial);
             g.executor.setNodeSerial(g.busNode(i), serial);
         }
@@ -3726,6 +3736,13 @@ void Engine::process(float* left, float* right, int frames) noexcept {
     updateSolo();
     // The pool for this callback (speed phase 5c); idle workers sleep at once while nothing plays. Speed phase 5d:
     // a wake goes out now, so sleeping workers are up by the first level (the chunk's planning runs meanwhile).
+    // The offload's rule starts again on a new device or a new mix mode (Auto, Always, Off and back to Auto must
+    // not resume an old trial or On).
+    const auto mixMode = static_cast<uint8_t>(mixMode_.load(std::memory_order_relaxed));
+    if (mixMode != offloadMode_) {
+        offloadMode_ = mixMode;
+        offload_->reset();
+    }
     if (mixRestart_.exchange(false, std::memory_order_acq_rel)) {  // a new device (startLiveMixPool)
         mixAuto_ = false;
         mixActive_ = pool_ ? pool_->workers() : 0;
@@ -3743,7 +3760,8 @@ void Engine::process(float* left, float* right, int frames) noexcept {
     mixOn_.store(mixParallel_, std::memory_order_relaxed);
     // The little-core offload (mix_pool.h OffloadRule, decided in reportLoad; on Auto): every level with a parallel
     // node goes to the workers while the callback spins. A stall of 5% of the callback (0.1 to 1 ms) with no task
-    // claimed and it claims one itself. Tests (setMixOffloadForTest): every other callback of a pool on Always.
+    // claimed and it claims one itself; past the callback's budget it is late (MixPool::setOffload). Tests
+    // (setMixOffloadForTest): every other callback of a pool on Always.
     offloadNow_ = false;
     if (pool_ && pool_->workers() != 0 && !chunkProfile_) {
         const auto mode = static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed));
@@ -3751,8 +3769,8 @@ void Engine::process(float* left, float* right, int frames) noexcept {
         else offloadNow_ = mode == MixParallel::Auto && offload_->on();
     }
     if (pool_) {
-        const auto stall = static_cast<int64_t>(5e7 * static_cast<double>(std::max(frames, 0)) / sr_);
-        pool_->setOffload(offloadNow_, std::clamp<int64_t>(stall, 100'000, 1'000'000));
+        const auto budget = static_cast<int64_t>(1e9 * static_cast<double>(std::max(frames, 0)) / sr_);
+        pool_->setOffload(offloadNow_, std::clamp<int64_t>(budget / 20, 100'000, 1'000'000), budget);
     }
     const bool useRunner = mixParallel_ || offloadNow_;
     if (pool_) {
@@ -3986,14 +4004,18 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
     workAvg_ = loadKeep_ * workAvg_ + (1.0 - loadKeep_) * workShare;
     waitShare_.store(static_cast<float>(waitAvg_), std::memory_order_relaxed);
     // The little-core offload's decision (mix_pool.h OffloadRule), on Auto with workers: the callback's core and
-    // load, and what the workers did with the levels it handed them. Starting, it holds shedding off as Auto does.
+    // load, and what the workers did with the levels it handed them. Starting, it holds shedding off as Auto does,
+    // for the whole trial (the settle and the measured second): a layer shed meanwhile would make it look as if it
+    // paid.
     const bool autoOn = static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed)) == MixParallel::Auto;
     if (pool_) {
         const MixPool::OffloadStats offloaded = pool_->takeOffloadStats();
         if (autoOn && pool_->workers() != 0) {
             const bool was = offload_->on();
             offload_->update({measured, loadAvg_, dt, pool_->callbackKind(), offloaded});
-            if (!was && offload_->on()) mixSettleSeconds_ = std::max(mixSettleSeconds_, OffloadRule::kSettleSeconds);
+            if (!was && offload_->on())
+                mixSettleSeconds_ =
+                    std::max(mixSettleSeconds_, OffloadRule::kSettleSeconds + OffloadRule::kTrialSeconds);
         }
     }
     // The pool's Auto mode (speed phase 5c), with hysteresis: on after a while above kMixParallelLoad, off only

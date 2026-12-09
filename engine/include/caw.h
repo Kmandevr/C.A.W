@@ -976,14 +976,14 @@ CAW_API char* caw_audio_status(CawEngine* e);
    per-device offset on top. Takes the device lock: call it off the audio thread. Free with caw_free. */
 CAW_API char* caw_audio_latency(CawEngine* e);
 /* The audio thread and the mix pool (API 24; free with caw_free), JSON: "callback_cpu" (the core the callback ran on,
-   sampled each callback since 2026-12-09, every 32 before; -1 unknown or no device), "core_kind" ("big", "little", "other" when every core is one
+   sampled every 8 callbacks since 2026-12-09, every 32 before; -1 unknown or no device), "core_kind" ("big", "little", "other" when every core is one
    kind, "unknown"), "clock_khz" and "max_khz" (that core's clock now and its top, -1 where unreadable),
    "hint" (an Android performance hint session covers the callback and the workers), "mmcss" (the callback is in
    MMCSS "Pro Audio", Windows), "callback_tuning" and "worker_tuning" (what the platform granted: "priority",
    "realtime", "fast_cores", "mmcss", "no_power_throttling"), "workers", "active_workers" (those Auto lets take
    work), "wait_share" (the callback's averaged wait for workers, as a share of its budget), "offload" (2026-12-09,
    additive: the little-core offload, docs/engine.md "Audio threads": "state" "off", "trial", "on" or "wait",
-   "callbacks", "trials", "kept", "stops", "steals", "gain", "little_share", "worker_fast_share", "serial_load"),
+   "callbacks", "trials", "kept", "stops", "steals", "late", "gain", "little_share", "worker_fast_share", "serial_load"),
    "cores", "fast_cores",
    "hybrid" and "core_source" ("cpu_capacity", "cpuinfo_max_freq", "EfficiencyClass", "none"), and "ahead" (play-ahead's
    thread: "mode" "throughput", "callback" or "fast", "running", then "policy", "priority", "nice", "tuning", "cpu",

@@ -244,8 +244,7 @@ RunResult runLive(Job& j) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     const int32_t xrunsFrom = cawAudioXruns(e);
     const int64_t from = meter->written.load(std::memory_order_acquire);
-    const uint64_t pooledFrom = e->engine->mixPooledCallbacks(), offloadFrom = e->engine->mixOffloadCallbacks();
-    const uint64_t callsFrom = e->engine->processCalls();
+    const MixMark mixFrom = mixMark(*e->engine);
     // Play-ahead over the timed span (the live job never read it before 1.1.3-alpha.11: every live step reported 0).
     const AheadMark aheadFrom = aheadMark(*e->engine);
     int64_t usedFrom = meter->usedNs.load(std::memory_order_relaxed), budgetFrom = meter->budgetNs.load(std::memory_order_relaxed);
@@ -336,13 +335,8 @@ RunResult runLive(Job& j) {
     }
     out.mixWorkers = e->engine->mixWorkers();
     out.mixActive = e->engine->mixActiveWorkers();
-    {
-        // Against the engine's process() calls, not the device's callbacks: a 1024-frame callback renders two
-        // 512-frame chunks (BlockFifo), which read as 200 % before 2026-12-09.
-        const double timed = static_cast<double>(e->engine->processCalls() - callsFrom);
-        out.mixPooledPct = timed > 0 ? 100.0 * static_cast<double>(e->engine->mixPooledCallbacks() - pooledFrom) / timed : 0.0;
-        out.offloadPct = timed > 0 ? 100.0 * static_cast<double>(e->engine->mixOffloadCallbacks() - offloadFrom) / timed : 0.0;
-    }
+    // Against the engine's process() calls (mixDelta), which read as 200 % per device callback before 2026-12-09.
+    mixDelta(*e->engine, mixFrom, out);
     // Live: the callback's scheduling and the performance hint as they were at the timed span's end (#234).
     out.audioThreads = e->engine->audioThreadsJson();
     aheadDelta(*e->engine, aheadFrom, out, std::chrono::duration<double>(Clock::now() - t0).count());

@@ -166,6 +166,13 @@ constexpr int kRampCapped = 2;
 // Whether a project the ramp's step could not load was refused by the engine's own budget (its native component
 // cap or a memory budget), which caps the ramp; any other refusal is an error (#234, the audio review).
 bool rampCapRefusal(const std::string& why);
+// The mix pool's shares over a timed span (from: mixMark at its start): mix_pooled_pct and offload_pct, against the
+// engine's process() calls (a live 1024-frame callback renders two 512-frame chunks: BlockFifo).
+struct MixMark {
+    uint64_t pooled = 0, offloaded = 0, calls = 0;
+};
+MixMark mixMark(const Engine& e) noexcept;
+void mixDelta(const Engine& e, const MixMark& from, RunResult& out) noexcept;
 // Play-ahead's stats over a timed span (from: aheadMark at its start).
 struct AheadMark {
     uint64_t underruns = 0, workNs = 0, workFrames = 0;

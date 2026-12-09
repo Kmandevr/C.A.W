@@ -67,7 +67,8 @@ public:
     uint32_t active() const noexcept { return std::min(active_.load(std::memory_order_relaxed), count_); }
 
     // Audio thread, around one callback's work (Engine::process). `wake`: the callback will use the workers (else
-    // only the Live bookkeeping: the callback thread's description, its core each callback: the offload's input).
+    // only the Live bookkeeping: the callback thread's description, and its core every kCoreSampleEvery callbacks:
+    // the offload's input).
     void beginCallback(bool wake) noexcept;
     void endCallback() noexcept;
     // Audio thread: the time finish() spent waiting for workers' tasks, and the time workers spent running tasks,
@@ -88,32 +89,37 @@ public:
     // on, a level with even one parallel node goes to the workers (minTasks 1), and the caller claims none of a run's
     // tasks: it runs the level's serial nodes, then spins until the workers are done (the pool's protocol), unless no
     // task of the run has been claimed for `stallNs` (a worker preempted, or still waking): then it claims the next one
-    // itself, and so on. With no active worker nothing is offloaded.
-    void setOffload(bool on, int64_t stallNs) noexcept {
+    // itself, and so on. With no active worker nothing is offloaded. A task a worker has claimed cannot be taken
+    // back (the level needs its output): once the callback (beginCallback to endCallback; outside one, no cap) has
+    // run for `lateNs` (its frames' budget) while it waits
+    // on one, it is late: the rest of the callback runs as the pool does (this thread claims too), and the late
+    // count tells the rule, which stops offloading (A14: the workers are time-sharing on Android, 1.1.2, and a
+    // preempted one holds the callback up).
+    void setOffload(bool on, int64_t stallNs, int64_t lateNs) noexcept {
         offload_ = on;
         stallNs_ = stallNs;
+        lateNs_ = lateNs;
     }
     bool offloading() const noexcept { return offload_; }
     uint32_t minTasks() const noexcept override { return offload_ && count_ != 0 ? 1u : 2u; }
     // Audio thread, once per callback (Engine::reportLoad): since the last call, the offloaded tasks the workers ran,
-    // how many of them on a fast core (Big or Other: each worker reads its core after such a task, outside it), the
-    // most tasks one offloaded level had, the tasks the caller claimed after a stall, and the caller's offload wait.
+    // how many of them on a fast core (Big or Other: each worker reads its core after such a task, once the task is
+    // done, so the system call never holds the level), the most tasks one offloaded level had, the tasks the caller
+    // claimed after a stall, the callbacks that went late waiting on a worker, and the caller's offload wait.
     // takeTimes leaves offloaded runs out (Auto weighs its own levels' wait, not the offload's).
     struct OffloadStats {
-        uint32_t tasks = 0, fastTasks = 0, maxTasks = 0, steals = 0;
+        uint32_t tasks = 0, fastTasks = 0, maxTasks = 0, steals = 0, late = 0;
         int64_t waitNs = 0;
     };
     OffloadStats takeOffloadStats() noexcept;
-    // Audio thread: the kind of core the callback ran on at its latest sample (Live: every callback; Unknown off a
-    // live pool, unless a test set it).
+    // Audio thread: the kind of core the callback ran on at its latest sample (Live: every kCoreSampleEvery
+    // callbacks; Unknown off a live pool, unless a test set it).
     tuning::CoreKind callbackKind() const noexcept;
-    // Tests and the bench (a slow core on a machine without one): the callback's core kind (Unknown: the sampled
-    // core's), the kind the workers report after an offloaded task (Unknown: their own core's), and a callback that is
-    // `factor` times slower than it is: at endCallback it spins (factor - 1) times its own time in the callback (its
-    // time since beginCallback less its waits for workers), as a core that much slower would have taken.
-    void setCallbackKindForTest(tuning::CoreKind kind) noexcept { kindForTest_.store(static_cast<uint8_t>(kind), std::memory_order_relaxed); }
-    void setWorkerKindForTest(tuning::CoreKind kind) noexcept { workerKindForTest_.store(static_cast<uint8_t>(kind), std::memory_order_relaxed); }
-    void setCallbackSlowForTest(double factor) noexcept { slowForTest_.store(static_cast<float>(factor), std::memory_order_relaxed); }
+    // The callback's core is read every kCoreSampleEvery callbacks: [Fact, bionic main's libc/bionic/sched_getcpu.cpp
+    // and Linux's arch/arm64/kernel/vdso/vdso.lds.S, read 2026-12-09] on Android arm64 sched_getcpu is the getcpu
+    // system call (the arm64 vDSO has no getcpu), so it is not read each callback; the rule's shares average over a
+    // second anyway.
+    static constexpr uint32_t kCoreSampleEvery = 8;
 
     // Diagnostics (any thread): the callback's last core (-1 unknown), the tuning the workers managed (OR of
     // tuning::kApplied*), whether the callback is in MMCSS, and whether a performance hint session is open.
@@ -149,6 +155,14 @@ public:
     }
     // Tests only: tasks the workers (not the caller) have run since start().
     uint64_t workerTasksForTest() const noexcept { return workerTasks_.load(std::memory_order_relaxed); }
+    // The little-core offload's test hooks (tests and caw_bench --little; never set by the app: all three default to
+    // off and cost the audio thread one relaxed load each): the callback's core kind (Unknown: the sampled core's),
+    // the kind the workers report after an offloaded task (Unknown: their own core's), and a callback that is
+    // `factor` times slower than it is: at endCallback it spins (factor - 1) times its own time in the callback (its
+    // time since beginCallback less its waits for workers), as a core that much slower would have taken.
+    void setCallbackKindForTest(tuning::CoreKind kind) noexcept { test_.callbackKind.store(static_cast<uint8_t>(kind), std::memory_order_relaxed); }
+    void setWorkerKindForTest(tuning::CoreKind kind) noexcept { test_.workerKind.store(static_cast<uint8_t>(kind), std::memory_order_relaxed); }
+    void setCallbackSlowForTest(double factor) noexcept { test_.slow.store(static_cast<float>(factor), std::memory_order_relaxed); }
 
 private:
     void loop(uint32_t lane) noexcept;
@@ -180,14 +194,19 @@ private:
     // The little-core offload: the caller's switch and stall (audio thread), the run being offloaded (written before
     // it is published, read by a worker after its claim), and the stats takeOffloadStats hands on.
     bool offload_ = false;
-    int64_t stallNs_ = 0;
+    int64_t stallNs_ = 0, lateNs_ = 0;
     bool runOffload_ = false;
     std::atomic<uint32_t> offTasks_{0}, offFast_{0};
-    uint32_t offMax_ = 0, offSteals_ = 0;  // audio thread
-    int64_t offWaitNs_ = 0;                // audio thread
-    std::atomic<uint8_t> kindForTest_{0}, workerKindForTest_{0};
-    std::atomic<float> slowForTest_{0.0f};
-    int64_t cbStartNs_ = 0, cbWaitNs_ = 0;  // audio thread: this callback's start and its waits (setCallbackSlowForTest)
+    uint32_t offMax_ = 0, offSteals_ = 0, offLate_ = 0;  // audio thread
+    int64_t offWaitNs_ = 0;                              // audio thread
+    // The offload's test hooks (set*ForTest above), together.
+    struct OffloadTestHooks {
+        std::atomic<uint8_t> callbackKind{0}, workerKind{0};
+        std::atomic<float> slow{0.0f};
+    };
+    OffloadTestHooks test_;
+    // Audio thread: this callback's start (the offload's late cap) and its waits (setCallbackSlowForTest).
+    int64_t cbStartNs_ = 0, cbWaitNs_ = 0;
     int64_t waitNs_ = 0;                 // audio thread: finish()'s wait since takeTimes
     uint32_t epoch_ = 0;                 // audio thread: the last run's epoch
     uint32_t pending_ = 0;               // audio thread: the task count begin() was given
@@ -230,26 +249,34 @@ private:
     std::atomic<uint32_t> wkClamped_{0};
 };
 
-// The little-core offload's decision (2026-12-09; docs/engine-performance.md A13), portable and audio-thread only
+// The little-core offload's decision (2026-12-09; docs/engine-performance.md A14), portable and audio-thread only
 // (no allocation, no lock, no system call). [Fact, the owner's Benchmarks of 2026-12-03 and 2026-12-09] On the
 // Galaxy S22+ AAudio's real-time callback lands on a little core (A510) or a big one from stream to stream, and the
-// same work then costs 2.5-7 times as much; the mix pool's workers (time-sharing, placed by the scheduler by their
-// load) run on the big cores. One heavy track never used the pool (its levels have one busy node each). While the
-// callback runs on a little core and its load is high, the callback hands every level with a parallel node to the
-// workers and spins until they are done (MixPool::setOffload); a trial measures whether that pays, and it stops
-// again when it doesn't, when the callback is on a fast core, or when the song is light enough for the little core
-// (the little core is the cheapest place to run it: heat).
+// same work then costs 2.5-7 times as much. [Assumption, until a phone Benchmark shows "offload"'s
+// worker_fast_share] the mix pool's workers (time-sharing, placed by the scheduler by their load) run on the big
+// cores meanwhile; the trial and On check it. One heavy track never used the pool (its levels have one busy node
+// each). While the callback runs on a little core and its load is high, the callback hands every level with a
+// parallel node to the workers and spins until they are done (MixPool::setOffload); a trial measures whether that
+// pays, and it stops again when it doesn't, when the callback is on a fast core, or when the song is light enough
+// for the little core (the little core is the cheapest place to run it: heat). The callback's spinning is a power
+// cost the trial does not weigh (A14).
 // Off: not offloading. Engages after the callback's averaged load stays above kOnLoad for kOnSeconds, or at once
 //   on its peaks (kPeakCount callbacks over kPeakLoad within about kPeakSeconds), while over kLittleShare of the
 //   callbacks (averaged over kShareSeconds) ran on a little core: Trial, against the serial load before it.
 // Trial: offloading; kSettleSeconds left out (the workers waking, the big core's clock rising), then the mean load
 //   over kTrialSeconds. Kept (On) when it is under kPays times the serial load and at least kFastShare of the tasks
-//   ran on a fast core; else Wait.
-// On: offloading. Off once the callback is on a little core for under kLeaveShare of the callbacks, or once the
-//   load it would have serially (the load now over the trial's gain) stays under kOffLoad for kOffSeconds; Wait once
-//   the workers' fast share falls under kFastShare (they are on slow cores too: it no longer pays).
+//   ran on a fast core (a task the callback took back after a stall counts as not fast); else Wait. Back to Off (no
+//   wait) once under kLittleShare of the callbacks run on a little core: the trial measures nothing then.
+// On: offloading. Off once the callback is on a little core for under kLeaveShare of the callbacks; Wait for
+//   kRetrySeconds (not counted a stop) once the load it would have serially (the load now over the trial's gain)
+//   stays under kOffLoad for kOffSeconds, so a song near the line can't cycle; a stop (Wait, longer each time) once
+//   the tasks' fast share falls under kFastShare (the workers on slow cores too, or the callback taking most tasks
+//   back), once the load (averaged over kShareSeconds) stays above the trial's serial baseline for kLoseSeconds (the
+//   big cores throttled or busy: it no longer pays), or at once when a callback went late waiting on a worker.
+// Trial and On stop at once on a late callback too (MixPool::setOffload's late cap).
 // Wait: not offloading, for the retry wait (kRetrySeconds, doubling after each failed trial or stop to kRetryMost,
 //   back to kRetrySeconds once a trial is kept); then Off.
+// Every way into Off starts the serial load's average and the engage counters again.
 class OffloadRule {
 public:
     enum class State : uint8_t { Off = 0, Trial = 1, On = 2, Wait = 3 };
@@ -258,7 +285,7 @@ public:
     static constexpr double kPeakLoad = 0.8, kPeakCount = 2.5, kPeakSeconds = 1.0;
     static constexpr double kLittleShare = 0.5, kLeaveShare = 0.25, kShareSeconds = 1.0;
     static constexpr double kSettleSeconds = 0.3, kTrialSeconds = 1.0, kPays = 0.8, kFastShare = 0.5;
-    static constexpr double kOffLoad = 0.3, kOffSeconds = 5.0;
+    static constexpr double kOffLoad = 0.3, kOffSeconds = 5.0, kLoseSeconds = 1.5;
     static constexpr double kRetrySeconds = 10.0, kRetryMost = 80.0;
 
     // One callback's measurements: its load (its time over its frames' budget, per frame rendered), the engine's
@@ -279,7 +306,7 @@ public:
     struct Report {
         std::atomic<uint8_t> state{0};
         std::atomic<uint32_t> trials{0}, kept{0}, stops{0};
-        std::atomic<uint64_t> steals{0};
+        std::atomic<uint64_t> steals{0}, late{0};
         std::atomic<float> gain{0}, littleShare{0}, fastShare{1}, serialLoad{0};
     };
     const Report& report() const noexcept { return report_; }
@@ -287,9 +314,11 @@ public:
 private:
     void enter(State s, double serial) noexcept;
     void fail() noexcept;
+    void toOff() noexcept;  // Off, with the serial average and the engage counters started again
     State state_ = State::Off;
     double dt_ = -1, shareKeep_ = 0, peakKeep_ = 0;  // the decays for the last callback length
     double littleShare_ = 0, fastShare_ = 1, serialAvg_ = 0, serialWeight_ = 0;
+    double onAvg_ = 0, onWeight_ = 0, loseSeconds_ = 0;  // On: the offloaded load's average, time over the baseline
     double peakCount_ = 0, overSeconds_ = 0;
     double baseline_ = 0, gain_ = 1, elapsed_ = 0, trialSum_ = 0, trialTime_ = 0;
     double offSeconds_ = 0, waitLeft_ = 0, retry_ = kRetrySeconds;
