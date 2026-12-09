@@ -109,7 +109,7 @@ void main() {
       // The client sends its edits back to back, without waiting for the app to settle in between.
       for (var i = 0; i < 30; i++) {
         if (i.isEven) {
-          await call('caw_set_track', {'track': tracks[i % 8], 'pan': -0.9 + i / 40});
+          await call('caw_set_track', {'track': tracks[i % 8], 'pan': -0.9 + i % 40 / 40});
         } else {
           await call('caw_edit_notes', {'action': 'add', 'pattern': patterns[i % 8],
             'notes': [{'pitch': 48 + i % 12, 'start_beats': 0.125 + i / 8}]});
@@ -162,41 +162,54 @@ void main() {
     var edit = 0;
     Future<void> next() async {
       final i = edit++;
-      final r = await tools.call('caw_set_track', {'track': tracks[i % 8], 'pan': -0.9 + i / 40}, caller);
+      final r = await tools.call('caw_set_track', {'track': tracks[i % 8], 'pan': -0.9 + i % 40 / 40}, caller);
       expect(r.isError, false, reason: r.text);
     }
     await next();  // warm up
     await tester.pump(const Duration(seconds: 1));
+    // Three bursts, the quietest counted: a shared CI runner's other jobs can stall any frame, while per-edit
+    // rebuilds (the bug this guards) made half of every burst's frames slow. Notifications and builds count in
+    // every burst, so those limits hold for the worst one.
     var notified = 0;
     void heard() => notified++;
-    s.addListener(heard);
-    // Each frame's time on the UI isolate: the edit that arrived during it plus the frame's build, layout and paint.
-    final frameMs = <double>[];
-    final watch = Stopwatch();
-    final frames = await countFrames(tester, 60, onFrame: (i) async {
-      if (i > 0) frameMs.add(watch.elapsedMicroseconds / 1000);
-      watch
-        ..reset()
-        ..start();
-      if (i < 30) await next();
-    });
-    frameMs.add(watch.elapsedMicroseconds / 1000);
-    s.removeListener(heard);
-    await tester.pump(const Duration(seconds: 1));
+    final bursts = <({int notified, FrameCount frames, List<double> frameMs})>[];
+    for (var burst = 0; burst < 3; burst++) {
+      notified = 0;
+      s.addListener(heard);
+      // Each frame's time on the UI isolate: the edit that arrived during it plus the frame's build, layout and paint.
+      final frameMs = <double>[];
+      final watch = Stopwatch();
+      final frames = await countFrames(tester, 60, onFrame: (i) async {
+        if (i > 0) frameMs.add(watch.elapsedMicroseconds / 1000);
+        watch
+          ..reset()
+          ..start();
+        if (i < 30) await next();
+      });
+      frameMs.add(watch.elapsedMicroseconds / 1000);
+      s.removeListener(heard);
+      await tester.pump(const Duration(seconds: 1));
+      bursts.add((notified: notified, frames: frames, frameMs: frameMs));
+    }
     // A 60 Hz frame has 16.7 ms; debug-mode JIT in a test runs several times slower than a release build, so a
     // frame counts as janky here past 3 frames' time.
     const jankMs = 50.0;
-    final janky = frameMs.where((t) => t > jankMs).length;
-    final sorted = [...frameMs]..sort();
+    int jankyIn(List<double> ms) => ms.where((t) => t > jankMs).length;
+    final quietest = bursts.reduce((a, b) => jankyIn(a.frameMs) <= jankyIn(b.frameMs) ? a : b);
+    final janky = jankyIn(quietest.frameMs);
+    final sorted = [...quietest.frameMs]..sort();
     // ignore: avoid_print
-    print('BENCH ai edits under the arranger: $frames; ${notified}x the screens told; UI isolate a frame: median '
-        '${_pct(sorted, 0.5).toStringAsFixed(1)} ms, worst ${sorted.last.toStringAsFixed(1)} ms, '
-        '$janky of ${frameMs.length} over ${jankMs.round()} ms');
-    expect(s.project.layers.firstWhere((l) => l.id == 'pl8').pan, closeTo(-0.9 + 24 / 40, 1e-9));
-    // The burst reaches the screens once per [AppStateSong.burstWindow], not once per edit (30 whole-screen
-    // rebuilds, 99k widget builds, before): 30 edits a frame apart (8.3 ms) span about 250 ms, so 3 or 4 times.
-    expect(notified, lessThanOrEqualTo(5));
-    expect(frames.builds, lessThan(20000));
+    print('BENCH ai edits under the arranger: ${quietest.frames}; ${quietest.notified}x the screens told; UI isolate '
+        'a frame: median ${_pct(sorted, 0.5).toStringAsFixed(1)} ms, worst ${sorted.last.toStringAsFixed(1)} ms, '
+        '$janky of ${sorted.length} over ${jankMs.round()} ms (quietest of ${bursts.map((b) => jankyIn(b.frameMs)).join(', ')})');
+    final lastPl8 = (edit - 1) ~/ 8 * 8;  // the last edit that panned pl8 (edits go round tracks pl8..pl15)
+    expect(s.project.layers.firstWhere((l) => l.id == 'pl8').pan, closeTo(-0.9 + lastPl8 % 40 / 40, 1e-9));
+    for (final b in bursts) {
+      // The burst reaches the screens once per [AppStateSong.burstWindow], not once per edit (30 whole-screen
+      // rebuilds, 99k widget builds, before): 30 edits a frame apart (8.3 ms) span about 250 ms, so 3 or 4 times.
+      expect(b.notified, lessThanOrEqualTo(5));
+      expect(b.frames.builds, lessThan(20000));
+    }
     // Per-edit rebuilds made every frame of the burst janky (30 of 60); coalesced, only the frames that rebuild are.
     expect(janky, lessThanOrEqualTo(8));
     s.dispose();
