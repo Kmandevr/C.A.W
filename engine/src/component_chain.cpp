@@ -813,11 +813,11 @@ void ComponentChain::resolveEntry(Entry& e, std::size_t index, uint32_t m, const
     // Parameters move on even while bypassed, so a component comes back at its current values. Nothing new
     // since the last block (no value, touch, lane or play change, no ramp): last block's values stand.
     const uint32_t generation = e.generation.load(std::memory_order_acquire);
-    const bool unchanged = generation == e.seenGeneration && !e.dynamic && e.seenLanes == static_cast<const void*>(automation_);
+    const bool unchanged = generation == e.seenGeneration && !e.dynamic && e.seenLanes == automationSwaps_;
     const bool steady = unchanged && !newPlay && playing == e.seenPlaying;
     e.seenGeneration = generation;
     e.seenPlaying = playing;
-    e.seenLanes = automation_;
+    e.seenLanes = automationSwaps_;
     if (steady) return;
     if (unchanged && !(automation_ && index < automation_->anyLane.size() && automation_->anyLane[index])) {
         // Only the play state moved, and no lane drives this component: each parameter would resolve to the value

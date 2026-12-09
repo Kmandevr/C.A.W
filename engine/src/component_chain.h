@@ -385,6 +385,7 @@ public:
     ComponentAutomation* swapAutomation(ComponentAutomation* next) noexcept {
         ComponentAutomation* old = automation_;
         automation_ = next;
+        ++automationSwaps_;  // a freed table's address can come back, so a swap is told apart by count, not pointer
         return old;
     }
 
@@ -407,7 +408,7 @@ private:
         // (Flagship has 209; 2026-11-10 performance pass).
         std::atomic<uint32_t> generation{0};
         uint32_t seenGeneration = ~0u;           // audio thread
-        const void* seenLanes = nullptr;         // audio thread: the automation the values were resolved with
+        uint64_t seenLanes = 0;                  // audio thread: the automation swap the values were resolved with
         bool seenPlaying = false, dynamic = true;  // audio thread: dynamic: a ramp or a lane moved a value
         bool anyTouched = false;  // audio thread: a resolver may hold a touch (a Play clears them)
         double mix = 1.0;  // audio thread: 1 processing, 0 bypassed, between while crossfading
@@ -457,6 +458,7 @@ private:
     std::unique_ptr<NoteEvents> notes_;  // an instrument's notes; null for an effect chain
     double sampleRate_ = 0;
     ComponentAutomation* automation_ = nullptr;  // owned; swapped and retired by the Engine
+    uint64_t automationSwaps_ = 0;               // counts swapAutomation calls; same thread as automation_
     uint64_t playEpoch_ = ~0ull;
     // Reset and not run since (reset() is then a no-op): set by reset(), cleared by process() and runModulator().
     // Any new path that runs a processor must clear it before calling in (debug-asserted at the call sites).
