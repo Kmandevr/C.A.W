@@ -10,12 +10,10 @@ C.A.W to 2.0 in the owner's order (AutoStacc-Hub docs/caw/roadmap.md). The owner
 3. the UI audit (kit, mockup first; Hub decisions 2026-12-08);
 4. onward.
 
-Deadline 2026-12-11: the AI collaborator working on the S22+ over mobile data. Ask the owner only about UI looks; record decisions in Hub docs/caw/decisions.md.
+Deadline 2026-12-11: the AI collaborator working on the S22+ over mobile data. Ask the owner only about UI looks; record decisions in Hub docs/caw/decisions.md. Sizeable work goes to agents in .claude/worktrees/<branch>; when one reports, merge it, run flutter analyze and the AI tests, push.
 
-## How to work
-The main session coordinates: it merges, records and releases. Sizeable work goes to agents in .claude/worktrees/<branch>. When an agent reports: merge it, run flutter analyze and the AI tests, push.
-
-## Merged on the session branch (not yet released)
+## Done and verified
+Merged on the session branch (not released):
 - AI tools: notes as text, harmony, analyse, presets, folders, native catalogue tools, caw_level, caw_master, caw_mix_check, the project AI note.
 - Activity panel (caw_note).
 - AI context: music guide, user notes, about me, persona, files.
