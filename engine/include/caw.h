@@ -565,17 +565,19 @@ CAW_API int32_t caw_engine_set_metronome(CawEngine* e, int32_t on);
 CAW_API int32_t caw_engine_release_touches(CawEngine* e);
 /* API 56, a scheduled start (docs/engine.md "Scheduled start"): plays from `step` (as caw_engine_play_at: sixteenth
    steps into the project loop, a step past 0 fading in over 10 ms) at the first sample whose time on the MIDI clock
-   (caw_midi_clock_ns; the callback-start clock caw_engine_position_at reads, so without the output latency) is at or
-   after `time_ns`. The callback that takes it is silent up to that frame (previews and ringing tails still sound, as
-   in a count-in) and plays from it; later callbacks wait silently until it comes. On a whole sample's time,
-   caw_engine_position_at(e, time_ns) then reads the step's frame. A time already reached when the audio thread takes
-   the command starts at that callback's first sample (caw_engine_play_at_time_late says how late). While playing, the
-   transport first stops there as caw_engine_stop does, then waits; while paused, the pause ends silently first. A
-   caw_engine_stop, _pause, _play, _play_at, count-in or another scheduled start before the time cancels it. 1 when
-   queued, 0 when the queue stayed full or for a null engine. */
+   (caw_midi_clock_ns: each callback's start, smoothed over the callbacks; without the output latency) is at or after
+   `time_ns`, the frames left worked out again at each callback so drift and skipped callbacks move the frame, not the
+   time. Silent until then (previews and ringing tails still sound, as in a count-in). On a steady clock and a time on
+   a whole sample, caw_engine_position_at(e, time_ns) then reads the step's frame. A time already reached when the
+   audio thread takes it starts at once (caw_engine_play_at_time_late says how late). While playing, the transport
+   first stops there as caw_engine_stop does, then waits; while paused, the pause ends silently first; behind a jump
+   still fading, the jump never lands. A caw_engine_stop, _pause, _play, _play_at, count-in or another scheduled start
+   before the time cancels it. An engine updated offline takes it as a Play at once. 1 when queued, 0 when the queue
+   stayed full or for a null engine. */
 CAW_API int32_t caw_engine_play_at_time(CawEngine* e, double step, int64_t time_ns);
-/* API 56: how late, in ns, the last scheduled start the audio thread took was when it took it (0: on time); -1 before
-   the audio thread has taken the last caw_engine_play_at_time sent (or when its queue was full), or for a null engine. */
+/* API 56: how late, in ns, the last caw_engine_play_at_time sent was when the audio thread took it, or when a stall
+   made it late (0: on time); -1 before the audio thread has taken that one (or when its queue was full), or for a null
+   engine. */
 CAW_API int64_t caw_engine_play_at_time_late(CawEngine* e);
 /* API 55: the transport stops at the next callback's first sample and its position stays there (the next
    caw_engine_play_at from that step goes on from it); notes are released and instruments and effects ring out at full

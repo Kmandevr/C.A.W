@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -199,4 +201,149 @@ TEST(play_at_time_capi_reports_its_status) {
     int queued = 0;
     while (queued < 2048 && e.playAtTime(0, 0)) ++queued;
     CHECK(queued >= 1000 && queued < 2048);
+}
+
+namespace {
+
+// Callbacks of `block` frames, callback k starting at clockOf(k) on the test clock; returns the left channel.
+template <class ClockOf>
+std::vector<float> runClocked(Engine& e, int callbacks, int block, ClockOf clockOf) {
+    std::vector<float> l(static_cast<size_t>(callbacks) * static_cast<size_t>(block)), r(static_cast<size_t>(block));
+    for (int k = 0; k < callbacks; ++k) {
+        e.setMidiClockForTest(clockOf(k));
+        e.process(l.data() + static_cast<size_t>(k) * static_cast<size_t>(block), r.data(), block);
+    }
+    return l;
+}
+
+}  // namespace
+
+// The wait follows the clock, not a count of frames fixed when the command was taken: callbacks the device skipped
+// (a stall of 30 ms) bring the start forward in frames so it still lands at its time.
+TEST(play_at_time_follows_the_clock_through_skipped_callbacks) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setProject(heldProject(dc(0.25)));
+    CHECK(e.playAtTime(0, kT0 + 100'000'000));
+    // 10 ms callbacks; from the fourth on, 30 ms later than counted (three callbacks the device never asked for).
+    const std::vector<float> out = runClocked(e, 12, 480, [](int k) {
+        return kT0 + int64_t{k} * 10'000'000 + (k >= 3 ? 30'000'000 : 0);
+    });
+    CHECK_EQ(firstSound(out), int64_t{7 * 480});  // callback 7 starts at 100 ms
+    CHECK_EQ(e.playAtTimeLate(), int64_t{0});
+}
+
+// A device clock 0.1 % slow against the MIDI clock, over a 30 s wait: the start lands on the device frame that plays
+// at its time (within 2 frames), not 30 ms late as a count fixed at the take would; and with each callback woken up
+// to 2 ms early or late, the smoothed callback clock keeps the start within a quarter of that.
+TEST(play_at_time_follows_drift_and_smooths_wakeup_jitter) {
+    {
+        Engine e(48000);
+        e.setMasterBypass(true);
+        e.setProject(heldProject(dc(0.25)));
+        const double period = 10.01e6;  // ns a 480-frame callback lasts on this device
+        CHECK(e.playAtTime(0, kT0 + 30'000'000'000));
+        const std::vector<float> out =
+            runClocked(e, 3005, 480, [&](int k) { return kT0 + static_cast<int64_t>(std::llround(k * period)); });
+        const double want = std::ceil(30e9 / (period / 480.0));  // the device frame at 30 s
+        const int64_t got = firstSound(out);
+        std::printf("     drift: first sound at %lld, the device frame at 30 s is %.0f\n", static_cast<long long>(got), want);
+        CHECK(std::fabs(static_cast<double>(got) - want) <= 2.0);
+    }
+    {
+        Engine e(48000);
+        e.setMasterBypass(true);
+        e.setProject(heldProject(dc(0.25)));
+        uint32_t s = 12345;
+        auto jitter = [&]() {
+            s = s * 1664525u + 1013904223u;
+            return static_cast<double>(s >> 8) / 8388608.0 - 1.0;
+        };
+        CHECK(e.playAtTime(0, kT0 + 20'000'000'000));
+        const std::vector<float> out = runClocked(e, 2005, 480, [&](int k) {
+            return kT0 + int64_t{k} * 10'000'000 + static_cast<int64_t>(jitter() * 2e6);
+        });
+        const int64_t got = firstSound(out);
+        std::printf("     jitter: first sound at %lld, want %d\n", static_cast<long long>(got), 20 * 48000);
+        CHECK(std::llabs(got - 20 * 48000) <= 24);  // 0.5 ms
+    }
+}
+
+// A scheduled start taken mid-click of a count-in it cancels: the click stops there, and none of it is heard at the
+// start (before, its rest played on top of the song's first samples).
+TEST(play_at_time_ends_a_count_in_click_it_cancels) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setProject(heldProject(dc(0.25)));
+    int64_t at = 0;
+    CHECK(e.playCountIn(0, 4));
+    runTimed(e, at, 480, 480);  // 10 ms into the first click (30 ms long)
+    CHECK(e.playAtTime(0, timeOf(at + 480)));
+    const std::vector<float> out = runTimed(e, at, 2400, 480);
+    const double level = 0.25 * std::cos(kPi / 4.0);
+    CHECK_EQ(firstSound(out), int64_t{480});
+    double worst = 0;
+    for (size_t i = 480; i < out.size(); ++i) worst = std::max(worst, std::fabs(out[i] - level));
+    CHECK(worst < 1e-6);
+}
+
+// A scheduled start behind a held jump (a Play while playing, its old position fading out) cancels the jump instead
+// of landing it: MIDI clock out sends Stop for the jump and one Start at the scheduled time, never a Start (or Song
+// Position and Continue) for the jump followed by a Stop.
+TEST(play_at_time_behind_a_jump_cancels_it) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setProject(heldProject(dc(0.25)));
+    e.setMidiOutActive(true);
+    e.setMidiClockOut(1);
+    int64_t at = 0;
+    CHECK(e.play(0));
+    runTimed(e, at, 4800, 480);
+    MidiOutMessage buf[256];
+    while (e.midiOutDrain(buf, 256) > 0) {}
+    CHECK(e.play(4));  // a jump: held while the old position fades out
+    const int64_t startAt = at + 2400;
+    CHECK(e.playAtTime(0, timeOf(startAt)));
+    const std::vector<float> out = runTimed(e, at, 4800, 480);
+    std::vector<MidiOutMessage> got;
+    for (int32_t c; (c = e.midiOutDrain(buf, 256)) > 0;) got.insert(got.end(), buf, buf + c);
+    int starts = 0, stops = 0;
+    for (const MidiOutMessage& m : got) {
+        if (m.data[0] == 0xFA || m.data[0] == 0xFB) {
+            ++starts;
+            CHECK(m.timeNs >= timeOf(startAt) - 1);
+        }
+        if (m.data[0] == 0xFC) ++stops;
+    }
+    CHECK_EQ(starts, 1);
+    CHECK_EQ(stops, 1);
+    CHECK_EQ(e.meters().position, at - startAt);  // played from step 0 at its time; the jump never landed
+    CHECK(std::fabs(out.back()) > 0.0f);
+}
+
+// An engine updated offline (setProjectOffline applies the queue on the control thread, with no callback's clock)
+// takes a scheduled start as a Play at once.
+TEST(play_at_time_taken_offline_starts_at_once) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    CHECK(e.playAtTime(0, Engine::midiClockNs() + 3'600'000'000'000));
+    e.setProjectOffline(heldProject(dc(0.25)));
+    const std::vector<float> out = run(e, 960, 480);
+    CHECK_EQ(firstSound(out), int64_t{0});
+    CHECK_EQ(e.playAtTimeLate(), int64_t{0});
+}
+
+// The late reading is for the last scheduled start sent: -1 until a callback takes that one.
+TEST(play_at_time_late_reads_the_last_one_sent) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    e.setProject(heldProject(dc(0.25)));
+    int64_t at = 0;
+    CHECK(e.playAtTime(0, timeOf(at + 960)));
+    runTimed(e, at, 480, 480);
+    CHECK_EQ(e.playAtTimeLate(), int64_t{0});
+    CHECK(e.playAtTime(0, timeOf(at + 960)));
+    CHECK_EQ(e.playAtTimeLate(), int64_t{-1});  // sent, not taken
+    runTimed(e, at, 480, 480);
+    CHECK_EQ(e.playAtTimeLate(), int64_t{0});
 }

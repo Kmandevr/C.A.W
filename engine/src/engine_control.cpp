@@ -592,11 +592,22 @@ bool Engine::playAtTime(double fromStep, int64_t timeNs) {
     c.startNs = std::clamp<int64_t>(timeNs, 0, int64_t{1} << 62);
     c.playCount = playCount_ + 1;
     c.touchStamp = touchCounter_;
-    scheduleLate_.store(-1, std::memory_order_relaxed);  // before the send, so the audio thread's answer is not lost
+    schedSent_.store(c.playCount, std::memory_order_release);  // the late reading waits for this one's answer
     if (!send(c)) return false;
     playCount_ = c.playCount;
     loudness_->requestReset();
     return true;
+}
+
+// The audio thread publishes the lateness, then whose it is (lateSeq_, release); an answer for another start than
+// the last one sent (an earlier one still queued when this was sent) reads -1.
+int64_t Engine::playAtTimeLate() const noexcept {
+    const uint64_t sent = schedSent_.load(std::memory_order_acquire);
+    const uint64_t before = lateSeq_.load(std::memory_order_acquire);
+    const int64_t v = lateNs_.load(std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const uint64_t after = lateSeq_.load(std::memory_order_relaxed);
+    return sent != 0 && before == sent && after == sent ? v : -1;
 }
 
 bool Engine::setMetronome(bool on) {
