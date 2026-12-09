@@ -669,6 +669,63 @@ void main() {
       expect(find.byKey(const ValueKey('long-press-ring')), findsNothing, reason: 'the ring closes with it');
     });
 
+    // #349: a clip grew from a phone session with nobody resizing it. A pinch whose finger lands on a clip's edge
+    // (or touches down while an edge drag has begun) zooms, and never resizes the clip.
+    testWidgets('on a phone a pinch with a finger on a clip edge zooms and never resizes the clip', (tester) async {
+      layer('a').clips.single
+        ..startSteps = 0 // on screen at phone width, its end too
+        ..lengthSteps = 8;
+      await pump(tester, size: const Size(412, 900));
+      final ruler = find.byWidgetPredicate((w) => w is CustomPaint && w.painter.runtimeType.toString() == '_RulerPainter');
+      double stepW() => (tester.widget<CustomPaint>(ruler).painter as dynamic).stepW as double;
+      Future<void> spread(TestGesture a, TestGesture b) async {
+        for (var i = 0; i < 8; i++) {
+          await a.moveBy(const Offset(-8, 0));
+          await b.moveBy(const Offset(8, 0));
+          await tester.pump();
+        }
+      }
+
+      // Both fingers down on the clip's row, then apart: the one on the right edge moves left.
+      final w0 = stepW();
+      var edge = tester.getCenter(find.byKey(const ValueKey('clip-end-c1')));
+      var a = await tester.startGesture(edge);
+      var b = await tester.startGesture(laneOf(tester, 'a', x: 220));
+      await tester.pump();
+      await spread(a, b);
+      expect(stepW(), greaterThan(w0), reason: 'the pinch zooms');
+      await a.up();
+      await b.up();
+      await settle(tester);
+      expect(layer('a').clips.single.lengthSteps, 8, reason: 'a pinch never resizes');
+
+      // The edge already moving when the second finger lands: the pinch takes over and the clip keeps its length.
+      final w1 = stepW();
+      edge = tester.getCenter(find.byKey(const ValueKey('clip-end-c1')));
+      a = await tester.startGesture(edge);
+      await a.moveBy(const Offset(kTouchSlop + 10, 0));
+      await tester.pump();
+      b = await tester.startGesture(laneOf(tester, 'a', x: 220));
+      await tester.pump();
+      await spread(a, b);
+      expect(stepW(), greaterThan(w1), reason: 'the pinch zooms');
+      await a.up();
+      await b.up();
+      await settle(tester);
+      expect(layer('a').clips.single.lengthSteps, 8, reason: 'a pinch never resizes');
+
+      // One finger alone on the edge still resizes, as one undo step.
+      s.starting = false;
+      s.history.reset(jsonEncode(s.project.toJson()));
+      final step = stepW();
+      await tester.drag(find.byKey(const ValueKey('clip-end-c1')), Offset(4 * step + 1, 0));
+      await settle(tester);
+      expect(layer('a').clips.single.lengthSteps, 12);
+      expect(s.undo(), isTrue);
+      expect(layer('a').clips.single.lengthSteps, 8);
+      await settle(tester);
+    });
+
     testWidgets('the left edge trims a clip; a double-tap in empty space draws a one-bar clip', (tester) async {
       await pump(tester);
       final edge = find.byKey(const ValueKey('clip-start-c1'));
