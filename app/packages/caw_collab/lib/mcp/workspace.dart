@@ -587,6 +587,8 @@ class DuplicatePatternAction extends AgentAction {
 
   /// The range in the pattern's bars (1-based, both included), when given instead of steps.
   final int? fromBar, toBar;
+}
+
 /// A swing setting an AI gives: [follow] (the part follows the next scope out: clip, pattern, track, song), [off]
 /// (straight), or its own [amount] 0..100 % (100 a full triplet feel) on [grid] 8 or 16 with [offGrid] "snap",
 /// "proportional" or null (auto: snap for 1/8 at 50 % and over). A playback setting: no note moves in a pattern.
