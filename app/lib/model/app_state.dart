@@ -353,6 +353,7 @@ class AppState extends ChangeNotifier implements StressHost {
 
   Timer? _saveTimer;
   Timer? _syncTimer;
+  Timer? _burstTimer;  // an AI's burst of edits: the screens hear of it once ([AppStateSong.applySessionSong])
   Timer? _liveTimer;
   // Meters are read only while something moves; stopped and settled, the app does no work and closes the audio
   // device after a while (Play reopens it).
@@ -404,6 +405,7 @@ class AppState extends ChangeNotifier implements StressHost {
     _liveTimer?.cancel();
     _saveTimer?.cancel();
     _syncTimer?.cancel();
+    _burstTimer?.cancel();
     _historyTimer?.cancel();
     masterValueTick.dispose();
     freezeHint.dispose();

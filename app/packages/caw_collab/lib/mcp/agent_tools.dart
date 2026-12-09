@@ -318,7 +318,7 @@ class CawAgentTools implements McpToolHost {
   int? _revision() {
     final t = workspace.readTree();
     if (t == null) return null;
-    final seen = '${jsonEncode(t.snapshot())}\u0000${workspace.viewKey}';
+    final seen = '${t.snapshotText()}\u0000${workspace.viewKey}';
     if (seen != _seen) {
       _seen = seen;
       _rev++;

@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data' show BytesBuilder;
 
 import '../net/certificate.dart';
@@ -282,6 +283,29 @@ class McpHttpServer {
     return out.takeBytes();
   }
 
+  static const _encodeOffThreadAt = 32 << 10;
+
+  static Future<List<int>> _encodeOffThread(Map<String, Object?> body) async {
+    try {
+      return await Isolate.run(() => utf8.encode(jsonEncode(body)));
+    } on Object {
+      return utf8.encode(jsonEncode(body));  // something in it can't cross to a worker: here, then
+    }
+  }
+
+  /// About how big [body] is as JSON, from a tool result's text (its structured content is the same data again).
+  static int _bodySize(Map<String, Object?> body) {
+    final result = body['result'];
+    final content = result is Map ? result['content'] : null;
+    if (content is! List) return 0;
+    var n = 0;
+    for (final c in content) {
+      final text = c is Map ? c['text'] : null;
+      if (text is String) n += text.length;
+    }
+    return n;
+  }
+
   static Map<String, Object?> _noIdError(String message, [int code = RpcCodes.invalidRequest]) => {
         'jsonrpc': '2.0',
         'error': {'code': code, 'message': message},
@@ -291,7 +315,9 @@ class McpHttpServer {
     res.statusCode = status;
     res.headers.set('Cache-Control', 'no-store');
     if (body != null) {
-      final bytes = utf8.encode(jsonEncode(body));
+      // A big result (a song's context, a pattern's notes: hundreds of KB) is encoded on a worker, so the app's
+      // frames keep coming meanwhile; a small one costs less than the hop.
+      final bytes = _bodySize(body) > _encodeOffThreadAt ? await _encodeOffThread(body) : utf8.encode(jsonEncode(body));
       res.headers.contentType = ContentType('application', 'json');
       res.contentLength = bytes.length;
       res.add(bytes);
