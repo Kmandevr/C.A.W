@@ -112,7 +112,35 @@ bool BlockView::event(uint32_t i, BlockEvent* out) const noexcept {
     BlockEvent e;
     std::memcpy(&e, events_ + std::size_t{i} * sizeof(BlockEvent), sizeof e);
     if (e.frame >= frames || e.size > sizeof e.bytes) return false;
+    if (e.kind > static_cast<uint16_t>(BlockEventKind::Parameter)) return false;
+    if (e.kind == static_cast<uint16_t>(BlockEventKind::Parameter) && e.size != 8) return false;
     *out = e;
+    return true;
+}
+
+BlockEvent parameterEvent(uint32_t frame, uint32_t index, float value) noexcept {
+    BlockEvent e;
+    e.frame = frame;
+    e.size = 8;
+    e.kind = static_cast<uint16_t>(BlockEventKind::Parameter);
+    uint32_t bits;
+    std::memcpy(&bits, &value, sizeof bits);
+    for (int i = 0; i < 4; ++i) {
+        e.bytes[i] = static_cast<uint8_t>(index >> (8 * i));
+        e.bytes[4 + i] = static_cast<uint8_t>(bits >> (8 * i));
+    }
+    return e;
+}
+
+bool readParameterEvent(const BlockEvent& e, uint32_t* index, float* value) noexcept {
+    if (e.kind != static_cast<uint16_t>(BlockEventKind::Parameter) || e.size != 8) return false;
+    uint32_t i = 0, bits = 0;
+    for (int k = 0; k < 4; ++k) {
+        i |= uint32_t{e.bytes[k]} << (8 * k);
+        bits |= uint32_t{e.bytes[4 + k]} << (8 * k);
+    }
+    *index = i;
+    std::memcpy(value, &bits, sizeof bits);
     return true;
 }
 
@@ -202,6 +230,18 @@ void BlockConsumer::pop() noexcept {
     const uint64_t avail = ring_.control->writeSeq.load(std::memory_order_acquire) - read_;
     if (avail == 0 || avail > ring_.layout.params.slots) return;
     ring_.control->readSeq.store(++read_, std::memory_order_release);
+}
+
+uint64_t BlockConsumer::skipAll() noexcept {
+    const uint64_t avail = ring_.control->writeSeq.load(std::memory_order_acquire) - read_;
+    if (avail == 0) return 0;
+    if (avail > ring_.layout.params.slots) {
+        ++faults_;
+        return 0;
+    }
+    read_ += avail;
+    ring_.control->readSeq.store(read_, std::memory_order_release);
+    return avail;
 }
 
 }  // namespace caw::isolation

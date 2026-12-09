@@ -572,10 +572,10 @@ TEST(isolation_out_of_range_indices) {
     CHECK(consumer.faults() >= 6);
     // Events out of range are refused one by one.
     auto* events = reinterpret_cast<BlockEvent*>(reinterpret_cast<unsigned char*>(s) + layout.eventsOffset);
-    events[0] = BlockEvent{63, 3, {1, 2, 3}};
-    events[1] = BlockEvent{64, 3, {}};
-    events[2] = BlockEvent{0, 9, {}};
-    events[3] = BlockEvent{0xFFFFFFFFu, 0, {}};
+    events[0] = BlockEvent{63, 3, 0, {1, 2, 3}};
+    events[1] = BlockEvent{64, 3, 0, {}};
+    events[2] = BlockEvent{0, 9, 0, {}};
+    events[3] = BlockEvent{0xFFFFFFFFu, 0, 0, {}};
     CHECK(consumer.front(&b) == BlockConsumer::Status::Ok);
     BlockEvent e;
     CHECK(b.event(0, &e));
@@ -583,6 +583,21 @@ TEST(isolation_out_of_range_indices) {
     CHECK(!b.event(2, &e));
     CHECK(!b.event(3, &e));
     CHECK(!b.event(4, &e));  // past the count
+    // A kind this side does not know, and a Parameter event of the wrong size, are refused too.
+    events[1] = BlockEvent{1, 3, 2, {}};
+    events[2] = parameterEvent(2, 7, 0.5f);
+    events[3] = parameterEvent(3, 7, 0.5f);
+    events[3].size = 4;
+    CHECK(consumer.front(&b) == BlockConsumer::Status::Ok);
+    CHECK(!b.event(1, &e));
+    CHECK(b.event(2, &e));
+    uint32_t index = 0;
+    float value = 0.0f;
+    CHECK(readParameterEvent(e, &index, &value));
+    CHECK_EQ(index, 7u);
+    CHECK_EQ(value, 0.5f);
+    CHECK(!b.event(3, &e));
+    CHECK(!readParameterEvent(events[0], &index, &value));  // a MIDI event is not one
     consumer.pop();
     CHECK_EQ(ring.control->readSeq.load(), uint64_t{1});
 
@@ -950,4 +965,63 @@ TEST(isolation_host_events_play_with_their_audio) {
         CHECK_EQ(played[1].second, hostEventByte(1));
     }
     CHECK_EQ(audio.stats().misses.load(), uint64_t{0});
+}
+
+// Host to engine, only MIDI events pass: a Parameter event (the engine's to send) is dropped and counted.
+TEST(isolation_host_parameter_events_are_dropped) {
+    const RingParams p{1, 64, 8, 4};
+    Region r(p);
+    CHECK(r.ok);
+    if (!r.ok) return;
+    std::string error;
+    AudioSide audio;
+    CHECK(audio.init(r.shm.data(), r.shm.size(), 64, nullptr, &error));
+    HostSide host;
+    CHECK(host.init(r.shm.data(), r.shm.size(), nullptr, &error));
+    std::vector<float> in(64, 0.0f), out(64);
+    const float* ip[1] = {in.data()};
+    float* op[1] = {out.data()};
+    const auto both = [](const BlockView& b, const SlotWriter& w) -> uint32_t {
+        std::memset(w.channel(0), 0, b.frames * sizeof(float));
+        BlockEvent midi;
+        midi.frame = 1;
+        midi.size = 1;
+        midi.bytes[0] = 0x90;
+        w.events()[0] = midi;
+        w.events()[1] = parameterEvent(2, 0, 0.5f);
+        return 2;
+    };
+    uint32_t played = 0;
+    for (int n = 0; n < 4; ++n) {
+        audio.process(ip, op, 1, 64, nullptr, 0);
+        for (uint32_t k = 0; k < audio.eventCount(); ++k) {
+            CHECK_EQ(audio.events()[k].kind, static_cast<uint16_t>(BlockEventKind::Midi));
+            ++played;
+        }
+        host.step(both);
+    }
+    CHECK_EQ(played, 3u);  // the answers to blocks 0..2 have played by block 3
+    CHECK(audio.stats().badEvents.load() >= 3u);
+}
+
+// A restarted host skips the blocks queued for the crashed one (stale), and its step then finds none.
+TEST(isolation_host_skips_a_stale_backlog) {
+    const RingParams p{1, 64, 8, 4};
+    Region r(p);
+    CHECK(r.ok);
+    if (!r.ok) return;
+    std::string error;
+    AudioSide audio;
+    CHECK(audio.init(r.shm.data(), r.shm.size(), 64, nullptr, &error));
+    std::vector<float> in(64, 0.0f), out(64);
+    const float* ip[1] = {in.data()};
+    float* op[1] = {out.data()};
+    for (int n = 0; n < 3; ++n) audio.process(ip, op, 1, 64, nullptr, 0);
+    HostSide host;
+    CHECK(host.init(r.shm.data(), r.shm.size(), nullptr, &error));
+    CHECK_EQ(host.skipPending(), uint64_t{3});
+    const auto never = [](const BlockView&, const SlotWriter&) -> uint32_t { return 0; };
+    CHECK(host.step(never) == HostSide::Step::Idle);
+    audio.process(ip, op, 1, 64, nullptr, 0);  // the next block is the host's to answer
+    CHECK(host.step(never) == HostSide::Step::Processed);
 }

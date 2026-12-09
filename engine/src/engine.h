@@ -95,6 +95,11 @@ public:
     ModuleLoadResult loadNativeComponent(const std::string& path, const std::string& expectedId, NativeModuleTrust trust,
                                          const std::string& legacySha256 = {});
     bool unloadNativeComponent(const std::string& id);
+    // A foreign component (ModuleRegistry::addForeign: a hosted plug-in's processor, made by its loader), registered
+    // and removed under the same lock as a loaded library's; a project names it by id like any component. No C API.
+    ModuleLoadResult registerForeignComponent(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner,
+                                              ForeignCreate create);
+    bool unregisterForeignComponent(const std::string& id);
     // A rebuild of a loaded component (a new file): it replaces the old build, and every chain that
     // uses it is rebuilt with the new one, crossfaded, keeping each instance's values, bypass and
     // (when the new build accepts it) state. On failure the old build keeps playing.

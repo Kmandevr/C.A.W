@@ -225,7 +225,7 @@ if(WIN32)
 else()
   set(CAW_ISOLATION_PLATFORM platform/isolation_posix.cpp)
 endif()
-target_sources(caw_core PRIVATE src/isolation/spsc_ring.cpp src/isolation/wake.cpp src/isolation/block_exchange.cpp
+target_sources(caw_core PRIVATE src/isolation/spsc_ring.cpp src/isolation/wake.cpp src/isolation/block_exchange.cpp src/isolation/host_parameters.cpp
   ${CAW_ISOLATION_PLATFORM})
 # The isolated plug-in host (1.1.5, built, not wired): control messages, the host process and its supervisor.
 if(CAW_ISOLATED_HOST)
@@ -386,6 +386,7 @@ target_include_directories(caw_cli PRIVATE src)
   target_sources(caw_tests PRIVATE tests/vca_test.cpp)  # VCA groups (vca.h)
   target_sources(caw_tests PRIVATE tests/tolerance.cpp tests/tolerance_test.cpp)  # reference renders, their comparators
   target_sources(caw_tests PRIVATE tests/component_test_test.cpp)  # the component testing suite (#163)
+  target_sources(caw_tests PRIVATE tests/foreign_registration_test.cpp)  # a foreign (hosted plug-in) registration in the registry
   target_sources(caw_tests PRIVATE tests/test_signal_test.cpp)  # org.caw.test.osc, the internal test signal
   target_sources(caw_tests PRIVATE tests/sample_pack_test.cpp)  # the sample-pack maker (#164)
   target_sources(caw_tests PRIVATE tests/flagship_test.cpp)  # the flagship synth (#171) and its kernels

@@ -1,6 +1,7 @@
 // The isolated plug-in host process's body: attach the ring, answer control requests, run the component's audio.
 #include "isolation/plugin_host.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -8,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -18,6 +20,7 @@
 #include "isolation/shm_region.h"
 #include "isolation/wake.h"
 #include "module_registry.h"
+#include "isolation/host_parameters.h"
 
 namespace caw::isolation {
 
@@ -31,11 +34,22 @@ public:
 
 private:
     bool parse(int argc, char** argv);
-    bool reply(uint32_t requestId, ControlStatus status, uint64_t value, const std::string& text);
+    bool reply(uint32_t requestId, ControlStatus status, uint64_t value, const std::string& text,
+               const ControlWriter& body);
     ControlStatus handle(const ControlHeader& h, const std::vector<unsigned char>& payload, uint64_t* value,
-                         std::string* text, bool* quit);
+                         std::string* text, ControlWriter* body, bool* quit);
     ControlStatus load(ControlReader& r, std::string* text);
     ControlStatus prepare(ControlReader& r, std::string* text);
+    ControlStatus describe(ControlReader& r, uint64_t* value, std::string* text, ControlWriter* body);
+    ControlStatus stateSave(ControlReader& r, uint64_t* value, std::string* text, ControlWriter* body);
+    ControlStatus stateRead(ControlReader& r, ControlWriter* body);
+    ControlStatus stateLoad(ControlType type, ControlReader& r, std::string* text);
+    ControlStatus setParameters(ControlReader& r);
+    bool startAudio(std::string* text);
+    void slowStateForTest() {
+        if (testMode_ == "slow-state") std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    void stopAudio();
     void release();
     void audioLoop();
     uint32_t processBlock(const BlockView& in, const SlotWriter& out);
@@ -48,7 +62,9 @@ private:
     bool allowFaults_ = false;
     // Tests only, with --allow-test-faults: --test-mode hang-load (Load never answers), nul-load-error (Load fails
     // with a reason holding a NUL byte and a cut UTF-8 character), scribble-header (a Crash fault first changes the
-    // region's header, as a hostile host could).
+    // region's header, as a hostile host could), bad-describe (Describe gives a parameter a NaN default), huge-state
+    // (StateSave claims a state over kMaxIsolatedStateBytes), slow-describe (200 more parameters, one a page, each
+    // page 30 ms late), slow-state (each state request answered 100 ms late).
     std::string testMode_;
 
     ShmRegion region_;
@@ -67,6 +83,24 @@ private:
     std::atomic<uint32_t> faultArg_{0};
     uint32_t pendingFault_ = 0;  // the main thread's: a TestFault to arm once its reply is out
     uint32_t pendingArg_ = 0;
+
+    // The loaded component's description (Describe), made at Load; describeError_ when it cannot be described.
+    IsolatedDescriptor described_;
+    std::string describeError_;
+    // Parameters, in descriptor order (host_parameters.h): the main thread's before Prepare (SetParameters) and the
+    // audio thread's while it runs. eventScratch_ holds a block's checked events (at most the ring's).
+    HostParameters params_;
+    std::vector<BlockEvent> eventScratch_;
+    // State: the last StateSave's bytes (read by StateRead), a StateLoad being received, and one received before
+    // Prepare (loaded right after activate).
+    std::vector<uint8_t> saved_;
+    std::vector<uint8_t> loading_;
+    uint64_t loadSize_ = 0, loadReceived_ = 0;
+    uint32_t loadVersion_ = 0;
+    bool loadActive_ = false;
+    std::vector<uint8_t> pendingState_;
+    uint32_t pendingStateVersion_ = 0;
+    bool havePendingState_ = false;
 };
 
 bool PluginHost::parse(int argc, char** argv) {
@@ -87,7 +121,9 @@ bool PluginHost::parse(int argc, char** argv) {
         else if (a == "--allow-test-faults") ok = !allowFaults_ && (allowFaults_ = true);
         else if (a == "--test-mode" && v && testMode_.empty() &&
                  (std::strcmp(v, "hang-load") == 0 || std::strcmp(v, "nul-load-error") == 0 ||
-                  std::strcmp(v, "scribble-header") == 0)) {
+                  std::strcmp(v, "scribble-header") == 0 || std::strcmp(v, "bad-describe") == 0 ||
+                  std::strcmp(v, "huge-state") == 0 || std::strcmp(v, "slow-describe") == 0 ||
+                  std::strcmp(v, "slow-state") == 0)) {
             testMode_ = v;
             ++i;
             ok = true;
@@ -109,11 +145,15 @@ bool PluginHost::parse(int argc, char** argv) {
     return true;
 }
 
-bool PluginHost::reply(uint32_t requestId, ControlStatus status, uint64_t value, const std::string& text) {
+bool PluginHost::reply(uint32_t requestId, ControlStatus status, uint64_t value, const std::string& text,
+                       const ControlWriter& body) {
+    // A Reply with a body has no text (kMaxReplyBody counts on it); a refusal has no body.
+    const bool withBody = status == ControlStatus::Ok && !body.bytes().empty();
     ControlWriter w;
     w.u32(static_cast<uint32_t>(status));
     w.u64(value);
-    w.str(safeReplyText(text), kMaxReplyText);
+    w.str(withBody ? std::string() : safeReplyText(text), kMaxReplyText);
+    if (withBody) w.raw(body.bytes().data(), body.bytes().size());
     const auto frame = encodeFrame(ControlType::Reply, requestId, w);
     return !frame.empty() && channel_.writeAll(frame.data(), frame.size()) == ControlChannel::Io::Ok;
 }
@@ -139,6 +179,175 @@ ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
         *text = "the component did not create an instance";
         return ControlStatus::LoadFailed;
     }
+    // The description the engine asks for (Describe), and a resolver per parameter.
+    const ModuleDescriptor& d = processor_->descriptor();
+    IsolatedDescriptor& out = described_;
+    out = IsolatedDescriptor{};
+    out.id = std::string(d.id);
+    out.name = safeReplyText(std::string(d.name), kMaxDescribedName);
+    out.role = static_cast<uint32_t>(d.role);
+    out.version = d.version;
+    for (uint32_t i = 0; i < d.portCount; ++i) {
+        const PortDescriptor& port = d.ports[i];
+        if (port.type != PortType::Audio) continue;
+        (port.input ? out.inputChannels : out.outputChannels) += portChannelCount(port);
+    }
+    out.latencyFrames = d.latencyFrames;
+    out.tailFrames = d.tailFrames;
+    out.maxStateBytes = static_cast<uint32_t>(std::min<uint64_t>(d.maxStateBytes, kMaxIsolatedStateBytes));
+    params_.configure(d.parameters, d.parameterCount);
+    for (uint32_t i = 0; i < d.parameterCount; ++i) {
+        const ParameterDescriptor& p = d.parameters[i];
+        DescribedParameter q;
+        q.id = std::string(p.id);
+        if (q.id.size() > kMaxDescribedName && describeError_.empty())
+            describeError_ = "a parameter id over " + std::to_string(kMaxDescribedName) + " bytes";
+        q.name = safeReplyText(std::string(p.name), kMaxDescribedName);
+        q.unit = safeReplyText(std::string(p.unit), kMaxDescribedUnit);
+        q.minimum = p.minimum;
+        q.maximum = p.maximum;
+        q.defaultValue = p.defaultValue;
+        q.step = p.step;
+        q.curve = static_cast<uint32_t>(p.curve);
+        q.smoothingFrames = p.smoothingFrames;
+        q.flags = (p.automatable ? kDescribedAutomatable : 0u) | (p.modulatable ? kDescribedModulatable : 0u) |
+                  (p.midiMappable ? kDescribedMidiMappable : 0u);
+        q.choiceCount = p.choiceCount;
+        out.parameters.push_back(std::move(q));
+    }
+    if (d.parameterCount > kMaxDescribedParameters && describeError_.empty()) describeError_ = "too many parameters";
+    if (testMode_ == "slow-describe")
+        for (uint32_t i = 0; i < 200; ++i) {
+            DescribedParameter q;
+            q.id = "pad" + std::to_string(i);
+            out.parameters.push_back(q);
+        }
+    if (testMode_ == "bad-describe") {
+        DescribedParameter q;
+        q.id = "nan";
+        q.defaultValue = std::nan("");
+        out.parameters.push_back(q);
+    }
+    return ControlStatus::Ok;
+}
+
+ControlStatus PluginHost::describe(ControlReader& r, uint64_t* value, std::string* text, ControlWriter* body) {
+    const uint32_t first = r.u32();
+    if (!r.done()) return ControlStatus::BadMessage;
+    if (!processor_) return ControlStatus::WrongState;
+    if (!describeError_.empty()) {
+        *text = describeError_;
+        return ControlStatus::Unsupported;
+    }
+    if (first > described_.parameters.size()) return ControlStatus::BadMessage;
+    uint32_t count = 0;
+    const bool slow = testMode_ == "slow-describe";
+    if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    if (!encodeDescribePage(described_, first, body, &count, slow ? 1u : 0xffffffffu)) {
+        *text = "the description does not fit a frame";
+        return ControlStatus::Unsupported;
+    }
+    *value = described_.parameters.size();
+    return ControlStatus::Ok;
+}
+
+ControlStatus PluginHost::stateSave(ControlReader& r, uint64_t* value, std::string* text, ControlWriter* body) {
+    if (!r.done()) return ControlStatus::BadMessage;
+    if (!processor_) return ControlStatus::WrongState;
+    // Safe while the audio runs (ModuleProcessor::saveState's contract).
+    saved_.assign(described_.maxStateBytes, 0);
+    uint32_t written = 0;
+    if (!processor_->saveState(saved_.data(), static_cast<uint32_t>(saved_.size()), written) ||
+        written > saved_.size()) {
+        saved_.clear();
+        *text = "the component did not save its state";
+        return ControlStatus::StateFailed;
+    }
+    saved_.resize(written);
+    *value = testMode_ == "huge-state" ? kMaxIsolatedStateBytes + 1 : written;
+    body->u32(processor_->stateVersion());
+    return ControlStatus::Ok;
+}
+
+ControlStatus PluginHost::stateRead(ControlReader& r, ControlWriter* body) {
+    const uint64_t offset = r.u64();
+    const uint32_t most = r.u32();
+    if (!r.done() || most == 0 || most > kMaxStateChunk || offset > saved_.size()) return ControlStatus::BadMessage;
+    const std::size_t n = std::min<std::size_t>(most, saved_.size() - offset);
+    if (n) body->raw(saved_.data() + offset, n);
+    return ControlStatus::Ok;
+}
+
+ControlStatus PluginHost::stateLoad(ControlType type, ControlReader& r, std::string* text) {
+    if (type == ControlType::StateLoadBegin) {
+        const uint64_t size = r.u64();
+        const uint32_t version = r.u32();
+        if (!r.done()) return ControlStatus::BadMessage;
+        if (!processor_) return ControlStatus::WrongState;
+        loadActive_ = false;
+        if (size > described_.maxStateBytes) {
+            *text = "a state over the component's maxStateBytes";
+            return ControlStatus::StateFailed;
+        }
+        loading_.assign(size, 0);
+        loadSize_ = size;
+        loadReceived_ = 0;
+        loadVersion_ = version;
+        loadActive_ = true;
+        return ControlStatus::Ok;
+    }
+    if (type == ControlType::StateLoadData) {
+        const uint64_t offset = r.u64();
+        const std::size_t n = r.remaining();
+        if (!r.ok()) return ControlStatus::BadMessage;
+        if (!loadActive_) return ControlStatus::WrongState;
+        if (offset != loadReceived_ || n == 0 || n > kMaxStateChunk || n > loadSize_ - loadReceived_) {
+            loadActive_ = false;
+            return ControlStatus::BadMessage;
+        }
+        std::memcpy(loading_.data() + offset, r.rest(), n);
+        loadReceived_ += n;
+        return ControlStatus::Ok;
+    }
+    // StateLoadEnd
+    if (!r.done()) return ControlStatus::BadMessage;
+    if (!loadActive_ || loadReceived_ != loadSize_) {
+        loadActive_ = false;
+        *text = "the state's bytes did not all come";
+        return ControlStatus::StateFailed;
+    }
+    loadActive_ = false;
+    if (!audio_.joinable()) {  // before Prepare: loaded right after the component activates
+        pendingState_ = std::move(loading_);
+        pendingStateVersion_ = loadVersion_;
+        havePendingState_ = true;
+        loading_.clear();
+        return ControlStatus::Ok;
+    }
+    // While the audio runs: the loop pauses for the load (the component's process never runs beside loadState).
+    stopAudio();
+    const bool ok = processor_->loadState(loading_.data(), static_cast<uint32_t>(loading_.size()), loadVersion_);
+    loading_.clear();
+    if (!startAudio(text)) return ControlStatus::StateFailed;  // no audio thread: the engine's heartbeat watch restarts
+    if (!ok) {
+        *text = "the component refused the state";
+        return ControlStatus::StateFailed;
+    }
+    return ControlStatus::Ok;
+}
+
+ControlStatus PluginHost::setParameters(ControlReader& r) {
+    const uint32_t first = r.u32();
+    const uint32_t count = r.u32();
+    if (!r.ok() || count > r.remaining() / 4 || first > params_.count() || count > params_.count() - first)
+        return ControlStatus::BadMessage;
+    std::vector<float> v(count);
+    for (float& x : v) x = r.f32();
+    if (!r.done()) return ControlStatus::BadMessage;
+    for (const float x : v)
+        if (!std::isfinite(x)) return ControlStatus::BadMessage;
+    if (!processor_ || audio_.joinable()) return ControlStatus::WrongState;
+    for (uint32_t i = 0; i < count; ++i) params_.setInitial(first + i, v[i]);
     return ControlStatus::Ok;
 }
 
@@ -158,25 +367,58 @@ ControlStatus PluginHost::prepare(ControlReader& r, std::string* text) {
         *text = "the component refused to activate";
         return ControlStatus::PrepareFailed;
     }
+    if (havePendingState_) {
+        havePendingState_ = false;
+        const bool ok = processor_->loadState(pendingState_.data(), static_cast<uint32_t>(pendingState_.size()),
+                                              pendingStateVersion_);
+        pendingState_.clear();
+        if (!ok) {
+            processor_->deactivate();
+            *text = "the component refused the saved state";
+            return ControlStatus::StateFailed;
+        }
+    }
     sampleRate_ = rate;
     maxFrames_ = frames;
     channels_ = channels;
     zeros_.assign(frames, 0.0f);
-    stop_.store(false, std::memory_order_relaxed);
-    audio_ = std::thread([this] { audioLoop(); });
+    params_.prepare(frames, p.events);
+    eventScratch_.assign(p.events, BlockEvent{});
+    // Blocks the engine queued before this host ran (a restart: the crashed host's backlog) are stale; their
+    // parameter values are older than what SetParameters just gave, so they are skipped, not played.
+    side_.skipPending();
+    if (!startAudio(text)) {
+        processor_->deactivate();
+        return ControlStatus::PrepareFailed;
+    }
     return ControlStatus::Ok;
+}
+
+bool PluginHost::startAudio(std::string* text) {
+    stop_.store(false, std::memory_order_relaxed);
+    try {
+        audio_ = std::thread([this] { audioLoop(); });
+    } catch (const std::system_error&) {
+        *text = "the host could not start its audio thread";
+        return false;
+    }
+    return true;
+}
+
+void PluginHost::stopAudio() {
+    stop_.store(true, std::memory_order_release);
+    audio_.join();
 }
 
 void PluginHost::release() {
     if (audio_.joinable()) {
-        stop_.store(true, std::memory_order_release);
-        audio_.join();
+        stopAudio();
         processor_->deactivate();
     }
 }
 
 ControlStatus PluginHost::handle(const ControlHeader& h, const std::vector<unsigned char>& payload, uint64_t* value,
-                                 std::string* text, bool* quit) {
+                                 std::string* text, ControlWriter* body, bool* quit) {
     ControlReader r(payload.data(), payload.size());
     if (h.version != kControlVersion) {
         *value = kControlVersion;
@@ -219,6 +461,21 @@ ControlStatus PluginHost::handle(const ControlHeader& h, const std::vector<unsig
         pendingArg_ = arg;
         return ControlStatus::Ok;
     }
+    case ControlType::Describe:
+        return describe(r, value, text, body);
+    case ControlType::StateSave:
+        slowStateForTest();
+        return stateSave(r, value, text, body);
+    case ControlType::StateRead:
+        slowStateForTest();
+        return stateRead(r, body);
+    case ControlType::StateLoadBegin:
+    case ControlType::StateLoadData:
+    case ControlType::StateLoadEnd:
+        slowStateForTest();
+        return stateLoad(static_cast<ControlType>(h.type), r, text);
+    case ControlType::SetParameters:
+        return setParameters(r);
     default:
         return ControlStatus::BadMessage;
     }
@@ -239,6 +496,13 @@ uint32_t PluginHost::processBlock(const BlockView& in, const SlotWriter& out) {
     block.output = ChannelBufferView{outs, channels_, frames};
     block.frames = frames;
     block.sampleRate = sampleRate_;
+    if (frames <= maxFrames_) {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < in.eventCount && n < eventScratch_.size(); ++i)
+            if (in.event(i, &eventScratch_[n])) ++n;
+        block.parameters = params_.resolve(frames, eventScratch_.data(), n);
+        block.parameterCount = params_.count();
+    }
     // Over what the component was prepared for, or refused by it: silence.
     if (frames > maxFrames_ || !processor_->process(block))
         for (uint32_t c = 0; c < in.channels; ++c) std::memset(out.channel(c), 0, frames * sizeof(float));
@@ -303,9 +567,10 @@ int PluginHost::run(int argc, char** argv) {
         }
         uint64_t value = 0;
         std::string text;
+        ControlWriter body;
         bool quit = false;
-        const ControlStatus status = handle(h, payload, &value, &text, &quit);
-        if (!reply(h.requestId, status, value, text)) break;
+        const ControlStatus status = handle(h, payload, &value, &text, &body, &quit);
+        if (!reply(h.requestId, status, value, text, body)) break;
         if (pendingFault_) {
             faultArg_.store(pendingArg_, std::memory_order_relaxed);
             fault_.store(pendingFault_, std::memory_order_release);

@@ -364,6 +364,18 @@ bool Engine::unloadNativeComponent(const std::string& id) {
     return nativeModules_.unload(id);
 }
 
+ModuleLoadResult Engine::registerForeignComponent(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner,
+                                                  ForeignCreate create) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    return nativeModules_.addForeign(descriptor, std::move(owner), create);
+}
+
+bool Engine::unregisterForeignComponent(const std::string& id) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    drainRetired();
+    return nativeModules_.removeForeign(id);
+}
+
 std::string Engine::nativeComponentsJson() {
     std::lock_guard<std::mutex> lock(ctl_);
     std::string json = "{\"ok\":true,\"components\":[";
