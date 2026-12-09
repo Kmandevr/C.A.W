@@ -6,6 +6,14 @@ updated: 2026-12-08
 
 # Decisions
 
+## 2026-12-08: The fader trims volume automation (owner's decision; the details are Claude's choices)
+
+- **Owner (2026-12-08):** on a track with a volume lane the fader multiplies the lane's value, live and in export alike; an AI's volume change on an automated track simply trims it; a small 'A' badge on an automated track's fader is the only UI. Before, the lane replaced the fader, so a fader move on an automated track did nothing.
+- **Chosen:** in the engine `slotTarget` is always the fader and every lane site multiplies it (track node, bus node, post-fader route gains, play-ahead's shadows, the first gain at play and on a new lane); at unity the bits are the same as before. VCA lanes are unchanged (a group's lane still replaces the group's fader): the decision named tracks.
+- **Chosen:** a lane's neutral value is unity: a new volume lane starts flat at 1 (+ Automate, Automate from a control, an AI's first point), and clip lanes' gaps play at the fader. Automate writes a volume take relative to the fader as the take found it and puts the fader back there at the take's end, so what was heard plays back.
+- **Chosen (migration):** a file saved before this has tracks whose fader didn't play; such a track (a volume lane with points, its own or a clip's) opens with its fader at unity, so it sounds as it did. A file saved since marks each such track `fader_trims_lane: true`; no format version change (an older build ignores the key and plays the lane alone, as it always did). A clip-only lane's gaps played at the fader before and play at unity after the migration: a small difference, accepted.
+- `caw_set_track`'s `scale_automation` and `caw_level`'s lane scaling are gone; `caw_level` names the tracks whose fader trims automation (`automation_trimmed`).
+
 ## 2026-12-08: The AI note in each project (owner's decision; the details are Claude's choices)
 
 - **Owner (2026-12-08):** an AI note in each project: a short summary the AI writes about the user's style and the song (keys, sounds, how they lay out tracks and how they mix), stored in the project, seen and edited by the user, read by every AI that connects as part of `caw_context`; the guide tells the AI to read it first and update it at the end of a session; bounded.

@@ -613,18 +613,16 @@ void main() {
       expect(bass['volume_db'], closeTo(3.5, 0.05));
     });
 
-    test('an automated volume is not set silently: it is refused with the way out, or the lane scales', () async {
+    test('an automated volume trims the lane: the fader moves and the lane\'s points stay', () async {
       settings.autoAllow = AutoAllow.editsAndDeletes;
       final bass = host.project.layers.firstWhere((l) => l.id == 'lbass')..volume = 1;
       bass.automation.add(AutomationLaneDoc(target: 'volume',
           points: [AutomationPointDoc(step: 0, value: 0.5), AutomationPointDoc(step: 64, value: 1)]));
-      final refused = await tools.call('caw_set_track', {'track': node('track', 'lbass'), 'volume': 0.5}, caller);
-      expect(refused.isError, true);
-      expect(refused.text, contains('scale_automation'));
-      final r = await ok('caw_set_track', {'track': node('track', 'lbass'), 'volume': 0.5, 'scale_automation': true});
+      final r = await ok('caw_set_track', {'track': node('track', 'lbass'), 'volume': 0.5});
       expect(r['status'], 'applied', reason: '$r');
-      final lane = host.project.layers.firstWhere((l) => l.id == 'lbass').automation.single;
-      expect(lane.points.map((p) => p.value), [0.25, 0.5]);
+      final after = host.project.layers.firstWhere((l) => l.id == 'lbass');
+      expect(after.volume, 0.5);
+      expect(after.automation.single.points.map((p) => p.value), [0.5, 1]);
     });
   });
 }

@@ -379,4 +379,29 @@ void main() {
     expect(c.first.$1, 0);
     expect(c.firstWhere((e) => e.$2 == '1 bar').$1, 12);
   });
+
+  test('the fader trims a volume lane: an older file\'s automated track gets a unity fader, a new one keeps its trim', () {
+    Map<String, dynamic> file({bool marked = false, bool lane = true}) => {
+          'caw_app_project': 5, 'id': 'p', 'name': 'P',
+          'layers': [
+            {'id': 'a', 'name': 'A', 'color': 0, 'volume': 0.5, if (marked) 'fader_trims_lane': true,
+              'automation': [
+                if (lane) {'target': 'volume', 'points': [{'step': 0, 'value': 0.7}]},
+              ]},
+          ],
+        };
+    // Saved when the lane replaced the fader: the fader didn't play, so it goes to unity and the lane sounds alone.
+    expect(ProjectDoc.fromJson(file()).layers.single.volume, 1.0);
+    // Saved since: the fader is its trim.
+    final kept = ProjectDoc.fromJson(file(marked: true));
+    expect(kept.layers.single.volume, 0.5);
+    // Without a volume lane nothing changes, and nothing extra is saved.
+    final plain = ProjectDoc.fromJson(file(lane: false));
+    expect(plain.layers.single.volume, 0.5);
+    expect(plain.layers.single.toJson().containsKey('fader_trims_lane'), isFalse);
+    // A round trip keeps the trim.
+    final again = ProjectDoc.fromJson(jsonDecode(jsonEncode(kept.toJson())) as Map<String, dynamic>);
+    expect(again.layers.single.volume, 0.5);
+    expect(again.layers.single.toJson()['fader_trims_lane'], isTrue);
+  });
 }

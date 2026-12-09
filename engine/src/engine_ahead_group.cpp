@@ -755,7 +755,7 @@ void Engine::aheadShadow(AheadMember& p, AheadTrack& t, int m, const TrackClock&
     const double coef = trackGainCoef_;
     for (int i = 0; i < m; ++i) {
         const double step = volumeLane || panLane ? stepAt(i) : 0.0;
-        const double desired = target > 0.0 ? (volumeLane ? laneValue(s.automation->volume, step, target) : target) : 0.0;
+        const double desired = target > 0.0 ? (volumeLane ? target * laneValue(s.automation->volume, step, 1.0) : target) : 0.0;
         if (volumeLane) {
             p.gain = desired;
         } else if (p.gain != desired) {
@@ -821,7 +821,7 @@ void Engine::aheadShadowRoutes(AheadMember& p, AheadTrack& t, int m, const Track
         gains(p.pan, pl, pr);
         for (int i = 0; i < m; ++i) {
             const double step = stepAt(i);
-            const double v = volumeLane ? laneValue(s.automation->volume, step, 1.0) : p.vol;
+            const double v = volumeLane ? p.vol * laneValue(s.automation->volume, step, 1.0) : p.vol;  // the fader trims the lane
             if (panLane) gains(laneValue(s.automation->pan, step, p.pan), pl, pr);
             faderL[i] = v * pl;
             faderR[i] = v * pr;

@@ -271,7 +271,7 @@ void applySetAutomation(ProjectDoc copy, CollabTree current, SetAutomationAction
     final target = a.target!;
     AutomationLaneDoc? lane() => l.automation.where((x) => x.target == target).firstOrNull;
     (lo, hi) = target == 'volume' ? (0.0, kMaxMixGain) : (-1.0, 1.0);
-    start = target == 'volume' ? l.volume : l.pan;
+    start = target == 'volume' ? 1.0 : l.pan; // the fader trims a volume lane: unity sounds as the fader does
     what = '$target of track ${a.track}';
     exists = () => lane() != null;
     points = () => lane()!.points;

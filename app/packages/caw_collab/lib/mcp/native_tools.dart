@@ -47,8 +47,8 @@ const Map<String, Object?> _span = {
 /// The levelling, mastering and mix-check tools: each renders and measures in the call ([AgentMixer]).
 final List<(McpTool, AgentCategory?)> mixToolDefs = [
   (McpTool(name: 'caw_level', title: 'Level tracks', description: 'Measures each track\'s loudness, sets the faders '
-      'to targets (LUFS, or dB against another track) or balances them, scaling volume automation where there is '
-      'some, re-measures, and returns a before and after table. One undoable edit.',
+      'to targets (LUFS, or dB against another track) or balances them (a fader trims its volume automation), '
+      're-measures, and returns a before and after table. One undoable edit.',
       inputSchema: _obj({
         ..._span,
         'targets': {'type': 'array', 'maxItems': 64, 'items': _obj({'track': _str,

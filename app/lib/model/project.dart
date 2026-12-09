@@ -851,6 +851,7 @@ class LayerDoc {
         'pattern': patternId,
         'length_steps': lengthSteps,
         'volume': volume,
+        if (hasVolumeLane) faderTrimsLaneKey: true,
         'pan': pan,
         'mute': mute,
         'solo': solo,
@@ -883,6 +884,22 @@ class LayerDoc {
         },
         if (midiOut != null) 'midi_out': midiOut!.toJson(),
       };
+
+  /// Whether a volume lane with points plays on this track: its own, or one in a clip.
+  bool get hasVolumeLane =>
+      automation.any((a) => a.target == 'volume' && a.points.isNotEmpty) ||
+      clips.any((c) => c.automation.any((a) => a.isTrack && a.target == 'volume' && a.points.isNotEmpty));
+
+  /// Saved on a track with a volume lane: its fader trims the lane (owner, 2026-12-08). A file without it was saved
+  /// when the lane replaced the fader, so [ProjectDoc.fromJson] puts such a track's fader at unity and it sounds as it
+  /// did ([migrateLaneFader]).
+  static const faderTrimsLaneKey = 'fader_trims_lane';
+
+  /// A track read from a file saved before the fader trimmed its volume lane: the fader, which didn't play then, goes
+  /// to unity, so the lane alone sets the level as it did.
+  void migrateLaneFader(Map<String, dynamic> raw) {
+    if (raw[faderTrimsLaneKey] != true && hasVolumeLane) volume = 1.0;
+  }
 
   static LayerDoc fromJson(Map<String, dynamic> j, {int Function(String assetId)? rateOf}) => LayerDoc(
         id: j['id'] as String,
@@ -1731,7 +1748,8 @@ class ProjectDoc {
       loopStartSteps: (j['loop_start_steps'] as num?)?.toInt() ?? 0,
       loopEndSteps: (j['loop_end_steps'] as num?)?.toInt() ?? 0,
       layers: ((j['layers'] as List?) ?? const []).map((raw) {
-        final layer = LayerDoc.fromJson(raw as Map<String, dynamic>, rateOf: (id) => rates[id] ?? 0);
+        final layer = LayerDoc.fromJson(raw as Map<String, dynamic>, rateOf: (id) => rates[id] ?? 0)
+          ..migrateLaneFader(raw);
         // Clips are authoritative once present; the old single-pattern pointer is only a migration source.
         if (layer.clips.isNotEmpty) layer.patternId = null;
         if (layer.clips.isEmpty && layer.patternId != null) {

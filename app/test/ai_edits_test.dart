@@ -191,7 +191,8 @@ void main() {
     ]});
     expect((r['status'], r['category']), ('applied', 'edit'));
     final lane = host.project.layers.first.automation.single;
-    expect([for (final p in lane.points) (p.step, p.value)], [(0.0, 0.8), (16.0, 0.2), (32.0, 1.0)]);
+    // A new volume lane starts at unity before the first point: the fader (0.8) trims it (owner, 2026-12-08).
+    expect([for (final p in lane.points) (p.step, p.value)], [(0.0, 1.0), (16.0, 0.2), (32.0, 1.0)]);
     expect(lane.points.last.curve.json, 's');
     await auto({'action': 'clear', 'track': drums, 'target': 'volume', 'from': {'bar': 2}, 'to': {'bar': 2, 'beat': 4}});
     expect(host.project.layers.first.automation.single.points.map((p) => p.step), [0.0, 32.0]);

@@ -161,7 +161,7 @@ const double agentMaxTrackGain = 3.9810717055349722;
 /// `master` or `default` (its folder's bus, else the master); [sends] add, change or remove its sends.
 class SetTrackAction extends AgentAction {
   const SetTrackAction({required this.track, this.name, this.volume, this.pan, this.mute, this.solo, this.color,
-      this.output, this.sends = const [], this.scaleAutomation = false, this.parent, this.index, this.lengthBeats});
+      this.output, this.sends = const [], this.parent, this.index, this.lengthBeats});
   final String track;
 
   /// Its place among the tracks of its folder (or of the song), 0 first; past the end: last.
@@ -173,9 +173,6 @@ class SetTrackAction extends AgentAction {
   /// Moves the track (with what is inside it) into folder track [parent] (node id), or out of any folder with "root".
   final String? parent;
 
-  /// When the track's volume is automated, scale the lane's points by the new volume over the old one (else a
-  /// volume is refused: the lane would override it).
-  final bool scaleAutomation;
   final String? name, output;
   final double? volume, pan;
   final bool? mute, solo;

@@ -264,10 +264,12 @@ void main() {
       final lane = s.addClipLane(layer(), clip(), 'track', 'volume')!;
       s.updateClipLanePoint(layer(), clip(), lane, 0, 0, 0.5);
       s.updateClipLanePoint(layer(), clip(), lane, 1, 8, 0.5);
-      expect(_v(engineVolume(), 20), closeTo(0.5, 1e-12), reason: 'override: the clip lane plays');
+      // What plays is the fader times the lane (the fader trims volume automation, owner 2026-12-08).
+      double heard(double at) => layer().volume * _v(engineVolume(), at);
+      expect(heard(20), closeTo(0.25, 1e-12), reason: 'override: the clip lane plays, trimmed by the fader');
       s.setClipLaneMode(layer(), clip(), lane, _add);
-      expect(_v(engineVolume(), 20), closeTo(0.25, 1e-12), reason: 'add: 6 dB down from the fader');
-      expect(_v(engineVolume(), 8), closeTo(0.5, 1e-12));
+      expect(heard(20), closeTo(0.25, 1e-12), reason: 'add: 6 dB down from the fader');
+      expect(heard(8), closeTo(0.5, 1e-12), reason: 'outside the clip: the fader');
     });
 
     test('setting the mode is one undo step and leaves the ids alone', () {
@@ -301,8 +303,9 @@ void main() {
       s.endUndoStep();
       s.moveClipLaneToTrack(layer(), clip(), lane);
       final track = layer().automation.single.points;
-      expect(_v(track, 20), closeTo(0.4, 1e-12));
-      expect(_v(track, 8), closeTo(0.8, 1e-12));
+      // Heard: the fader (0.8) times the baked lane, 6 dB down in the clip and the fader outside it.
+      expect(layer().volume * _v(track, 20), closeTo(0.4, 1e-12));
+      expect(layer().volume * _v(track, 8), closeTo(0.8, 1e-12));
     });
   });
 }

@@ -207,7 +207,7 @@ class AutomationWriter extends ChangeNotifier {
           : (0.0, p.engineLoopSteps.toDouble());
       for (final seg in _segments.values.toList()) {
         _add(seg, end, seg.value);
-        _commit(seg, returns: true);
+        _commit(seg, returns: true, restore: false);
         final next = _Segment(seg.target, seg.value, hadLane: true, original: seg.original)..held = seg.held;
         _add(next, start, seg.value);
         _segments[seg.target.key] = next;
@@ -272,18 +272,25 @@ class AutomationWriter extends ChangeNotifier {
   }
 
   /// Writes [seg] into its lane (made if needed): thinned, replacing the lane over the written span, with a short
-  /// return to what the lane did after it when [returns].
-  void _commit(_Segment seg, {required bool returns}) {
+  /// return to what the lane did after it when [returns]. A track's fader trims its volume lane (owner, 2026-12-08),
+  /// so a volume take is written relative to the fader as the take found it, and the fader goes back there once the
+  /// take is done ([restore]; not at a loop wrap, the fader still held): what was heard while writing plays back.
+  void _commit(_Segment seg, {required bool returns, bool restore = true}) {
     final t = seg.target;
     if (seg.samples.isEmpty || !_canAutomate(t)) return;
-    final range = _range(t, seg);
     final volume = t.kind == 'track' && t.name == 'volume';
-    final thinned = thin(seg.samples, tolerance: 0.004 * range,
+    final trim = volume && seg.original > 0 ? seg.original : 1.0;
+    final samples = trim == 1.0 ? seg.samples
+        : [for (final (at, v) in seg.samples) (at, (v / trim).clamp(0.0, kMaxMixGain).toDouble())];
+    final original = seg.original / trim;
+    final range = _range(t, seg) / trim;
+    final thinned = thin(samples, tolerance: 0.004 * range,
         forward: volume ? _gainToDb : null);
     state.editProject((p) {
       final old = _pointsOf(t);
-      final merged = merge(old ?? const [], thinned, original: seg.original, returns: returns);
+      final merged = merge(old ?? const [], thinned, original: original, returns: returns);
       _setPoints(t, merged);
+      if (volume && restore) _layer(t.layerId)?.volume = trim;
     });
     if (state.suspendedLanes.remove(t.key)) state.resyncEngine();
   }

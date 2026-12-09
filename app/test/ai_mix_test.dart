@@ -176,7 +176,7 @@ void main() {
   double fader(String id) => host.project.layers.firstWhere((l) => l.id == id).volume;
   Map<String, List<Object?>> rows(Map<String, Object?> r) => {for (final t in r['tracks'] as List) (t as List)[0] as String: t};
 
-  test('caw_level sets faders to LUFS and relative targets, scales volume automation, and is one undo step', () async {
+  test('caw_level sets faders to LUFS and relative targets, trims volume automation, and is one undo step', () async {
     final r = await call('caw_level', {
       'length_beats': 8,
       'targets': [
@@ -192,13 +192,13 @@ void main() {
     for (final row in t.values) {
       expect(((row[4] as num) - (row[3] as num)).abs(), lessThanOrEqualTo(0.5), reason: '$row');
     }
-    expect(r['automation_scaled'], ['Bass']);
+    expect(r['automation_trimmed'], ['Bass']);
     expect((r['edit'] as Map)['status'], 'applied');
-    // The bass lane's points move by the fader's ratio.
-    final ratio = fader('bass') / 0.8;
+    // The bass fader trims its lane: the lane's points stay as they were and the fader moved.
+    expect(fader('bass'), isNot(0.8));
     final lane = host.project.layers.firstWhere((l) => l.id == 'bass').automation.single;
-    expect(lane.points[0].value, closeTo(0.8 * ratio, 1e-9));
-    expect(lane.points[1].value, closeTo(0.4 * ratio, 1e-9));
+    expect(lane.points[0].value, 0.8);
+    expect(lane.points[1].value, 0.4);
     expect(fader('keys'), LayerDoc(id: 'x', name: 'x', color: 0).volume, reason: 'an untargeted track stays');
     // The table is compact: one row per track, no per-sample data.
     expect(jsonEncode(r).length, lessThan(1200));

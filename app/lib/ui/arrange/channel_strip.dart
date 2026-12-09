@@ -18,6 +18,7 @@ import 'track_color.dart';
 import '../devices/device_editor.dart' show openDeviceEditor;
 import '../glass.dart';
 import '../haptics.dart';
+import '../motion.dart';
 import '../pointer_input.dart';
 import '../widgets.dart';
 
@@ -359,8 +360,13 @@ class ChannelStrip extends StatelessWidget {
               initial: _panText(layer.pan), parse: _parsePan, apply: (v) => state.mixLayer(layer, pan: v))),
           Expanded(child: Row(children: [
             Expanded(child: AutomateHold(automation: _lanes ? ControlAutomation.track(state, layer.id, 'volume') : null,
-              child: _Fader(key: ValueKey('fader-${layer.id}'), value: layer.volume, color: Neon.green,
-              label: '${layer.name} level', onChanged: (v) => state.mixLayer(layer, volume: v)))),
+              child: Stack(children: [
+                Positioned.fill(child: _Fader(key: ValueKey('fader-${layer.id}'), value: layer.volume, color: Neon.green,
+                  label: '${layer.name} level', onChanged: (v) => state.mixLayer(layer, volume: v))),
+                // A volume lane plays: the fader trims it (owner, 2026-12-08).
+                Positioned(top: 0, left: 0, child: _AutomatedBadge(key: ValueKey('fader-automated-${layer.id}'),
+                  on: layer.hasVolumeLane)),
+              ]))),
             SizedBox(width: 10, child: TrackMeter(key: ValueKey(layer.id), state: state, index: index,
               stereo: layer.isStereo, color: Neon.green, vertical: true)),
             const SizedBox(width: 4),
@@ -382,4 +388,18 @@ class ChannelStrip extends StatelessWidget {
       ),
     )));
   }
+}
+
+/// The small 'A' on an automated track's fader: its volume lane plays, and the fader trims it.
+class _AutomatedBadge extends StatelessWidget {
+  const _AutomatedBadge({super.key, required this.on});
+  final bool on;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(ignoring: !on, child: AnimatedOpacity(
+    opacity: on ? 1 : 0, duration: Motion.fade(Motion.standard, Motion.of(context)),
+    child: Tooltip(message: 'Automated: the fader trims the volume lane', child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 3),
+      decoration: BoxDecoration(border: Border.all(color: Neon.green), borderRadius: BorderRadius.circular(3)),
+      child: Text('A', style: Neon.code(size: 9, color: Neon.green))))));
 }

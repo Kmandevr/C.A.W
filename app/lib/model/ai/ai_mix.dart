@@ -25,22 +25,13 @@ double _r1(double v) => (v * 10).roundToDouble() / 10;
 double _db(double gain) => gain <= 0 ? -200 : 20 * math.log(gain) / math.ln10;
 double _gain(double db) => math.pow(10, db / 20).toDouble();
 
-/// [LevelAction] on [copy], [current] its tree: each track's fader, or its volume lane's points scaled by the same
-/// ratio where it has one.
+/// [LevelAction] on [copy], [current] its tree: each track's fader (which trims a volume lane where it has one).
 void applyLevel(ProjectDoc copy, CollabTree current, LevelAction a) {
   for (final MapEntry(key: node, value: volume) in a.volumes.entries) {
     final id = current.node(node)?.fields['id'];
     final l = copy.layers.where((l) => l.id == id && current.node(node)?.kind == 'track').firstOrNull;
     if (l == null) throw ArgumentError('No track $node');
-    final v = volume.clamp(0.0, kMaxMixGain).toDouble();
-    final lane = l.automation.where((x) => x.target == 'volume' && x.points.isNotEmpty).firstOrNull;
-    if (lane != null) {
-      final ratio = l.volume > 0 ? v / l.volume : 1.0;
-      for (final pt in lane.points) {
-        pt.value = (pt.value * ratio).clamp(0.0, kMaxMixGain).toDouble();
-      }
-    }
-    l.volume = v;
+    l.volume = volume.clamp(0.0, kMaxMixGain).toDouble(); // the fader trims a volume lane: its points stay
   }
 }
 
@@ -272,7 +263,7 @@ class AgentMixTools {
       'columns': ['track', 'id', 'before_lufs', 'target_lufs', 'after_lufs', 'change_db', 'volume'],
       'tracks': rows,
       if (before['mix']?.lufs != null) 'mix_lufs': [_r1(before['mix']!.lufs!), if (after['mix']?.lufs != null) _r1(after['mix']!.lufs!)],
-      if (automated.isNotEmpty) 'automation_scaled': automated,
+      if (automated.isNotEmpty) 'automation_trimmed': automated,
       if (skipped.isNotEmpty) 'skipped': {for (final e in skipped.entries) name[e.key] ?? e.key: e.value},
       if (volumes.values.any((v) => v > kMaxMixGain)) 'note': 'a fader hit +12 dB, its most: that track stays under its target',
       'span_note': ?note,

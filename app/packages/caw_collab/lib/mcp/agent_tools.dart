@@ -225,8 +225,6 @@ class CawAgentTools implements McpToolHost {
             'parent': {..._str, 'description': 'a folder track\'s id to move it into, or "root" to take it out'},
             'index': {'type': 'integer', 'minimum': 0, 'description': 'its place among its folder\'s tracks, 0 first'},
             'length_beats': {'type': 'number', 'minimum': 0, 'description': 'an old clipless track\'s length; 0 follows the loop'},
-            'scale_automation': {'type': 'boolean', 'description': 'the volume is automated: scale the lane\'s points '
-                'by new volume / old instead'},
             'sends': {'type': 'array', 'maxItems': 8, 'items': _obj({'to': _str,
               'level': {'type': 'number', 'minimum': 0, 'maximum': AgentSend.maxLevel, 'description': 'Linear gain as volume.'},
               'pre': {'type': 'boolean', 'description': 'Pre fader.'}, 'mute': {'type': 'boolean'},
@@ -587,7 +585,7 @@ class CawAgentTools implements McpToolHost {
                 pan: num01('pan', -1, 1), mute: flag('mute'), solo: flag('solo'), color: color as int?,
                 output: _text(a, 'output', required: false),
                 sends: [for (final s in (sends as List?) ?? const []) AgentSend.parse(s)],
-                scaleAutomation: _flag(a, 'scale_automation') ?? false, parent: _text(a, 'parent', required: false),
+                parent: _text(a, 'parent', required: false),
                 index: _int(a, 'index'), lengthBeats: num01('length_beats', 0, 1048576)),
             'Change ${_nameOf(track)}: ${_trackChanges(a)}', name, caller);
       case 'caw_add_device':

@@ -49,7 +49,7 @@ Facts:
   what plays. "bus": true on a folder track mixes its tracks through the folder's volume, effects and sends; false
   makes it only a group. Other tracks ignore it.
 - Gains (track volume, sends, volume automation) are linear: 1 is 0 dB, 0.5 about -6 dB, 0 silent, 3.98 the most
-  (+12 dB). Pan is -1 to 1.
+  (+12 dB). Pan is -1 to 1. A track's fader trims its volume lane: what plays is the fader times the lane.
 - The project's key field is only a stored label: every project starts at A minor and nothing but the user changes
   it, so "unset (default A minor)" means nobody chose a key. The notes may play in another key or mode; caw_harmony
   and caw_context give the stated key beside the sounding one.
@@ -128,7 +128,8 @@ const Map<String, ToolHelp> cawToolHelp = {
       'A choice parameter takes its value\'s index: caw_list_components with ids gives the labels.'),
   'caw_set_track': ToolHelp('A track\'s name, volume, pan, mute, solo, colour, output, sends, folder (parent) and '
       'place among its folder\'s tracks (index).',
-      '{"track": "l0k3x9q2a", "volume": 0.6, "pan": -0.2, "index": 0}', 'Removing a send asks the user.'),
+      '{"track": "l0k3x9q2a", "volume": 0.6, "pan": -0.2, "index": 0}',
+      'On a track with volume automation the volume trims the lane. Removing a send asks the user.'),
   'caw_add_device': ToolHelp('An instrument or effect on a track, or an effect on the master, optionally from a '
       'preset; replace: true swaps the track\'s instrument in one step.',
       '{"track": "l0k3x9q2a", "component": "org.caw.starling", "instrument": true, "replace": true, "preset": "Grand piano"}',
@@ -157,7 +158,7 @@ const Map<String, ToolHelp> cawToolHelp = {
   'caw_set_tempo': ToolHelp('The tempo, tempo changes and time signatures.', '{"bpm": 92}'),
   'caw_set_automation': ToolHelp('Points of a volume, pan or parameter lane.',
       '{"action": "set", "track": "l0k3x9q2a", "target": "volume", "points": [{"at": {"bar": 9}, "value": 0.5}]}',
-      'Clearing a whole lane asks the user.'),
+      'A volume lane is relative: the track\'s fader trims it (1 plays at the fader). Clearing a whole lane asks the user.'),
   'caw_set_song': ToolHelp('The song\'s key label, master volume, loop range, markers and sections, and the AI note.',
       '{"loop": {"start": {"bar": 9}, "end": {"bar": 17}}, "markers": [{"at": {"bar": 9}, "end": {"bar": 17}, "name": "Chorus"}]}',
       'Sections never overlap; removing a marker asks. ai_note replaces the whole note: rewrite it, keeping what still '
@@ -167,8 +168,8 @@ const Map<String, ToolHelp> cawToolHelp = {
       'the same call).'),
   'caw_level': ToolHelp('Measure tracks and set their faders to targets, or balance them, in one edit.',
       '{"targets": [{"track": "t0k3x9q2a", "lufs": -18}, {"track": "t1k3x9q2a", "db": -6, "relative_to": "t0k3x9q2a"}]}',
-      'Measures the loop range, else the first 20 s, unless start and end say. A track silent there is skipped. Volume '
-      'automation is scaled with the fader. A "rendering" answer gives a job: call again with {"job": id}.'),
+      'Measures the loop range, else the first 20 s, unless start and end say. A track silent there is skipped. The fader '
+      'trims any volume automation. A "rendering" answer gives a job: call again with {"job": id}.'),
   'caw_master': ToolHelp('Master the mix: the master chain\'s EQ, compressor and limiter tuned to a loudness.',
       '{"target_lufs": -14, "true_peak_db": -1}', 'Level the tracks first (caw_level); the chain glues and lifts, it '
       'doesn\'t fix a mix. Re-running tunes the same devices.'),
