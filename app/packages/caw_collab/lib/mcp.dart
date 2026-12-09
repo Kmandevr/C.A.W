@@ -5,11 +5,13 @@ library;
 
 export 'mcp/agent_guide.dart';
 export 'mcp/agent_tools.dart';
+export 'mcp/context_tools.dart';
 export 'mcp/edits.dart';
 export 'mcp/http_server.dart';
 export 'mcp/more_tools.dart';
 export 'mcp/native_diff.dart';
 export 'mcp/messages.dart';
+export 'mcp/music_guide.dart';
 export 'mcp/native_tools.dart';
 export 'mcp/permissions.dart';
 export 'mcp/prompt.dart';

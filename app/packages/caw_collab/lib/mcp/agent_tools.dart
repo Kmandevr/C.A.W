@@ -10,6 +10,7 @@ import '../ids.dart' show rootId;
 import '../tree.dart';
 import '../ops.dart' show InsertOp, MoveOp, Op, SetOp, TextOp;
 import 'agent_guide.dart';
+import 'context_tools.dart';
 import 'edits.dart';
 import 'messages.dart';
 import 'more_tools.dart';
@@ -31,9 +32,13 @@ const String cawServerInstructionsLead = 'On caw-server these tools read one liv
 /// The connector's tool host, for one AI identity.
 class CawAgentTools implements McpToolHost {
   CawAgentTools({required this.workspace, required this.book, required this.settings, this.agent = AgentIdentity.local,
-      this.renderReplyWait = const Duration(seconds: 60)});
+      this.renderReplyWait = const Duration(seconds: 60), this.context});
 
   final AgentWorkspace workspace;
+
+  /// The user's context on this device (persona, about me, files, the user notes); null where there is none
+  /// (caw-server, tests).
+  final AgentContextStore? context;
   final AgentEditBook book;
   final ConnectorSettings Function() settings;
   final AgentIdentity agent;
@@ -281,6 +286,7 @@ class CawAgentTools implements McpToolHost {
       ...nativeToolDefs,
       ...mixToolDefs,
       (cawNoteTool, null),
+      ...contextToolDefs,
     ])
       d.$1.name: d,
   };
@@ -646,10 +652,19 @@ class CawAgentTools implements McpToolHost {
         return _mix(name, a, caller);
       case 'caw_context':
         final c = workspace.context();
-        return c == null ? ToolResult.error('No project is open in C.A.W') : _data(c);
+        if (c == null) return ToolResult.error('No project is open in C.A.W');
+        final user = await userContextBrief(context);
+        // The AI note first, then the user's persona and about me (owner, 2026-12-08), then the song.
+        return _data(user == null ? c : {if (c.containsKey('ai_note')) 'ai_note': c['ai_note'], 'user_context': user, ...c});
+      case 'caw_music_guide' || 'caw_context_files' || 'caw_set_user_notes':
+        try {
+          return _data((await contextToolCall(name, a, context, messages, agent: agent, client: caller.label))!);
+        } on StateError catch (e) {
+          return ToolResult.error(e.message);
+        }
       case 'caw_note':
         final kind = AgentMessageKind.byWire(a['kind']), text = a['text'];
-        if (kind == null) throw ArgumentError('kind must be plan, reply or question');
+        if (kind == null || kind == AgentMessageKind.notes) throw ArgumentError('kind must be plan, reply or question');
         if (text is! String || text.length > 4000) throw ArgumentError('text must be a string of at most 4000 characters');
         final n = messages.add(kind, text, agent: agent, client: caller.label);
         return _data({'shown': true, if (n.cut) 'cutTo': AgentMessages.maxChars});

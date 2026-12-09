@@ -123,7 +123,7 @@ void main() {
       );
       await tester.tap(find.text('AI'));
       await tester.pumpAndSettle();
-      for (final id in ['ai.enabled', 'ai.listen', 'ai.autoAllow', 'ai.rules', 'ai.token', 'ai.log']) {
+      for (final id in ['ai.enabled', 'ai.listen', 'ai.autoAllow', 'ai.rules', 'ai.context', 'ai.token', 'ai.log']) {
         expect(find.byKey(ValueKey('setting-$id'), skipOffstage: false), findsOneWidget, reason: id);
       }
       expect(find.text('Not available on this device'), findsOneWidget);

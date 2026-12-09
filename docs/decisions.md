@@ -1,7 +1,7 @@
 ---
 title: Decisions
 summary: Dated record of what was chosen and why, newest first.
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # Decisions
@@ -13,6 +13,12 @@ updated: 2026-12-08
 - **Chosen:** a lane's neutral value is unity: a new volume lane starts flat at 1 (+ Automate, Automate from a control, an AI's first point), and clip lanes' gaps play at the fader. Automate writes a volume take relative to the fader as the take found it and puts the fader back there at the take's end, so what was heard plays back.
 - **Chosen (migration):** a file saved before this has tracks whose fader didn't play; such a track (a volume lane with points, its own or a clip's) opens with its fader at unity, so it sounds as it did. A file saved since marks each such track `fader_trims_lane: true`; no format version change (an older build ignores the key and plays the lane alone, as it always did). A clip-only lane's gaps played at the fader before and play at unity after the migration: a small difference, accepted.
 - `caw_set_track`'s `scale_automation` and `caw_level`'s lane scaling are gone; `caw_level` names the tracks whose fader trims automation (`automation_trimmed`).
+## 2026-12-08: The AI context: a shared music guide and the user's own context on the device (owner's decisions; the details are Claude's choices)
+
+- **Owner (2026-12-08):** a music guide, shared and read-only, shipped with C.A.W (`caw_music_guide`, with an optional section), labelled as guidance from the owner's tester with its sources; its "Working in C.A.W" section made to match the build. Beside it, the user's context in `ai-context/` next to `ai-connector.json`: user notes the AI writes (`caw_set_user_notes`), applied without asking and each shown in the activity panel, editable by the user; about me and a persona the user writes and the AI only reads; up to 20 context files the user adds; never in telemetry. Precedence: about me and persona, then the user's files, then the AI's user notes, then the music guide. UI: one "AI context" row in Settings › AI opening a list and a plain editor, nothing else.
+- **Chosen:** the user notes' writes apply at once with no permission category (like `caw_note`): they change nothing in the song, they are capped at 16 KB and cleaned, and the user sees every write as a "Your AI notes" note in the activity panel and can edit or empty the file. An AI cannot write about me, the persona or the files: `caw_set_user_notes` takes only `section`, `text` and `replace_all`, and there is no other write tool.
+- **Chosen:** device-only storage: plain files in the app-private settings directory, written atomically, not in the project (so they follow the user across songs, not the song across users) and not synced or sent anywhere; telemetry and feedback don't read them (checked 2026-12-09). Any AI the user lets in reads all of it, which the list says.
+- **Chosen:** the user notes are read through `caw_context_files` (`notes.md`) rather than a read tool of their own, to keep tools/list short; `caw_context` inlines the persona and about me (2,000 characters each) and lists the other files. Caps: about me and persona 8 KB each, files 32 KB, notes 16 KB. The guide is a Dart const in `caw_collab`, so caw-server serves it too; caw-server has no user context.
 
 ## 2026-12-08: The AI note in each project (owner's decision; the details are Claude's choices)
 
