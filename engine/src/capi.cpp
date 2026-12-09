@@ -22,6 +22,9 @@
 #include "midifile.h"
 #include "midi_sender.h"
 #include "pattern.h"
+#if CAW_PLUGIN_LOADER
+#include "plugin_loader.h"
+#endif
 #include "render.h"
 #include "render_stems.h"
 #include "scan/plugin_scan.h"
@@ -60,6 +63,9 @@ CawEngine* caw_engine_create(int32_t sample_rate) try {
     if (sample_rate < 8000 || sample_rate > 192000) return nullptr;
     auto e = std::make_unique<CawEngine>();
     e->engine = std::make_unique<caw::Engine>(sample_rate);
+#if CAW_PLUGIN_LOADER
+    e->plugins = std::make_shared<caw::PluginLoader>(*e->engine);  // no thread until the first plug-in loads
+#endif
     return e.release();
 } catch (...) {
     // No C++ exception may cross the C ABI (and the Dart FFI behind it): report failure instead.
@@ -176,6 +182,73 @@ char* caw_engine_components(CawEngine* e) try {
 
 int32_t caw_engine_unload_component(CawEngine* e, const char* component_id) try {
     return e && e->engine && component_id && e->engine->unloadNativeComponent(component_id) ? 1 : 0;
+} catch (...) {
+    return 0;
+}
+
+namespace {
+// The plug-in format flag (exactly one of CAW_SCAN_CLAP and CAW_SCAN_VST3); false for anything else.
+bool pluginFormat(uint32_t flags, bool& vst3) {
+    vst3 = flags == static_cast<uint32_t>(CAW_SCAN_VST3);
+    return vst3 || flags == static_cast<uint32_t>(CAW_SCAN_CLAP);
+}
+std::string pluginError(int code, const char* message, const char* tail) {
+    return std::string("{\"ok\":false,\"error\":\"") + message + "\",\"errorCode\":" + std::to_string(code) + tail + "}";
+}
+}  // namespace
+
+char* caw_engine_scan_plugin(CawEngine* e, const char* path, uint32_t flags) try {
+    bool vst3 = false;
+    if (!pluginFormat(flags, vst3)) return dup(caw::scan::scanErrorJson("name the plug-in format: CAW_SCAN_CLAP or CAW_SCAN_VST3"));
+    return caw_engine_scan_component(e, path, nullptr, flags);
+} catch (...) {
+    return dup(caw::scan::scanErrorJson("the scan failed"));
+}
+
+char* caw_engine_load_plugin(CawEngine* e, const char* path, int32_t trust_level, uint32_t flags) try {
+    const char* const tail = ",\"sha256\":\"\",\"scan_verdict\":\"\",\"plugins\":[],\"skipped\":[]";
+    if (!e || !e->engine || !path) return dup(pluginError(CAW_PLUGIN_ERROR_INVALID_ARGUMENT, "missing engine or plug-in path", tail));
+    bool vst3 = false;
+    if (!pluginFormat(flags, vst3))
+        return dup(pluginError(CAW_PLUGIN_ERROR_INVALID_ARGUMENT, "name the plug-in format: CAW_SCAN_CLAP or CAW_SCAN_VST3", tail));
+    caw::NativeModuleTrust trust;
+    switch (trust_level) {
+        case CAW_NATIVE_TRUST_BLOCKED: trust = caw::NativeModuleTrust::Blocked; break;
+        case CAW_NATIVE_TRUST_ISOLATED: trust = caw::NativeModuleTrust::Isolated; break;
+        case CAW_NATIVE_TRUST_TRUSTED: trust = caw::NativeModuleTrust::Trusted; break;
+        default: return dup(pluginError(CAW_PLUGIN_ERROR_INVALID_ARGUMENT, "invalid plug-in trust level", tail));
+    }
+#if CAW_PLUGIN_LOADER
+    if (!e->plugins) return dup(pluginError(CAW_PLUGIN_ERROR_UNAVAILABLE, "plug-in hosting is not available", tail));
+    return dup(caw::pluginLoadJson(e->plugins->load(path, vst3 ? caw::PluginFormat::Vst3 : caw::PluginFormat::Clap, trust)));
+#else
+    (void)trust;
+    return dup(pluginError(CAW_PLUGIN_ERROR_UNAVAILABLE, "this engine was built without plug-in hosting", tail));
+#endif
+} catch (const std::bad_alloc&) {
+    return dup(std::string("{\"ok\":false,\"error\":\"") + kOutOfMemory + "\",\"errorCode\":4,\"plugins\":[],\"skipped\":[]}");
+} catch (...) {
+    return dup("{\"ok\":false,\"error\":\"plug-in loading failed\",\"errorCode\":4,\"plugins\":[],\"skipped\":[]}");
+}
+
+char* caw_engine_unload_plugin(CawEngine* e, const char* path_or_sha256) try {
+    if (!e || !e->engine || !path_or_sha256)
+        return dup(pluginError(CAW_PLUGIN_ERROR_INVALID_ARGUMENT, "missing engine or plug-in path", ",\"removed\":[]"));
+#if CAW_PLUGIN_LOADER
+    if (e->plugins) return dup(caw::pluginUnloadJson(e->plugins->unload(path_or_sha256)));
+#endif
+    return dup(pluginError(CAW_PLUGIN_ERROR_UNAVAILABLE, "this engine was built without plug-in hosting", ",\"removed\":[]"));
+} catch (...) {
+    return dup("{\"ok\":false,\"error\":\"plug-in unloading failed\",\"errorCode\":4,\"removed\":[]}");
+}
+
+int32_t caw_engine_plugin_idle(CawEngine* e) try {
+#if CAW_PLUGIN_LOADER
+    if (e && e->plugins) return static_cast<int32_t>(e->plugins->idle());
+#else
+    (void)e;
+#endif
+    return -1;
 } catch (...) {
     return 0;
 }

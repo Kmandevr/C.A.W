@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -70,7 +71,12 @@ struct PluginScan {
 // The one call a plug-in loader makes before opening anything: resolve, read, scan and weigh. Load
 // resolved.binary only when ok() and the verdict is not Blocked, and only under the user's choice
 // (Isolated, Trusted or Blocked). Off the audio thread only: it reads every binary in full.
-PluginScan scanPlugin(const std::string& path, Kind kind, const BundleLimits& limits = {});
+// `read` scans one file (the binary, then each sibling) in place of scanFile: the plug-in loader passes one that
+// reads the file through a handle it keeps open and then loads from (component_file.h), so what is scanned is what
+// is loaded.
+using PluginFileReader = std::function<FileScan(const std::string& path)>;
+PluginScan scanPlugin(const std::string& path, Kind kind, const BundleLimits& limits = {},
+                      const PluginFileReader& read = {});
 
 // scanJson with "binary" (the resolved file) and "files" (every file scanned: {"file","sha256","size","format",
 // "arch"}) added, each finding with its "file"; or {"ok":false,"error"} when it could not be resolved or read.

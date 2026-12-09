@@ -12,7 +12,7 @@ option(CAW_TOOLS "Build the caw CLI and the tests" ON)
 option(CAW_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(CAW_TSAN "Build with ThreadSanitizer (Clang; the mix pool's stress test, engine.yml)" OFF)
 option(CAW_CLAP "Build the CLAP export tests: example plug-ins and a test host (fetches the CLAP headers)" OFF)
-option(CAW_PLUGIN_HOSTING "Build the host-side CLAP and VST3 adapters (src/hosting/, built, not wired; fetches the CLAP headers; the VST3 half needs CAW_VST3) and, with CAW_CLAP or CAW_VST3, their tests" OFF)
+option(CAW_PLUGIN_HOSTING "Build the host-side CLAP and VST3 adapters (src/hosting/) and the plug-in loader that wires them into caw_core and the C API (fetches the CLAP headers; the VST3 half needs CAW_VST3) and, with CAW_CLAP or CAW_VST3, their tests" OFF)
 option(CAW_VST3 "Build the VST3 export tests: example plug-ins and a test host (fetches the VST3 interface headers)" OFF)
 option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host) and its engine side (built, not wired)" OFF)
 get_filename_component(CAW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
@@ -728,7 +728,7 @@ if(CAW_CLAP AND CAW_TOOLS)
   include(cmake/CAWClap.cmake)
   add_subdirectory(plugin/clap)
 endif()
-# CLAP plug-in hosting (docs/engine.md, "CLAP plug-in hosting"; built, not wired): a self-contained library that
+# CLAP plug-in hosting (docs/engine.md, "CLAP and VST3 plug-in hosting"; the plug-in loader below wires it in): a self-contained library that
 # loads a .clap and runs one instance, with no dependency on caw_core, the registry or the isolation code, so the
 # isolated host process can link it alone. Its tests load the .clap files CAW_CLAP builds.
 if(CAW_PLUGIN_HOSTING)
@@ -837,11 +837,42 @@ if(CAW_VST3_HOSTING_TESTS)
   add_test(NAME caw_vst3_hosting_tests COMMAND caw_vst3_hosting_tests)
 endif()
 
+# The plug-in loader (docs/engine.md, "CLAP and VST3 plug-in hosting"): the Trusted path that scans, opens and registers
+# third-party plug-ins (src/plugin_loader.cpp), compiled into caw_core only here; caw_plugin_hosting stays free of
+# caw_core. CAW_PLUGIN_LOADER tells the C API (caw_engine_load_plugin, API 57) it is there.
+if(CAW_PLUGIN_HOSTING)
+  target_sources(caw_core PRIVATE src/plugin_loader.cpp)
+  target_link_libraries(caw_core PUBLIC caw_plugin_hosting)
+  target_compile_definitions(caw_core PUBLIC CAW_PLUGIN_LOADER=1)
+  if(CAW_CLAP AND CAW_TOOLS)
+    # A raw CLAP bundle whose ids are outside org.caw.: a gain (parameters, state, a settable latency) and an inverter.
+    add_library(caw_plugin_loader_fixture MODULE tests/plugin_loader_fixture.cpp)
+    target_link_libraries(caw_plugin_loader_fixture PRIVATE caw_clap_headers)
+    set_target_properties(caw_plugin_loader_fixture PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME caw-loader-fixture
+      CXX_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts"
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts")
+    add_executable(caw_plugin_loader_tests tests/test_main.cpp tests/plugin_loader_test.cpp)
+    target_compile_options(caw_plugin_loader_tests PRIVATE ${CAW_FLAGS})
+    target_include_directories(caw_plugin_loader_tests PRIVATE src tests)
+    target_link_libraries(caw_plugin_loader_tests PRIVATE caw_core)
+    add_dependencies(caw_plugin_loader_tests caw_plugin_loader_fixture caw_clap_hosting_fixture)
+    target_compile_definitions(caw_plugin_loader_tests PRIVATE
+      "CAW_LOADER_FIXTURE=\"$<TARGET_FILE:caw_plugin_loader_fixture>\""
+      "CAW_HOSTING_FIXTURE=\"$<TARGET_FILE:caw_clap_hosting_fixture>\"")
+    if(CAW_VST3_HOSTING_TESTS)  # C.A.W's own exported .vst3 bundle (ids vst3.<class id>)
+      add_dependencies(caw_plugin_loader_tests caw_vst3_fixture)
+      get_target_property(_caw_loader_vst3_bundle caw_vst3_fixture CAW_VST3_BUNDLE)
+      target_compile_definitions(caw_plugin_loader_tests PRIVATE "CAW_VST3_BUNDLE=\"${_caw_loader_vst3_bundle}\"")
+    endif()
+    add_test(NAME caw_plugin_loader_tests COMMAND caw_plugin_loader_tests)
+  endif()
+endif()
+
 # The engine's own targets take CAW_FP_FLAGS (in CAW_FLAGS) instead of the SDK's strict floating-point flags: every
 # program that links caw_core, the CLAP and VST3 host tests included (set after their subdirectories define them), so
 # no program mixes strict and fast copies of one inline function. Components and plug-ins stay strict (CAW::SDK).
 foreach(_caw_target caw_core caw_engine caw_cli caw_tests caw_rt_tests caw_bench caw_patch_bench caw_clap_tests caw_vst3_tests caw_plugin_hosting
-    caw_clap_hosting_tests caw_vst3_hosting_tests)
+    caw_clap_hosting_tests caw_vst3_hosting_tests caw_plugin_loader_tests)
   if(TARGET ${_caw_target})
     set_property(TARGET ${_caw_target} PROPERTY CAW_ENGINE_FP_FLAGS ON)
   endif()

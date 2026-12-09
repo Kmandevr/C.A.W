@@ -376,6 +376,14 @@ bool Engine::unregisterForeignComponent(const std::string& id) {
     return nativeModules_.removeForeign(id);
 }
 
+bool Engine::idleForeignComponents(bool (*idle)(void* context), void* context) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    if (!idle || !idle(context)) return false;
+    std::map<std::string, std::vector<std::string>> warnings;
+    updateCompensation(warnings);  // a hosted plug-in reported a new latency: every route moves to stay in time
+    return true;
+}
+
 std::string Engine::nativeComponentsJson() {
     std::lock_guard<std::mutex> lock(ctl_);
     std::string json = "{\"ok\":true,\"components\":[";

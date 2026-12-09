@@ -1,9 +1,10 @@
-// Foreign registrations (a hosted plug-in's processor, made by its loader): create, listing, unload, refusals, projects.
+// Foreign registrations (a hosted plug-in's processor, made by its loader): create, listing, unload, refusals, projects; the plug-in C API's answers.
 #include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "caw.h"
 #include "engine.h"
 #include "module_registry.h"
 #include "project.h"
@@ -242,4 +243,39 @@ TEST(foreign_registration_plays_in_a_project_naming_its_id) {
     CHECK(e.unregisterForeignComponent(kForeignId));
     CHECK(watch.expired());
     CHECK(e.nativeComponentsJson().find(kForeignId) == std::string::npos);
+}
+
+// API 57: the plug-in loader's C API. Without plug-in hosting (CAW_PLUGIN_HOSTING) every call answers that it is
+// unavailable; with it, the trust is checked before the file is read (the loader's own tests: plugin_loader_test.cpp).
+TEST(plugin_c_api_answers_unavailable_without_hosting_and_checks_the_trust_first) {
+    CawEngine* e = caw_engine_create(48000);
+    CHECK(e != nullptr);
+    auto take = [](char* s) {
+        std::string out = s ? s : "";
+        caw_free(s);
+        return out;
+    };
+    const std::string noFormat = take(caw_engine_load_plugin(e, "/no/such.clap", CAW_NATIVE_TRUST_TRUSTED, 0));
+    CHECK(noFormat.find("\"errorCode\":3") != std::string::npos);
+    const std::string blocked = take(caw_engine_load_plugin(e, "/no/such.clap", CAW_NATIVE_TRUST_BLOCKED, CAW_SCAN_CLAP));
+    const std::string isolated = take(caw_engine_load_plugin(e, "/no/such.clap", CAW_NATIVE_TRUST_ISOLATED, CAW_SCAN_CLAP));
+    const std::string unload = take(caw_engine_unload_plugin(e, "/no/such.clap"));
+#if CAW_PLUGIN_LOADER
+    CHECK(blocked.find("\"errorCode\":1") != std::string::npos);
+    CHECK(isolated.find("\"errorCode\":2") != std::string::npos);
+    CHECK(unload.find("\"errorCode\":15") != std::string::npos);
+    CHECK_EQ(caw_engine_plugin_idle(e), 0);
+#else
+    CHECK(blocked.find("\"errorCode\":12") != std::string::npos);
+    CHECK(isolated.find("\"errorCode\":12") != std::string::npos);
+    CHECK(unload.find("\"errorCode\":12") != std::string::npos);
+    CHECK_EQ(caw_engine_plugin_idle(e), -1);
+#endif
+    CHECK(blocked.find("\"ok\":false") != std::string::npos && blocked.find("\"plugins\":[]") != std::string::npos);
+    // The static scan works in every build and never opens: a file that isn't there is an error, not a crash.
+    const std::string scan = take(caw_engine_scan_plugin(nullptr, "/no/such.clap", CAW_SCAN_CLAP));
+    CHECK(scan.find("\"ok\":false") != std::string::npos);
+    const std::string both = take(caw_engine_scan_plugin(nullptr, "/no/such.clap", CAW_SCAN_CLAP | CAW_SCAN_VST3));
+    CHECK(both.find("CAW_SCAN_CLAP or CAW_SCAN_VST3") != std::string::npos);
+    caw_engine_destroy(e);
 }
