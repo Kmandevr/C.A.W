@@ -431,7 +431,8 @@ enum {
     CAW_PLUGIN_ERROR_RESERVED_ID = 13,
     CAW_PLUGIN_ERROR_IN_USE = 14,
     CAW_PLUGIN_ERROR_NOT_LOADED = 15,
-    CAW_PLUGIN_ERROR_ALREADY_LOADED = 16
+    CAW_PLUGIN_ERROR_ALREADY_LOADED = 16,
+    CAW_PLUGIN_ERROR_UNSAFE_DEPENDENCY = 17  /* a needed library is neither a system library nor one scanned in the bundle */
 };
 CAW_API char* caw_engine_load_plugin(CawEngine* e, const char* path, int32_t trust_level, uint32_t flags);
 /* Removes every plug-in of a loaded file (by the path load was given, or its binary's SHA-256), all or none:

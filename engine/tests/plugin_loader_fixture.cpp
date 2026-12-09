@@ -2,12 +2,20 @@
 #include <clap/clap.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
 
 const char* const kEffect[] = {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, nullptr};
-const clap_plugin_descriptor_t kGain = {CLAP_VERSION_INIT, "org.example.caw-loader.gain", "Loader gain",
+#if defined(CAW_LOADER_FIXTURE_RESERVED)
+// The reserved variant: the gain's id is in C.A.W's namespace in another case, and making it aborts the process
+// (the loader must refuse the file before it makes any instance).
+#define CAW_LOADER_GAIN_ID "ORG.CAW.loader.gain"
+#else
+#define CAW_LOADER_GAIN_ID "org.example.caw-loader.gain"
+#endif
+const clap_plugin_descriptor_t kGain = {CLAP_VERSION_INIT, CAW_LOADER_GAIN_ID, "Loader gain",
                                         "C.A.W tests", "", "", "", "1", "", kEffect};
 const clap_plugin_descriptor_t kInvert = {CLAP_VERSION_INIT, "org.example.caw-loader.invert", "Loader invert",
                                           "C.A.W tests", "", "", "", "1", "", kEffect};
@@ -156,6 +164,9 @@ const clap_plugin_descriptor_t* CLAP_ABI factoryDescriptor(const clap_plugin_fac
     return index == 0 ? &kGain : index == 1 ? &kInvert : nullptr;
 }
 const clap_plugin_t* CLAP_ABI factoryCreate(const clap_plugin_factory_t*, const clap_host_t* host, const char* id) {
+#if defined(CAW_LOADER_FIXTURE_RESERVED)
+    if (id) std::abort();
+#endif
     if (!std::strcmp(id, kGain.id)) return make(host, &kGain, false);
     if (!std::strcmp(id, kInvert.id)) return make(host, &kInvert, true);
     return nullptr;

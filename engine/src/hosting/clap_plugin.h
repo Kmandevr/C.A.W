@@ -240,6 +240,7 @@ public:
     ClapBundle& operator=(const ClapBundle&) = delete;
 
     const std::string& path() const noexcept { return path_; }
+    void* nativeHandle() const noexcept { return handle_; }  // the dlopen handle or HMODULE
     // Listed plug-ins with a valid descriptor, in factory order (one with a missing or duplicate id is left out
     // and named in skipped()).
     const std::vector<ClapPluginInfo>& plugins() const noexcept { return plugins_; }

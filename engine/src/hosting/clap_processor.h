@@ -58,6 +58,9 @@ public:
     // Main thread: the plug-in's idle work (ClapPlugin::idle), then its latency read again. True when
     // descriptor().latencyFrames changed (the owner then works out the delay compensation again).
     bool idle() noexcept;
+    // Main thread: descriptor().latencyFrames set from the latency the adapter last read (no call into the
+    // plug-in). True when it changed.
+    bool refreshLatency() noexcept;
 
     ClapPlugin& plugin() noexcept { return *plugin_; }
     // Events from the engine that did not reach the plug-in: past the list's capacity, or of a kind not passed on.

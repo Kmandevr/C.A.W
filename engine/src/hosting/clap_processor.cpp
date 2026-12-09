@@ -78,6 +78,10 @@ bool ClapProcessor::idle() noexcept {
         plugin_->idle();
     } catch (...) {  // the plug-in's on_main_thread is C; nothing of the adapter throws past here
     }
+    return refreshLatency();
+}
+
+bool ClapProcessor::refreshLatency() noexcept {
     const uint32_t latency = active_ ? plugin_->latency() : 0;
     const bool changed = latency != descriptor_.latencyFrames;
     descriptor_.latencyFrames = latency;

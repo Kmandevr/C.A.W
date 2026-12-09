@@ -193,8 +193,12 @@ std::shared_ptr<Vst3Module> Vst3Module::open(const std::string& binaryPath, Vst3
         const std::filesystem::path loadPath =
             loadFrom.empty() ? absolute
                              : std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(loadFrom.data()), loadFrom.size()));
-        HMODULE handle = LoadLibraryExW(loadPath.c_str(), nullptr,
-                                        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        // With `loadFrom` (the plug-in loader) the bundle's own libraries are loaded already, from what was scanned:
+        // the plug-in's folder is not searched, so a DLL added there after the scan is never picked up.
+        HMODULE handle = LoadLibraryExW(
+            loadPath.c_str(), nullptr,
+            loadFrom.empty() ? (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+                             : LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!handle) {
             result = fail(Vst3Error::LoadFailed, "LoadLibrary failed with Windows error " + std::to_string(GetLastError()));
             return nullptr;

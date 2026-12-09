@@ -646,6 +646,8 @@ void readDeclarations(const ByteReader& r, const Parsed& p, const Limits& L, Rep
 
 }  // namespace
 
+bool isSystemLibrary(const std::string& name, bool pe) { return systemLibrary(name, pe); }
+
 const char* capabilityId(Capability c) noexcept {
     const size_t i = static_cast<size_t>(c);
     return i < kCapabilityCount ? kIds[i] : "unknown";
@@ -724,6 +726,7 @@ Report scanBinary(std::span<const uint8_t> bytes, const Limits& limits) {
     report.componentEntry = p.componentEntry;
     report.libraries = p.libraries;
     report.searchPaths = p.searchPaths;
+    report.soname = p.soname;
     // A malformed file still gets the byte-level checks on what parsed: they only read checked ranges.
     SyscallUse syscallUse;
     const bool importsSyscall = p.format == Format::Elf64 &&

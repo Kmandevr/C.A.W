@@ -275,6 +275,7 @@ public:
     Vst3Module& operator=(const Vst3Module&) = delete;
 
     const std::string& path() const noexcept { return path_; }
+    void* nativeHandle() const noexcept { return handle_; }  // the dlopen handle or HMODULE
     // Classes of category "Audio Module Class" with a valid entry, in factory order. Other categories (controllers,
     // test providers) are not listed; a duplicate class id or one that could not be read is named in skipped().
     const std::vector<Vst3ClassInfo>& classes() const noexcept { return classes_; }

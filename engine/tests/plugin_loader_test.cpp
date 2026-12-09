@@ -5,10 +5,15 @@
 #include <string>
 #include <vector>
 
+#if defined(__linux__)
+#include <link.h>
+#endif
+
 #include "engine.h"
 #include "json.h"
 #include "plugin_loader.h"
 #include "project.h"
+#include "scan/plugin_scan.h"
 #include "test.h"
 #include "test_signal.h"
 
@@ -285,6 +290,92 @@ TEST(plugin_loader_instances_outlive_the_loader_and_the_file_closes_after_them) 
     CHECK_NEAR(l, 1.0 * kCentre, 1e-5);  // the registry and the chain keep the file open
 }
 
+namespace {
+
+// A scanned file for the dependency check: an ELF library with these needs, search paths and soname.
+scan::FileScan elf(std::vector<std::string> needs, std::vector<std::string> paths = {}, std::string soname = {}) {
+    auto r = std::make_shared<scan::Report>();
+    r->format = scan::Format::Elf64;
+    r->libraries = std::move(needs);
+    r->searchPaths = std::move(paths);
+    r->soname = std::move(soname);
+    scan::FileScan f;
+    f.ok = true;
+    f.report = r;
+    return f;
+}
+
+scan::PluginScan bundleScan(scan::FileScan binary, std::vector<scan::FileScan> siblings = {}) {
+    scan::PluginScan s;
+    s.resolved.ok = true;
+    s.resolved.root = "/plugins/x.vst3";
+    s.resolved.binary = "/plugins/x.vst3/Contents/x86_64-linux/x.so";
+    s.resolved.name = "Contents/x86_64-linux/x.so";
+    s.scan = std::move(binary);
+    for (size_t i = 0; i < siblings.size(); ++i)
+        s.siblings.push_back({"/plugins/x.vst3/Contents/x86_64-linux/lib" + std::to_string(i) + ".so",
+                              "Contents/x86_64-linux/lib" + std::to_string(i) + ".so", std::move(siblings[i])});
+    return s;
+}
+
+}  // namespace
+
+TEST(plugin_loader_loads_only_dependencies_it_scanned_or_the_system_provides) {
+    std::string why;
+    std::vector<size_t> preload;
+    // System libraries only: nothing to preload.
+    CHECK(pluginDependenciesLoadable(bundleScan(elf({"libc.so.6", "libm.so.6"})), why, preload));
+    CHECK(preload.empty());
+    // A library of the bundle, by its soname, with an in-bundle $ORIGIN search path: preloaded.
+    CHECK(pluginDependenciesLoadable(
+        bundleScan(elf({"libc.so.6", "libdep.so.1"}, {"$ORIGIN:${ORIGIN}/lib"}), {elf({}, {}, "other.so"), elf({"libc.so.6"}, {}, "libdep.so.1")}),
+        why, preload));
+    CHECK_EQ(preload.size(), size_t(1));
+    CHECK_EQ(preload.empty() ? size_t(9) : preload[0], size_t(1));
+    // A library from nowhere scanned, one named by path, and search paths outside the bundle: refused, with a reason.
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({"libsomething-else.so.3"})), why, preload));
+    CHECK(why.find("libsomething-else.so.3") != std::string::npos);
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({"/opt/x/libx.so"})), why, preload));
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({}, {"/opt/lib"})), why, preload));
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({}, {"$ORIGIN/../../../evil"})), why, preload));
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({}, {"lib"})), why, preload));
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({}, {"$ORIGIN:"})), why, preload));
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({}, {"$LIB"})), why, preload));
+    // A sibling's own needs and search paths count too.
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({"libdep.so.1"}), {elf({"libz.so.1"}, {}, "libdep.so.1")}), why, preload));
+    CHECK(!pluginDependenciesLoadable(bundleScan(elf({}), {elf({}, {"/usr/local/lib"}, "libdep.so.1")}), why, preload));
+}
+
+TEST(plugin_loader_refuses_a_reserved_id_in_any_case_before_making_an_instance) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    // The fixture aborts if any instance is made: the refusal must come from the listed ids alone.
+    const PluginLoadResult r = loader.load(CAW_LOADER_RESERVED, PluginFormat::Clap, NativeModuleTrust::Trusted);
+    CHECK(r.error == PluginLoadError::ReservedId);
+    CHECK(r.plugins.empty());
+    CHECK(!e.componentRegistered("org.example.caw-loader.invert"));
+}
+
+TEST(plugin_loader_defers_a_reset_to_the_next_block) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    PluginLoader loader(e);
+    CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    // A rebuild that resets the plug-in (the same project set again) keeps it playing: the reset happens at the
+    // start of a block on the audio thread, and the output stays exact.
+    ProjectSpec p = dcProject({{kGain, {{"7", 2.0}}}});
+    CHECK(ok(e.setProject(p)));
+    e.play();
+    float l = 0, r = 0;
+    runLast(e, 2048, l, r);
+    CHECK(ok(e.setProject(p)));
+    runLast(e, 2048, l, r);
+    CHECK_NEAR(l, 1.0 * kCentre, 1e-5);
+    e.setProject(dcProject({}));
+    runLast(e, 256, l, r);
+    e.setProject(dcProject({}));
+}
+
 TEST(plugin_loader_vst3_without_its_half_is_unavailable) {
     Engine e(48000);
     PluginLoader loader(e);
@@ -320,5 +411,29 @@ TEST(plugin_loader_loads_a_vst3_bundle_trusted_and_plays_it) {
     runLast(e, 2048, l, r2);
     e.setProject(none);
     CHECK(loader.unload(CAW_VST3_BUNDLE).ok);
+}
+#endif
+
+#if defined(CAW_SIBLING_BUNDLE) && CAW_PLUGIN_HOSTING_VST3 && defined(__linux__)
+namespace {
+int loadedFromBundle(dl_phdr_info* info, size_t, void* data) {
+    const std::string name = info->dlpi_name ? info->dlpi_name : "";
+    if (name.rfind(CAW_SIBLING_BUNDLE, 0) == 0) ++*static_cast<int*>(data);
+    return 0;
+}
+}  // namespace
+
+TEST(plugin_loader_loads_a_bundles_own_library_from_the_file_it_scanned) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    // The binary's entry fails unless libcaw_loader_sibling.so is loaded; $ORIGIN in /proc/self/fd can't find it,
+    // so it loads only from the held file the scan read. Nothing is loaded by its path in the bundle.
+    const PluginLoadResult r = loader.load(CAW_SIBLING_BUNDLE, PluginFormat::Vst3, NativeModuleTrust::Trusted);
+    CHECK(r.ok);
+    CHECK(!r.plugins.empty());
+    int byPath = 0;
+    dl_iterate_phdr(&loadedFromBundle, &byPath);
+    CHECK_EQ(byPath, 0);
+    CHECK(loader.unload(CAW_SIBLING_BUNDLE).ok);
 }
 #endif

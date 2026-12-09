@@ -136,8 +136,11 @@ std::shared_ptr<ClapBundle> ClapBundle::open(const std::string& path, ClapResult
     const std::filesystem::path loadPath =
         loadFrom.empty() ? absolute
                          : std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(loadFrom.data()), loadFrom.size()));
+    // With `loadFrom` (the plug-in loader) the bundle's own libraries are loaded already, from what was scanned:
+    // the plug-in's folder is not searched, so a DLL added there after the scan is never picked up.
     HMODULE module = LoadLibraryExW(loadPath.c_str(), nullptr,
-                                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                                    loadFrom.empty() ? (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+                                                     : LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!module) {
         result = fail(ClapError::LoadFailed, "LoadLibrary failed with Windows error " + std::to_string(GetLastError()));
         return nullptr;

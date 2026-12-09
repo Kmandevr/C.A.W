@@ -859,10 +859,37 @@ if(CAW_PLUGIN_HOSTING)
     target_compile_definitions(caw_plugin_loader_tests PRIVATE
       "CAW_LOADER_FIXTURE=\"$<TARGET_FILE:caw_plugin_loader_fixture>\""
       "CAW_HOSTING_FIXTURE=\"$<TARGET_FILE:caw_clap_hosting_fixture>\"")
+    # The reserved variant: the gain's id is ORG.CAW.loader.gain and making any instance aborts.
+    add_library(caw_plugin_loader_reserved MODULE tests/plugin_loader_fixture.cpp)
+    target_link_libraries(caw_plugin_loader_reserved PRIVATE caw_clap_headers)
+    target_compile_definitions(caw_plugin_loader_reserved PRIVATE CAW_LOADER_FIXTURE_RESERVED=1)
+    set_target_properties(caw_plugin_loader_reserved PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME caw-loader-reserved
+      CXX_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts"
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts")
+    add_dependencies(caw_plugin_loader_tests caw_plugin_loader_reserved)
+    target_compile_definitions(caw_plugin_loader_tests PRIVATE
+      "CAW_LOADER_RESERVED=\"$<TARGET_FILE:caw_plugin_loader_reserved>\"")
     if(CAW_VST3_HOSTING_TESTS)  # C.A.W's own exported .vst3 bundle (ids vst3.<class id>)
       add_dependencies(caw_plugin_loader_tests caw_vst3_fixture)
       get_target_property(_caw_loader_vst3_bundle caw_vst3_fixture CAW_VST3_BUNDLE)
       target_compile_definitions(caw_plugin_loader_tests PRIVATE "CAW_VST3_BUNDLE=\"${_caw_loader_vst3_bundle}\"")
+      if(NOT WIN32)
+        # A bundle whose binary needs a library of its own (libcaw_loader_sibling.so, found through $ORIGIN):
+        # the loader must load that library from the file it scanned.
+        set(_caw_sibling_dir "${CMAKE_BINARY_DIR}/artifacts/caw-loader-sibling.vst3/Contents/${_caw_arch}-linux")
+        add_library(caw_loader_sibling SHARED tests/plugin_loader_sibling.cpp)
+        set_target_properties(caw_loader_sibling PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${_caw_sibling_dir}")
+        add_library(caw_loader_sibling_vst3 MODULE tests/vst3_hosting_fixture.cpp src/hosting/vst3_iids.cpp)
+        target_link_libraries(caw_loader_sibling_vst3 PRIVATE caw_vst3_sdk caw_loader_sibling)
+        target_compile_features(caw_loader_sibling_vst3 PRIVATE cxx_std_20)
+        target_compile_definitions(caw_loader_sibling_vst3 PRIVATE CAW_FIXTURE_SIBLING=1)
+        set_target_properties(caw_loader_sibling_vst3 PROPERTIES PREFIX "" SUFFIX ".so" OUTPUT_NAME caw-loader-sibling
+          CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON SKIP_BUILD_RPATH ON
+          LINK_OPTIONS "LINKER:-rpath,$ORIGIN" LIBRARY_OUTPUT_DIRECTORY "${_caw_sibling_dir}")
+        add_dependencies(caw_plugin_loader_tests caw_loader_sibling_vst3)
+        target_compile_definitions(caw_plugin_loader_tests PRIVATE
+          "CAW_SIBLING_BUNDLE=\"${CMAKE_BINARY_DIR}/artifacts/caw-loader-sibling.vst3\"")
+      endif()
     endif()
     add_test(NAME caw_plugin_loader_tests COMMAND caw_plugin_loader_tests)
   endif()

@@ -376,6 +376,11 @@ bool Engine::unregisterForeignComponent(const std::string& id) {
     return nativeModules_.removeForeign(id);
 }
 
+bool Engine::componentRegistered(const std::string& id) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    return nativeModules_.find(id) != nullptr;
+}
+
 bool Engine::idleForeignComponents(bool (*idle)(void* context), void* context) {
     std::lock_guard<std::mutex> lock(ctl_);
     if (!idle || !idle(context)) return false;

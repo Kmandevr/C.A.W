@@ -101,9 +101,13 @@ public:
     ModuleLoadResult registerForeignComponent(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner,
                                               ForeignCreate create);
     bool unregisterForeignComponent(const std::string& id);
-    // The plug-in loader's control-thread pump (plugin_loader.h): runs `idle` under the control lock (so no chain
-    // reads a latency while it changes) and, when it returns true (a hosted plug-in's latency changed), works out
-    // the delay compensation again. `idle` must not call back into the Engine. True when it returned true.
+    // Whether any component (built-in, loaded or foreign) is registered under `id` (the plug-in loader checks a
+    // file's ids before making any of its plug-ins).
+    bool componentRegistered(const std::string& id);
+    // The plug-in loader's control-thread pump (plugin_loader.h), once its idle work found a new latency: runs
+    // `idle` under the control lock (so no chain reads a latency while it changes; it only copies the latency the
+    // adapters read into the descriptors, no plug-in code) and, when it returns true, works out the delay
+    // compensation again. `idle` must not call back into the Engine. True when it returned true.
     bool idleForeignComponents(bool (*idle)(void* context), void* context);
     // A rebuild of a loaded component (a new file): it replaces the old build, and every chain that
     // uses it is rebuilt with the new one, crossfaded, keeping each instance's values, bypass and

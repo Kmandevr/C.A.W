@@ -19,7 +19,7 @@ constexpr int64_t DT_NULL = 0, DT_NEEDED = 1, DT_PLTRELSZ = 2, DT_HASH = 4, DT_S
                   DT_RELA = 7, DT_RELASZ = 8, DT_RELAENT = 9, DT_STRSZ = 10, DT_SYMENT = 11, DT_INIT = 12,
                   DT_REL = 17, DT_RELSZ = 18, DT_RELENT = 19, DT_PLTREL = 20, DT_TEXTREL = 22, DT_JMPREL = 23,
                   DT_INIT_ARRAYSZ = 27, DT_FLAGS = 30, DT_PREINIT_ARRAYSZ = 33, DT_GNU_HASH = 0x6ffffef5,
-                  DT_RPATH = 15, DT_RUNPATH = 29, DT_ANDROID_REL = 0x6000000f, DT_ANDROID_RELSZ = 0x60000010,
+                  DT_SONAME = 14, DT_RPATH = 15, DT_RUNPATH = 29, DT_ANDROID_REL = 0x6000000f, DT_ANDROID_RELSZ = 0x60000010,
                   DT_ANDROID_RELA = 0x60000011, DT_ANDROID_RELASZ = 0x60000012;
 // What the loader maps executable: an executable segment rounded out to 64 KiB, the largest page size an
 // AArch64 or x86-64 kernel uses, so bytes the loader maps beside the segment's own are scanned as code too.
@@ -312,6 +312,8 @@ private:
         std::vector<uint64_t> searchPaths;
         bool haveStrtab = false, haveSymtab = false, haveHash = false, haveGnuHash = false;
         std::vector<uint64_t> needed;
+        uint64_t soname = 0;
+        bool haveSoname = false;
         for (uint64_t i = 0; i < entries; ++i) {
             uint64_t tagBits = 0, value = 0;
             r_.u64(dynOffset_ + i * 16, tagBits);
@@ -323,6 +325,7 @@ private:
                     if (needed.size() >= L_.maxImportLibraries) return bad("more needed libraries than the scan reads");
                     needed.push_back(value);
                     break;
+                case DT_SONAME: soname = value; haveSoname = true; break;
                 case DT_RPATH:
                 case DT_RUNPATH: if (searchPaths.size() < 16) searchPaths.push_back(value); break;
                 case DT_ANDROID_REL: androidRel = value; break;
@@ -352,7 +355,7 @@ private:
                 default: break;
             }
         }
-        if (!haveStrtab && (!needed.empty() || !searchPaths.empty()))
+        if (!haveStrtab && (!needed.empty() || !searchPaths.empty() || haveSoname))
             return bad("the dynamic table names libraries but has no string table");
         if (haveSymtab && !haveStrtab) return bad("the dynamic table has symbols but no string table");
         uint64_t strAt = 0;
@@ -370,6 +373,7 @@ private:
             if (!name(offset, path)) return bad("a library search path lies outside the string table");
             out_.searchPaths.push_back(path.empty() ? std::string("(empty)") : std::move(path));
         }
+        if (haveSoname && !name(soname, out_.soname)) return bad("the library's soname lies outside the string table");
         if (!haveSymtab) return true;
         if (syment != 24) return bad("the dynamic symbols have an unknown entry size");
 

@@ -15,7 +15,15 @@
 // other thread waits for it. process() and reset() run on the caller's (audio) thread, unchanged. The plug-in
 // thread never takes the engine's control lock, so a control-thread caller holding it can wait for it. A plug-in's
 // main-thread requests (CLAP's request_callback, VST3's restarts) are served there every 50 ms; idle() is the
-// control thread's pump that also picks up a changed latency and recompensates (Engine::idleForeignComponents).
+// control thread's pump: the same idle work without the control lock, then, when a latency changed, the
+// descriptors and the delay compensation under it (Engine::idleForeignComponents).
+//
+// Loading from what was scanned: on Linux the binary and every scanned library something in the bundle needs are
+// opened as /proc/self/fd/N (glibc then matches the binary's needed libraries by soname to those already loaded);
+// on Windows from the final path of each held handle (which denies writers, renames and deletes), the plug-in's
+// folder left out of the DLL search, the folder listed again before loading, and the loaded module's file checked
+// to be the held file. A needed library that is neither a system library nor scanned, or a search path outside the
+// bundle, refuses the file (UnsafeDependency).
 //
 // Only built with CMake CAW_PLUGIN_HOSTING (CAW_PLUGIN_LOADER is then defined for everything linking caw_core); the
 // VST3 half also needs CAW_VST3. Without it the C API answers CAW_PLUGIN_ERROR_UNAVAILABLE.
@@ -26,6 +34,7 @@
 #include <vector>
 
 #include "module_registry.h"
+#include "scan/plugin_scan.h"
 
 namespace caw {
 
@@ -47,6 +56,7 @@ enum class PluginLoadError : uint8_t {
     InUse = 14,                // unload: an instance of one of its plug-ins still lives (in a project, or retiring)
     NotLoaded = 15,            // unload: no file loaded by that path or SHA-256
     AlreadyLoaded = 16,        // load: that path is loaded already (unload it first)
+    UnsafeDependency = 17,     // a library it needs, or a search path, would come from outside what was scanned
 };
 
 struct LoadedPlugin {
@@ -98,6 +108,13 @@ public:
 private:
     std::unique_ptr<Impl> impl_;
 };
+
+// Whether every library the scanned files need can be taken from what was scanned: each needed library is a
+// system library (scan::isSystemLibrary) or, by its ELF soname or PE file name, one of the bundle's scanned
+// libraries, and every ELF search path (DT_RPATH, DT_RUNPATH: $ORIGIN-relative or absolute) stays inside the
+// plug-in's folder or bundle. `preload` gets the indices into s.siblings of the scanned libraries something needs
+// (the loader opens those from their held handles before the binary). False with `why` otherwise.
+bool pluginDependenciesLoadable(const scan::PluginScan& s, std::string& why, std::vector<std::size_t>& preload);
 
 // The C API's JSON for each (jsonEscape'd text; always valid UTF-8).
 std::string pluginLoadJson(const PluginLoadResult& result);

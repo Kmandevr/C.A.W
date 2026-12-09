@@ -38,6 +38,7 @@ struct Parsed {
     std::vector<Import> imports;
     std::vector<std::string> libraries;  // DT_NEEDED names, PE import DLLs (lowercase)
     std::vector<std::string> searchPaths;  // ELF DT_RPATH / DT_RUNPATH
+    std::string soname;                    // ELF DT_SONAME (empty: none)
     uint16_t machine = 0;                  // ELF e_machine
     std::vector<LoadSegment> loadSegments; // ELF PT_LOADs
     std::vector<Relocation> syscallRelocations;  // ELF relocations naming the imported syscall

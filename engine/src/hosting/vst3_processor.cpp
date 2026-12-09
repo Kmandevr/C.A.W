@@ -82,6 +82,10 @@ bool Vst3Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
 
 bool Vst3Processor::idle() noexcept {
     plugin_->idle();
+    return refreshLatency();
+}
+
+bool Vst3Processor::refreshLatency() noexcept {
     const uint32_t latency = active_ ? plugin_->latency() : 0;
     const bool changed = latency != descriptor_.latencyFrames;
     descriptor_.latencyFrames = latency;
