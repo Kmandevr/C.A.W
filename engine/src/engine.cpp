@@ -295,6 +295,7 @@ void Engine::startPlay(double fromStep, uint64_t playCount, uint32_t touchStamp)
             Slot& s = slotAt(live_[k]);
             s.aheadQuiet = 0;  // play-ahead: tracks go ahead a quiet stretch after Play, not all in its first callback
             s.aheadQuietNeed = 0;  // ... the short one, even after notes played into it before
+            s.aheadRejoinNeed = 0;
             s.stopKept = false;    // what a Stop kept running rings on into the new pass
             if (s.ahead < 0) {  // a track gone ahead: its producer owns the fade count (runInstrument) and carries it on
                 s.playFadeLen = playRampLen_;
@@ -1239,12 +1240,17 @@ void Engine::applyCommand(Cmd& c) noexcept {
     }
 }
 
+bool Engine::slotOpen(const Slot& s) const noexcept {
+    if (s.removing || s.overloaded) return false;
+    if (auditionOnly_) return s.index == auditionSlot_;
+    if (s.index == auditionSlot_) return false;
+    if (s.mute.load(std::memory_order_relaxed) || s.vcaMute) return false;  // its own mute, or a VCA group's
+    if (anySolo_ && !s.solo.load(std::memory_order_relaxed) && !s.vcaSolo) return false;
+    return true;
+}
+
 double Engine::slotTarget(const Slot& s) const noexcept {
-    if (s.removing || s.overloaded) return 0.0;
-    if (auditionOnly_) return s.index == auditionSlot_ ? bitsToDouble(s.vol.load(std::memory_order_relaxed)) : 0.0;
-    if (s.index == auditionSlot_) return 0.0;
-    if (s.mute.load(std::memory_order_relaxed) || s.vcaMute) return 0.0;  // its own mute, or a VCA group's
-    if (anySolo_ && !s.solo.load(std::memory_order_relaxed) && !s.vcaSolo) return 0.0;
+    if (!slotOpen(s)) return 0.0;
     // The fader trims a volume lane (owner, 2026-12-08): it multiplies the lane's value where one plays.
     return bitsToDouble(s.vol.load(std::memory_order_relaxed));
 }

@@ -684,6 +684,9 @@ private:
     bool aheadFormSingle(Slot& s, bool lead) noexcept;
     // -1, or why the group must come back live (an AheadCause); `fast`: at once (5 ms fade, chased), as live hears it.
     int aheadGroupCheck(AheadTrack& t, bool& fast) noexcept;
+    bool aheadGroupSplit(AheadTrack& t, int from, int route, bool silent) noexcept;
+    bool aheadGroupDetach(AheadTrack& t, const Slot& planning) noexcept;
+    bool aheadMixMoved(const AheadMember& p) noexcept;
     int aheadGroupRouting(const AheadTrack& t) noexcept;  // 0 the same, 1 its order moved, 2 its routing changed
     bool planAheadGroup(Slot& s, AheadTrack& t, int& m) noexcept;
     bool aheadHandBackGroup(AheadTrack& t) noexcept;
@@ -725,6 +728,7 @@ private:
     static size_t retirementNeed(const Cmd& c) noexcept;
     void applyCommand(Cmd& c) noexcept;
     double slotTarget(const Slot& s) const noexcept;
+    bool slotOpen(const Slot& s) const noexcept;  // not shut by a mute, a solo elsewhere, an audition, shedding, removal
     void updateSolo() noexcept;
     void runVca(int m) noexcept;  // audio thread, once a chunk: each member slot's VCA ramp (Slot::vca)
     // A track's instrument, first in its track node: its pattern notes and note motion as events, then

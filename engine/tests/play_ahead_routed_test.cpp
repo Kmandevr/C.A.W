@@ -501,6 +501,86 @@ TEST(play_ahead_routed_mute_of_a_feeding_member_is_heard_at_once) {
     CHECK(std::fabs(ea - el) <= 0.25 * el);
 }
 
+// A fader or pan drag on a member that feeds others (the lead: into the "low" folder, a send to the reverb) is heard at
+// once, and only what is downstream of it comes back live (low, its parent "song", the reverb bus: their rings held
+// the old fader's mix); every track keeps its ring, so no instrument is rendered again. The rest of the drag moves
+// nothing more, and the mix sounds as live's.
+TEST(play_ahead_routed_fader_of_a_feeding_member_brings_back_only_what_it_feeds) {
+    const ProjectSpec p = routedSong();
+    Engine::AheadStats before, after;
+    std::vector<int> tracksAt(400, 0);
+    std::map<std::string, std::string> why;
+    auto at = [&](Engine& e, int k) {
+        tracksAt[static_cast<size_t>(k)] = e.aheadStats().tracks;
+        if (k == 200) before = e.aheadStats();
+        if (k >= 200 && k < 240) e.setLayerMix("lead", 0.9 - 0.01 * (k - 200), 0.1 * ((k - 200) % 5), false, false);
+        if (k == 330) {
+            after = e.aheadStats();
+            why = reasons(e);
+        }
+    };
+    const std::vector<float> live = render(p, -1, 400, at);
+    const std::vector<float> ahead = render(p, 3000, 400, at);
+    const auto backs = after.handBacks - before.handBacks;
+    const auto edits = after.causes[Engine::kAheadEdit] - before.causes[Engine::kAheadEdit];
+    std::printf("     %d ahead before, %d after; %llu re-rendered (edit causes %llu)\n", before.tracks, after.tracks,
+                static_cast<unsigned long long>(backs), static_cast<unsigned long long>(edits));
+    for (const auto& [id, w] : why) std::printf("     %s: %s\n", id.c_str(), w.c_str());
+    CHECK_EQ(before.tracks, static_cast<int>(p.layers.size()));
+    CHECK_EQ(backs, uint64_t{3});  // low, song, rev
+    CHECK_EQ(edits, uint64_t{1});  // one split for the whole drag
+    CHECK_EQ(after.tracks, static_cast<int>(p.layers.size()) - 3);
+    for (const char* track : {"pad", "drums", "bass", "lead", "echo"}) CHECK(why[track] == "ahead");
+    int back = -1;
+    for (int k = 201; k < 400 && back < 0; ++k)
+        if (tracksAt[static_cast<size_t>(k)] < static_cast<int>(p.layers.size())) back = k - 200;
+    const size_t frames = back > 0 ? (sampleAt(200 + back) - sampleAt(200)) / 2 : SIZE_MAX;
+    std::printf("     what it feeds back live %d callbacks (%zu frames) after the move\n", back, frames);
+    CHECK(back > 0 && frames <= 960);  // its rings' 5 ms fade and a callback or two (20 ms)
+    const double el = energy(live, sampleAt(203), sampleAt(260)), ea = energy(ahead, sampleAt(203), sampleAt(260));
+    std::printf("     energy after the move: live %g, ahead %g\n", el, ea);
+    CHECK(std::fabs(ea - el) <= 0.25 * el);
+}
+
+// A feeding member's fader pulled to 0 (no mute): what it feeds comes back at once and the track itself goes silent
+// as live's does (its instrument stops: nothing rendered), every other member keeping its ring; raised again it plays
+// live, as live's, while the rest stay ahead. A folder bus at 0 keeps its ring (live runs its inserts on at 0 too):
+// only what it feeds comes back.
+TEST(play_ahead_routed_fader_at_zero_of_a_feeding_member_keeps_the_others_ahead) {
+    const ProjectSpec p = routedSong();
+    for (const char* moved : {"lead", "low"}) {
+        const bool bus = std::string(moved) == "low";
+        Engine::AheadStats before, down, up;
+        std::map<std::string, std::string> whyDown;
+        auto at = [&](Engine& e, int k) {
+            if (k == 200) {
+                before = e.aheadStats();
+                e.setLayerMix(moved, 0.0, 0.0, false, false);
+            }
+            if (k == 260) {
+                down = e.aheadStats();
+                whyDown = reasons(e);
+                e.setLayerMix(moved, 0.8, 0.0, false, false);
+            }
+            if (k == 330) up = e.aheadStats();
+        };
+        const std::vector<float> live = render(p, -1, 400, at);
+        const std::vector<float> ahead = render(p, 3000, 400, at);
+        std::printf("     %s at 0: %d ahead before, %d at 0, %d raised; %llu re-rendered\n", moved, before.tracks,
+                    down.tracks, up.tracks, static_cast<unsigned long long>(up.handBacks - before.handBacks));
+        for (const auto& [id, w] : whyDown) std::printf("     %s: %s\n", id.c_str(), w.c_str());
+        CHECK_EQ(before.tracks, static_cast<int>(p.layers.size()));
+        // The lead: low, song, rev and the lead itself (silent); the low folder: song.
+        CHECK_EQ(down.handBacks - before.handBacks, uint64_t{bus ? 1u : 4u});
+        CHECK_EQ(up.handBacks, down.handBacks);
+        CHECK(whyDown[moved] == (bus ? "ahead" : "muted"));
+        for (const char* member : {"pad", "drums", "bass", "echo"}) CHECK(whyDown[member] == "ahead");
+        const double el = energy(live, sampleAt(203), sampleAt(330)), ea = energy(ahead, sampleAt(203), sampleAt(330));
+        std::printf("     energy: live %g, ahead %g\n", el, ea);
+        CHECK(std::fabs(ea - el) <= 0.25 * el);
+    }
+}
+
 // A move on a member that feeds no other (its own fader, a project update's volume lane on a top bus) applies at once
 // without bringing the group back: the live bits throughout.
 TEST(play_ahead_routed_own_output_moves_apply_at_once) {
