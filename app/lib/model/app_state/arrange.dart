@@ -188,91 +188,75 @@ extension AppStateArrange on AppState {
   void addAutomationLane(LayerDoc layer, String target) {
     if (target != 'volume' && target != 'pan') return;
     if (layer.automation.any((a) => a.target == target)) return;
-    _pushAutomationUndo();
     final end = project.arrangementEndSteps.clamp(1, project.maxArrangementSteps).toInt();
-    editLayer(layer, (l) => l.automation.add(AutomationLaneDoc(target: target,
+    _automationEdit(() => apply(ProjectInsert(layer.id, OpList.automation, kAtEnd, AutomationLaneDoc(target: target,
       // A new volume lane is flat at unity: the fader trims it, so the track sounds as it did.
-      points: [AutomationPointDoc(step: 0, value: target == 'volume' ? 1.0 : l.pan),
-        AutomationPointDoc(step: end.toDouble(), value: target == 'volume' ? 1.0 : l.pan)])));
+      points: [AutomationPointDoc(step: 0, value: target == 'volume' ? 1.0 : layer.pan),
+        AutomationPointDoc(step: end.toDouble(), value: target == 'volume' ? 1.0 : layer.pan)]))));
+  }
+
+  /// Lane [uid]'s points (a track's, the project's or a clip's lane) become [points], as one op: one step of the
+  /// automation screen's own undo unless a gesture gathers it.
+  /// [points] must be a list made for this call, which the lane then takes as it is (no copy of its points).
+  void setLanePoints(String uid, List<AutomationPointDoc> points) =>
+      _automationEdit(() => apply(ProjectSet(uid, OpField.points, points, owned: true)));
+
+  /// [points] (in step order, as a lane keeps them) with point [index] moved to [step] (held between its neighbours
+  /// and within the song) and [value]: a new list sharing every other point.
+  List<AutomationPointDoc> _movedPoint(List<AutomationPointDoc> points, int index, double step, double value) {
+    final end = project.maxArrangementSteps.toDouble();
+    final lower = index > 0 ? points[index - 1].step + 0.01 : 0.0;
+    final upper = index < points.length - 1 ? points[index + 1].step - 0.01 : end;
+    // Clamped to its neighbours instead of reordered during a drag: the dragged handle stays stable.
+    final moved = points[index].copy(step: step.clamp(lower, math.max(lower, math.min(upper, end))).toDouble(), value: value);
+    return List.of(points)..[index] = moved;
   }
 
   void updateProjectAutomationPoint(ProjectAutomationLaneDoc lane, int index, double step, double value) {
     if (lane.targetType != 'track' && guardFrozen(project.layers.where((l) => l.id == lane.layerId).firstOrNull)) return;
     if (index < 0 || index >= lane.points.length) return;
-    _pushAutomationUndo();
-    final point = lane.points[index];
-    final ordered = [...lane.points]..sort((a, b) => a.step.compareTo(b.step));
-    final position = ordered.indexOf(point);
-    final lower = position > 0 ? ordered[position - 1].step + 0.01 : 0.0;
-    final upper = position < ordered.length - 1
-        ? ordered[position + 1].step - 0.01 : project.maxArrangementSteps.toDouble();
-    point.step = step.clamp(lower, math.max(lower, upper)).toDouble();
-    point.value = value.clamp(-1000000.0, 1000000.0).toDouble();
-    _changed();
+    setLanePoints(lane.uid, _movedPoint(lane.points, index, step, value.clamp(-1000000.0, 1000000.0).toDouble()));
   }
 
   void addProjectAutomationPoint(ProjectAutomationLaneDoc lane, double step, double value) {
     if (lane.targetType != 'track' && guardFrozen(project.layers.where((l) => l.id == lane.layerId).firstOrNull)) return;
-    _pushAutomationUndo();
     final at = step.clamp(0.0, project.maxArrangementSteps.toDouble()).toDouble();
     if (lane.points.any((point) => (point.step - at).abs() < 0.01)) return;
-    lane.points.add(AutomationPointDoc(step: at, value: value));
-    lane.points.sort((a, b) => a.step.compareTo(b.step));
-    _changed();
+    setLanePoints(lane.uid, [...lane.points, AutomationPointDoc(step: at, value: value)]
+      ..sort((a, b) => a.step.compareTo(b.step)));
   }
 
   void removeProjectAutomationPoint(ProjectAutomationLaneDoc lane, int index) {
     if (lane.targetType != 'track' && guardFrozen(project.layers.where((l) => l.id == lane.layerId).firstOrNull)) return;
     if (index < 0 || index >= lane.points.length) return;
-    _pushAutomationUndo();
-    lane.points.removeAt(index);
-    _changed();
+    setLanePoints(lane.uid, [...lane.points]..removeAt(index));
   }
 
-  void removeProjectAutomationLane(ProjectAutomationLaneDoc lane) {
-    _pushAutomationUndo();
-    project.automation.remove(lane);
-    _changed();
-  }
+  void removeProjectAutomationLane(ProjectAutomationLaneDoc lane) =>
+      _automationEdit(() => apply(ProjectDelete(lane.uid)));
 
-  void removeAutomationLane(LayerDoc layer, AutomationLaneDoc lane) {
-    _pushAutomationUndo();
-    editLayer(layer, (l) => l.automation.remove(lane));
-  }
+  void removeAutomationLane(LayerDoc layer, AutomationLaneDoc lane) =>
+      _automationEdit(() => apply(ProjectDelete(lane.uid)));
 
   void removeAutomationPoint(LayerDoc layer, AutomationLaneDoc lane, int index) {
     if (index < 0 || index >= lane.points.length) return;
-    _pushAutomationUndo();
-    editLayer(layer, (l) {
-      l.automation.firstWhere((a) => a.target == lane.target).points.removeAt(index);
-    });
+    setLanePoints(lane.uid, [...lane.points]..removeAt(index));
   }
 
   void updateAutomationPoint(LayerDoc layer, AutomationLaneDoc lane, int index, double step, double value) {
     if (index < 0 || index >= lane.points.length) return;
-    _pushAutomationUndo();
-    editLayer(layer, (l) {
-      final p = lane.points[index];
-      final sorted = [...lane.points]..sort((a, b) => a.step.compareTo(b.step));
-      final position = sorted.indexOf(p);
-      final lower = position > 0 ? sorted[position - 1].step + 0.01 : 0.0;
-      final upper = position >= 0 && position < sorted.length - 1 ? sorted[position + 1].step - 0.01 : project.maxArrangementSteps.toDouble();
-      p.step = step.clamp(lower, math.min(upper, project.maxArrangementSteps.toDouble())).toDouble();
-      p.value = value.clamp(lane.target == 'volume' ? 0.0 : -1.0, lane.target == 'volume' ? kMaxMixGain : 1.0).toDouble();
-      // Clamp to neighboring points instead of reordering during a drag; the dragged handle stays stable.
-    });
+    setLanePoints(lane.uid, _movedPoint(lane.points, index, step,
+        value.clamp(lane.target == 'volume' ? 0.0 : -1.0, lane.target == 'volume' ? kMaxMixGain : 1.0).toDouble()));
   }
 
   void addAutomationPoint(LayerDoc layer, AutomationLaneDoc lane, double step, double value) {
-    _pushAutomationUndo();
     final at = step.clamp(0, project.maxArrangementSteps.toDouble()).toDouble();
     if (lane.points.any((p) => (p.step - at).abs() < 0.01)) return;
-    editLayer(layer, (l) {
-      l.automation.firstWhere((a) => a.target == lane.target).points.add(
-        AutomationPointDoc(step: at,
-          value: value.clamp(lane.target == 'volume' ? 0.0 : -1.0, lane.target == 'volume' ? kMaxMixGain : 1.0).toDouble()));
-      l.automation.firstWhere((a) => a.target == lane.target).points.sort((a, b) => a.step.compareTo(b.step));
-    });
+    setLanePoints(lane.uid, [
+      ...lane.points,
+      AutomationPointDoc(step: at,
+          value: value.clamp(lane.target == 'volume' ? 0.0 : -1.0, lane.target == 'volume' ? kMaxMixGain : 1.0).toDouble()),
+    ]..sort((a, b) => a.step.compareTo(b.step)));
   }
 
   void beginTimeSelection(int step) {
@@ -313,9 +297,16 @@ extension AppStateArrange on AppState {
 
   /// Removes [l]; the tracks inside it move up to its folder.
   void removeLayer(LayerDoc l) {
-    if (apply(ProjectDelete(l.id), andThen: _pruneClipSelection) != null) return;
+    if (apply(ProjectDelete(l.id), select: _pruneClipSelection) != null) return;
     _pruneClipSelection();  // not in the project (already gone): the screens still settle
     _changed();
+  }
+
+  /// Renames [l] to [name] (trimmed; an empty name changes nothing).
+  void renameLayer(LayerDoc l, String name) {
+    final next = name.trim();
+    if (next.isEmpty || next == l.name) return;
+    apply(ProjectSet(l.id, OpField.name, next));
   }
 
   /// Moves the one track at [from] (the tracks inside it stay) to before the track now at [to].
@@ -360,9 +351,9 @@ extension AppStateArrange on AppState {
 
   void renameVcaGroup(String groupId, String name) {
     final g = project.vcaGroup(groupId);
-    if (g == null || name.trim().isEmpty || g.name == name.trim()) return;
-    g.name = name.trim();
-    _changed(engine: false);
+    final next = name.trim();
+    if (g == null || next.isEmpty || g.name == next) return;
+    apply(ProjectSet(g.id, OpField.name, next));
   }
 
   /// A group's fader, mute and solo, straight to the audio thread (caw_engine_set_vca), as [mixLayer] does a track's
@@ -501,7 +492,7 @@ extension AppStateArrange on AppState {
     final at = requestedStart.clamp(0, project.maxArrangementSteps - 1).toInt();
     final clip = ClipDoc(id: newId('c'), patternId: patternId,
         startSteps: at, lengthSteps: length.clamp(1, project.maxArrangementSteps - at).toInt());
-    editLayer(layer, (l) => l.clips.add(clip));
+    apply(ProjectInsert(layer.id, OpList.clips, kAtEnd, clip));
     selectClip(layer, clip);
   }
 
@@ -510,19 +501,22 @@ extension AppStateArrange on AppState {
     final start = clip.startSteps + clip.lengthSteps;
     if (start >= project.maxArrangementSteps) return;
     var patternId = clip.patternId;
+    ModuleDoc? copy;
     if (!linked) {
       final original = project.module(patternId);
       if (original == null) return;
-      final copy = ModuleDoc(id: newId('m'), name: '${original.name} copy',
+      copy = ModuleDoc(id: newId('m'), name: '${original.name} copy',
           source: original.source, runSource: original.runSource);
-      project.modules.add(copy);
       patternId = copy.id;
     }
     final next = ClipDoc(id: newId('c'), patternId: patternId,
         startSteps: start, lengthSteps: clip.lengthSteps.clamp(1, project.maxArrangementSteps - start).toInt(),
         sourceOffsetSteps: clip.sourceOffsetSteps, loop: clip.loop, linked: linked, loopSteps: clip.loopSteps,
         automation: [for (final a in clip.automation) a.copy(fresh: true)]);
-    editLayer(layer, (l) => l.clips.add(next));
+    applyAll([
+      if (copy != null) ProjectInsert(kProjectNode, OpList.modules, kAtEnd, copy),
+      ProjectInsert(layer.id, OpList.clips, kAtEnd, next),
+    ]);
     selectClip(layer, next);
   }
 
@@ -550,10 +544,10 @@ extension AppStateArrange on AppState {
 
   void removeClip(LayerDoc layer, ClipDoc clip) {
     if (guardFrozen(layer)) return;
-    editLayer(layer, (l) => l.clips.remove(clip));
-    selectedClipIds.remove(clip.id);
-    _pruneClipSelection();
-    notifyListeners();
+    applyAll([ProjectDelete(clip.id)], select: () {
+      selectedClipIds.remove(clip.id);
+      _pruneClipSelection();
+    });
   }
 
   /// A new folder at the end, or at the end of [parentId]'s contents: a folder inside a folder, to any depth
@@ -569,6 +563,6 @@ extension AppStateArrange on AppState {
         at++;
       }
     }
-    apply(ProjectInsert(kProjectNode, OpList.layers, at, folder), andThen: () => selectedLayerId = folder.id);
+    apply(ProjectInsert(kProjectNode, OpList.layers, at, folder), select: () => selectedLayerId = folder.id);
   }
 }

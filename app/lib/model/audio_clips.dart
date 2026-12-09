@@ -270,6 +270,39 @@ class AudioClipDoc {
   /// file as the clip reads it (unwrapped); empty plays [assetId] whole.
   List<CompPartDoc> comp;
 
+  /// An exact copy, its id too: the state an op puts back in place ([assign]).
+  AudioClipDoc clone() => AudioClipDoc(id: id, assetId: assetId)..assign(this);
+
+  /// Takes every field of [o] but its id: a clip changed in place by an op (a split's left part), so whatever holds
+  /// the clip sees the change.
+  void assign(AudioClipDoc o) {
+    assetId = o.assetId;
+    startSteps = o.startSteps;
+    _lengthSteps = o._lengthSteps;
+    lengthSeconds = o.lengthSeconds;
+    offsetSeconds = o.offsetSeconds;
+    gain = o.gain;
+    fadeIn = o.fadeIn;
+    fadeOut = o.fadeOut;
+    fadeInCurve = o.fadeInCurve;
+    fadeOutCurve = o.fadeOutCurve;
+    reverse = o.reverse;
+    loop = o.loop;
+    loopStart = o.loopStart;
+    loopEnd = o.loopEnd;
+    pitch = o.pitch;
+    mode = o.mode;
+    stretch = o.stretch;
+    stretchRatio = o.stretchRatio;
+    sourceBpm = o.sourceBpm;
+    mute = o.mute;
+    lock = o.lock;
+    name = o.name;
+    color = o.color;
+    takes = List.of(o.takes);
+    comp = List.of(o.comp);
+  }
+
   static const double maxGain = 3.9810717055349722; // +12 dB
   static const double minLengthSteps = 1 / 16;
   static const double minStretch = 0.25, maxStretch = 4;

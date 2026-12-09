@@ -3,7 +3,10 @@
 import 'dart:convert';
 
 import 'collab/project_ops.dart';
-import 'project.dart' show ComponentUseDoc, LayerDoc;
+import 'audio_clips.dart' show AudioClipDoc;
+import 'clip_automation.dart' show ClipAutomationLaneDoc;
+import 'project.dart';
+import 'routing.dart' show SendDoc;
 
 /// A pair of capped undo and redo stacks of steps [T], each kept with its epoch: how many other authors' ops had
 /// been applied when it was made ([ProjectHistory.foreignSince]). The project's history, the library's and the
@@ -179,6 +182,10 @@ class ProjectHistory {
   /// When (in [_foreign]) another author last set a node's field, touched a node at all, or added or deleted it.
   final Map<String, int> _fieldTouch = {}, _nodeTouch = {}, _gone = {};
 
+  /// Nodes holding what another author changed (a clip holding the lane they edited, the track holding that clip):
+  /// a delete of one would take their work with it.
+  final Map<String, int> _inner = {};
+
   /// True while a burst is open too (once there is a project to go back to): its edit is undoable before it settles.
   bool get canUndo => _steps.canUndo || (_open && _stable != null);
   bool get canRedo => _steps.canRedo;
@@ -225,6 +232,7 @@ class ProjectHistory {
     _fieldTouch.clear();
     _nodeTouch.clear();
     _gone.clear();
+    _inner.clear();
   }
 
   /// An edit is happening; the burst stays open until [settle]. [coarse]: an edit no op covers (any edit but one
@@ -288,11 +296,21 @@ class ProjectHistory {
 
   /// Ops another author made were applied, and the project now stands at [current]. Settle this user's open burst
   /// first (before they are applied), so it holds only this user's edits.
-  void foreign(Iterable<ProjectOp> applied, String current) {
+  ///
+  /// [parentOf] names the node holding a node (a lane's clip or track, a clip's or send's track), in the project as it
+  /// now stands: every node holding what they changed is marked too, so this user's delete of it is skipped.
+  void foreign(Iterable<ProjectOp> applied, String current, {String? Function(String id)? parentOf}) {
     for (final op in applied) {
       _foreign++;
       final node = _nodeOf(op);
       if (node == null) continue;
+      if (parentOf != null) {
+        var up = op is ProjectInsert ? op.parent : parentOf(node);
+        for (var depth = 0; up != null && depth < 8; depth++) {
+          _inner[up] = _foreign;
+          up = parentOf(up);
+        }
+      }
       _nodeTouch[node] = _foreign;
       switch (op) {
         case ProjectSet(:final field):
@@ -349,7 +367,10 @@ class ProjectHistory {
     }
   }
 
-  /// Whether this user's [op] (made at [epoch]) still applies: no other author changed what it puts back since.
+  /// Whether this user's [op] (made at [epoch]) still applies: no other author changed what it puts back since (the
+  /// automation screen's own undo asks too).
+  bool stillApplies(ProjectOp op, int epoch) => _applies(op, epoch);
+
   bool _applies(ProjectOp op, int epoch) {
     if (_foreign == epoch) return true;
     final node = _nodeOf(op);
@@ -359,16 +380,27 @@ class ProjectHistory {
     // An insert or move that puts lanes and links back as they were (whole lists) would drop another author's.
     final restore = switch (op) { ProjectInsert(:final restore) || ProjectMove(:final restore) => restore, _ => null };
     if (restore != null && restore.wholeLists) return false;
+    if (op is ProjectDelete && after(_inner[node])) return false;
     return !after(_nodeTouch[node]);
   }
 
   static String? _nodeOf(ProjectOp op) => switch (op) {
         ProjectSet(:final node) || ProjectMove(:final node) || ProjectDelete(:final node) => node,
-        ProjectInsert(:final node) => switch (node) {
-            final LayerDoc l => l.id,
-            final ComponentUseDoc d => d.uid,
-            _ => null,
-          },
+        ProjectInsert(:final node) => insertedId(node),
+      };
+
+  /// The id or uid a [ProjectInsert] puts [node] back under, or null for no node an op names.
+  static String? insertedId(Object node) => switch (node) {
+        final LayerDoc l => l.id,
+        final ComponentUseDoc d => d.uid,
+        final ClipDoc c => c.id,
+        final AudioClipDoc c => c.id,
+        final ModuleDoc m => m.id,
+        final SendDoc s => s.uid,
+        final AutomationLaneDoc l => l.uid,
+        final ProjectAutomationLaneDoc l => l.uid,
+        final ClipAutomationLaneDoc l => l.uid,
+        _ => null,
       };
 
   List<ProjectOp> _takePending() {
@@ -380,9 +412,9 @@ class ProjectHistory {
 
   /// Forgets other authors' touches older than every step (none of them can be skipped for those any more).
   void _prune() {
-    if (_fieldTouch.length + _nodeTouch.length + _gone.length < 4096) return;
+    if (_fieldTouch.length + _nodeTouch.length + _gone.length + _inner.length < 4096) return;
     final low = _steps.oldestEpoch ?? _foreign;
-    for (final m in [_fieldTouch, _nodeTouch, _gone]) {
+    for (final m in [_fieldTouch, _nodeTouch, _gone, _inner]) {
       m.removeWhere((_, at) => at <= low);
     }
   }

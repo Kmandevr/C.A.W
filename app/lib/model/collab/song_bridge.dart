@@ -506,18 +506,30 @@ class SongBridge extends ChangeNotifier implements AgentSessionSink {
       if (remote.isNotEmpty) {
         _applying = true;
         try {
-          final quick = _quickOps(remote, local, view);
-          // Every op landed: the project is the view (no second tree to check it by); else the whole project.
-          final landed = quick != null && state.applyForeignOps(quick).length == quick.length;
-          if (!landed) {
-            final next = ProjectTree.fromTree(view, local: state.project, id: state.project.id);
-            _localize(next);
-            state.applySessionSong(next, _touched(remote, local, view));
+          ProjectDoc? read;
+          // The session's song as a project of this device's, read once when an op needs its objects.
+          ProjectDoc next() => read ??= () {
+                final doc = ProjectTree.fromTree(view, local: state.project, id: state.project.id);
+                _localize(doc);
+                return doc;
+              }();
+          final sets = _quickOps(remote, local, view);
+          final quick = sets ?? _partOps(remote, local, view, next);
+          // Every op landed: the project is the view (beyond simple sets, checked against it); else the whole
+          // project.
+          var landed = quick != null && state.applyForeignOps(quick).length == quick.length;
+          CollabTree? after;
+          if (landed && sets == null) {
+            after = _shared(state.project, view);
+            landed = treeDiff(after, view).isEmpty;
+            if (!landed) after = null;
           }
+          if (!landed) state.applySessionSong(next(), _touched(remote, local, view));
+          // The checked tree is the project as it now stands: no second read of it.
+          _base = after ?? _shared(state.project, view);
         } finally {
           _applying = false;
         }
-        _base = _shared(state.project, view);
       }
     } on Object catch (e) {
       // The session's tree as a project was refused by the project reader: the open project stays as it is.
@@ -575,6 +587,91 @@ class SongBridge extends ChangeNotifier implements AgentSessionSink {
         if (field != null && v is int) return [ProjectSet(id, field, v)];
     }
     return null;
+  }
+
+  /// The session's [remote] changes as ops of the project when each is a set [_quickOps] covers or one of the
+  /// edits ops cover beyond them: a clip, audio clip, pattern, send, lane or track added or removed, a lane's
+  /// points, a name, a track's output, a send's flags, an audio clip's state. The objects an insert puts in are
+  /// [next]'s (the session's song read as this device's project). Null when any change is something else (a move,
+  /// a device added): the whole project then. A set of a project's or track's field no op covers is passed over
+  /// (a field the project works out from the rest, such as a track's `fader_trims_lane` with a volume lane): the
+  /// caller checks the project against the session's song after, and takes the whole project unless they match.
+  /// Deletes go first, then inserts in the order of their places, then sets, so each lands where the session has it.
+  static List<ProjectOp>? _partOps(List<Op> remote, CollabTree local, CollabTree view, ProjectDoc Function() next) {
+    const parts = {'clip', 'audio_clip', 'pattern', 'send', 'lane', 'track'};
+    final deletes = <ProjectOp>[], patternDeletes = <ProjectOp>[], sets = <ProjectOp>[];
+    final inserts = <(String, int, ProjectOp)>[];
+    final inserted = {for (final op in remote) if (op is InsertOp) op.node};
+    final audio = <String>{};
+    String? idOf(CollabTree tree, String node) {
+      final n = tree.node(node);
+      if (n == null) return null;
+      final id = n.fields['id'];
+      return _idKinds.contains(n.kind) ? (id is String ? id : null) : node;
+    }
+
+    for (final op in remote) {
+      switch (op) {
+        case SetOp():
+          if (_asSets(op, local, view) case final quick?) {
+            sets.addAll(quick);
+            continue;
+          }
+          final kind = view.node(op.node)?.kind;
+          final id = idOf(view, op.node);
+          final v = op.value, f = op.field;
+          if (id == null || kind == null) return null;
+          switch ((kind, f)) {
+            case ('track' || 'pattern' || 'clip', 'name') when v == null || v is String:
+              if (v == null && kind != 'clip') return null;
+              sets.add(ProjectSet(id, OpField.name, v));
+            case ('track', 'output') when v == null || v is String:
+              sets.add(ProjectSet(id, OpField.output, v));
+            case ('send', 'feedback' || 'limiter') when v == null || v is bool:
+              sets.add(ProjectSet(id, f, v ?? (f == 'limiter')));
+            case ('lane', 'points'):
+              final points = next().lanePoints(id);
+              if (points == null) return null;
+              sets.add(ProjectSet(id, OpField.points, points));
+            case ('audio_clip', _):
+              final c = next().findClip(id)?.audio;
+              if (c == null) return null;
+              if (audio.add(id)) sets.add(ProjectSet(id, OpField.audio, c.clone()));
+            case ('project' || 'track', _):
+              continue;  // checked by the caller
+            default:
+              return null;
+          }
+        case InsertOp(:final node, :final parent, :final kind):
+          if (inserted.contains(parent)) continue;  // inside a node added with it (a track's devices): that brings it
+          if (!parts.contains(kind)) return null;
+          final id = idOf(view, node), parentId = parent == rootId ? kProjectNode : idOf(view, parent);
+          if (id == null || parentId == null) return null;
+          final at = next().opPlace(id);
+          if (at == null || at.parent != parentId) return null;
+          inserts.add(('${at.parent}\u0000${at.list}', at.index, ProjectInsert(at.parent, at.list, at.index, at.node)));
+        case DeleteOp(:final node):
+          final kind = local.node(node)?.kind;
+          final id = idOf(local, node);
+          if (kind == null || !parts.contains(kind) || id == null) return null;
+          // A pattern goes after the clips playing it (a pattern still played is refused).
+          (kind == 'pattern' ? patternDeletes : deletes).add(ProjectDelete(id));
+        default:
+          return null;
+      }
+    }
+    // Into each list in the order of their places, so each lands at the index the session's song has it.
+    final lists = <String, List<(int, ProjectOp)>>{};
+    for (final (list, index, op) in inserts) {
+      (lists[list] ??= []).add((index, op));
+    }
+    return [
+      ...deletes,
+      ...patternDeletes,
+      for (final places in lists.values)
+        for (final (_, op) in places..sort((a, b) => a.$1.compareTo(b.$1))) op,
+      ...sets,
+    ];
   }
 
   /// What [remote] changed, as ops of the project naming it: this user's own undo steps skip those.

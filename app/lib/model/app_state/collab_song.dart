@@ -39,7 +39,7 @@ extension AppStateSong on AppState {
       _restoring = false;
     }
     if (!starting) {
-      history.foreign(touched, _snapshot());
+      history.foreign(touched, _snapshot(), parentOf: project.opParent);
       _logRevision(_snapshot(reuse: true), kind: RevisionLog.remote);
     }
   }

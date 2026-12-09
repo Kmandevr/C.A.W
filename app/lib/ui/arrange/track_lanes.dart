@@ -156,13 +156,7 @@ class ArrangeLane {
     final clean = [
       for (final p in next) p.copy(step: p.step.clamp(0.0, end).toDouble(), value: clampValue(p.value)),
     ]..sort((a, b) => a.step.compareTo(b.step));
-    if (_clip != null) {
-      state.editLayer(layer, (_) => _clip.points = clean);
-    } else if (_track != null) {
-      state.editLayer(layer, (_) => _track.points = clean);
-    } else {
-      state.editProject((_) => _project!.points = clean);
-    }
+    state.setLanePoints(_clip?.uid ?? _track?.uid ?? _project!.uid, clean);
   }
 
   /// [setPoints] as one automation undo step.

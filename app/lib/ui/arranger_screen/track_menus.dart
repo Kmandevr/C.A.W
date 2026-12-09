@@ -319,7 +319,7 @@ extension _TrackMenus on _ArrangerScreenState {
     ));
     controller.dispose();
     final trimmed = name?.trim() ?? '';
-    if (trimmed.isNotEmpty && trimmed != layer.name) widget.state.editLayer(layer, (l) => l.name = trimmed);
+    if (trimmed.isNotEmpty && trimmed != layer.name) widget.state.renameLayer(layer, trimmed);
   }
 
   Future<void> _clipMenu(LayerDoc layer, ClipDoc clip, Offset at) async {

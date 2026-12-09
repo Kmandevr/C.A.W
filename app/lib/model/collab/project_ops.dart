@@ -1,9 +1,11 @@
 // Project edits as ops on stable ids (set, insert, move, delete), applied in one place with their inverses.
 //
-// Parameter sets, the mix (track, master, VCA, sends), clip moves and resizes, and device and track add, remove and
-// move all go through [ProjectOps.apply] on AppState: the op changes the project ([ProjectDocOps.applyOp]), then
-// the live engine call or the project sync and autosave follow, as the edit methods did before. Each applied op
-// gives back its inverse, so applying that returns the project to what it was.
+// Parameter sets, the mix (track, master, VCA, sends), clips (added, removed, moved, resized, split and glued),
+// patterns added, automation lanes and their points, routing (a track's output, sends added and removed, their
+// flags), renames, and device and track add, remove and move all go through [ProjectOps.apply] on AppState: the op
+// changes the project ([ProjectDocOps.applyOp]), then the live engine call or the project sync and autosave follow,
+// as the edit methods did before. Each applied op gives back its inverse, so applying that returns the project to
+// what it was.
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -18,6 +20,7 @@ import '../mixer_fx.dart';
 import '../modulation.dart';
 import '../note_fx.dart';
 import '../project.dart';
+import '../routing.dart';
 import '../routing_edit.dart';
 import '../vca.dart';
 
@@ -33,16 +36,19 @@ const kAtEnd = 0x3fffffff;
 /// The lists an op inserts into or moves within.
 abstract final class OpList {
   static const layers = 'layers', components = 'components', noteComponents = 'noteComponents', clips = 'clips',
-      audioClips = 'audioClips';
+      audioClips = 'audioClips', modules = 'modules', sends = 'sends', automation = 'automation';
 }
 
 /// The fields a [ProjectSet] writes. A track takes [volume], [pan], [mute] and [solo]; the master [volume]; a VCA
-/// group [volume], [mute] and [solo]; a send [level], [pre] and [mute]; a device [bypass], [autoGain] and
-/// `param.<id>` ([param]); a clip [start], [length] and [offset] (its source offset); an automation lane [points].
+/// group [volume], [mute] and [solo]; a send [level], [pre], [mute], [feedback] and [limiter]; a device [bypass],
+/// [autoGain] and `param.<id>` ([param]); a clip [start], [length] and [offset] (its source offset); an automation
+/// lane [points]; an audio clip [audio], its whole state but its id (an [AudioClipDoc] whose fields it takes in place:
+/// a split's left part, whose length and fades change together). [name]: a track's, VCA group's or pattern's (text), a clip's or audio clip's (null: its pattern's
+/// or file's). [output]: a track's output bus ([LayerDoc.output]; null: its default).
 abstract final class OpField {
   static const volume = 'volume', pan = 'pan', mute = 'mute', solo = 'solo', level = 'level', pre = 'pre',
       bypass = 'bypass', autoGain = 'autoGain', start = 'start', length = 'length', offset = 'offset',
-      points = 'points';
+      points = 'points', name = 'name', output = 'output', feedback = 'feedback', limiter = 'limiter', audio = 'audio';
   static const _param = 'param.';
 
   /// The field of a device's parameter [id] (its value a number; null removes it, so the knob shows its default).
@@ -88,6 +94,9 @@ sealed class ProjectOp {
         if (field == OpField.points) {
           if (value is! List) return null;
           value = <AutomationPointDoc>[for (final p in value) if (p is Map<String, dynamic>) AutomationPointDoc.fromJson(p)];
+        } else if (field == OpField.audio) {
+          value = AudioClipDoc.fromJson(value);
+          if (value == null) return null;
         }
         return ProjectSet(node, field, value);
       case 'insert':
@@ -99,6 +108,16 @@ sealed class ProjectOp {
               final use? when InstanceIds.valid(raw['uid'], InstanceIds.device) => use..uid = raw['uid'] as String,
               _ => null,
             },
+          'clip' => raw['id'] is String && raw['pattern'] is String ? ClipDoc.fromJson(raw) : null,
+          'audioClip' => AudioClipDoc.fromJson(raw),
+          'pattern' => raw['id'] is String && ModuleDoc.jsonIsPattern(raw) ? ModuleDoc.fromJson(raw) : null,
+          'send' => switch (SendDoc.fromJson(raw['send'])) {
+              final s? when InstanceIds.valid(raw['uid'], InstanceIds.send) => s..uid = raw['uid'] as String,
+              _ => null,
+            },
+          'trackLane' => raw['target'] is String ? AutomationLaneDoc.fromJson(raw) : null,
+          'projectLane' => ProjectAutomationLaneDoc.fromJson(raw),
+          'clipLane' => ClipAutomationLaneDoc.fromJson(raw),
           _ => null,
         };
         return made == null ? null : ProjectInsert(parent, list, index, made);
@@ -133,9 +152,13 @@ sealed class ProjectOp {
 
 /// Writes [field] of [node] ([OpField]).
 final class ProjectSet extends ProjectOp {
-  const ProjectSet(this.node, this.field, this.value);
+  const ProjectSet(this.node, this.field, this.value, {this.owned = false});
   final String node, field;
   final Object? value;
+
+  /// [value] is a list of points built for this op alone, never edited after: the lane takes it as it is (a drag
+  /// step copies no points). Points are never edited in place; a list read from JSON or another author is copied.
+  final bool owned;
 
   @override
   Map<String, Object?> toJson() => {
@@ -144,13 +167,18 @@ final class ProjectSet extends ProjectOp {
         'field': field,
         'value': switch (value) {
           final List<AutomationPointDoc> points => [for (final p in points) p.toJson(withIds: true)],
+          final AudioClipDoc c => c.toJson(),
           final v => v,
         },
       };
 }
 
-/// Puts [node] (a [LayerDoc] into [kProjectNode]'s [OpList.layers], or a [ComponentUseDoc] into a track's or
-/// [kMasterNode]'s [OpList.components], or a track's [OpList.noteComponents]) at [index] of [list].
+/// Puts [node] at [index] of [parent]'s [list]: a [LayerDoc] into [kProjectNode]'s [OpList.layers]; a
+/// [ComponentUseDoc] into a track's or [kMasterNode]'s [OpList.components], or a track's [OpList.noteComponents]; a
+/// [ClipDoc] or [AudioClipDoc] into a track's [OpList.clips] or [OpList.audioClips]; a pattern ([ModuleDoc]) into
+/// [kProjectNode]'s [OpList.modules]; a [SendDoc] into a track's [OpList.sends]; an automation lane into the
+/// [OpList.automation] of a track ([AutomationLaneDoc]), of [kProjectNode] ([ProjectAutomationLaneDoc]) or of a clip
+/// ([ClipAutomationLaneDoc]).
 final class ProjectInsert extends ProjectOp {
   const ProjectInsert(this.parent, this.list, this.index, this.node, {this.restore});
   final String parent, list;
@@ -169,6 +197,13 @@ final class ProjectInsert extends ProjectOp {
         ...switch (node) {
           final LayerDoc l => {'kind': 'track', 'node': l.toJson(withIds: true)},
           final ComponentUseDoc d => {'kind': 'device', 'node': {'uid': d.uid, 'device': d.toJson(withIds: true)}},
+          final ClipDoc c => {'kind': 'clip', 'node': c.toJson(withIds: true)},
+          final AudioClipDoc c => {'kind': 'audioClip', 'node': c.toJson()},
+          final ModuleDoc m => {'kind': 'pattern', 'node': m.toJson()},
+          final SendDoc s => {'kind': 'send', 'node': {'uid': s.uid, 'send': s.toJson()}},
+          final AutomationLaneDoc l => {'kind': 'trackLane', 'node': l.toJson(withIds: true)},
+          final ProjectAutomationLaneDoc l => {'kind': 'projectLane', 'node': l.toJson(withIds: true)},
+          final ClipAutomationLaneDoc l => {'kind': 'clipLane', 'node': l.toJson(withIds: true)},
           _ => const <String, Object?>{},
         },
       };
@@ -191,7 +226,8 @@ final class ProjectMove extends ProjectOp {
       {'op': 'move', 'node': node, 'parent': parent, 'list': list, 'index': index, if (!withInside) 'inside': false};
 }
 
-/// Removes [node]: a track (the tracks inside it move up to its folder) or a device (its lanes and links go too).
+/// Removes [node]: a track (the tracks inside it move up to its folder), a device (its lanes and links go too), a
+/// clip or audio clip (a clip's own lanes with it), a pattern, a send or an automation lane.
 final class ProjectDelete extends ProjectOp {
   const ProjectDelete(this.node);
   final String node;
@@ -320,6 +356,23 @@ class OpRestore {
         ..clear()
         ..addAll(members);
     }
+  }
+}
+
+/// [op] as one that holds nothing of the project (an insert's node read back from its JSON), so it can be tried on
+/// a copy of the project; null when it puts the project's own lanes, links or memberships back ([OpRestore]) or its
+/// node has no JSON to copy it by.
+ProjectOp? detachedOp(ProjectOp op) => switch (op) {
+      ProjectSet() || ProjectDelete() => op,
+      ProjectMove(:final restore) => restore == null ? op : null,
+      ProjectInsert(:final restore) => restore == null ? _readBack(op) : null,
+    };
+
+ProjectOp? _readBack(ProjectOp op) {
+  try {
+    return ProjectOp.fromJson(jsonDecode(jsonEncode(op.toJson())));
+  } on JsonUnsupportedObjectError {
+    return null;
   }
 }
 
@@ -550,7 +603,32 @@ extension ProjectDocOps on ProjectDoc {
         final lane = _lane(node);
         if (lane == null || v is! List<AutomationPointDoc>) return null;
         final old = lane.points;
-        lane.write([for (final p in v) p.copy()]);  // the op keeps its own points: the lane's are edited later
+        lane.write(op.owned ? v : [for (final p in v) p.copy()]);  // else the op keeps its own points
+        return back(old);
+      case OpField.name:
+        return _rename(node, v, back);
+      case OpField.audio:
+        final a = findClip(node)?.audio;
+        if (a == null || v is! AudioClipDoc) return null;
+        final old = a.clone();
+        a.assign(v.clone());  // the op keeps its own state: the clip is edited later
+        return back(old);
+      case OpField.output:
+        final l = _layer(node);
+        if (l == null || (v != null && (v is! String || v.isEmpty || v.length > 256))) return null;
+        final old = l.output;
+        l.output = v as String?;
+        return back(old);
+      case OpField.feedback || OpField.limiter:
+        final at = findSend(node);
+        if (at == null || flag == null) return null;
+        final s = at.layer.sends[at.index];
+        final old = field == OpField.feedback ? s.feedback : s.limiter;
+        if (field == OpField.feedback) {
+          s.feedback = flag;
+        } else {
+          s.limiter = flag;
+        }
         return back(old);
     }
     final param = OpField.paramOf(field);
@@ -566,8 +644,161 @@ extension ProjectDocOps on ProjectDoc {
     return back(old);
   }
 
+  /// The name of [node] (a track, VCA group or pattern: text of up to 1024 characters; a clip or audio clip: up to
+  /// 128, as its file reads them, or null to show its pattern's or file's name) set to [v].
+  ProjectOp? _rename(String node, Object? v, ProjectSet Function(Object?) back) {
+    if (v != null && (v is! String || v.isEmpty)) return null;
+    final name = v == null ? null : boundedName(v as String);  // a longer name is cut, not refused
+    if (_layer(node) case final l?) {
+      if (name == null) return null;
+      final old = l.name;
+      l.name = name;
+      return back(old);
+    }
+    if (vcaGroup(node) case final g?) {
+      if (name == null) return null;
+      final old = g.name;
+      g.name = name;
+      return back(old);
+    }
+    if (module(node) case final m?) {
+      if (name == null) return null;
+      final old = m.name;
+      m.name = name;
+      return back(old);
+    }
+    final at = findClip(node);
+    if (at == null) return null;
+    final short = name != null && name.length > 128 ? name.substring(0, 128) : name;  // as the reader keeps it
+    if (at.clip case final c?) {
+      final old = c.name;
+      c.name = short;
+      return back(old);
+    }
+    final old = at.audio!.name;
+    at.audio!.name = short;
+    return back(old);
+  }
+
+  /// The points of lane [uid] (a track's, the project's, a clip's or a VCA group's), or null.
+  List<AutomationPointDoc>? lanePoints(String uid) => _lane(uid)?.points;
+
+  /// Where track, clip, audio clip, pattern, send or lane [id] sits, as an insert would name it: its op parent,
+  /// list and index there, and the node itself. Null for anything else.
+  ({String parent, String list, int index, Object node})? opPlace(String id) {
+    if (_layer(id) case final l?) return (parent: kProjectNode, list: OpList.layers, index: layers.indexOf(l), node: l);
+    if (findClip(id) case final at?) {
+      return at.clip != null
+          ? (parent: at.layer.id, list: OpList.clips, index: at.index, node: at.clip!)
+          : (parent: at.layer.id, list: OpList.audioClips, index: at.index, node: at.audio!);
+    }
+    if (findSend(id) case final at?) {
+      return (parent: at.layer.id, list: OpList.sends, index: at.index, node: at.layer.sends[at.index]);
+    }
+    if (_laneSpot(id) case final at?) {
+      return (parent: at.parent, list: OpList.automation, index: at.index, node: at.list[at.index]);
+    }
+    final m = modules.indexWhere((m) => m.id == id);
+    return m < 0 ? null : (parent: kProjectNode, list: OpList.modules, index: m, node: modules[m]);
+  }
+
+  /// The node holding [id] (a lane's clip or track, a clip's, send's or device's track), or null for one the project
+  /// itself holds, or none.
+  String? opParent(String id) {
+    final parent = opPlace(id)?.parent ?? findDevice(id)?.layer?.id;
+    return parent == kProjectNode ? null : parent;
+  }
+
+  /// Whether [uid] names an automation lane (a track's, the project's or a clip's).
+  bool isLane(String uid) => _laneSpot(uid) != null;
+
+  /// Where lane [uid] sits: the list holding it, its index there, and its op parent (a track's or clip's id, or
+  /// [kProjectNode]).
+  ({List<Object> list, int index, String parent})? _laneSpot(String uid) {
+    for (var i = 0; i < automation.length; i++) {
+      if (automation[i].uid == uid) return (list: automation, index: i, parent: kProjectNode);
+    }
+    for (final l in layers) {
+      for (var i = 0; i < l.automation.length; i++) {
+        if (l.automation[i].uid == uid) return (list: l.automation, index: i, parent: l.id);
+      }
+      for (final c in l.clips) {
+        for (var i = 0; i < c.automation.length; i++) {
+          if (c.automation[i].uid == uid) return (list: c.automation, index: i, parent: c.id);
+        }
+      }
+    }
+    return null;
+  }
+
+  /// A clip, audio clip, pattern, send or lane put at [op]'s place; null when it can't go there or is there already.
+  ProjectOp? _insertPart(ProjectInsert op) {
+    final node = op.node, list = op.list;
+    int at(int length) => op.index.clamp(0, length);
+    switch (node) {
+      case ClipDoc():
+        final l = _layer(op.parent);
+        if (l == null || list != OpList.clips || findClip(node.id) != null) return null;
+        l.clips.insert(at(l.clips.length), node);
+        return ProjectDelete(node.id);
+      case AudioClipDoc():
+        final l = _layer(op.parent);
+        if (l == null || list != OpList.audioClips || findClip(node.id) != null) return null;
+        l.audioClips.insert(at(l.audioClips.length), node);
+        return ProjectDelete(node.id);
+      case ModuleDoc():
+        if (op.parent != kProjectNode || list != OpList.modules || module(node.id) != null) return null;
+        modules.insert(at(modules.length), node);
+        return ProjectDelete(node.id);
+      case SendDoc():
+        final l = _layer(op.parent);
+        if (l == null || list != OpList.sends || findSend(node.uid) != null) return null;
+        l.sends.insert(at(l.sends.length), node);
+        return ProjectDelete(node.uid);
+      case AutomationLaneDoc():
+        final l = _layer(op.parent);
+        if (l == null || list != OpList.automation || _laneSpot(node.uid) != null) return null;
+        l.automation.insert(at(l.automation.length), node);
+        return ProjectDelete(node.uid);
+      case ProjectAutomationLaneDoc():
+        if (op.parent != kProjectNode || list != OpList.automation || _laneSpot(node.uid) != null) return null;
+        automation.insert(at(automation.length), node);
+        return ProjectDelete(node.uid);
+      case ClipAutomationLaneDoc():
+        final c = findClip(op.parent)?.clip;
+        if (c == null || list != OpList.automation || _laneSpot(node.uid) != null) return null;
+        c.automation.insert(at(c.automation.length), node);
+        return ProjectDelete(node.uid);
+    }
+    return null;
+  }
+
+  /// A clip, audio clip, pattern, send or lane [id] taken out; null when there is none.
+  ProjectOp? _deletePart(String id) {
+    if (findClip(id) case final at?) {
+      if (at.clip case final c?) {
+        at.layer.clips.removeAt(at.index);
+        return ProjectInsert(at.layer.id, OpList.clips, at.index, c);
+      }
+      at.layer.audioClips.removeAt(at.index);
+      return ProjectInsert(at.layer.id, OpList.audioClips, at.index, at.audio!);
+    }
+    if (findSend(id) case final at?) {
+      return ProjectInsert(at.layer.id, OpList.sends, at.index, at.layer.sends.removeAt(at.index));
+    }
+    if (_laneSpot(id) case final at?) {
+      return ProjectInsert(at.parent, OpList.automation, at.index, at.list.removeAt(at.index));
+    }
+    final m = modules.indexWhere((m) => m.id == id);
+    if (m < 0) return null;
+    // A pattern a clip or track still plays stays (an undo step whose clip delete was skipped leaves it).
+    if (layers.any((l) => l.patternId == id || l.clips.any((c) => c.patternId == id))) return null;
+    return ProjectInsert(kProjectNode, OpList.modules, m, modules.removeAt(m));
+  }
+
   ProjectOp? _insert(ProjectInsert op) {
     final node = op.node;
+    if (node is! LayerDoc && node is! ComponentUseDoc) return _insertPart(op);
     if (node is LayerDoc) {
       if (op.parent != kProjectNode || op.list != OpList.layers || _layer(node.id) != null) return null;
       layers.insert(op.index.clamp(0, layers.length), node);
@@ -609,7 +840,8 @@ extension ProjectDocOps on ProjectDoc {
       return ProjectInsert(kProjectNode, OpList.layers, at, l, restore: restore);
     }
     final spot = findDevice(op.node);
-    if (spot == null || spot.chain == DeviceChain.instrument) return null;
+    if (spot == null) return _deletePart(op.node);
+    if (spot.chain == DeviceChain.instrument) return null;
     final list = _listOf(spot.chain);
     final chain = _chain(spot.layer == null ? kMasterNode : spot.layer!.id, list)!;
     final restore = OpRestore.devices(this, [spot.layer]);
@@ -730,18 +962,20 @@ List<ProjectSet> clipFollowOps(ProjectDoc p, LayerDoc layer, List<(double, doubl
 }
 
 /// How an applied group of ops ends: only the live engine values change (a knob's drag step), the project saves
-/// too (a fader: autosave and the undo burst, no redraw), or it is sent to the engine, saved and redrawn.
-enum _End { live, save, changed }
+/// too (a fader: autosave and the undo burst, no redraw), it saves and redraws (a name the engine doesn't play), or
+/// it is sent to the engine, saved and redrawn.
+enum _End { live, save, redraw, changed }
 
 extension ProjectOps on AppState {
   /// The one entry for the edits [ProjectOp] covers: applies [op] to the project, makes the live engine call or
-  /// the project sync and autosave it needs, and returns its inverse (null when it named nothing).
-  ProjectOp? apply(ProjectOp op, {void Function()? andThen}) {
-    if (andThen == null && op is ProjectSet) {
+  /// the project sync and autosave it needs, and returns its inverse (null when it named nothing). [andThen] and
+  /// [select] as [applyAll]'s.
+  ProjectOp? apply(ProjectOp op, {void Function()? andThen, void Function()? select}) {
+    if (andThen == null && select == null && op is ProjectSet) {
       final (:applied, :inverse) = _applyDrag(op);
       if (applied) return inverse;
     }
-    final inverses = applyAll([op], andThen: andThen);
+    final inverses = applyAll([op], andThen: andThen, select: select);
     return inverses.isEmpty ? null : inverses.first;
   }
 
@@ -815,9 +1049,12 @@ extension ProjectOps on AppState {
   }
 
   /// Applies [ops] in order as one edit (one sync, one save) and returns their inverses, last first. [andThen] runs
-  /// after the project changed and before it saves and redraws (a selection that follows the edit). With [finish] false
-  /// only the project and the live engine calls change: the caller syncs, saves and redraws (an undo).
-  List<ProjectOp> applyAll(Iterable<ProjectOp> ops, {void Function()? andThen, bool finish = true}) {
+  /// after the project changed and before it saves and redraws, and may change the project further (the undo step
+  /// then keeps the whole project); [select] runs there too but changes only the screens' state (a selection that
+  /// follows the edit), so the step keeps the ops. With [finish] false only the project and the live engine calls
+  /// change: the caller syncs, saves and redraws (an undo).
+  List<ProjectOp> applyAll(Iterable<ProjectOp> ops,
+      {void Function()? andThen, void Function()? select, bool finish = true}) {
     final inverses = <ProjectOp>[];
     var end = _End.live;
     final mixed = <LayerDoc>[];
@@ -865,8 +1102,13 @@ extension ProjectOps on AppState {
           } else {
             reach(_End.changed);
           }
-        case OpField.start || OpField.length || OpField.offset || OpField.points:
+        case OpField.start || OpField.length || OpField.offset || OpField.points || OpField.output || OpField.feedback ||
+              OpField.limiter || OpField.audio:
           reach(_End.changed);
+        case OpField.name:
+          // A pattern's or VCA group's name is the screens' alone; a track's and a clip's go to the engine as they
+          // always did (its project update).
+          reach(project.module(node) != null || project.vcaGroup(node) != null ? _End.redraw : _End.changed);
         default:
           final spot = project.findDevice(node)!;
           final param = OpField.paramOf(field);
@@ -897,11 +1139,14 @@ extension ProjectOps on AppState {
     // whole (history.dart).
     recordUndo(inverses);
     andThen?.call();
+    select?.call();
     if (!finish) return inverses;
     final byOps = andThen == null;
     switch (end) {
       case _End.changed:
         finishEdit(byOps: byOps);
+      case _End.redraw:
+        finishEdit(sync: false, byOps: byOps);
       case _End.save:
         finishEdit(sync: false, notify: false, byOps: byOps);
         if (master) masterValueTick.value++;

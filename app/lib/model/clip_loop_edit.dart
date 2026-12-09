@@ -5,6 +5,7 @@ import 'app_state.dart';
 import 'freeze.dart';
 import 'arrange_fx.dart';
 import 'clip_automation.dart';
+import 'collab/project_ops.dart';
 import 'project.dart';
 
 extension ClipLoopEdit on AppState {
@@ -19,7 +20,7 @@ extension ClipLoopEdit on AppState {
       // The lanes keep to the loop: points past the new end go (a longer loop keeps them all).
       final loop = project.clipLoopSteps(clip).toDouble();
       for (final lane in clip.automation) {
-        lane.points.removeWhere((p) => p.step > loop);
+        lane.points = [for (final p in lane.points) if (p.step <= loop) p];  // a new list: an undo step may hold the old
       }
     });
     endUndoStep();
@@ -59,13 +60,13 @@ extension ClipLoopEdit on AppState {
         points: [AutomationPointDoc(step: 0, value: v), AutomationPointDoc(step: loop, value: v)]);
     endUndoStep();
     beginAutomationGesture();
-    editLayer(layer, (l) {
-      if (targetType != 'track' && project.controlValue(l, targetType, target, component) == null) {
-        final use = targetType == 'instrument' ? l.instrument : l.components[component!];
-        use?.params[target] = _paramDefault(l, targetType, target, component);
-      }
-      clip.automation.add(lane);
-    });
+    final use = targetType == 'track' || project.controlValue(layer, targetType, target, component) != null
+        ? null
+        : targetType == 'instrument' ? layer.instrument : layer.components[component!];
+    applyAll([
+      if (use != null) ProjectSet(use.uid, OpField.param(target), _paramDefault(layer, targetType, target, component)),
+      ProjectInsert(clip.id, OpList.automation, kAtEnd, lane),
+    ]);
     endAutomationGesture();
     endUndoStep();
     return lane;
@@ -75,7 +76,7 @@ extension ClipLoopEdit on AppState {
     if (guardFrozen(layer)) return;
     endUndoStep();
     beginAutomationGesture();
-    editLayer(layer, (_) => clip.automation.remove(lane));
+    apply(ProjectDelete(lane.uid));
     endAutomationGesture();
     endUndoStep();
   }
@@ -100,33 +101,26 @@ extension ClipLoopEdit on AppState {
     if (guardFrozen(layer)) return;
     final at = step.clamp(0.0, project.clipLoopSteps(clip).toDouble()).toDouble();
     if (lane.points.any((p) => (p.step - at).abs() < 0.01)) return;
-    beginAutomationGesture();
-    editLayer(layer, (_) {
-      lane.points.add(AutomationPointDoc(step: at, value: _clampValue(lane, value)));
-      lane.points.sort((a, b) => a.step.compareTo(b.step));
-    });
-    endAutomationGesture();
+    setLanePoints(lane.uid, [...lane.points, AutomationPointDoc(step: at, value: _clampValue(lane, value))]
+      ..sort((a, b) => a.step.compareTo(b.step)));
   }
 
   /// Moves point [index], kept between its neighbours and inside the loop (call inside an automation gesture).
   void updateClipLanePoint(LayerDoc layer, ClipDoc clip, ClipAutomationLaneDoc lane, int index, double step, double value) {
     if (guardFrozen(layer)) return;
     if (index < 0 || index >= lane.points.length) return;
-    editLayer(layer, (_) {
-      final p = lane.points[index];
-      final lower = index > 0 ? lane.points[index - 1].step + 0.01 : 0.0;
-      final upper = index + 1 < lane.points.length ? lane.points[index + 1].step - 0.01 : project.clipLoopSteps(clip).toDouble();
-      p.step = step.clamp(lower, math.max(lower, upper)).toDouble();
-      p.value = _clampValue(lane, value);
-    });
+    final points = lane.points;
+    final lower = index > 0 ? points[index - 1].step + 0.01 : 0.0;
+    final upper = index + 1 < points.length ? points[index + 1].step - 0.01 : project.clipLoopSteps(clip).toDouble();
+    apply(ProjectSet(lane.uid, OpField.points, List.of(points)
+      ..[index] = points[index].copy(step: step.clamp(lower, math.max(lower, upper)).toDouble(), value: _clampValue(lane, value)),
+        owned: true));
   }
 
   void removeClipLanePoint(LayerDoc layer, ClipDoc clip, ClipAutomationLaneDoc lane, int index) {
     if (guardFrozen(layer)) return;
     if (index < 0 || index >= lane.points.length) return;
-    beginAutomationGesture();
-    editLayer(layer, (_) => lane.points.removeAt(index));
-    endAutomationGesture();
+    setLanePoints(lane.uid, [...lane.points]..removeAt(index));
   }
 
   /// "Move to track": [lane]'s values over every pass of [clip] (an add lane's sum with the base) go into the

@@ -285,7 +285,8 @@ class AppState extends ChangeNotifier implements StressHost {
   String? selectedModuleId;
   // The library's and the automation screen's own undo (projects.dart): their own buttons, the history's stacks.
   final UndoStack<_LibrarySnapshot> _libraryUndo = UndoStack(limit: 50);
-  final UndoStack<_AutomationSnapshot> _automationUndo = UndoStack(limit: 64);
+  final UndoStack<_AutomationStep> _automationUndo = UndoStack(limit: 64);
+  _AutomationCapture? _automationCapture;
 
   // Shared tap history keeps the toolbar and keyboard action on the same tempo measurement.
   final List<DateTime> _tempoTaps = [];

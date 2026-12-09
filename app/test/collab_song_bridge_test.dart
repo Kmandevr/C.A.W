@@ -14,6 +14,7 @@ import 'package:caw/model/ai/ai_workspace.dart';
 import 'package:caw/model/app_state.dart';
 import 'package:caw/model/audio_clips.dart';
 import 'package:caw/model/audio_edit.dart';
+import 'package:caw/model/clip_loop_edit.dart';
 import 'package:caw/model/collab/assets.dart';
 import 'package:caw/model/collab/link.dart';
 import 'package:caw/model/collab/project_ops.dart';
@@ -29,6 +30,7 @@ import 'package:caw/model/song_export.dart';
 import 'package:caw/model/instance_ids.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/project_package.dart';
+import 'package:caw/model/routing_edit.dart';
 import 'package:caw/model/sample_use.dart';
 import 'package:caw/model/settings.dart';
 import 'package:caw/platform/nsd.dart';
@@ -420,6 +422,79 @@ void main() {
     expect(host.layer('tdrums001').volume, 0.4);
     expect(host.layer('tbass0001').name, 'Host bass', reason: 'Kim\'s push did not undo it');
     expect(kim.layer('tbass0001').name, 'Host bass');
+  });
+
+  test('clips, patterns, lanes, sends and names come down as ops in place; undo then takes back only Kim\'s', () async {
+    await start();
+    await converged('the seed');
+    final kimProject = kim.state.project;
+    // The host adds a pattern and a clip of it, a volume lane, a send and renames the bass: the edits ops cover.
+    host.state.apply(ProjectInsert(kProjectNode, OpList.modules, kAtEnd,
+        ModuleDoc(id: 'mriff0001', name: 'Riff', source: '---\nkind: pattern\nsteps: 16\n---\n')));
+    host.state.addClip(host.layer('tbass0001'), 'mriff0001', startSteps: 0);
+    host.state.addAutomationLane(host.layer('tbass0001'), 'volume');
+    host.state.renameLayer(host.layer('tbass0001'), 'Low end');
+    host.state.addSend(host.layer('tbass0001'), 'tdrums001');
+    await converged('the host\'s structural edits');
+    expect(identical(kim.state.project, kimProject), isTrue,
+        reason: 'they landed as ops in Kim\'s project, not as a whole project read from the session');
+    expect(kim.layer('tbass0001').name, 'Low end');
+    expect(kim.layer('tbass0001').clips.single.patternId, 'mriff0001');
+    expect(kim.state.project.module('mriff0001')?.name, 'Riff');
+    expect(kim.layer('tbass0001').automation.single.target, 'volume');
+    expect(kim.layer('tbass0001').sends.single.to, 'tdrums001');
+
+    // Kim renames the drums; the host then moves a point of its lane and deletes its clip; Kim's undo takes back
+    // only her rename.
+    kim.state.endUndoStep();
+    kim.state.renameLayer(kim.layer('tdrums001'), 'Kit');
+    kim.state.endUndoStep();
+    await converged('kim\'s rename');
+    final lane = host.layer('tbass0001').automation.single;
+    host.state.updateAutomationPoint(host.layer('tbass0001'), lane, 0, 0, 0.5);
+    host.state.removeClip(host.layer('tbass0001'), host.layer('tbass0001').clips.single);
+    await converged('the host\'s point and clip delete');
+    expect(identical(kim.state.project, kimProject), isTrue, reason: 'a lane\'s points and a delete land as ops too');
+    expect(kim.layer('tbass0001').automation.single.points.first.value, 0.5);
+    expect(kim.layer('tbass0001').clips, isEmpty);
+    expect(kim.state.undo(), isTrue);
+    await converged('kim\'s undo');
+    expect(host.layer('tdrums001').name, 'Drums', reason: 'her rename went back everywhere');
+    expect(host.layer('tbass0001').name, 'Low end', reason: 'the host\'s edits stay');
+    expect(host.layer('tbass0001').automation.single.points.first.value, 0.5);
+    expect(host.layer('tbass0001').clips, isEmpty);
+  });
+
+  test('another member\'s lane in a clip Kim added keeps the clip when Kim undoes the add', () async {
+    await start();
+    await converged('the seed');
+    host.state.apply(ProjectInsert(kProjectNode, OpList.modules, kAtEnd,
+        ModuleDoc(id: 'mriff0001', name: 'Riff', source: '---\nkind: pattern\nsteps: 16\n---\n')));
+    await converged('the host\'s pattern');
+    kim.state.endUndoStep();
+    kim.state.addClip(kim.layer('tbass0001'), 'mriff0001', startSteps: 0);
+    kim.state.endUndoStep();
+    await converged('kim\'s clip');
+    final clipId = host.layer('tbass0001').clips.single.id;
+    host.state.addClipLane(host.layer('tbass0001'), host.layer('tbass0001').clips.single, 'track', 'pan');
+    await converged('the host\'s lane in kim\'s clip');
+    expect(kim.layer('tbass0001').clips.single.automation, hasLength(1));
+    kim.state.undo();
+    await converged('kim\'s undo');
+    expect(host.layer('tbass0001').clips.map((c) => c.id), contains(clipId),
+        reason: 'the clip holds the host\'s lane: Kim\'s undo leaves it');
+    expect(host.layer('tbass0001').clips.single.automation, hasLength(1));
+  });
+
+  test('a track added with its devices comes down as ops in place', () async {
+    await start();
+    await converged('the seed');
+    final kimProject = kim.state.project;
+    host.state.apply(ProjectInsert(kProjectNode, OpList.layers, kAtEnd, LayerDoc(id: 'tkeys0001', name: 'Keys', color: 2,
+        components: [ComponentUseDoc('org.caw.eq', {'gain': 0.3})])));
+    await converged('the host\'s new track');
+    expect(identical(kim.state.project, kimProject), isTrue, reason: 'the track and its device landed as one insert');
+    expect(kim.layer('tkeys0001').components.single.id, 'org.caw.eq');
   });
 
   test('leaving without a copy drops the session-only copy', () async {
