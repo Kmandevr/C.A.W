@@ -43,9 +43,13 @@ extension AppStateEngineSync on AppState {
             if (!_disposed) thermalHeadroom.value = h is num ? h.toDouble() : null;
           }
           unawaited(readHeadroom());
-          // Shown on the Performance page only: not read while the app is behind (no platform call to wake for).
+          // Shown on the Performance page only: not read while the app is behind (no platform call to wake for),
+          // and read again at once on coming back.
           _headroomTimer = Timer.periodic(const Duration(seconds: 10), (_) {
             if (foreground.value) unawaited(readHeadroom());
+          });
+          foreground.addListener(() {
+            if (foreground.value && !_disposed) unawaited(readHeadroom());
           });
         }
       } catch (_) {

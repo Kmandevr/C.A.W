@@ -824,7 +824,7 @@ void ComponentChain::resolveEntry(Entry& e, std::size_t index, uint32_t m, const
     // Parameters move on even while bypassed, so a component comes back at its current values. Nothing new
     // since the last block (no value, touch, lane or play change, no ramp): last block's values stand.
     const uint32_t generation = e.generation.load(std::memory_order_acquire);
-    const bool unchanged = generation == e.seenGeneration && !e.dynamic && e.seenLanes == automationSwaps_;
+    const bool unchanged = generation == e.seenGeneration && valuesStand(e);
     const bool steady = unchanged && !newPlay && playing == e.seenPlaying;
     e.seenGeneration = generation;
     e.seenPlaying = playing;
@@ -1124,12 +1124,8 @@ void ComponentChain::processRange(float* left, float* right, uint32_t m, double 
         // in left/right (an instrument's are cleared above; an effect's input is silent and passes on).
         const bool on = e.mix == 1.0 && target == 1.0;
         // A keyed effect hears its key only in the chunk the sources wrote it (else silence and no notes).
-        const KeyInput* key = e.key && time && time->chunk >= 0 && e.key->chunk == time->chunk ? e.key.get() : nullptr;
-        const bool events = (notes_ && notes_->count() > 0) || (key && key->count > 0) || (e.noteEvents && noteEventCount_ > 0);
-        // A key that sounds wakes it too (a ducker keeps following its key through a gap in its input).
-        const bool keyHeard = key && (peakAbs(key->l, m) != 0.0f || peakAbs(key->r, m) != 0.0f);
-        if (e.asleep && on && !events && !keyHeard &&
-            (notes_ || (peakAbs(left, m) == 0.0f && peakAbs(right, m) == 0.0f))) {
+        const KeyInput* key = keyThisChunk(e, time);
+        if (e.asleep && on && !eventsWake(e, key) && !keySounds(key, m) && !inputWakes(left, right, m)) {
             // Its matcher hears these frames' silence as if the effect had run, so the trim doesn't depend on the
             // host's block size.
             if (matching) {
@@ -1245,8 +1241,8 @@ void ComponentChain::processRange(float* left, float* right, uint32_t m, double 
     for (std::size_t index = 0; sleep_.valid && index < audioEntries; ++index) {
         const Entry& e = *entries_[index];
         const bool bypassed = e.bypass.load(std::memory_order_relaxed);
-        sleep_.valid = (bypassed ? e.mix == 0.0 : e.asleep && e.mix == 1.0) && !e.dynamic &&
-                       e.seenLanes == automationSwaps_ && e.seenPlaying == playing && e.autoGainWas == e.autoGain.load(std::memory_order_relaxed) &&
+        sleep_.valid = (bypassed ? e.mix == 0.0 : e.asleep && e.mix == 1.0) && valuesStand(e) &&
+                       e.seenPlaying == playing && e.autoGainWas == e.autoGain.load(std::memory_order_relaxed) &&
                        !e.matcher.active() && (!playing || e.playEpoch == time->playEpoch);
         sleep_.keys = sleep_.keys || e.key != nullptr;
     }
@@ -1256,11 +1252,29 @@ void ComponentChain::processRange(float* left, float* right, uint32_t m, double 
     sleep_.playEpoch = playing ? time->playEpoch : 0;
 }
 
+bool ComponentChain::valuesStand(const Entry& e) const noexcept { return !e.dynamic && e.seenLanes == automationSwaps_; }
+
+bool ComponentChain::eventsWake(const Entry& e, const KeyInput* key) const noexcept {
+    return (notes_ && notes_->count() > 0) || (key && key->count > 0) || (e.noteEvents && noteEventCount_ > 0);
+}
+
+bool ComponentChain::keySounds(const KeyInput* key, uint32_t m) noexcept {
+    return key && (peakAbs(key->l, static_cast<int>(m)) != 0.0f || peakAbs(key->r, static_cast<int>(m)) != 0.0f);
+}
+
+bool ComponentChain::inputWakes(const float* left, const float* right, uint32_t m) const noexcept {
+    return !notes_ && (peakAbs(left, static_cast<int>(m)) != 0.0f || peakAbs(right, static_cast<int>(m)) != 0.0f);
+}
+
+const ComponentChain::KeyInput* ComponentChain::keyThisChunk(const Entry& e, const ChainTime* time) noexcept {
+    return e.key && time && time->chunk >= 0 && e.key->chunk == time->chunk ? e.key.get() : nullptr;
+}
+
 bool ComponentChain::sleepsThrough(const float* left, const float* right, uint32_t m, const ChainTime* time,
                                    bool playing, std::size_t first, std::size_t last) const noexcept {
     if (!idleSkips()) return false;
     const bool sleeps = sleepsThroughCheck(left, right, m, time, playing, first, last);
-    idleSkipsTakenForTest += sleeps;
+    if (sleeps) countIdleSkip(idleSkipCountsForTest.chains);
     return sleeps;
 }
 
@@ -1274,19 +1288,19 @@ bool ComponentChain::sleepsThroughCheck(const float* left, const float* right, u
     if (changes_.load(std::memory_order_acquire) != sleep_.changes || automationSwaps_ != sleep_.lanes ||
         playing != sleep_.playing || (playing && time->playEpoch != sleep_.playEpoch))
         return false;
-    if ((notes_ && notes_->count() > 0) || voices_ || noteEventCount_ > 0) return false;  // events wake it
-    if (sleep_.keys && time && time->chunk >= 0) {
-        for (std::size_t index = first; index < audioEntries && index < last; ++index) {
-            const KeyInput* key = entries_[index]->key.get();
-            if (key && key->chunk == time->chunk &&
-                (key->count > 0 ||
-                 ((!key->tracked || key->heard) && (peakAbs(key->l, static_cast<int>(m)) != 0.0f || peakAbs(key->r, static_cast<int>(m)) != 0.0f))))
-                return false;  // its key brings notes or sounds
-        }
+    // Then the loop's own wake-up tests (eventsWake, keySounds, inputWakes), per entry; per-note voices too, more
+    // than the loop asks (a per-note host's lanes always run its chain).
+    if (voices_) return false;
+    for (std::size_t index = first; index < audioEntries && index < last; ++index) {
+        const Entry& e = *entries_[index];
+        const KeyInput* key = sleep_.keys ? keyThisChunk(e, time) : nullptr;
+        if (eventsWake(e, key)) return false;
+        // A key its host keeps track of (tracked) and that heard no source this chunk still holds begin()'s +0.
+        if (key && (!key->tracked || key->heard) && keySounds(key, m)) return false;
     }
-    // An effect chain wakes on input that is not silent (either sign of zero passes on as it is).
-    return notes_ || (time && time->inputSilent) ||
-           (peakAbs(left, static_cast<int>(m)) == 0.0f && peakAbs(right, static_cast<int>(m)) == 0.0f);
+    // The input is checked once for the chain (the loop checks it per entry, but every entry sleeps, so each passes
+    // it on unchanged); a caller that knows it is +0 says so (inputSilent).
+    return !(time && time->inputSilent) ? !inputWakes(left, right, m) : true;
 }
 
 bool ComponentChain::liveInput() const noexcept {

@@ -1214,7 +1214,7 @@ bool GraphExecutor::runNode(uint32_t node, uint32_t frames, const EventInput& ev
 
 void GraphExecutor::markOutputSilent(uint32_t node) noexcept {
     if (node >= blocks_.size() || blocks_[node].typed || !idleSkips()) return;
-    ++idleSkipsTakenForTest;
+    countIdleSkip(idleSkipCountsForTest.outputs);
     std::fill_n(outputSilent_.begin() + outputBase_[node], outputCount_[node], uint8_t{1});
 }
 

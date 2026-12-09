@@ -197,6 +197,8 @@ public:
     // Control thread: each layer's last AheadWhy (a diagnostic: the audio thread writes it every callback), by id.
     std::vector<std::pair<std::string, std::string>> aheadReasons();
     AheadStats aheadStats() const noexcept;
+    // Tests: play-ahead's producers in their cold sleep now (PlayAhead::coldForTest; 0 with play-ahead off).
+    int aheadColdForTest() const noexcept;
     // The app's intent on a layer (API 50): Hold while a finger is down on one of its controls or its device page is
     // open (it comes back live, by the drain, and stays live; holds are counted), Release ends one hold (the 3 s quiet
     // time starts then), Edit is a one-shot touch before an edit. Always true: a layer with no slot yet (or not in the

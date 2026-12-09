@@ -72,7 +72,7 @@ void main() {
     s.foreground.value = false;
     expect(checking(), isFalse); // behind the app: no timer wakes it
     s.foreground.value = true;
-    expect(checking(), isTrue);
+    expect(checking(), isTrue); // and checked at once (no throw outside a build)
     await tester.pumpWidget(const SizedBox());
   });
 }

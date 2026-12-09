@@ -181,6 +181,9 @@ void Engine::applyOffline() {
 }
 
 bool Engine::send(const Cmd& c) {
+    // Play-ahead's producers in their cold sleep wake first, before the command can reach the callback, so a Play's
+    // tracks find them awake (PlayAhead::rouse; no lock or system call while none sleeps).
+    if (ahead_) ahead_->rouse();
     // Reclaim completed objects before publishing more work. This also makes room
     // for the audio thread to transfer any pending retirements into the SPSC queue.
     drainRetired();
@@ -205,8 +208,6 @@ bool Engine::send(const Cmd& c) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     if (offlineControl_) applyOffline();
-    // Play-ahead's producers in their cold sleep wake now, so a Play's tracks find them awake (PlayAhead::rouse).
-    if (ahead_) ahead_->rouse();
     return true;
 }
 

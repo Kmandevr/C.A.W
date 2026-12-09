@@ -738,12 +738,16 @@ public:
     // them (Engine::send), so a Play finds them awake; a start with no command (a scheduled start, API 56) hands its
     // tracks over a sleep later and plays them live meanwhile.
     static constexpr int kColdAfterMs = 1000, kColdSleepMs = 250;
-    // Callback: `hot` as it is now; true when no producer is in its cold sleep (seq_cst both ways with the producer's
-    // check before it sleeps, so one of the two sees the other).
-    bool canHandOver(bool playing) noexcept {
+    // Callback: `hot` as it is now, and `soon` (a count-in or a scheduled start waits: the transport will play with
+    // no command from the control thread, so the producers stay out of their cold sleep, napping 5 ms as before);
+    // true when no producer is in its cold sleep (seq_cst both ways with the producer's check before it sleeps, so
+    // one of the two sees the other). Atomic stores and a load only: no system call.
+    bool canHandOver(bool playing, bool startSoon = false) noexcept {
         hot.store(playing, std::memory_order_seq_cst);
+        soon.store(startSoon, std::memory_order_seq_cst);
         return cold_.load(std::memory_order_seq_cst) == 0;
     }
+    std::atomic<bool> soon{false};
     // Control thread (never the callback: it may take a lock and wake a thread): producers in their cold sleep wake.
     void rouse() noexcept;
     // Producers in their cold sleep now (tests, the idle bench).

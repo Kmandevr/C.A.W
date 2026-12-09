@@ -298,7 +298,10 @@ struct Engine::DelayLine {
     bool run(float* outL, float* outR, int m, bool zero = false) noexcept {
         const size_t n = l.size();
         const bool zeroIn = zero || (allPositiveZero(outL, m) && allPositiveZero(outR, m));
-        if (zeroIn && silent() && idleSkips()) return true;  // +0 in, +0 out: what the swaps would give, the ring unchanged but for pos
+        if (zeroIn && silent() && idleSkips()) {
+            countIdleSkip(idleSkipCountsForTest.lines);
+            return true;
+        }  // +0 in, +0 out: what the swaps would give, the ring unchanged but for pos
         zeros = zeroIn ? zeros + static_cast<size_t>(m) : 0;
         for (size_t i = 0, frames = static_cast<size_t>(m); i < frames && n > 0;) {
             const size_t k = std::min(frames - i, n - pos);

@@ -2875,6 +2875,7 @@ void Engine::runRoutes(Slot& s, const float* preL, const float* preR, const floa
             // it was (it starts at +0 and is never -0), so nothing is added. A route with latency compensation
             // too once its ring holds only +0 and +0 comes in (idle tracks, 2026-12-09): it would give out +0
             // and keep holding only +0 (DelayLine::silent).
+            if (r.delay) countIdleSkip(idleSkipCountsForTest.routes);
             continue;
         }
         if (g == want && r.tapPre == r.pre && !(key && !r.tapPre)) {

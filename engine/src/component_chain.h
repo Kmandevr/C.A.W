@@ -456,6 +456,20 @@ private:
     int parameterIndex(const Entry& e, std::string_view id) const noexcept;
     // Audio thread: entry `index`'s parameters for this block (lanes, ramps, touches), into e.values.
     void resolveEntry(Entry& e, std::size_t index, uint32_t m, const ChainTime* time, bool playing, bool newPlay) noexcept;
+    // The wake-up and standing-value tests the loop (processRange, resolveEntry) and sleepsThrough share, so the
+    // whole-chain sleep can never skip a block the loop would have run.
+    // Its values stand as last resolved: no ramp, no lane swap since (a new value or touch is the generation's, or
+    // for sleepsThrough changes_').
+    bool valuesStand(const Entry& e) const noexcept;
+    // Events this block wake it: notes for the chain, its key's notes, per-note events.
+    bool eventsWake(const Entry& e, const KeyInput* key) const noexcept;
+    // Its key sounds this block (a ducker follows its key through a gap in its input).
+    static bool keySounds(const KeyInput* key, uint32_t m) noexcept;
+    // Input that is not silent wakes an effect chain's entries (an instrument's ignore it); either sign of zero
+    // passes on as it is.
+    bool inputWakes(const float* left, const float* right, uint32_t m) const noexcept;
+    // Its key this block (written by its sources this chunk), else null.
+    static const KeyInput* keyThisChunk(const Entry& e, const ChainTime* time) noexcept;
     // Audio thread: whether processRange's loop over [first, last) would change nothing this block: every entry
     // asleep (or bypassed and faded out), its values standing (no new value, touch, lane, ramp, Play or play-state
     // change), no auto gain matching, and nothing that wakes one (no note or per-note event, no key that sounds or

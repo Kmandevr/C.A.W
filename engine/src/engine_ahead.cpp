@@ -1451,7 +1451,9 @@ void Engine::aheadEnd() noexcept {
     if (!a) return;
     aheadCallbacksForTest_.store(aheadCallbacksForTest_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     // Also: no group goes to a producer in its cold sleep (PlayAhead::canHandOver); it wakes within a sleep.
-    const bool awake = a->canHandOver(playing_ && !paused_ && aheadOn_.load(std::memory_order_relaxed));
+    // A count-in or a scheduled start waiting (countInLeft_) keeps them out of it: its start comes with no command.
+    const bool on = aheadOn_.load(std::memory_order_relaxed);
+    const bool awake = a->canHandOver(playing_ && !paused_ && on, countInLeft_ > 0 && on);
     if (!aheadOn_.load(std::memory_order_relaxed) || !playing_ || paused_ || pauseFade_ > 0 || countInLeft_ > 0 || jumpWait_ ||
         chunkProfile_ ||
         routingDirty_)
@@ -2078,6 +2080,11 @@ bool Engine::aheadHandBackGroup(AheadTrack& t) noexcept {
         }
     }
     return true;
+}
+
+int Engine::aheadColdForTest() const noexcept {
+    const PlayAhead* a = aheadPtr_.load(std::memory_order_acquire);
+    return a ? a->coldForTest() : 0;
 }
 
 }  // namespace caw

@@ -3,6 +3,7 @@
 // device input stays live (live_input), and monitoring or arming one that is ahead brings it back at once.
 #include <algorithm>
 #include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -460,3 +461,39 @@ TEST(play_ahead_monitoring_a_group_member_brings_the_group_back_at_once) {
         CHECK_EQ(reasonOf(e, "x"), std::string("listened"));
     }
 }
+
+// Idle producers (review A1, 2026-12-09): a count-in longer than the producers' idle second starts the transport
+// inside a callback, with no command from the control thread to wake them. The count-in keeps them out of their cold
+// sleep (PlayAhead::soon), so at the downbeat they are awake and the track goes ahead as after a plain Play.
+TEST(play_ahead_count_in_keeps_the_producers_awake_for_the_downbeat) {
+    Engine e(48000);
+    e.setPlayAhead(true);
+    CHECK(ok(e.setProjectJson(projectJson(Song{}))));
+    const int block = 1024;
+    std::vector<float> l(block), r(block);
+    const auto pace = std::chrono::microseconds(1000000LL * block / 48000);
+    auto callback = [&] {
+        const auto t0 = std::chrono::steady_clock::now();
+        e.process(l.data(), r.data(), block);
+        std::this_thread::sleep_until(t0 + pace);
+    };
+    for (int i = 0; i < 48000 * 2 / block; ++i) callback();  // stopped for 2 s: the producers fall asleep
+    CHECK(e.aheadColdForTest() > 0);
+    CHECK(e.playCountIn(0, 4));  // four beats at 120 bpm: 2 s (its command wakes them; the count-in keeps them up)
+    int asleepLate = 0, calls = 0;
+    while (!e.position().playing && calls < 48000 * 3 / block) {
+        callback();
+        ++calls;
+        if (calls > 48000 * 3 / 2 / block) asleepLate += e.aheadColdForTest();  // the count-in's last half second
+    }
+    CHECK(e.position().playing);
+    CHECK_EQ(asleepLate, 0);
+    CHECK_EQ(e.aheadColdForTest(), 0);  // awake at the downbeat
+    int ahead = 0;
+    for (int i = 0; i < 48000 * 7 / block && !ahead; ++i) {
+        callback();
+        ahead = e.aheadStats().tracks;
+    }
+    CHECK_EQ(ahead, 1);
+}
+

@@ -34,7 +34,7 @@ class _GlassStrainWatcherState extends State<GlassStrainWatcher> {
 
   // The meters stop ticking when the app is idle, so the strain is also checked every few seconds: the blur comes
   // back after a calm spell, and heat or battery saver are noticed while stopped. Only while the app is in front:
-  // behind it, nothing shows the glass (it is checked again on return).
+  // behind it, nothing shows the glass; it is checked at once on return.
   Timer? _timer;
 
   /// Whether the every-few-seconds check is scheduled (tests).
@@ -47,7 +47,7 @@ class _GlassStrainWatcherState extends State<GlassStrainWatcher> {
     _overruns = widget.state.meters.overloaded;
     widget.state.tick.addListener(_check);
     widget.state.foreground.addListener(_follow);
-    _follow();
+    _follow(now: false);  // (in initState: no rebuild of the tree from here)
   }
 
   @override
@@ -58,7 +58,7 @@ class _GlassStrainWatcherState extends State<GlassStrainWatcher> {
       old.state.foreground.removeListener(_follow);
       widget.state.tick.addListener(_check);
       widget.state.foreground.addListener(_follow);
-      _follow();
+      _follow(now: false);  // (during a build)
     }
   }
 
@@ -70,11 +70,12 @@ class _GlassStrainWatcherState extends State<GlassStrainWatcher> {
     super.dispose();
   }
 
-  // The periodic check runs while the app is in front.
-  void _follow() {
+  // The periodic check runs while the app is in front, and checks at once on coming back.
+  void _follow({bool now = true}) {
     if (widget.state.foreground.value) {
       if (_timer != null) return;
       _timer = Timer.periodic(const Duration(seconds: 3), (_) => _check());
+      if (now) _check();
     } else {
       _timer?.cancel();
       _timer = null;

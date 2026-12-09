@@ -154,12 +154,13 @@ bool PlayAhead::coldSleep(int64_t& idleSinceNs, uint32_t& seen) noexcept {
     // After cold_ is up: the callback either sees it (and hands nothing over) or set hot before, seen here; rouse()
     // likewise, with roused_.
     const auto wanted = [&] {
-        return hot.load(std::memory_order_seq_cst) || roused_.load(std::memory_order_seq_cst) != seen ||
-               quit_.load(std::memory_order_acquire);
+        return hot.load(std::memory_order_seq_cst) || soon.load(std::memory_order_seq_cst) ||
+               roused_.load(std::memory_order_seq_cst) != seen || quit_.load(std::memory_order_acquire);
     };
     if (!wanted()) coldCv_.wait_for(lock, milliseconds(kColdSleepMs), wanted);
     const uint32_t r = roused_.load(std::memory_order_relaxed);
-    if (r != seen || hot.load(std::memory_order_relaxed)) idleSinceNs = 0;  // nap as before for a while
+    if (r != seen || hot.load(std::memory_order_relaxed) || soon.load(std::memory_order_relaxed))
+        idleSinceNs = 0;  // nap as before for a while
     seen = r;
     cold_.fetch_sub(1, std::memory_order_seq_cst);
     return true;
@@ -358,7 +359,7 @@ void PlayAhead::run(int id) noexcept {
         // Nothing to do: a short sleep. The callback never wakes this thread (no system call on the audio thread);
         // a ring has at least its lead (up to 85 ms) and a 300 ms depth, so 1 ms is far inside it.
         // (tuning::nap: on time on Windows too, where a 1 ms sleep_for lasts the system timer's ~15.6 ms.)
-        if (did || active > 0 || hot.load(std::memory_order_relaxed)) idleSince = 0;
+        if (did || active > 0 || hot.load(std::memory_order_relaxed) || soon.load(std::memory_order_relaxed)) idleSince = 0;
         if (!did && !(active == 0 && coldSleep(idleSince, seenRouse)))
             tuning::nap(napper, (active > 0 || hot.load(std::memory_order_relaxed) ? 1 : 5) * 1000000LL);
     }

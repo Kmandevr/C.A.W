@@ -393,6 +393,7 @@ public:
         const int n = static_cast<int>(b.frames);
         const bool zeroIn = allPositiveZero(b.input.channels[0], n) && allPositiveZero(b.input.channels[1], n);
         if (zeroIn && zeros_ >= chorus_.lineFrames() && idleSkips()) {
+            countIdleSkip(idleSkipCountsForTest.chorus);
             // Silence in, only +0 in its line (idle tracks, 2026-12-09): it never sleeps (its sweep runs on), but
             // each frame would give +0 out and write +0 in, so only the sweep moves, with the same bits.
             const bool steady = steadyKnobs(b, 3);

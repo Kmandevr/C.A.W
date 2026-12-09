@@ -61,7 +61,8 @@ TEST(idle_skips_and_waking_never_allocate) {
     e.play();
     for (int c = 0; c < 48000 / kFrames; ++c) e.process(l.data(), r.data(), kFrames);  // voices and tails started
     const ComponentSpec& fx = p.layers[1].components.front();
-    const uint64_t before = idleSkipsTakenForTest;
+    idleSkipCountsForTest.clear();
+    idleSkipsCountingForTest.store(true);
     size_t count = 0;
     for (int part = 0; part < 4; ++part) {
         if (part == 1) e.setComponentParam(p.layers[1].id, 0, fx.params.front().first, fx.params.front().second * 0.5);
@@ -72,6 +73,7 @@ TEST(idle_skips_and_waking_never_allocate) {
         count += scope.count();
     }
     CHECK_EQ(count, size_t{0});
-    CHECK(idleSkipsTakenForTest - before > 1000);
+    CHECK(idleSkipCountsForTest.total() > 1000);
+    idleSkipsCountingForTest.store(false);
 }
 

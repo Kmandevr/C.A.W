@@ -25,6 +25,7 @@ public:
 
 private:
     double ll_ = 0, rr_ = 0, lr_ = 0;
+    void add(int frames, double ll, double rr, double lr) noexcept;  // process()'s decay, with a block's sums
     double perFrame_ = 0;  // -1 / (window x rate): the decay is exp(perFrame_ x frames)
     int keepFrames_ = -1;  // the block size keep_ was worked out for
     double keep_ = 1;
