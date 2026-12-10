@@ -198,6 +198,71 @@ void main() {
       lib.dispose();
     });
 
+    // API 60: exports play loaded plug-ins. The allow-list names a file's plug-ins while its choice for the bytes it
+    // loaded is still the trust it loaded under; a Block (or Isolated after Trusted, or a forgotten choice) withholds
+    // them in the engine at once and leaves them off until the file loads again.
+    test('exports may borrow a loaded plug-in only while its file is still trusted as it loaded', () async {
+      final trust = NativeTrustStore(File(p('trust.json')));
+      final withheld = <String>[];
+      final lib = PluginLibrary(cache: PluginCache(null), trust: trust,
+          load: (path, {required format, required trust, sha256}) async =>
+              const PluginLoadResult(ok: true, sha256: 'sha1', plugins: [_fx, _synth]),
+          withhold: (id) async {
+            withheld.add(id);
+            return true;
+          });
+      await lib.ready();
+      final f = PluginFile(path: p('Acme.clap'), format: PluginFormat.clap, size: 1, modified: 1);
+      final g = PluginFile(path: p('Other.clap'), format: PluginFormat.clap, size: 1, modified: 1);
+      expect(lib.exportable, isEmpty, reason: 'nothing loaded');
+      await lib.remember(f.path, 'sha1', NativeComponentTrust.isolated);
+      expect((await lib.loadFile(f, NativeComponentTrust.isolated, sha256: 'sha1')).ok, isTrue);
+      expect(lib.exportable, {'com.acme.delay', 'com.acme.synth'});
+      expect(withheld, isEmpty, reason: 'trusting never withholds');
+
+      final s = AppState(settings: Settings());
+      addTearDown(s.dispose);
+      s.plugins = lib;
+      final project = ProjectDoc(id: 'p', name: 'n', layers: [
+        LayerDoc(id: 'a', name: 'A', color: 0, components: [ComponentUseDoc('com.acme.delay')]),
+      ]);
+      expect(s.exportableComponents(project), {'com.acme.delay', 'com.acme.synth'},
+          reason: 'the engine lends of these only what the render names');
+
+      // Blocked while loaded: withheld in the engine at once, and off the allow-list (playback keeps it meanwhile).
+      await lib.remember(f.path, 'sha1', NativeComponentTrust.blocked);
+      expect(withheld, ['com.acme.delay', 'com.acme.synth']);
+      expect(lib.exportable, isEmpty);
+      expect(s.exportableComponents(project), isEmpty);
+      expect(lib.loaded.keys, contains('com.acme.delay'), reason: 'still in the engine until playback lets it go');
+      // Chosen again as it loaded: still withheld in the engine (the entry stays withdrawn), so still off the list.
+      await lib.remember(f.path, 'sha1', NativeComponentTrust.isolated);
+      expect(lib.exportable, isEmpty);
+
+      // Another file, Trusted then Isolated (trust taken away): withheld; a forgotten choice is the same.
+      withheld.clear();
+      await lib.remember(g.path, 'sha2', NativeComponentTrust.trusted);
+      final other = PluginLibrary(cache: PluginCache(null), trust: NativeTrustStore(File(p('trust2.json'))),
+          load: (path, {required format, required trust, sha256}) async =>
+              const PluginLoadResult(ok: true, sha256: 'sha2',
+                  plugins: [LoadedPlugin(id: 'com.other.fx', name: 'Fx', role: 'effect', format: 'clap')]),
+          withhold: (id) async {
+            withheld.add(id);
+            return true;
+          });
+      await other.ready();
+      await other.remember(g.path, 'sha2', NativeComponentTrust.trusted);
+      expect((await other.loadFile(g, NativeComponentTrust.trusted, sha256: 'sha2')).ok, isTrue);
+      expect(other.exportable, {'com.other.fx'});
+      await other.remember(g.path, 'sha2', NativeComponentTrust.isolated);
+      expect(withheld, ['com.other.fx']);
+      expect(other.exportable, isEmpty, reason: 'loaded Trusted, chosen Isolated since');
+      other.trust!.forget('plugin:${g.path}');
+      expect(other.exportable, isEmpty);
+      lib.dispose();
+      other.dispose();
+    });
+
     test('Isolated plays dry over a 512-frame period', () {
       expect(isolatedPlaysDry(512), isFalse);
       expect(isolatedPlaysDry(513), isTrue);

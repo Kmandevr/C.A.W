@@ -386,9 +386,9 @@ void Engine::borrowComponents(const LentComponents& lent) {
 }
 
 ModuleLoadResult Engine::registerForeignComponent(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner,
-                                                  ForeignCreate create) {
+                                                  ForeignCreate create, ForeignLend lend) {
     std::lock_guard<std::mutex> lock(ctl_);
-    return nativeModules_.addForeign(descriptor, std::move(owner), create);
+    return nativeModules_.addForeign(descriptor, std::move(owner), create, lend);
 }
 
 bool Engine::unregisterForeignComponent(const std::string& id) {

@@ -21,6 +21,17 @@ using ModuleDestroy = void (*)(ModuleProcessor*) noexcept;
 // it, and create() refuses an instance that took none. The copy must be the instance's first member (destroyed last)
 // or be released last in its destructor, so nothing of the instance runs after the owner may be freed.
 using ForeignCreate = std::unique_ptr<ModuleProcessor> (*)(const std::shared_ptr<void>& owner) noexcept;
+// How a foreign registration is lent to an offline render (ModuleRegistry::lend, API 60): given the registry's owner
+// of the entry, the lent copy's owner (that same owner, shared, so the entry can't be removed while the render holds
+// it; or a description of the render's own, as an Isolated plug-in's), its descriptor (living as long as that owner)
+// and the create its instances are made with. A null owner, descriptor or create: not lent. Called under the lending
+// engine's control lock; it must not call into the engine.
+struct ForeignLoan {
+    std::shared_ptr<void> owner;
+    const ModuleDescriptor* descriptor = nullptr;
+    ForeignCreate create = nullptr;
+};
+using ForeignLend = ForeignLoan (*)(const std::shared_ptr<void>& owner) noexcept;
 
 // A processor that takes its parameters' starting values before activate (an isolated component's host gets them
 // before its first block, so nothing ramps from the defaults): a chain calls it on the control thread with every
@@ -93,6 +104,9 @@ struct ModuleRegistration {
     // copy, so use_count() - 1 is the live instances) and the function that makes an instance.
     std::shared_ptr<void> foreignOwner{};
     ForeignCreate foreignCreate = nullptr;
+    // A foreign registration that may be lent to offline renders (addForeign's `lend`: a hosted plug-in's, Trusted or
+    // Isolated); null: never lent, nor withheld.
+    ForeignLend foreignLend = nullptr;
     // A C.A.W component loaded Isolated (loadSharedLibrary, CAW_ISOLATED_HOST): a foreign entry the registry itself
     // made, so unload and a rebuild (replace) treat it as a loaded library's, and removeForeign leaves it alone.
     bool isolated = false;
@@ -152,9 +166,12 @@ public:
     // its own bookkeeping). Refused: a null owner or create (InvalidArgument), an invalid
     // descriptor or an id in the reserved org.caw. namespace (InvalidDescriptor), an id already registered
     // (DuplicateId). Control thread only, under the lock that guards the registry (Engine::ctl_).
-    ModuleLoadResult addForeign(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner, ForeignCreate create);
-    // Removes a foreign registration: false while an instance still holds it, or for another kind of entry (an
-    // Isolated load's included: unload removes that).
+    // `lend` (API 60; null: never lent) is how lend() lends the entry to an offline render (ForeignLend).
+    ModuleLoadResult addForeign(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner, ForeignCreate create,
+                                ForeignLend lend = nullptr);
+    // Removes a foreign registration: false while an instance still holds it, or a render still holds a lent copy
+    // sharing its owner, or for another kind of entry (an Isolated load's included: unload removes that). Renders that
+    // borrowed it before then make no new instance of it, as after unload.
     bool removeForeign(std::string_view id);
     // Unloads a loaded library's component, Trusted or Isolated (never another foreign registration); false while a
     // created processor holds it.
@@ -164,16 +181,17 @@ public:
     // an offline render of this engine's project (an export, stems, freeze) to borrow. A Trusted entry is shared by
     // reference (its library stays loaded while the result lives, and unload of it is refused meanwhile); an Isolated
     // one is lent as a description of its own (isolation::copyIsolatedComponent: never the live entry's owner; a load
-    // timeout the live entry had is carried into it). A withheld or unloaded entry is not lent. Hosted plug-ins'
-    // foreign registrations are never lent (their loader's thread and latency updates belong to its own engine): an
-    // entry that is neither a loaded library nor Isolated is skipped. Null when nothing is lent.
+    // timeout the live entry had is carried into it). A foreign registration with a lend hook (a hosted plug-in's,
+    // API 60) is lent as its ForeignLend says: a Trusted plug-in shares the entry's owner (the open file stays open, and
+    // its removal is refused, until the render ends), an Isolated one a description of its own as above. A withheld or
+    // unloaded entry is not lent, nor a foreign one without a hook. Null when nothing is lent.
     LentComponents lend(const std::vector<std::string>& ids) const;
-    // The user withdrew loaded component `id` (Blocked, or its trust changed or forgotten): it is never lent again,
-    // and renders that borrowed it make no new instance of it. It stays loaded for the live engine's instances. False
-    // when no loaded (Trusted or Isolated) component has that id.
+    // The user withdrew loaded component or plug-in `id` (Blocked, or its trust changed or forgotten): it is never lent
+    // again, and renders that borrowed it make no new instance of it. It stays loaded for the live engine's instances.
+    // False when no loaded (Trusted or Isolated) component or lendable plug-in has that id.
     bool withhold(std::string_view id);
     // Adds what another registry lent (lend()): nothing is opened or loaded again, and the trust stays the one the
-    // user chose. An id this registry already has is skipped.
+    // user chose. An id this registry already has is skipped, and so is any registration lend() did not make.
     void borrow(const LentComponents& lent);
 
     const ModuleDescriptor* find(std::string_view id) const noexcept;

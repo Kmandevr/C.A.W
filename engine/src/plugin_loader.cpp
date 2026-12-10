@@ -330,9 +330,13 @@ std::unique_ptr<ModuleProcessor> makeInner(PluginEntry& entry, hosting::ClapProc
 // A hosted plug-in instance as the engine sees it: the adapter's processor, with every main-thread call taken to
 // the plug-in thread. process() and processPorts() go straight through; reset() (which the engine may call on the
 // control thread, while CLAP and VST3 allow it on the audio thread only) is done at the start of the next block.
-class HostedProcessor final : public ModuleProcessor {
+// A lent instance (`lent`: made by an offline render's engine from a lent entry, API 60) is the same, on the same
+// plug-in thread, except for its latency: the live engine's pump never refreshes it (that engine's compensation is
+// not the render's), so it reads it itself at activate (as every instance does) and right after a state load.
+class HostedProcessor final : public ModuleProcessor, public HeldForeignOwner {
 public:
-    HostedProcessor(std::shared_ptr<void> owner, PluginEntry& entry) : owner_(std::move(owner)), entry_(entry) {}
+    HostedProcessor(std::shared_ptr<void> owner, PluginEntry& entry, bool lent)
+        : owner_(std::move(owner)), entry_(entry), lent_(lent) {}
     ~HostedProcessor() override {
         if (!inner_) return;
         thread().run([this] {
@@ -389,9 +393,19 @@ public:
     }
     bool loadState(const uint8_t* source, uint32_t size, uint32_t version) noexcept override {
         bool ok = false;
-        thread().run([&] { ok = inner_->loadState(source, size, version); });
+        thread().run([&] {
+            ok = inner_->loadState(source, size, version);
+            // A render's instance: the latency the state set (the plug-in reports it to its idle work), read before
+            // the render's compensation is worked out. A live one leaves it to the pump, which recompensates.
+            if (ok && lent_) {
+                pluginIdle();
+                refreshLatency();
+            }
+        });
         return ok;
     }
+    const std::shared_ptr<void>& heldForeignOwner() const noexcept override { return owner_; }
+    bool lent() const noexcept { return lent_; }
 
     // Plug-in thread: the plug-in's own idle work (every 50 ms, and in the pump). True when the latency the
     // adapter now holds differs from the descriptor's (refreshLatency will change it).
@@ -432,6 +446,7 @@ private:
 
     std::shared_ptr<void> owner_;  // first member: destroyed last (ForeignCreate's contract)
     PluginEntry& entry_;
+    const bool lent_;
     std::unique_ptr<ModuleProcessor> inner_;
     hosting::ClapProcessor* clap_ = nullptr;
     void* vst3_ = nullptr;  // hosting::Vst3Processor*, with CAW_PLUGIN_HOSTING_VST3
@@ -464,16 +479,49 @@ void PluginThread::loop() {
     }
 }
 
-std::unique_ptr<ModuleProcessor> createHosted(const std::shared_ptr<void>& owner) noexcept {
+std::unique_ptr<ModuleProcessor> makeHosted(const std::shared_ptr<void>& owner, bool lent) noexcept {
     try {
         auto* entry = static_cast<PluginEntry*>(owner.get());
-        auto p = std::make_unique<HostedProcessor>(owner, *entry);
+        auto p = std::make_unique<HostedProcessor>(owner, *entry, lent);
         if (!p->make()) return {};
         return p;
     } catch (...) {
         return {};
     }
 }
+std::unique_ptr<ModuleProcessor> createHosted(const std::shared_ptr<void>& owner) noexcept {
+    return makeHosted(owner, false);
+}
+std::unique_ptr<ModuleProcessor> createLentHosted(const std::shared_ptr<void>& owner) noexcept {
+    return makeHosted(owner, true);
+}
+
+// ForeignLend of a Trusted plug-in (API 60): the render shares the registry's owner, so the open file stays open, and
+// unload is refused, until the render lets it go (even after the live engine and the loader are gone); its instances
+// are made on the same plug-in thread, as lent ones.
+ForeignLoan lendHosted(const std::shared_ptr<void>& owner) noexcept {
+    auto* entry = static_cast<PluginEntry*>(owner.get());
+    if (!entry) return {};
+    return {owner, &entry->descriptor.d, &createLentHosted};
+}
+
+#if CAW_ISOLATED_HOST
+// ForeignLend of an Isolated plug-in: a description of the render's own (isolation::copyIsolatedComponent, as an
+// Isolated C.A.W component is lent), so each render instance starts a host of its own, counted against the exports'
+// cap, and the render never holds the live entry: a host timeout in an export never stops playback's instances.
+ForeignLoan lendIsolatedPlugin(const std::shared_ptr<void>& owner) noexcept {
+    try {
+        const auto* live = static_cast<const isolation::IsolatedComponent*>(owner.get());
+        if (!live) return {};
+        std::shared_ptr<isolation::IsolatedComponent> copy = isolation::copyIsolatedComponent(*live);
+        if (!copy) return {};
+        const ModuleDescriptor* descriptor = &copy->descriptor;
+        return {std::move(copy), descriptor, &isolation::createIsolatedModule};
+    } catch (...) {
+        return {};
+    }
+}
+#endif
 
 const char* roleName(ModuleRole role) noexcept {
     switch (role) {
@@ -884,6 +932,7 @@ struct PluginLoader::Impl {
         const ModuleDescriptor* descriptor = nullptr;
         std::shared_ptr<void> owner;
         ForeignCreate create = nullptr;
+        ForeignLend lend = nullptr;  // how an offline render borrows it (API 60)
     };
     struct Loaded {
         std::string path, sha256;
@@ -896,7 +945,8 @@ struct PluginLoader::Impl {
     std::pair<PluginLoadError, std::string> registerAll(const std::vector<Registered>& entries) {
         std::vector<std::string> registered;
         for (const Registered& entry : entries) {
-            const ModuleLoadResult r = engine.registerForeignComponent(*entry.descriptor, entry.owner, entry.create);
+            const ModuleLoadResult r =
+                engine.registerForeignComponent(*entry.descriptor, entry.owner, entry.create, entry.lend);
             if (!r.success) {
                 for (const std::string& id : registered) engine.unregisterForeignComponent(id);
                 return {r.error == ModuleLoadError::DuplicateId ? PluginLoadError::DuplicateId : PluginLoadError::LoadFailed,
@@ -1029,7 +1079,7 @@ PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format
     // 4. Register every one, or none.
     // 4. Register every one, or none.
     std::vector<Impl::Registered> registrations;
-    for (const auto& entry : entries) registrations.push_back({&entry->descriptor.d, entry, &createHosted});
+    for (const auto& entry : entries) registrations.push_back({&entry->descriptor.d, entry, &createHosted, &lendHosted});
     if (auto [error, message] = s.registerAll(registrations); error != PluginLoadError::None)
         return refuse(error, std::move(message));
     s.loaded.push_back({path, bundle->sha256, std::move(registrations)});
@@ -1103,7 +1153,8 @@ PluginLoadResult PluginLoader::Impl::loadIsolated(const std::string& path, Plugi
     if (components.empty()) return refuse(PluginLoadError::LoadFailed, "No plug-in in the file could be made.");
     // 4. Register every one, or none.
     std::vector<Registered> registrations;
-    for (const auto& c : components) registrations.push_back({&c->descriptor, c, &isolation::createIsolatedModule});
+    for (const auto& c : components)
+        registrations.push_back({&c->descriptor, c, &isolation::createIsolatedModule, &lendIsolatedPlugin});
     if (auto [error, message] = registerAll(registrations); error != PluginLoadError::None)
         return refuse(error, std::move(message));
     loaded.push_back({path, result.sha256, std::move(registrations), true});
@@ -1139,12 +1190,14 @@ PluginUnloadResult PluginLoader::unload(const std::string& pathOrSha256) try {
             continue;
         }
         result.error = PluginLoadError::InUse;
-        result.message = "The plug-in " + id + " is still in use (a project plays it); remove it from the project first.";
+        result.message = "The plug-in " + id + " is still in use (a project plays it, or an export renders it); remove it from the project "
+                         "first, or wait for the export.";
         // Put back what was removed. One that can't go back (its id was taken meanwhile, out of memory) stays
         // removed: the loader's record then lists only what is registered, and the message names it.
         std::vector<std::string> lost;
         for (const auto& back : removed) {
-            const ModuleLoadResult r = s.engine.registerForeignComponent(*back.descriptor, back.owner, back.create);
+            const ModuleLoadResult r =
+                s.engine.registerForeignComponent(*back.descriptor, back.owner, back.create, back.lend);
             if (!r.success) lost.emplace_back(back.descriptor->id);
         }
         if (!lost.empty()) {
@@ -1178,10 +1231,12 @@ uint32_t PluginLoader::idle() {
     std::lock_guard<std::mutex> lock(s.m);
     // The plug-ins' own idle work, without the engine's control lock (it may take as long as a plug-in takes).
     bool pending = false;
+    // A render's (lent) instances are left out: the plug-in thread's sweep does their idle work, and their latency is
+    // their render's, read at activate and state load, never this engine's compensation.
     if (s.thread)
         s.thread->run([&] {
             for (HostedProcessor* p : s.thread->live)
-                if (p->pluginIdle()) pending = true;
+                if (!p->lent() && p->pluginIdle()) pending = true;
         });
     // Isolated plug-ins: each running host's latency (its host does the idle work itself).
     std::vector<const void*> isolated;
@@ -1204,7 +1259,7 @@ uint32_t PluginLoader::idle() {
             if (ctx.thread)
                 ctx.thread->run([&] {
                     for (HostedProcessor* p : ctx.thread->live)
-                        if (p->refreshLatency()) ++ctx.changed;
+                        if (!p->lent() && p->refreshLatency()) ++ctx.changed;
                 });
 #if CAW_ISOLATED_HOST
             if (!ctx.isolated->empty()) ctx.changed += isolation::IsolatedModuleProcessor::refreshLatencies(*ctx.isolated);

@@ -98,18 +98,19 @@ public:
     bool unloadNativeComponent(const std::string& id);
     // Export gap (API 58): an offline render's Engine is made from the project JSON alone, so it borrows the live
     // engine's loaded components named in `ids` (the app's allow-list: what it counts as loaded and trusted for this
-    // project; ModuleRegistry::lend, under the trust the user chose, never reopened, hosted plug-ins left out) before
-    // setProjectOffline. Any thread.
+    // project; ModuleRegistry::lend, under the trust the user chose, never reopened; hosted plug-ins too since API 60)
+    // before setProjectOffline. Any thread.
     LentComponents lendLoadedComponents(const std::vector<std::string>& ids);
-    // The user withdrew loaded component `id` (ModuleRegistry::withhold): never lent again, and renders that borrowed
-    // it fail "not loaded" from their next build. False when no loaded component has that id.
+    // The user withdrew loaded component or plug-in `id` (ModuleRegistry::withhold): never lent again, and renders
+    // that borrowed it fail "not loaded" from their next build. False when no loaded component or plug-in has that id.
     bool withholdNativeComponent(const std::string& id);
     void borrowComponents(const LentComponents& lent);
     // A foreign component (ModuleRegistry::addForeign: a hosted plug-in's processor, made by its loader), registered
     // and removed under the same lock as a loaded library's; a project names it by id like any component. The C API
-    // reaches it through the plug-in loader only (caw_engine_load_plugin, API 57).
+    // reaches it through the plug-in loader only (caw_engine_load_plugin, API 57). `lend`: how it is lent to an
+    // offline render (ModuleRegistry::addForeign; null: never).
     ModuleLoadResult registerForeignComponent(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner,
-                                              ForeignCreate create);
+                                              ForeignCreate create, ForeignLend lend = nullptr);
     bool unregisterForeignComponent(const std::string& id);
     // Whether any component (built-in, loaded or foreign) is registered under `id` (the plug-in loader checks a
     // file's ids before making any of its plug-ins).
