@@ -15,7 +15,6 @@ import '../haptics.dart';
 import '../kit/controls.dart';
 import '../motion.dart';
 import '../panel_motion.dart' show popupTransition;
-import '../swing_control.dart';
 import '../theme.dart';
 import '../tokens.dart';
 import '../widgets.dart' show LiveIsland;
@@ -70,6 +69,14 @@ void _setSignatureAt(AppState s, int bar, int num, int den) {
 }
 
 /// The tempo and signature as one line: "120 BPM · 4/4".
+/// A typed swing amount: "56", "56 %" or "straight" (0); null when it isn't one.
+double? parseSwing(String text) {
+  final t = text.trim().toLowerCase();
+  if (t == 'straight' || t == 'off') return 0;
+  final v = double.tryParse(t.replaceAll('%', '').trim());
+  return v == null || !v.isFinite ? null : v.clamp(0, 100).toDouble();
+}
+
 String tempoSummary(AppState s) {
   final sig = signatureHere(s);
   return '${bpmText(tempoHere(s))} BPM · ${sig.num}/${sig.den}';
@@ -296,14 +303,34 @@ class _TempoPanelState extends State<TempoPanel> {
                 ]),
                 _LiveLine(state: s),
                 // The song's swing: every pattern clip plays with it unless its track, pattern or clip has its own.
-                SwingControl(
-                  key: const ValueKey('project-swing'),
-                  value: p.swing,
-                  inherited: p.swing,
-                  onChangeStart: s.endUndoStep,
-                  onChangeEnd: s.endUndoStep,
-                  onChanged: (v) => s.editProject((p) => p.swing = v),
-                ),
+                Row(key: const ValueKey('project-swing'), crossAxisAlignment: CrossAxisAlignment.center, children: [
+                  Expanded(child: KitValueField(
+                    key: const ValueKey('tempo-swing'),
+                    label: 'Swing',
+                    value: p.swing.amount.toDouble(),
+                    min: 0,
+                    max: 100,
+                    defaultValue: 0,
+                    perPixel: 0.5,
+                    format: (v) => v.round() == 0 ? 'Straight' : '${v.round()} %',
+                    parse: parseSwing,
+                    onChangeStart: (_) => s.endUndoStep(),
+                    onChanged: (v) => s.editProject((p) => p.swing = p.swing.copyWith(amount: v.round())),
+                    onChangeEnd: (_) => s.endUndoStep(),
+                  )),
+                  const SizedBox(width: Space.s),
+                  // A choice field, not a row of buttons (owner, 2026-12-10: "the buttons clutter the UI too much").
+                  SizedBox(width: 112, child: KitValueField.choice(
+                    key: const ValueKey('tempo-swing-grid'),
+                    label: 'Grid',
+                    options: const ['1/8', '1/16'],
+                    index: p.swing.grid == 8 ? 0 : 1,
+                    defaultIndex: 1,
+                    onChangeStart: (_) => s.endUndoStep(),
+                    onChanged: (i) => s.editProject((p) => p.swing = p.swing.copyWith(grid: i.round() == 0 ? 8 : 16)),
+                    onChangeEnd: (_) => s.endUndoStep(),
+                  )),
+                ]),
               ],
             );
           },

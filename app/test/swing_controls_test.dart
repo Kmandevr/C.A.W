@@ -9,6 +9,7 @@ import 'package:caw/model/settings.dart';
 import 'package:caw/model/swing.dart';
 import 'package:caw/ui/frame/tempo_panel.dart';
 import 'package:caw/ui/swing_control.dart';
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -17,7 +18,7 @@ ProjectDoc _song() => ProjectDoc(id: 'p', name: 'Song', bpm: 120, modules: [], l
     ]);
 
 void main() {
-  testWidgets('the song\'s swing slider (in Tempo and timing) sets the swing; a drag is one undo step', (tester) async {
+  testWidgets('the song\'s swing field (in Tempo and timing) sets the swing; a drag is one undo step', (tester) async {
     final s = AppState(settings: Settings());
     s.project = _song();
     s.starting = false; // as after a project opens
@@ -26,24 +27,26 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(
         child: ListenableBuilder(listenable: s, builder: (_, _) => TempoPanel(state: s))))));
-    final slider = find.descendant(of: find.byKey(const ValueKey('project-swing')), matching: find.byType(Slider));
-    expect(slider, findsOneWidget);
-    expect(tester.getSize(slider).width, greaterThan(150));  // room to drag on a phone
-    expect(find.text('Straight'), findsOneWidget);
+    final field = find.descendant(of: find.byKey(const ValueKey('project-swing')), matching: find.byKey(const ValueKey('tempo-swing')));
+    expect(field, findsOneWidget);
+    expect(tester.getSize(field).width, greaterThan(150));  // room to drag on a phone
+    expect(find.descendant(of: field, matching: find.text('Straight')), findsOneWidget);
     // A drag across: many moves, one step.
-    final box = tester.getRect(slider);
-    final g = await tester.startGesture(Offset(box.left + 24, box.center.dy));
+    final g = await tester.startGesture(tester.getCenter(field));
     for (var i = 1; i <= 10; i++) {
-      await g.moveBy(Offset((box.width - 48) * 0.06, 0));
+      await g.moveBy(const Offset(14, 0));
       await tester.pump();
     }
     await g.up();
     await tester.pumpAndSettle();
     final amount = s.project.swing.amount;
     expect(amount, inInclusiveRange(40, 80));
-    expect(find.text('$amount % 1/16'), findsOneWidget);
+    expect(find.descendant(of: field, matching: find.text('$amount %')), findsOneWidget);
     // The grid: 1/8.
-    await tester.tap(find.byKey(const ValueKey('kit-seg-1/8')));
+    await tester.tap(find.byKey(const ValueKey('tempo-swing-grid')));
+    await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 20));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckedPopupMenuItem<int>, '1/8'));
     await tester.pumpAndSettle();
     expect(s.project.swing, Swing(amount: amount, grid: 8));
     await tester.pump(const Duration(seconds: 10)); // the history settles
