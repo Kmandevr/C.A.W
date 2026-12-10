@@ -143,7 +143,7 @@ jobs:
     needs: android-build
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: caw-bench-android-arm64-binary
       - name: Run the suite
@@ -176,7 +176,7 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: bench-*
           merge-multiple: true

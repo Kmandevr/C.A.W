@@ -56,7 +56,7 @@ jobs:
           ccache --max-size=500M
       - name: Restore compiler cache (Linux)
         if: runner.os == 'Linux'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
           key: ccache-engine-${{ matrix.name }}-${{ hashFiles('engine/CMakeLists.txt', 'engine/src/**', 'engine/include/**', 'engine/platform/**') }}
@@ -139,7 +139,7 @@ jobs:
       # One cache for every job (the same build); only the job that builds everything saves it.
       - name: Restore compiler cache
         id: ccache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ccache
           key: ccache-engine-Linux sanitizers-${{ hashFiles('engine/CMakeLists.txt', 'engine/src/**', 'engine/include/**', 'engine/platform/**') }}
@@ -181,7 +181,7 @@ jobs:
         run: node scripts/ctest-summary.js engine/build/ctest.log "Tests (Linux sanitizers, ${{ matrix.part }})"
       - name: Save compiler cache
         if: matrix.shard == 'other' && steps.ccache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/ccache
           key: ccache-engine-Linux sanitizers-${{ hashFiles('engine/CMakeLists.txt', 'engine/src/**', 'engine/include/**', 'engine/platform/**') }}
