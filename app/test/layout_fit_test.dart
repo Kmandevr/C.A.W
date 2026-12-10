@@ -447,7 +447,7 @@ void main() {
       await _pump(c, SettingsPage(settings: Settings(), initial: sec));
       await _settle(c.tester);
       if (c.size.size.width < 700) {
-        await c.tester.scrollUntilVisible(find.text(sec.title), 200, scrollable: find.byType(Scrollable).first);
+        await c.tester.scrollUntilVisible(find.text(sec.title), 200, scrollable: find.descendant(of: find.byKey(const ValueKey('settings-list')), matching: find.byType(Scrollable)).first);
         await c.tester.tap(find.text(sec.title).first);
         await _settle(c.tester);
       }

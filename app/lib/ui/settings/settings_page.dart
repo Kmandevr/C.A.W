@@ -183,6 +183,7 @@ class _SettingsPageState extends State<SettingsPage> {
         Expanded(
           child: EdgeFade(
             child: ListView(
+              key: const ValueKey('settings-list'),
               padding: const EdgeInsets.fromLTRB(10, 8, 10, 24),
               children: [
                 if (results == null)

@@ -347,6 +347,10 @@ void main() {
 
     testWidgets('port opening, STUN and switching save through the link; the folded group holds the rest', (tester) async {
       await pumpPhone(tester, SettingsPage(settings: Settings(), initial: SettingsSection.collab, collab: session));
+      await tester.scrollUntilVisible(find.byKey(const ValueKey('section-collab')), 100,
+          scrollable: find.descendant(of: find.byKey(const ValueKey('settings-list')), matching: find.byType(Scrollable)).first);
+      await tester.ensureVisible(find.byKey(const ValueKey('section-collab')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('section-collab')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('card-collabNetwork')), findsOneWidget);
@@ -376,7 +380,9 @@ void main() {
       await pumpPhone(tester, SettingsPage(settings: Settings()));
       expect(find.byKey(const ValueKey('section-collab'), skipOffstage: false), findsOneWidget);
       expect(searchSettings('stun').keys, [SettingsSection.collab]);
-      await tester.scrollUntilVisible(find.byKey(const ValueKey('section-collab')), 100, scrollable: find.byType(Scrollable).first);
+      await tester.scrollUntilVisible(find.byKey(const ValueKey('section-collab')), 100, scrollable: find.descendant(of: find.byKey(const ValueKey('settings-list')), matching: find.byType(Scrollable)).first);
+      await tester.ensureVisible(find.byKey(const ValueKey('section-collab')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('section-collab')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('collab-unavailable')), findsOneWidget);

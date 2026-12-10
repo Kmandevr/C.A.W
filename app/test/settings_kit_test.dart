@@ -34,7 +34,7 @@ Future<void> _pump(WidgetTester tester, Settings s, Size size, {SettingsSection?
 Future<void> _open(WidgetTester tester, SettingsSection section, Size size) async {
   if (size.width < settingsTwoPaneWidth) {
     final tile = find.byKey(ValueKey('section-${section.name}'));
-    await tester.scrollUntilVisible(tile, 100, scrollable: find.byType(Scrollable).first);
+    await tester.scrollUntilVisible(tile, 100, scrollable: find.descendant(of: find.byKey(const ValueKey('settings-list')), matching: find.byType(Scrollable)).first);
     await tester.ensureVisible(tile);
     await tester.pumpAndSettle();
     await tester.tap(tile);

@@ -73,7 +73,7 @@ Future<void> _pump(WidgetTester tester, Settings s, {Size size = const Size(390,
 
 Future<void> _openSection(WidgetTester tester, SettingsSection section) async {
   final tile = find.byKey(ValueKey('section-${section.name}'));
-  await tester.scrollUntilVisible(tile, 100, scrollable: find.byType(Scrollable).first);
+  await tester.scrollUntilVisible(tile, 100, scrollable: find.descendant(of: find.byKey(const ValueKey('settings-list')), matching: find.byType(Scrollable)).first);
   await tester.tap(tile);
   await tester.pumpAndSettle();
 }
@@ -162,7 +162,7 @@ void main() {
     expect(find.byKey(const ValueKey('section-collab'), skipOffstage: false), findsNothing, reason: 'behind the flag');
     for (final section in SettingsSection.values.where((s) => s.available)) {
       final tile = find.byKey(ValueKey('section-${section.name}'));
-      await tester.scrollUntilVisible(tile, 100, scrollable: find.byType(Scrollable).first);
+      await tester.scrollUntilVisible(tile, 100, scrollable: find.descendant(of: find.byKey(const ValueKey('settings-list')), matching: find.byType(Scrollable)).first);
       expect(find.descendant(of: tile, matching: find.text(section.title)), findsOneWidget);
       expect(find.descendant(of: tile, matching: find.text(section.summary(s))), findsOneWidget);
       await tester.tap(tile);

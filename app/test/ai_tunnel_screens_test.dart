@@ -108,9 +108,11 @@ void main() {
 
     testWidgets('on the local network the switch cannot be turned on', (tester) async {
       final (c, _) = await pump(tester);
-      await tester.ensureVisible(find.text('Local network'));
+      await tester.ensureVisible(find.byKey(const ValueKey('ai-listen')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Local network'));
+      await tester.tap(find.byKey(const ValueKey('ai-listen')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Local network').last);
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pumpAndSettle();
       expect(c.settings.bind, ConnectorBind.lan);
