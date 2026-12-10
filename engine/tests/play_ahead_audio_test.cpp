@@ -36,11 +36,23 @@ struct DepthScope {
     ~DepthScope() { Engine::setPlayAheadDepthForTest(0.0); }
 };
 
+// This process's own folder, removed when the tests end: CI runs a shard's three variants side by side, and a file
+// another process rewrote under the same name is a changed asset to the AssetStore (a new decode, or a short one
+// while half written), heard from the next project update on (#363).
+const std::filesystem::path& tempRoot() {
+    static const struct Root {
+        std::filesystem::path path = std::filesystem::temp_directory_path() /
+            ("caw_ahead_audio_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        Root() { std::filesystem::create_directories(path); }
+        ~Root() { std::error_code ec; std::filesystem::remove_all(path, ec); }
+    } root;
+    return root.path;
+}
+
 // Two seconds of stereo noise, written once (a WAV file, as a take or an imported sample is).
 const std::string& noiseWav() {
     static const std::string path = [] {
-        const auto dir = std::filesystem::temp_directory_path() / "caw_ahead_audio";
-        std::filesystem::create_directories(dir);
+        const auto& dir = tempRoot();
         const int64_t frames = 96000;
         std::vector<float> x(static_cast<size_t>(frames * 2));
         uint32_t s = 7;
@@ -269,7 +281,7 @@ TEST(play_ahead_monitoring_an_ahead_audio_track_brings_it_back_at_once) {
         CHECK(ok(e.setProjectJson(projectJson(on))));
         const bool armed = heard.find("armed") != std::string::npos;
         if (armed) {  // auto monitoring hears an armed track's input once a recording starts
-            const auto dir = std::filesystem::temp_directory_path() / "caw_ahead_audio" / "takes";
+            const auto dir = tempRoot() / "takes";
             std::filesystem::create_directories(dir);
             e.liveAudio().setDeviceChannels(2);
             CHECK(ok(e.liveAudio().startRecording("{\"dir\":\"" + jsonEscape(dir.generic_string()) +
