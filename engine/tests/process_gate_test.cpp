@@ -32,8 +32,13 @@ TEST(process_gate_keeps_the_audio_side_out_while_shut) {
             entered.fetch_add(1, std::memory_order_relaxed);
         }
     });
+    // The audio side runs first (on a loaded runner the thread can start after 20,000 rounds have gone by, and the
+    // checks below would read nothing: Main's CI, 2026-12-10), and the rounds go on until it has been refused at least
+    // once, 10 s at most.
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (entered.load() == 0 && std::chrono::steady_clock::now() < limit) std::this_thread::yield();
     bool everInside = false;
-    for (int round = 0; round < 20000; ++round) {
+    for (int round = 0; round < 20000 || (refused.load() == 0 && std::chrono::steady_clock::now() < limit); ++round) {
         CHECK(gate.close());
         if (inside.load(std::memory_order_relaxed)) everInside = true;
         data = data + 1;  // odd while shut: the audio side would count it
