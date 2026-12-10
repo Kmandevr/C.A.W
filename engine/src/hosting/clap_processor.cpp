@@ -107,13 +107,18 @@ bool ClapProcessor::start(double sampleRate, uint32_t maxFrames) noexcept {
     return active_;
 }
 
-bool ClapProcessor::idle() noexcept {
+void ClapProcessor::pluginIdle() noexcept {
     try {
         plugin_->idle();
     } catch (...) {  // the plug-in's on_main_thread is C; nothing of the adapter throws past here
     }
-    serviceRestart();
-    return refreshLatency();
+}
+
+uint32_t ClapProcessor::currentLatency() const noexcept { return plugin_->active() ? plugin_->latency() : 0; }
+
+bool ClapProcessor::askedForMore() noexcept {
+    const ClapHostRequests r = plugin_->takeRequests();
+    return r.callback || r.latencyChanged || r.restart || r.paramsRescan || r.audioPortsRescan;
 }
 
 bool ClapProcessor::runnable(std::string& why) const {

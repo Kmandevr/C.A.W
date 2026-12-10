@@ -883,7 +883,7 @@ endif()
 # third-party plug-ins (src/plugin_loader.cpp), compiled into caw_core only here; caw_plugin_hosting stays free of
 # caw_core. CAW_PLUGIN_LOADER tells the C API (caw_engine_load_plugin, API 57) it is there.
 if(CAW_PLUGIN_HOSTING)
-  target_sources(caw_core PRIVATE src/plugin_loader.cpp)
+  target_sources(caw_core PRIVATE src/plugin_loader.cpp src/plugin_formats.cpp)
   target_link_libraries(caw_core PUBLIC caw_plugin_hosting)
   target_compile_definitions(caw_core PUBLIC CAW_PLUGIN_LOADER=1)
   if(CAW_CLAP AND CAW_TOOLS)
