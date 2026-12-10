@@ -636,7 +636,20 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
                 ])
               : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                   Row(children: [
-                    if (filters.length > 1) Expanded(child: _strip(filters)) else const Spacer(),
+                    // The strip fades out at its end beside the sort, so a chip past it reads as "scroll for more", not as cut off.
+                    if (filters.length > 1)
+                      Expanded(
+                        child: ShaderMask(
+                          blendMode: BlendMode.dstIn,
+                          shaderCallback: (r) => const LinearGradient(
+                            colors: [Colors.white, Colors.white, Colors.transparent],
+                            stops: [0, 0.86, 1],
+                          ).createShader(r),
+                          child: _strip(filters),
+                        ),
+                      )
+                    else
+                      const Spacer(),
                     Padding(padding: const EdgeInsets.only(left: Space.xs, right: Space.l), child: _sortButton()),
                   ]),
                   Expanded(child: list),
