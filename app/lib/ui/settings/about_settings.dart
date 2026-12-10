@@ -1,6 +1,6 @@
-// Settings › App's About card (the version, What's new, Engine diagnostics, licences), Updates card (update_settings.dart)
-// and Privacy and feedback card (Privacy: telemetry, what's sent, My data, the Policy and Terms; Send feedback; Report a
-// problem, a report copied to paste into an issue). Each lives here once (#244).
+// Settings › About and help (the version, What's new, licences; Send feedback, Report a problem, a report copied to paste
+// into an issue, and Engine diagnostics) and Settings › Privacy and updates (Updates, update_settings.dart, and the
+// Privacy row: telemetry, what's sent, My data, the Policy and Terms). Each lives here once (#244; regrouped 2026-12-10).
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -25,6 +25,27 @@ import 'settings_registry.dart';
 import 'settings_widgets.dart';
 import 'update_settings.dart';
 
+/// Settings › Privacy and updates: Updates (the Play build has none: the store updates it) and Privacy.
+class PrivacyUpdatesSettings extends StatelessWidget {
+  const PrivacyUpdatesSettings({super.key, required this.deps});
+  final SettingsDeps deps;
+
+  @override
+  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        // Updates (owner, 2026-11-12); where Settings opens without the app, an inert service that checks nothing.
+        if (selfUpdates) UpdateSettings(service: UpdateService.running ?? UpdateService.inert, state: deps.state),
+        SettingsCardView(card: SettingsCard.privacy, rows: [
+        // Telemetry and feedback exist once the app has started them (not in Settings opened alone).
+        settingAction('about.privacy',
+            icon: Icons.privacy_tip_outlined, iconColor: Neon.green,
+            subtitle: privacySummary(Telemetry.current),
+            onTap: () => showPrivacyPage(context, deps)),
+        ]),
+      ]);
+}
+
+/// Settings › About and help: C.A.W (the version, What's new, licences) and Help and feedback (Send feedback, its
+/// place in Settings since 2026-12-10; Report a problem; Engine diagnostics).
 class AboutSettings extends StatelessWidget {
   const AboutSettings({super.key, required this.deps});
   final SettingsDeps deps;
@@ -36,29 +57,12 @@ class AboutSettings extends StatelessWidget {
         // The changelog, bundled (the sheet after an update shows this version's entry).
         settingAction('about.whatsNew',
             icon: Icons.new_releases_outlined, iconColor: Neon.violet, onTap: () => showWhatsNewPage(context)),
-        // Without the app (Settings opened alone: goldens, tests) the row shows but opens nothing.
-        settingAction('about.diagnostics',
-            icon: Icons.account_tree_outlined, iconColor: Neon.blue,
-            subtitle: 'CPU, peaks, overloads, the master scope and spectrum, and each track\'s signal path',
-            onTap: switch (deps.state) {
-              final state? => () => showEngineDiagnostics(context, state),
-              null => null,
-            }),
-        ], more: [
         settingAction('about.licences',
             icon: Icons.description_outlined, iconColor: Neon.dim,
             subtitle: 'Including JetBrains Mono (SIL Open Font License 1.1). Every feather accounted for.',
             onTap: () => showLicensePage(context: context, applicationName: 'C.A.W')),
         ]),
-        // Updates (owner, 2026-11-12); where Settings opens without the app, an inert service that checks nothing. The
-        // Play build has none: the store updates it.
-        if (selfUpdates) UpdateSettings(service: UpdateService.running ?? UpdateService.inert, state: deps.state),
-        SettingsCardView(card: SettingsCard.privacy, rows: [
-        // Telemetry and feedback exist once the app has started them (not in Settings opened alone).
-        settingAction('about.privacy',
-            icon: Icons.privacy_tip_outlined, iconColor: Neon.green,
-            subtitle: privacySummary(Telemetry.current),
-            onTap: () => showPrivacyPage(context, deps)),
+        SettingsCardView(card: SettingsCard.help, rows: [
         settingAction('about.feedback',
             icon: Icons.rate_review_outlined, iconColor: Neon.blue,
             onTap: switch (Telemetry.current) {
@@ -86,6 +90,14 @@ class AboutSettings extends StatelessWidget {
           ),
           ),
         ),
+        // Without the app (Settings opened alone: goldens, tests) the row shows but opens nothing.
+        settingAction('about.diagnostics',
+            icon: Icons.account_tree_outlined, iconColor: Neon.blue,
+            subtitle: 'CPU, peaks, overloads, the master scope and spectrum, and each track\'s signal path',
+            onTap: switch (deps.state) {
+              final state? => () => showEngineDiagnostics(context, state),
+              null => null,
+            }),
         ]),
       ]);
 }

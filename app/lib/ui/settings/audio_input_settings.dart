@@ -1,4 +1,4 @@
-// Settings › Sound's input rows: audio input on or off (the microphone permission first), the input device and its
+// Settings › Recording's input rows: audio input on or off (the microphone permission first), the input device and its
 // channels, the recording latency (measured with a warned noise ping, or the audio take offset typed in), punch in/out
 // and the take format; each card shows the ones it holds ([AudioInputSettings.only], #244).
 import 'dart:async';

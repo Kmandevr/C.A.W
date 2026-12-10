@@ -24,7 +24,6 @@ class ExportCard extends StatelessWidget {
       settingChoice<bool>('export.depth', s.exportFloat32, const [(false, '24-bit PCM'), (true, '32-bit float')],
           (v) => s.update((x) => x.exportFloat32 = v),
           icon: Icons.data_array, subtitle: 'Wavetables are always 32-bit float'),
-    ], more: [
       settingSlider('export.seconds', s,
           value: s.exportSeconds, min: 1, max: 120, divisions: 119, icon: Icons.timer_outlined,
           show: (v) => '${v.round()} s', set: (x, v) => x.exportSeconds = v.roundToDouble(), reset: 8),

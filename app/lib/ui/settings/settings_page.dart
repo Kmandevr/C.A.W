@@ -1,6 +1,6 @@
-// Settings: a searchable list of six sections (icon, title, a line of current values) that opens each section's page
-// of grouped glass cards (#244); side by side on a wide window. A search result opens its page scrolled to the setting,
-// its card's More fold open, and the row flashes.
+// App settings: search first, then twelve sections (icon, title, a line of current values; owner, 2026-12-10), each
+// opening a page of named groups that fold; side by side on a wide window. A search result opens its page scrolled to
+// the setting, its group unfolded, and the row flashes.
 import 'package:flutter/material.dart';
 
 import '../../engine/execution.dart';
@@ -23,11 +23,12 @@ import 'audio_settings.dart';
 import 'code_settings.dart';
 import 'collab_settings.dart';
 import 'editing_settings.dart';
-import 'feel_settings.dart';
+import 'midi_settings.dart';
 import 'keys_settings.dart';
 import 'look_settings.dart';
 import 'performance_settings.dart';
 import 'projects_settings.dart';
+import 'recording_settings.dart';
 import 'settings_deps.dart';
 import 'settings_registry.dart';
 import 'settings_widgets.dart';
@@ -48,7 +49,7 @@ class SettingsPage extends StatefulWidget {
   /// Opens the key bindings editor; null hides its row (no key router above).
   final Future<void> Function(BuildContext context)? onEditKeys;
 
-  /// The section shown first in the two-pane layout (Sound when null).
+  /// The section shown first in the two-pane layout (Audio device when null).
   final SettingsSection? initial;
 
   /// The AI connector for the AI section ([AiApp.current] when null).
@@ -63,7 +64,7 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   final _search = TextEditingController();
-  late SettingsSection _open = widget.initial ?? SettingsSection.sound;
+  late SettingsSection _open = widget.initial ?? SettingsSection.audio;
   String? _highlight;
   int _jump = 0; // a new jump to the same setting flashes it again
 
@@ -133,14 +134,19 @@ class _SettingsPageState extends State<SettingsPage> {
     final query = _search.text.trim();
     final results = query.isEmpty ? null : searchSettings(query);
     return EdgeFade(child: ListView(padding: const EdgeInsets.fromLTRB(10, 8, 10, 24), children: [
+      // Search first (owner, 2026-12-10): a full-size field over the sections, on a phone and at the top of the
+      // desktop's list.
       TextField(
         key: const ValueKey('settings-search'),
         controller: _search,
         onChanged: (_) => setState(() {}),
+        textInputAction: TextInputAction.search,
         decoration: InputDecoration(
-          isDense: true,
+          constraints: const BoxConstraints(minHeight: kitTarget),
           prefixIcon: const Icon(Icons.search, size: 20),
           hintText: 'Search settings',
+          helperText: query.isEmpty ? 'By name, what it does, or where it used to be' : null,
+          helperStyle: const TextStyle(color: Neon.dim, fontSize: 11),
           suffixIcon: query.isEmpty
               ? null
               : IconButton(
@@ -181,7 +187,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
-/// One section in the list: its icon in a small glowing tile, its title and one line of current values.
+/// One section in the list: its icon in a small glowing tile, its title and a short line of current values.
 class _SectionTile extends StatelessWidget {
   const _SectionTile({required this.section, required this.summary, required this.selected, required this.onTap});
   final SettingsSection section;
@@ -268,23 +274,27 @@ class SettingsSectionBody extends StatelessWidget {
           child: SingleChildScrollView(
             key: ValueKey('section-page-${section.name}'),
             padding: const EdgeInsets.fromLTRB(8, 8, 8, 32),
-            child: switch (section) {
-              SettingsSection.sound => SoundSettings(deps: deps),
-              SettingsSection.editing => EditingSettings(deps: deps),
-              SettingsSection.appearance => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  LookSettings(deps: deps),
-                  FeelSettings(deps: deps),
-                ]),
-              SettingsSection.projects => ProjectsSettings(deps: deps),
-              SettingsSection.ai => AiSettings(deps: deps),
-              SettingsSection.collab => CollabSettings(deps: deps),
-              SettingsSection.app => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  PerformanceSettings(deps: deps),
-                  CodeSettings(deps: deps),
-                  KeysSettings(deps: deps),
-                  AboutSettings(deps: deps),
-                ]),
-            },
+            child: SettingsFoldScope(
+              settings: deps.settings,
+              child: switch (section) {
+                SettingsSection.audio => AudioDeviceSettings(deps: deps),
+                SettingsSection.recording => RecordingSettings(deps: deps),
+                SettingsSection.midi => MidiSettings(deps: deps),
+                SettingsSection.roll => PianoRollSettings(deps: deps),
+                SettingsSection.arrange => ArrangeSettings(deps: deps),
+                SettingsSection.code => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    CodeSettings(deps: deps),
+                    KeysSettings(deps: deps),
+                  ]),
+                SettingsSection.look => LookSettings(deps: deps),
+                SettingsSection.projects => ProjectsSettings(deps: deps),
+                SettingsSection.performance => PerformanceSettings(deps: deps),
+                SettingsSection.ai => AiSettings(deps: deps),
+                SettingsSection.collab => CollabSettings(deps: deps),
+                SettingsSection.privacy => PrivacyUpdatesSettings(deps: deps),
+                SettingsSection.about => AboutSettings(deps: deps),
+              },
+            ),
           ),
         )),
       );

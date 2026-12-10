@@ -35,7 +35,7 @@ class CppFileView {
   CppFileView(String text) {
     controller = CodeLineEditingController(
       codeLines: CodeLines.fromText(text),
-      options: CodeLineOptions(indentSize: CodePrefs.tabWidth), // Settings › App › Code editor, when the file opens
+      options: CodeLineOptions(indentSize: CodePrefs.tabWidth), // Settings › Code and keys › Code editor, when the file opens
       spanBuilder: ({required context, required index, required codeLine, required textSpan, required style}) {
         final m = marks[index];
         return m == null ? textSpan : decorateSpan(textSpan, m);

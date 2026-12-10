@@ -257,9 +257,9 @@ void main() {
     expect(await const NoNotificationSilence().supported(), isFalse);
   });
 
-  test('the setting is an Android-only row under Sound › Quality and buffer, found by its words', () {
+  test('the setting is an Android-only row under Audio device › Unplugging and interruptions, found by its words', () {
     final e = settingEntry('audio.silenceNotifications')!;
-    expect(e.card, SettingsCard.quality);
+    expect(e.card, SettingsCard.interruptions);
     expect(androidOnlySettings, contains('audio.silenceNotifications'));
     expect(e.matches('do not disturb'), isTrue);
     expect(e.matches('notification sounds'), isTrue);

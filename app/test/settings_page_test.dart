@@ -1,6 +1,11 @@
-// Tests the Settings screen: the six sections and every page opening, every setting from before the rework (#244)
-// in exactly one card, every searchable setting's row in its card (its More fold opened), search by keyword jumping to
-// a setting (its fold opened, scrolled to and flashing), the desktop's two panes, and a row's control changing it.
+// Tests App settings: twelve sections (owner, 2026-12-10) and every page opening, every setting from before the
+// rework (#244) in exactly one group of one section, every searchable setting's row in its group (folded groups
+// opened), search by title, description and old name opening, unfolding, scrolling to and flashing the row, groups
+// folding and staying folded across a restart, old saved settings loading unchanged, the phone opening search first,
+// the desktop's two panes, and a row's control changing it.
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:caw/model/settings.dart';
 import 'package:caw/ui/kit/controls.dart';
 import 'package:caw/ui/settings/settings_deps.dart';
@@ -42,26 +47,34 @@ const _before = [
   'about.terms', 'about.report', 'about.diagnostics', 'about.licences',
 ];
 
-/// Opens every More fold on the page shown.
-Future<void> _openFolds(WidgetTester tester, SettingsSection section) async {
+/// Opens every folded group on the page shown.
+Future<void> _unfold(WidgetTester tester, SettingsSection section) async {
   for (final card in section.cards) {
-    final more = find.byKey(ValueKey('more-${card.name}'));
-    if (more.evaluate().isEmpty) continue;
-    await tester.ensureVisible(more.first);
+    if (find.byKey(ValueKey('fold-${card.name}'), skipOffstage: false).evaluate().isNotEmpty) continue;
+    final heading = find.byKey(ValueKey('group-${card.name}'));
+    if (heading.evaluate().isEmpty) continue;
+    await tester.ensureVisible(heading.first);
     await tester.pumpAndSettle();
-    await tester.tap(more.first);
+    await tester.tap(heading.first);
     await tester.pumpAndSettle();
   }
 }
 
-Future<void> _pump(WidgetTester tester, Settings s, {Size size = const Size(390, 844)}) async {
+Future<void> _pump(WidgetTester tester, Settings s, {Size size = const Size(390, 844), SettingsSection? initial}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(MaterialApp(
     theme: Neon.theme(),
-    home: SettingsPage(settings: s, onEditKeys: (_) async {}),
+    home: SettingsPage(settings: s, initial: initial, onEditKeys: (_) async {}),
   ));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openSection(WidgetTester tester, SettingsSection section) async {
+  final tile = find.byKey(ValueKey('section-${section.name}'));
+  await tester.scrollUntilVisible(tile, 100, scrollable: find.byType(Scrollable).first);
+  await tester.tap(tile);
   await tester.pumpAndSettle();
 }
 
@@ -97,7 +110,7 @@ void main() {
     }
   });
 
-  test('every setting from before the rework is in exactly one section, once (#244)', () {
+  test('every setting from before the rework is in exactly one group of one section, once (#244; 2026-12-10)', () {
     expect(_before, hasLength(135));
     final ids = [for (final e in settingEntries) e.id];
     expect(ids.toSet().length, ids.length, reason: 'each id once');
@@ -107,33 +120,43 @@ void main() {
       expect(found, hasLength(1), reason: id);
       expect(SettingsSection.values.where((s) => s.cards.contains(found.single.card)), hasLength(1), reason: id);
     }
-    // The merged ids were duplicates: their one place stays.
+    // The merged ids were duplicates: their one place stays, and each has its old title for search.
     expect(mergedSettings.keys.where(ids.contains), isEmpty);
-    expect(SettingsSection.values.map((s) => s.title),
-        ['Sound', 'Editing', 'Appearance and feel', 'Projects and export', 'AI', 'Collaboration', 'App']);
-    // Collaboration is behind the collaboration flag (off in tests): its section and settings are out of this build.
+    expect(formerTitles.keys.toSet(), mergedSettings.keys.toSet());
+    // Every setting knows where it was before the regrouping.
+    for (final id in ids) {
+      expect(formerPlaceOf[id], isNotNull, reason: id);
+    }
+    expect(SettingsSection.values.map((s) => s.title), [
+      'Audio device', 'Recording', 'MIDI and controllers', 'Piano roll', 'Arrange', 'Code and keys', 'Look and feel',
+      'Projects and export', 'Performance', 'AI', 'Collaboration', 'Privacy and updates', 'About and help',
+    ]);
+    // Twelve in this build: Collaboration is behind the collaboration flag (off in tests).
+    expect(SettingsSection.values.where((s) => s.available), hasLength(12));
     expect(SettingsSection.collab.available, isFalse);
     expect(settingEntries.where((e) => e.section == SettingsSection.collab && settingAvailable(e)), isEmpty);
     expect(searchSettings('stun'), isEmpty);
-    expect(SettingsSection.sound.cards.map((c) => c.title), [
-      'Audio devices', 'Quality and buffer', 'Latency and Bluetooth', 'Recording and metronome', 'MIDI and controllers',
-    ]);
-    // Each card holds at least one everyday row; nothing is only under a fold.
-    for (final card in SettingsCard.values) {
-      expect(card.entries.where((e) => !e.more), isNotEmpty, reason: card.name);
+    // A few groups per section, each with a setting on every platform; no section nearly empty, none a giant list.
+    for (final section in SettingsSection.values) {
+      expect(section.cards.length, inInclusiveRange(2, 6), reason: section.name);
+      final rows = settingEntries.where((e) => e.section == section && e.searchable).length;
+      expect(rows, inInclusiveRange(5, 25), reason: section.name);
     }
-    // Recording offsets live together in Latency and Bluetooth, distinctly named.
-    expect(settingEntry('audio.latencyOffset')!.card, SettingsCard.latency);
-    expect(settingEntry('recording.offset')!.card, SettingsCard.latency);
+    for (final card in SettingsCard.values) {
+      expect(card.entries.where((e) => !androidOnlySettings.contains(e.id)), isNotEmpty, reason: card.name);
+    }
+    // Recording offsets live together, distinctly named.
+    expect(settingEntry('audio.latencyOffset')!.card, SettingsCard.timing);
+    expect(settingEntry('recording.offset')!.card, SettingsCard.timing);
     expect(settingEntries.where((e) => e.title == 'Recording offset'), isEmpty);
-    // Privacy Policy, Terms and Send feedback once each.
+    // Privacy Policy, Terms and Send feedback once each; Send feedback in About and help (owner, 2026-12-10).
     for (final title in ['Privacy Policy', 'Terms', 'Send feedback']) {
       expect(settingEntries.where((e) => e.title == title), hasLength(1), reason: title);
     }
-    expect(settingEntry('about.diagnostics')!.card, SettingsCard.about);
+    expect(settingEntry('about.feedback')!.section, SettingsSection.about);
   });
 
-  testWidgets('the list shows the six sections with a summary; each page has every row in its card', (tester) async {
+  testWidgets('the list shows the twelve sections with a summary; each page has every row in its group', (tester) async {
     final s = Settings();
     await _pump(tester, s);
     expect(find.byKey(const ValueKey('section-collab'), skipOffstage: false), findsNothing, reason: 'behind the flag');
@@ -147,44 +170,81 @@ void main() {
       expect(find.byKey(ValueKey('section-page-${section.name}')), findsOneWidget);
       for (final card in section.cards) {
         expect(find.byKey(ValueKey('card-${card.name}'), skipOffstage: false), findsOneWidget, reason: card.name);
+        expect(find.byKey(ValueKey('group-${card.name}'), skipOffstage: false), findsOneWidget, reason: card.name);
       }
-      // Folded rows are not built until their fold opens.
-      for (final e in settingEntries.where((e) => e.section == section && e.more && settingAvailable(e))) {
+      // A group that starts folded builds none of its rows until it opens.
+      for (final e in settingEntries.where((e) => e.section == section && e.card.folded && settingAvailable(e))) {
         expect(find.byKey(ValueKey('setting-${e.id}'), skipOffstage: false), findsNothing, reason: e.id);
       }
-      await _openFolds(tester, section);
-      // Every setting the search knows for this section has its row, once, inside its own card.
+      await _unfold(tester, section);
+      // Every setting the search knows for this section has its row, once, inside its own group.
       for (final e in settingEntries.where((e) => e.section == section && e.searchable && settingAvailable(e))) {
         final row = find.byKey(ValueKey('setting-${e.id}'), skipOffstage: false);
         expect(row, findsOneWidget, reason: e.id);
         expect(
-            find.descendant(of: find.byKey(ValueKey('card-${e.card.name}'), skipOffstage: false), matching: row,
+            find.descendant(of: find.byKey(ValueKey('fold-${e.card.name}'), skipOffstage: false), matching: row,
                 skipOffstage: false),
             findsOneWidget,
             reason: '${e.id} in ${e.card.name}');
-        if (e.more) {
-          expect(
-              find.descendant(of: find.byKey(ValueKey('fold-${e.card.name}'), skipOffstage: false), matching: row,
-                  skipOffstage: false),
-              findsOneWidget,
-              reason: '${e.id} under the fold');
-        }
       }
       await tester.pageBack();
       await tester.pumpAndSettle();
     }
   });
 
-  test('search finds every searchable setting by its own title (#244)', () {
+  test('search finds every searchable setting by its own title, and by its old names (#244; 2026-12-10)', () {
     for (final e in settingEntries.where((e) => e.searchable && settingAvailable(e))) {
       expect(searchSettings(e.title)[e.section]?.map((x) => x.id), contains(e.id), reason: e.id);
     }
-    // A merged setting's old words still lead to its place.
-    expect(searchSettings('terms')[SettingsSection.app]!.map((e) => e.id), contains('about.privacy'));
+    // A merged setting's old id and old title lead to its place.
+    expect(searchSettings('terms')[SettingsSection.privacy]!.map((e) => e.id), contains('about.privacy'));
+    expect(searchSettings('workload plan')[SettingsSection.performance]!.map((e) => e.id), ['performance.hardware']);
+    expect(searchSettings('midi.keysFixedVelocity')[SettingsSection.midi]!.map((e) => e.id), ['midi.keysVelocity']);
+    expect(searchSettings('MIDI keyboard')[SettingsSection.midi]!.map((e) => e.id), contains('midi.devices'));
+    // Where a setting was before: its old section and group.
+    expect(searchSettings('quality and buffer')[SettingsSection.audio]!.map((e) => e.id), contains('audio.quality'));
+    expect(searchSettings('appearance and feel haptics')[SettingsSection.look]!.map((e) => e.id), contains('feel.haptics'));
   });
 
-  testWidgets('a search result in a More fold opens the fold, scrolled to the row (#244)', (tester) async {
-    for (final e in settingEntries.where((e) => e.more && e.searchable && settingAvailable(e))) {
+  for (final (how, query, id) in [
+    ('title', 'Wheel zooms', 'editing.wheel'),
+    ('purpose line', 'oscilloscope', 'code.scope'),
+    ('old name', 'Workload plan', 'performance.hardware'),
+    ('old place', 'Haptics and menus quick', 'feel.quickActions'),
+  ]) {
+    testWidgets('a search by its $how opens the section, unfolds the group, scrolls to the row and flashes it',
+        (tester) async {
+      final s = Settings();
+      final e = settingEntry(id)!;
+      // Its group folded, as the user left it.
+      s.settingsFolds[e.card.name] = true;
+      await _pump(tester, s, size: const Size(360, 800));
+      await tester.enterText(find.byKey(const ValueKey('settings-search')), query);
+      await tester.pumpAndSettle();
+      final result = find.byKey(ValueKey('result-$id'));
+      expect(result, findsOneWidget);
+      await tester.tap(result);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(ValueKey('section-page-${e.section.name}')), findsOneWidget);
+      final row = find.byKey(ValueKey('setting-$id'));
+      expect(find.descendant(of: find.byKey(ValueKey('fold-${e.card.name}')), matching: row), findsOneWidget,
+          reason: 'its group unfolded');
+      await tester.pump(const Duration(milliseconds: 150));
+      final box = tester.widget<DecoratedBox>(find.descendant(of: row, matching: find.byType(DecoratedBox)).first);
+      expect((box.decoration as BoxDecoration).color!.a, greaterThan(0), reason: 'flashing');
+      await tester.pumpAndSettle();
+      final after = tester.widget<DecoratedBox>(find.descendant(of: row, matching: find.byType(DecoratedBox)).first);
+      expect((after.decoration as BoxDecoration).color!.a, 0, reason: 'the flash fades');
+      final rect = tester.getRect(row);
+      expect(rect.top, greaterThan(56));
+      expect(rect.top, lessThan(800), reason: 'scrolled into view');
+      expect(s.settingsFolds[e.card.name], isTrue, reason: 'opening it for a search keeps the saved choice');
+    });
+  }
+
+  testWidgets('every search hit in a folded group opens the group, scrolled to the row', (tester) async {
+    for (final e in settingEntries.where((e) => e.card.folded && e.searchable && settingAvailable(e))) {
       await tester.pumpWidget(MaterialApp(
         theme: Neon.theme(),
         home: Scaffold(
@@ -201,91 +261,133 @@ void main() {
     }
   });
 
+  testWidgets('a group folds and opens from its heading, animated, and stays folded across a restart', (tester) async {
+    final dir = (await tester.runAsync(() => Directory.systemTemp.createTemp('caw_settings_folds')))!;
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final s = (await tester.runAsync(() => Settings.open(base: dir)))!;
+    await _pump(tester, s, initial: SettingsSection.roll);
+    await _openSection(tester, SettingsSection.roll);
+    expect(find.byKey(const ValueKey('fold-drawing')), findsOneWidget);
+    expect(find.byKey(const ValueKey('fold-rollView')), findsNothing, reason: 'Sizes and labels starts folded');
+    await tester.tap(find.byKey(const ValueKey('group-drawing')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    // Part way: the rows are going, not gone at once.
+    final mid = tester.getSize(find.byKey(const ValueKey('card-drawing'))).height;
+    await tester.pumpAndSettle();
+    final shut = tester.getSize(find.byKey(const ValueKey('card-drawing'))).height;
+    expect(mid, greaterThan(shut), reason: 'animated through the motion tokens');
+    expect(find.byKey(const ValueKey('fold-drawing')), findsNothing);
+    expect(find.byKey(const ValueKey('setting-editing.tool')), findsNothing);
+    expect(find.descendant(of: find.byKey(const ValueKey('group-drawing')), matching: find.text('6 settings')),
+        findsOneWidget, reason: 'a folded group says how much it holds');
+    expect(shut, greaterThanOrEqualTo(48));
+    await tester.ensureVisible(find.byKey(const ValueKey('group-rollView')));
+    await tester.tap(find.byKey(const ValueKey('group-rollView')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('fold-rollView')), findsOneWidget);
+    await tester.runAsync(() => s.save());
+    // A restart: the settings read back from the file.
+    final back = (await tester.runAsync(() => Settings.open(base: dir)))!;
+    expect(back.settingsFolds, {'drawing': true, 'rollView': false});
+    await tester.pumpWidget(const SizedBox());
+    await _pump(tester, back, initial: SettingsSection.roll);
+    await _openSection(tester, SettingsSection.roll);
+    expect(find.byKey(const ValueKey('fold-drawing')), findsNothing, reason: 'still folded');
+    expect(find.byKey(const ValueKey('fold-rollView'), skipOffstage: false), findsOneWidget, reason: 'still open');
+  });
+
+  test('settings saved before the regrouping load unchanged: no key moved, folds at their defaults', () async {
+    final dir = await Directory.systemTemp.createTemp('caw_settings_old');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final first = await Settings.open(base: dir);
+    // A settings.json as the app wrote it before 2026-12-10 (no settings_folds), some values changed.
+    final old = Settings()
+      ..followPlayhead = false
+      ..rollGrid = 8
+      ..clickVolume = 0.5
+      ..velocityCurve = VelocityCurve.fixed
+      ..midiFixedVelocity = 0.6
+      ..reactiveGlow = 0.7
+      ..hapticStrength = 0.3
+      ..codeTabWidth = 2
+      ..exportKind = 'midi';
+    final json = old.toJson();
+    expect(json.containsKey('settings_folds'), isFalse, reason: 'nothing new is written until a group is folded');
+    await File('${first.dir!.path}${Platform.pathSeparator}settings.json').writeAsString(jsonEncode(json));
+    final back = await Settings.open(base: dir);
+    expect(jsonEncode(back.toJson()), jsonEncode(json));
+    expect(back.settingsFolds, isEmpty);
+    expect(back.settingsGroupFolded('drawing'), isFalse);
+    expect(back.settingsGroupFolded('rollView', byDefault: SettingsCard.rollView.folded), isTrue);
+    // A damaged fold entry is skipped, not fatal.
+    back.fromJson({'settings_folds': {'drawing': true, 'x': 'no', 'y' * 80: true}});
+    expect(back.settingsFolds, {'drawing': true});
+  });
+
+  testWidgets('a phone opens search first: the search box on top, then the sections, nothing else open',
+      (tester) async {
+    await _pump(tester, Settings(), size: const Size(360, 800));
+    final search = find.byKey(const ValueKey('settings-search'));
+    expect(search, findsOneWidget);
+    expect(tester.getSize(search).height, greaterThanOrEqualTo(48));
+    expect(find.text('Search settings'), findsOneWidget);
+    final first = find.byKey(ValueKey('section-${SettingsSection.values.first.name}'));
+    expect(tester.getRect(search).bottom, lessThanOrEqualTo(tester.getRect(first).top));
+    expect(tester.getRect(search).top, lessThan(56 + 24), reason: 'right under the app bar');
+    expect(find.byType(SettingsSectionBody), findsNothing, reason: 'no section opens by itself');
+  });
+
   testWidgets('About shows the version with the owner\'s open-alpha line, as the startup screen does', (tester) async {
     await _pump(tester, Settings());
-    final tile = find.byKey(const ValueKey('section-app'));
-    await tester.scrollUntilVisible(tile, 100, scrollable: find.byType(Scrollable).first);
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
+    await _openSection(tester, SettingsSection.about);
     expect(find.textContaining('v$appVersion · $openAlphaNotice'), findsOneWidget);
   });
 
   test('search finds settings by title, description and keyword, grouped by section', () {
     final latency = searchSettings('latency');
-    expect(latency[SettingsSection.sound]!.map((e) => e.id),
-        containsAll(['audio.buffer', 'audio.exclusive', 'recording.offset', 'audio.latencyOffset']));
-    expect(searchSettings('autoscroll')[SettingsSection.editing]!.single.id, 'editing.follow');
-    expect(searchSettings('vibration').keys, [SettingsSection.appearance]);
-    expect(searchSettings('click volume')[SettingsSection.sound]!.single.id, 'recording.clickVolume');
-    expect(searchSettings('headphones unplug')[SettingsSection.sound]!.single.id, 'audio.pauseOnUnplug');
+    expect(latency[SettingsSection.audio]!.map((e) => e.id), containsAll(['audio.buffer', 'audio.exclusive']));
+    expect(latency[SettingsSection.recording]!.map((e) => e.id), containsAll(['recording.offset', 'audio.latencyOffset']));
+    expect(searchSettings('autoscroll')[SettingsSection.arrange]!.single.id, 'editing.follow');
+    expect(searchSettings('vibration').keys, [SettingsSection.look]);
+    expect(searchSettings('click volume')[SettingsSection.recording]!.single.id, 'recording.clickVolume');
+    expect(searchSettings('headphones unplug')[SettingsSection.audio]!.single.id, 'audio.pauseOnUnplug');
     expect(searchSettings('nothing like this'), isEmpty);
-    expect(settingEntries.map((e) => e.id).toSet().length, settingEntries.length, reason: 'ids are unique');
   });
 
-  testWidgets('a search result opens its page scrolled to the setting, which flashes', (tester) async {
-    final s = Settings();
-    await _pump(tester, s);
-    await tester.enterText(find.byKey(const ValueKey('settings-search')), 'restore');
-    await tester.pumpAndSettle();
-    expect(find.text('PROJECTS AND EXPORT'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('result-projects.restorePoints')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    final row = find.byKey(const ValueKey('setting-projects.restorePoints'));
-    expect(row, findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 150));
-    final box = tester.widget<DecoratedBox>(find.descendant(of: row, matching: find.byType(DecoratedBox)).first);
-    expect((box.decoration as BoxDecoration).color!.a, greaterThan(0), reason: 'flashing');
-    await tester.pumpAndSettle();
-    final after = tester.widget<DecoratedBox>(find.descendant(of: row, matching: find.byType(DecoratedBox)).first);
-    expect((after.decoration as BoxDecoration).color!.a, 0, reason: 'the flash fades');
-    final rect = tester.getRect(row);
-    expect(rect.top, greaterThan(56));
-    expect(rect.bottom, lessThan(844), reason: 'scrolled into view');
-    // A keyword not in the title: "autoscroll" finds Follow the playhead.
-    await tester.pageBack();
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const ValueKey('settings-search')), 'autoscroll');
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('result-editing.follow')), findsOneWidget);
-  });
-
-  testWidgets('desktop: the list and a page side by side; a result switches the page', (tester) async {
+  testWidgets('desktop: the list with search at its top and a page side by side; a result switches the page',
+      (tester) async {
     final s = Settings();
     await _pump(tester, s, size: const Size(1280, 800));
-    expect(find.byKey(const ValueKey('section-sound')), findsOneWidget);
-    expect(find.byKey(const ValueKey('section-page-sound')), findsOneWidget);
+    expect(find.byKey(const ValueKey('section-audio')), findsOneWidget);
+    expect(find.byKey(const ValueKey('section-page-audio')), findsOneWidget);
+    final search = find.byKey(const ValueKey('settings-search'));
+    expect(tester.getRect(search).right, lessThan(400), reason: 'at the top of the list on the left');
+    expect(tester.getRect(search).bottom, lessThanOrEqualTo(tester.getRect(find.byKey(const ValueKey('section-audio'))).top));
     await tester.tap(find.byKey(const ValueKey('section-projects')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('section-page-projects')), findsOneWidget);
-    expect(find.byKey(const ValueKey('section-sound')), findsOneWidget, reason: 'the list stays');
-    await tester.enterText(find.byKey(const ValueKey('settings-search')), 'tab width');
+    expect(find.byKey(const ValueKey('section-audio')), findsOneWidget, reason: 'the list stays');
+    await tester.enterText(search, 'tab width');
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('result-code.tabWidth')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('section-page-app')), findsOneWidget);
-    expect(find.byKey(const ValueKey('setting-code.tabWidth')), findsOneWidget, reason: 'its fold opened');
+    expect(find.byKey(const ValueKey('section-page-code')), findsOneWidget);
+    expect(find.byKey(const ValueKey('setting-code.tabWidth')), findsOneWidget);
   });
 
   testWidgets('a row\'s control changes its setting and the list summary follows', (tester) async {
     final s = Settings();
     await _pump(tester, s);
-    await tester.tap(find.byKey(const ValueKey('section-editing')));
-    await tester.pumpAndSettle();
+    await _openSection(tester, SettingsSection.arrange);
     expect(s.followPlayhead, isTrue);
     await tester.tap(find.byKey(const ValueKey('switch-editing.follow')));
     await tester.pumpAndSettle();
     expect(s.followPlayhead, isFalse);
-    final select = find.descendant(of: find.byKey(const ValueKey('choice-editing.tool')), matching: find.text('Select'));
-    await tester.ensureVisible(select);
-    await tester.pumpAndSettle();
-    await tester.tap(select);
-    await tester.pumpAndSettle();
-    expect(s.rollTool, StartTool.select);
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.text(SettingsSection.editing.summary(s)), findsOneWidget);
-    expect(SettingsSection.editing.summary(s), contains('Select'));
+    expect(find.text(SettingsSection.arrange.summary(s)), findsOneWidget);
+    expect(SettingsSection.arrange.summary(s), contains('Stays put'));
   });
 
   test('SettingRow keys match the registry ids', () {
