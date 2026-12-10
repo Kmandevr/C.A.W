@@ -116,6 +116,7 @@ void main() {
       expect(b.shown('k', ['Reverb', 'Delay']), ['Delay', 'warm pad']);
       b.setHidden('k', 'Reverb', false);
       expect(b.shown('k', ['Reverb']), ['Reverb', 'warm pad']);
+      await b.saved; // its write ends before the folder goes
     });
 
     test('a damaged or hostile file is read with limits', () async {
