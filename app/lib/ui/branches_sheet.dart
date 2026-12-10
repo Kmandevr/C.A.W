@@ -20,7 +20,7 @@ Future<void> showBranchesSheet(BuildContext context, AppState state) => showGlas
       ),
     );
 
-/// The project menu's line under "Branches…".
+/// The open branch in one line ("Branches…").
 String branchesSummary(AppState s) => s.currentBranch == mainBranch
     ? 'Try ideas on a copy, then merge or drop them'
     : 'On branch ${s.currentBranch}: merge it into main or drop it';

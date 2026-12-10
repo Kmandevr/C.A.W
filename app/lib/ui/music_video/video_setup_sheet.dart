@@ -1,5 +1,6 @@
-// The Music video sheet (Export page and project menu) and its full-screen page (owner, 2026-11-12: clear sections,
-// the preview kept in sight, a pinned export bar): the live preview and the shot lane on top, four tabs under them
+// The Music video sheet (on the Export page, the project menu's Export…) and its full-screen page (owner,
+// 2026-11-12: clear sections, the preview kept in sight, a pinned export bar): the live preview and the shot lane on
+// top, four tabs under them
 // (Shots: the toolbar, the list and the auto director; Look: the chosen shot's looks and effects; Text & media: the
 // title card, text overlays and images; Export: range, ratio, size, frame rate and quality), and the export bar with
 // Draft and Render, which run in the background (MusicVideoJobs) while the user works. Edits save with the project.

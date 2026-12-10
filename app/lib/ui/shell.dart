@@ -55,17 +55,13 @@ import 'frame/sections.dart';
 import 'frame/strain.dart';
 import 'frame/tempo_panel.dart';
 import 'kit/kit_button.dart' show kitTarget;
-import 'collab/chat_card.dart' show ChatUnreadBadge;
 import 'collab/collab_scope.dart';
 import 'collab/play_together_card.dart' show PlayRequestBanner;
 import 'collab/session_entry.dart';
-import '../model/collab/rights.dart' show sessionOnlyReason;
 import 'back_dispatcher.dart';
 import 'app_prompts.dart';
+import 'arrange/long_press_menu.dart' show MenuAction, MenuLayout, menuAnchorOf, showLongPressMenu;
 import 'arrange/templates_ui.dart';
-import '../model/templates.dart';
-import 'music_video/video_setup_sheet.dart';
-import 'privacy/feedback_sheet.dart';
 import 'startup_screen.dart';
 import 'music_video/video_render_chip.dart';
 import 'updates/update_progress.dart';
@@ -538,11 +534,11 @@ class _ShellState extends State<Shell> {
             onSelect: _sections.show,
             top: Tooltip(
               message: '${s.project.name}: project menu',
-              child: InkWell(
+              child: Builder(builder: (menuContext) => InkWell(
                 key: const ValueKey('project-menu'),
-                onTap: () => showProjectMenu(context, s),
+                onTap: () => showProjectMenu(menuContext, s),
                 child: const Pressable(child: SizedBox(height: 40, child: Center(child: CrowLogo(size: 22)))),
-              ),
+              )),
             ),
           )),
           Expanded(
@@ -623,10 +619,10 @@ class _StatusRow extends StatelessWidget {
         const CrowLogo(size: 22),
         const SizedBox(width: 6),
         Expanded(
-          child: InkWell(
+          child: Builder(builder: (menuContext) => InkWell(
             key: const ValueKey('project-menu'),
             borderRadius: BorderRadius.circular(8),
-            onTap: () => showProjectMenu(context, state),
+            onTap: () => showProjectMenu(menuContext, state),
             child: Pressable(child: Row(children: [
               Flexible(
                 child: Text(p.name,
@@ -634,7 +630,7 @@ class _StatusRow extends StatelessWidget {
               ),
               const Icon(Icons.arrow_drop_down, color: Neon.dim, size: 18),
             ])),
-          ),
+          )),
         ),
         SessionStatusStrip(state: state),
         const AiActivityButton(), // the AI's activity panel, while an AI works (ai_activity_panel.dart)
@@ -845,8 +841,8 @@ class _TransportBar extends StatelessWidget {
           const CrowLogo(size: 30),
           const SizedBox(width: 8),
           name(
-            InkWell(
-              onTap: () => showProjectMenu(context, state),
+            Builder(builder: (menuContext) => InkWell(
+              onTap: () => showProjectMenu(menuContext, state),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
                 const Text('C.A.W', style: TextStyle(fontSize: 11, letterSpacing: 2, color: Neon.dim, fontWeight: FontWeight.w800)),
                 Row(children: [
@@ -860,7 +856,7 @@ class _TransportBar extends StatelessWidget {
                   const Icon(Icons.arrow_drop_down, color: Neon.dim),
                 ]),
               ]),
-            ),
+            )),
           ),
           SessionStatusStrip(state: state),
           if (narrow)
@@ -891,231 +887,96 @@ String transportBarBeat(ProjectDoc p, double step) {
   return p.bars.label(step.clamp(0.0, last).floorToDouble() / 4);
 }
 
+/// The project menu (owner, 2026-12-10: "I don't want one giant list"), the kit's sheet on a phone and popover
+/// elsewhere, in light groups: this project (Rename, Branches…, Save a copy, Save as template…), the projects (All
+/// projects…, New project… with Blank or a template), App settings…, then Export… and Live session and AI….
+/// Send feedback is in App settings › About and help › Help and feedback; recent projects are on the All projects page.
 Future<void> showProjectMenu(BuildContext context, AppState s) async {
-  final projects = await s.listProjects();
-  if (!context.mounted) return;
-  final keys = KeyRouter.of(context); // the sheet's own context is outside the router
-  final outer = context; // for what opens after the sheet closes
+  final keys = KeyRouter.of(context); // the menu's own context is outside the router
   final collab = CollabScope.read(context); // null unless the collaboration flag is on
   final keep = s.mayKeepProject; // false only on a session-only copy (collab/rights.dart)
-  await showGlassSheet<void>(
-    context: context,
-    backgroundColor: Neon.panel,
-    isScrollControlled: true,
-    builder: (context) => SafeArea(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.75),
-        child: ListView(shrinkWrap: true, children: [
-          const Heading('Project'),
-          ListTile(
-            leading: const Icon(Icons.edit, color: Neon.blue),
-            title: const Text('Rename'),
-            onTap: () async {
-              Navigator.pop(context);
-              final c = TextEditingController(text: s.project.name);
-              final name = await showDialog<String>(
-                context: context, animationStyle: dialogAnimation(context),
-                builder: (context) => AlertDialog(
-                  title: const Text('Rename project'),
-                  content: TextField(controller: c, autofocus: true, onSubmitted: (v) => Navigator.pop(context, v)),
-                  actions: [
-                    TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-                    TextButton(onPressed: () => Navigator.pop(context, c.text), child: const Text('Rename')),
-                  ],
-                ),
-              );
-              if (name != null && name.trim().isNotEmpty) s.editProject((p) => p.name = name.trim());
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.add, color: Neon.green),
-            title: const Text('New project'),
-            subtitle: Text(
-                switch (s.templateById(s.settings.newProjectTemplate)) {
-                  final t? => 'From the ${t.name} template (Settings › Projects and export)',
-                  null => 'Blank, ${s.settings.newProjectBpm.toStringAsFixed(0)} BPM, ${s.settings.newProjectBeatsPerBar}/4',
-                },
-                style: const TextStyle(color: Neon.dim)),
-            onTap: () {
-              Navigator.pop(context);
-              s.newProject();
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.auto_awesome_mosaic, color: Neon.green),
-            title: const Text('New from template…'),
-            subtitle: const Text('The starters and the templates you saved', style: TextStyle(color: Neon.dim)),
-            onTap: () {
-              Navigator.pop(context);
-              if (outer.mounted) showProjectTemplates(outer, s);
-            },
-          ),
-          ListTile(
-            enabled: keep,
-            leading: const Icon(Icons.bookmark_add_outlined, color: Neon.blue),
-            title: const Text('Save as template…'),
-            onTap: () {
-              Navigator.pop(context);
-              if (outer.mounted) saveProjectTemplate(outer, s);
-            },
-          ),
-          if (collab != null)
-            ListTile(
-              key: const ValueKey('project-session'),
-              leading: const Icon(Icons.groups_outlined, color: Neon.green),
-              title: const Text('Live session…'),
-              subtitle: Text(
-                  collab.isHosting
-                      ? 'Hosting: invites, the door, chat and members'
-                      : collab.inSession
-                          ? 'In a session: chat, members and leaving'
-                          : 'Host this song on your Wi-Fi, or join someone\'s',
-                  style: const TextStyle(color: Neon.dim)),
-              trailing: ListenableBuilder(
-                  listenable: collab, builder: (_, _) => ChatUnreadBadge(count: collab.chatUnread)),
-              onTap: () {
-                Navigator.pop(context);
-                if (outer.mounted) openSessionSheet(outer, s);
-              },
-            ),
-          // The AI connector's sheet, beside Live session (owner, 2026-12-08).
-          ListTile(
-            key: const ValueKey('project-ai'),
-            enabled: AiApp.current.value != null,
-            leading: const Icon(Icons.smart_toy_outlined, color: Neon.blue),
-            title: const Text('AI helper…'),
-            subtitle: Text(aiHelperSummary(AiApp.current.value), style: const TextStyle(color: Neon.dim)),
-            onTap: () {
-              Navigator.pop(context);
-              final ai = AiApp.current.value;
-              if (outer.mounted && ai != null) showAiHelperSheet(outer, ai, settings: s.settings);
-            },
-          ),
-          // Local branches, beside Live session and AI helper (owner, 2026-12-09).
-          ListTile(
-            key: const ValueKey('project-branches'),
-            enabled: keep,
-            leading: const Icon(Icons.call_split, color: Neon.green),
-            title: const Text('Branches…'),
-            subtitle: Text(branchesSummary(s), style: const TextStyle(color: Neon.dim)),
-            onTap: () {
-              Navigator.pop(context);
-              if (outer.mounted) showBranchesSheet(outer, s);
-            },
-          ),
-          if (!keep)
-            const ListTile(
-              key: ValueKey('project-session-only'),
-              leading: Icon(Icons.lock_clock, color: Neon.yellow),
-              title: Text(sessionOnlyReason, style: TextStyle(fontSize: 13)),
-            ),
-          ListTile(
-            enabled: keep,
-            key: const ValueKey('project-export'),
-            leading: const Icon(Icons.ios_share, color: Neon.yellow),
-            title: const Text('Export…'),
-            subtitle: const Text('The song or stems, a loop, a one-shot, a wavetable or MIDI',
-                style: TextStyle(color: Neon.dim)),
-            onTap: () {
-              Navigator.pop(context);
-              if (outer.mounted) showExportPage(outer, s);
-            },
-          ),
-          ListTile(
-            enabled: keep,
-            key: const ValueKey('project-music-video'),
-            leading: const Icon(Icons.movie_filter_outlined, color: Neon.pink),
-            title: const Text('Music video…'),
-            subtitle: const Text('The arrangement as a video, cut by an auto director', style: TextStyle(color: Neon.dim)),
-            onTap: () {
-              Navigator.pop(context);
-              if (outer.mounted) showMusicVideoSheet(outer, s);
-            },
-          ),
-          ListTile(
-            enabled: keep,
-            key: const ValueKey('project-export-file'),
-            leading: const Icon(Icons.file_upload_outlined, color: Neon.yellow),
-            title: const Text('Export project…'),
-            subtitle: const Text('A .caw file, with the samples, builds, presets and theme you tick',
-                style: TextStyle(color: Neon.dim)),
-            onTap: () {
-              Navigator.pop(context);
-              if (outer.mounted) exportPortableProject(outer, s);
-            },
-          ),
-          ListTile(
-            enabled: keep,
-            leading: const Icon(Icons.copy, color: Neon.yellow),
-            title: const Text('Duplicate'),
-            onTap: () {
-              Navigator.pop(context);
-              s.duplicateProject();
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.settings, color: Neon.dim),
-            title: const Text('App settings…'),
-            subtitle: const Text('Audio, MIDI, recording, editing, look, projects, export and more',
-                style: TextStyle(color: Neon.dim)),
-            onTap: () async {
-              final nav = Navigator.of(context);
-              nav.pop();
-              await nav.push(panelRoute<void>(nav.context, (_) => GlassPage(child: SettingsPage(settings: s.settings, state: s,
-                  engineProfile: s.hardwareProfile, executionPlan: s.auditionPlan,
-                  onEditKeys: keys == null ? null : (c) => keys.showKeyBindings(c), collab: collab))));
-              s.settings.commitLook();
-            },
-          ),
-          // The three most recent projects for a quick switch; All projects… opens the Projects page (folders,
-          // search, select mode, delete with undo), the same one as Files › Projects (owner, 2026-11-14).
-          const Heading('Recent'),
-          for (final p in ([...projects]..sort((a, b) => b.modified.compareTo(a.modified))).take(3))
-            ListTile(
-              key: ValueKey('recent-project:${p.id}'),
-              selected: p.id == s.project.id,
-              title: Text(p.name),
-              subtitle: Text(p.id == s.project.id ? 'Open' : p.modified.toLocal().toString().substring(0, 16),
-                  style: const TextStyle(color: Neon.dim)),
-              onTap: () {
-                Navigator.pop(context);
-                if (p.id != s.project.id) s.openProject(p.id);
-              },
-            ),
-          ListTile(
-            key: const ValueKey('project-all'),
-            leading: const Icon(Icons.folder_open_outlined, color: Neon.yellow),
-            title: const Text('All projects…'),
-            subtitle: const Text('Folders, search, select and delete', style: TextStyle(color: Neon.dim)),
-            trailing: const Icon(Icons.chevron_right, color: Neon.dim),
-            onTap: () {
-              final nav = Navigator.of(context);
-              nav.pop();
-              nav.push(panelRoute<void>(nav.context, (page) => GlassPage(child: Scaffold(
-                    backgroundColor: Colors.transparent,
-                    appBar: AppBar(title: const Text('Projects'), backgroundColor: Colors.transparent),
-                    body: SafeArea(top: false, child: ProjectLibraryView(state: s, onOpened: () => Navigator.of(page).maybePop())),
-                  ))));
-            },
-          ),
-          // The menu's last item (the app names in C.A.W-Telemetry's PLAN.md).
-          if (Telemetry.current case final t?)
-            ListTile(
-              key: const ValueKey('project-feedback'),
-              leading: const Icon(Icons.rate_review_outlined, color: Neon.blue),
-              title: const Text('Send feedback'),
-              subtitle: const Text('A bug, an idea, something confusing or praise; posted publicly',
-                  style: TextStyle(color: Neon.dim)),
-              onTap: () {
-                Navigator.pop(context);
-                if (outer.mounted) showFeedbackSheet(outer, t);
-              },
-            ),
-        ]),
-      ),
-    ),
-  );
+  final ai = AiApp.current.value;
+  final unread = collab?.chatUnread ?? 0; // read as the menu opens, shown on both levels
+  String withUnread(String label) => unread > 0 ? '$label ($unread unread)' : label;
+  const sessionOnly = 'Session-only copy: not yours to keep';
+  // Under the project name (or the crow) that opened it.
+  final box = context.findRenderObject() as RenderBox?;
+  final at = box != null && box.hasSize ? box.localToGlobal(Offset(0, box.size.height)) : menuAnchorOf(context);
+  final pick = await showLongPressMenu<_ProjectEntry>(context, at: at, title: s.project.name,
+      layout: MenuLayout.sheetOrPopover, fingerRows: true, actions: [
+    const MenuAction(_ProjectEntry.rename, 'Rename', Icons.edit),
+    MenuAction(_ProjectEntry.branches, 'Branches…', Icons.call_split, enabled: keep, hint: sessionOnly),
+    MenuAction(_ProjectEntry.copy, 'Save a copy', Icons.copy, enabled: keep, hint: sessionOnly),
+    MenuAction(_ProjectEntry.template, 'Save as template…', Icons.bookmark_add_outlined, enabled: keep, hint: sessionOnly),
+    const MenuAction(_ProjectEntry.all, 'All projects…', Icons.folder_open_outlined, divided: true),
+    const MenuAction(_ProjectEntry.create, 'New project…', Icons.add),
+    const MenuAction(_ProjectEntry.settings, 'App settings…', Icons.settings, divided: true),
+    MenuAction(_ProjectEntry.export, 'Export…', Icons.ios_share, enabled: keep, hint: sessionOnly, divided: true),
+    if (collab != null)
+      MenuAction(_ProjectEntry.together, withUnread('Live session and AI…'), Icons.groups_outlined)
+    else
+      MenuAction(_ProjectEntry.ai, 'AI helper…', Icons.smart_toy_outlined, enabled: ai != null, hint: 'Not ready yet'),
+  ]);
+  if (pick == null || !context.mounted) return;
+  switch (pick) {
+    case _ProjectEntry.rename:
+      final c = TextEditingController(text: s.project.name);
+      final name = await showDialog<String>(
+        context: context, animationStyle: dialogAnimation(context),
+        builder: (context) => AlertDialog(
+          title: const Text('Rename project'),
+          content: TextField(controller: c, autofocus: true, onSubmitted: (v) => Navigator.pop(context, v)),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(context, c.text), child: const Text('Rename')),
+          ],
+        ),
+      );
+      if (name != null && name.trim().isNotEmpty) s.editProject((p) => p.name = name.trim());
+    case _ProjectEntry.branches:
+      await showBranchesSheet(context, s);
+    case _ProjectEntry.copy:
+      await s.duplicateProject();
+    case _ProjectEntry.template:
+      await saveProjectTemplate(context, s);
+    case _ProjectEntry.all:
+      // The Projects page (folders, search, select mode, delete with undo), the same one as Files › Projects.
+      await Navigator.of(context).push(panelRoute<void>(context, (page) => GlassPage(child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(title: const Text('Projects'), backgroundColor: Colors.transparent),
+            body: SafeArea(top: false, child: ProjectLibraryView(state: s, onOpened: () => Navigator.of(page).maybePop())),
+          ))));
+    case _ProjectEntry.create:
+      // Blank or a template; the star picks what the New project shortcut opens.
+      await showProjectTemplates(context, s);
+    case _ProjectEntry.settings:
+      await Navigator.of(context).push(panelRoute<void>(context, (_) => GlassPage(child: SettingsPage(settings: s.settings, state: s,
+          engineProfile: s.hardwareProfile, executionPlan: s.auditionPlan,
+          onEditKeys: keys == null ? null : (c) => keys.showKeyBindings(c), collab: collab))));
+      s.settings.commitLook();
+    case _ProjectEntry.export:
+      // The song and stems, a loop or one-shot, the music video and the .caw project file.
+      await showExportPage(context, s);
+    case _ProjectEntry.together:
+      final which = await showLongPressMenu<_ProjectEntry>(context, at: at, title: 'Live session and AI',
+          layout: MenuLayout.sheetOrPopover, fingerRows: true, actions: [
+        MenuAction(_ProjectEntry.session, withUnread('Live session…'), Icons.groups_outlined),
+        MenuAction(_ProjectEntry.ai, 'AI helper…', Icons.smart_toy_outlined, enabled: ai != null, hint: 'Not ready yet'),
+      ]);
+      if (!context.mounted) return;
+      if (which == _ProjectEntry.session) {
+        await openSessionSheet(context, s);
+      } else if (which == _ProjectEntry.ai && ai != null) {
+        await showAiHelperSheet(context, ai, settings: s.settings);
+      }
+    case _ProjectEntry.ai:
+      if (ai != null) await showAiHelperSheet(context, ai, settings: s.settings);
+    case _ProjectEntry.session:
+      await openSessionSheet(context, s);
+  }
 }
+
+enum _ProjectEntry { rename, branches, copy, template, all, create, settings, export, together, session, ai }
 
 /// The crow mark: a faceted black-glass crow head with a feather sheen, a neon-green beak edge and a pink eye.
 /// Its source drawing is `assets/logo/caw_mark.svg`; the launcher icons are rendered from `caw_icon.svg`.

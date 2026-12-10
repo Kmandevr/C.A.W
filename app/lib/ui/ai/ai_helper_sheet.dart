@@ -35,7 +35,7 @@ Future<void> showAiHelperSheet(BuildContext context, AiConnector connector, {Set
       ),
     );
 
-/// The project menu's line under "AI helper…".
+/// The AI connector's state in one line ("AI helper…").
 String aiHelperSummary(AiConnector? c) => switch (c) {
   null => 'Let an AI app you already use work on this song',
   final c when !c.settings.enabled => 'Off: let an AI app you already use work on this song',

@@ -879,7 +879,7 @@ void main() {
     Future<bool> menuHasSession(WidgetTester tester) async {
       await tester.tap(find.byKey(const ValueKey('project-menu')).first);
       await tester.pumpAndSettle();
-      final has = find.byKey(const ValueKey('project-session')).evaluate().isNotEmpty;
+      final has = find.byKey(const ValueKey('menu-item-Live session and AI…')).evaluate().isNotEmpty;
       await tester.tapAt(const Offset(5, 5));
       await tester.pumpAndSettle();
       return has;

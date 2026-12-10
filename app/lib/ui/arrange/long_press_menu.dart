@@ -94,10 +94,11 @@ List<Object> _rowsOf<T>(List<MenuAction<T>> actions) {
 /// 2026-11-12). It looks and closes the same way: a tap outside, Esc, Back or a choice.
 ///
 /// [layout] picks the long-press list or the kit's sheet or popover; [touch] says a finger opened it (bigger rows
-/// in the popover, no first entry focused), by default whether a hold did.
+/// in the popover, no first entry focused), by default whether a hold did. [fingerRows] gives the kit's popover
+/// 48 dp rows whatever opened it, keeping the keyboard focus a mouse or a key gets (the project menu).
 Future<T?> showLongPressMenu<T>(BuildContext context,
     {required Offset at, required List<MenuAction<T>> actions, LongPressMenuStyle style = LongPressMenuStyle.list,
-    String? title, MenuLayout layout = MenuLayout.nearFinger, bool? touch}) {
+    String? title, MenuLayout layout = MenuLayout.nearFinger, bool? touch, bool fingerRows = false}) {
   final held = HoldToMove._opens;
   HoldToMove._opens = false;
   if (actions.isEmpty) return Future.value(null);
@@ -108,7 +109,7 @@ Future<T?> showLongPressMenu<T>(BuildContext context,
       ? Colors.black.withValues(alpha: 0.45)
       : kit ? Colors.transparent : Colors.black.withValues(alpha: style == LongPressMenuStyle.ring ? 0.25 : 0.08);
   Widget menu() => kit
-      ? _KitMenu<T>(at: at, actions: actions, title: title, sheet: sheet, touch: touch ?? held)
+      ? _KitMenu<T>(at: at, actions: actions, title: title, sheet: sheet, touch: touch ?? held, fingerRows: fingerRows)
       : style == LongPressMenuStyle.ring
           ? _RingMenu<T>(at: at, actions: actions, title: title)
           : _ListMenu<T>(at: at, actions: actions, title: title);
@@ -423,11 +424,12 @@ class _ListMenu<T> extends StatelessWidget {
 
 /// The kit's menu ([MenuLayout.sheetOrPopover]): a glass bottom sheet on a phone, a popover at [at] elsewhere.
 class _KitMenu<T> extends StatefulWidget {
-  const _KitMenu({required this.at, required this.actions, required this.sheet, required this.touch, this.title});
+  const _KitMenu({required this.at, required this.actions, required this.sheet, required this.touch, this.title,
+      this.fingerRows = false});
   final Offset at;
   final List<MenuAction<T>> actions;
   final String? title;
-  final bool sheet, touch;
+  final bool sheet, touch, fingerRows;
 
   static const width = 256.0, row = 38.0, touchRow = 48.0, header = 24.0, numberRow = 104.0, line = 9.0;
 
@@ -447,7 +449,7 @@ class _KitMenuState<T> extends State<_KitMenu<T>> {
 
   bool get _sheet => widget.sheet;
   // Finger-sized rows in the sheet and when a finger opened the popover.
-  double get _row => _sheet || widget.touch ? _KitMenu.touchRow : _KitMenu.row;
+  double get _row => _sheet || widget.touch || widget.fingerRows ? _KitMenu.touchRow : _KitMenu.row;
   double get _side => _sheet ? Space.l : 14;
 
   @override

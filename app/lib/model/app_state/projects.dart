@@ -568,7 +568,7 @@ extension AppStateProjects on AppState {
   /// New project: the template Settings › Projects and export names, else blank (with its tempo and meter).
   Future<void> newProject() async => _switchTo(await _named(newProjectDoc()));
 
-  /// New project from template [t] (the project menu's New from template).
+  /// New project from template [t] (a template picked in the project menu's New project…).
   Future<void> newProjectFromTemplate(TemplateDoc t) async => _switchTo(await _named(projectFromTemplate(t)));
 
   /// [p] with a generated name ("Low Roost") unless Settings › Projects and export turned them off; never a name a
@@ -601,7 +601,7 @@ extension AppStateProjects on AppState {
     return _switchTo(copy);
   }
 
-  /// The project menu's Duplicate: a copy under a new id ([name], else "`<name>` copy"), opened; with [open] false
+  /// The project menu's Save a copy: a copy under a new id ([name], else "`<name>` copy"), opened; with [open] false
   /// (an AI's caw_duplicate_project) it is only saved, and the open project stays. Null when it may not be kept.
   Future<ProjectDoc?> duplicateProject({String? name, bool open = true}) async {
     if (!mayKeepProject) return null;
