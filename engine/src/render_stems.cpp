@@ -346,6 +346,11 @@ bool renderRange(const ProjectSpec& base, const SongRenderRequest& req, const st
             cleanup();
             return false;
         }
+        if (const std::string gone = withdrawnLentId(req.components); !gone.empty()) {  // as recordTo
+            error = withdrawnDuringRender(gone);
+            cleanup();
+            return false;
+        }
         const int n = static_cast<int>(std::min<int64_t>(kChunk, passFrames - done));
         for (size_t i = 1; i < outs.size(); ++i) {
             std::fill_n(outs[i].l.data(), n, 0.0f);

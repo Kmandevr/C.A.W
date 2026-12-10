@@ -4,6 +4,9 @@
 #include "isolation/isolated_module.h"
 #endif
 
+#include <chrono>
+#include <thread>
+
 namespace caw {
 
 namespace {
@@ -386,15 +389,15 @@ void Engine::borrowComponents(const LentComponents& lent) {
 }
 
 ModuleLoadResult Engine::registerForeignComponent(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner,
-                                                  ForeignCreate create, ForeignLend lend) {
+                                                  ForeignCreate create, ForeignLend lend, WithdrawnFlag withdrawn) {
     std::lock_guard<std::mutex> lock(ctl_);
-    return nativeModules_.addForeign(descriptor, std::move(owner), create, lend);
+    return nativeModules_.addForeign(descriptor, std::move(owner), create, lend, std::move(withdrawn));
 }
 
-bool Engine::unregisterForeignComponent(const std::string& id) {
+bool Engine::unregisterForeignComponent(const std::string& id, WithdrawnFlag* keep) {
     std::lock_guard<std::mutex> lock(ctl_);
     drainRetired();
-    return nativeModules_.removeForeign(id);
+    return nativeModules_.removeForeign(id, keep);
 }
 
 bool Engine::componentRegistered(const std::string& id) {
@@ -403,7 +406,15 @@ bool Engine::componentRegistered(const std::string& id) {
 }
 
 bool Engine::idleForeignComponents(bool (*idle)(void* context), void* context) {
-    std::lock_guard<std::mutex> lock(ctl_);
+    // Never waits long for the lock: the plug-in loader calls this on its plug-in thread, which a control call holding
+    // the lock may be waiting on (a deadlock), so a busy lock is tried for a few milliseconds and then left to the
+    // next pump (the latency stays pending: the loader finds it again).
+    std::unique_lock<std::mutex> lock(ctl_, std::try_to_lock);
+    for (int i = 0; i < 10 && !lock.owns_lock(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        lock.try_lock();
+    }
+    if (!lock.owns_lock()) return false;
     if (!idle || !idle(context)) return false;
     std::map<std::string, std::vector<std::string>> warnings;
     updateCompensation(warnings);  // a hosted plug-in reported a new latency: every route moves to stay in time

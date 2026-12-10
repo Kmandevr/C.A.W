@@ -724,7 +724,7 @@ ModuleLoadResult ModuleRegistry::registerIsolated(const std::string& path, std::
 }
 
 ModuleLoadResult ModuleRegistry::addForeign(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner,
-                                            ForeignCreate create, ForeignLend lend) {
+                                            ForeignCreate create, ForeignLend lend, WithdrawnFlag withdrawn) {
     const std::string id(descriptor.id);
     if (!owner || !create)
         return {false, ModuleLoadError::InvalidArgument, id, "A foreign component needs an owner and a create function."};
@@ -744,6 +744,7 @@ ModuleLoadResult ModuleRegistry::addForeign(const ModuleDescriptor& descriptor, 
         registration.foreignOwner = std::shared_ptr<void>(holder, holder->get());
         registration.foreignCreate = create;
         registration.foreignLend = lend;
+        registration.withdrawn = std::move(withdrawn);
         registrations_.push_back(std::move(registration));
     } catch (const std::bad_alloc&) {
         return {false, ModuleLoadError::LoadFailed, id, "Out of memory while registering the foreign component."};
@@ -751,12 +752,13 @@ ModuleLoadResult ModuleRegistry::addForeign(const ModuleDescriptor& descriptor, 
     return {true, ModuleLoadError::None, id, {}};
 }
 
-bool ModuleRegistry::removeForeign(std::string_view id) {
+bool ModuleRegistry::removeForeign(std::string_view id, WithdrawnFlag* keep) {
     for (auto it = registrations_.begin(); it != registrations_.end(); ++it) {
         if (!it->descriptor || it->descriptor->id != id) continue;
         // Only a foreign entry, and only once the registration's own reference is the only one: no instance lives.
         if (!it->foreignCreate || it->isolated || it->foreignOwner.use_count() != 1) return false;
-        if (it->withdrawn) it->withdrawn->store(true, std::memory_order_release);  // renders that borrowed it refuse it
+        if (keep) *keep = it->withdrawn;  // the caller decides (a removal it may still undo)
+        else if (it->withdrawn) it->withdrawn->store(true, std::memory_order_release);  // renders that borrowed it refuse it
         registrations_.erase(it);
         return true;
     }
@@ -837,6 +839,19 @@ LentComponents ModuleRegistry::lend(const std::vector<std::string>& ids) const {
     }
     if (out.empty()) return {};
     return std::make_shared<const std::vector<ModuleRegistration>>(std::move(out));
+}
+
+std::string withdrawnLentId(const LentComponents& lent) noexcept {
+    if (!lent) return {};
+    for (const ModuleRegistration& r : *lent)
+        if (r.descriptor && r.withdrawn && r.withdrawn->load(std::memory_order_acquire)) {
+            try {
+                return std::string(r.descriptor->id);
+            } catch (...) {
+                return "?";
+            }
+        }
+    return {};
 }
 
 void ModuleRegistry::borrow(const LentComponents& lent) {

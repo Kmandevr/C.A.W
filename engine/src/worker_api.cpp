@@ -196,6 +196,7 @@ void execute(void* raw) noexcept {
         if (item->kind == TaskKind::Song) {
             char* output = cawRenderSongLent(item->projectJson.c_str(), item->request.c_str(), &state->progress,
                                              &state->cancel, item->lent);
+            item->lent.reset();  // the render engine is gone: let the lent entries go before a waiter sees the end
             const std::string text = output ? output : "";
             caw_free(output);
             caw::Json parsed;
@@ -217,6 +218,7 @@ void execute(void* raw) noexcept {
         char error[512] = {};
         const int32_t code = cawRenderLent(item->projectJson.c_str(), &item->options, item->outPath.c_str(),
                                            &state->progress, &state->cancel, error, sizeof(error), item->lent);
+        item->lent.reset();  // as for Song: released before finish()
         state->resultCode.store(code, std::memory_order_relaxed);
         if (code != 0) {
             std::lock_guard<std::mutex> lock(state->mutex);
@@ -226,6 +228,7 @@ void execute(void* raw) noexcept {
         }
         finish(state, State::Succeeded);
     } catch (...) {
+        item->lent.reset();
         try {
             std::lock_guard<std::mutex> lock(state->mutex);
             state->error = "native worker job failed unexpectedly";

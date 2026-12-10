@@ -122,6 +122,13 @@ struct ModuleRegistration {
 // A live engine's loaded components lent to an offline render's engine (ModuleRegistry::lend and borrow): copies of
 // their registrations, each sharing its library or isolated description, so the libraries stay loaded while it lives.
 using LentComponents = std::shared_ptr<const std::vector<ModuleRegistration>>;
+// A registration's withdrawn flag (ModuleRegistration::withdrawn), handed back by removeForeign and restored by
+// addForeign when a removal is rolled back.
+using WithdrawnFlag = std::shared_ptr<std::atomic<bool>>;
+
+// The id of the first of `lent` withdrawn since it was lent (Blocked, trust changed or forgotten, unloaded); empty
+// when none. Any thread: a render checks it between chunks and fails "not loaded" (API 60).
+std::string withdrawnLentId(const LentComponents& lent) noexcept;
 
 class ModuleRegistry {
 public:
@@ -166,13 +173,16 @@ public:
     // its own bookkeeping). Refused: a null owner or create (InvalidArgument), an invalid
     // descriptor or an id in the reserved org.caw. namespace (InvalidDescriptor), an id already registered
     // (DuplicateId). Control thread only, under the lock that guards the registry (Engine::ctl_).
-    // `lend` (API 60; null: never lent) is how lend() lends the entry to an offline render (ForeignLend).
+    // `lend` (API 60; null: never lent) is how lend() lends the entry to an offline render (ForeignLend). `withdrawn`:
+    // the flag removeForeign handed back, when a removal is undone (a withheld entry stays withheld, and copies lent
+    // before keep following it); null starts without one.
     ModuleLoadResult addForeign(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner, ForeignCreate create,
-                                ForeignLend lend = nullptr);
+                                ForeignLend lend = nullptr, WithdrawnFlag withdrawn = nullptr);
     // Removes a foreign registration: false while an instance still holds it, or a render still holds a lent copy
     // sharing its owner, or for another kind of entry (an Isolated load's included: unload removes that). Renders that
-    // borrowed it before then make no new instance of it, as after unload.
-    bool removeForeign(std::string_view id);
+    // borrowed it before then make no new instance of it, as after unload. With `keep`, its withdrawn flag is handed
+    // back there instead of set: the caller sets it once the removal stands, or gives it back to addForeign.
+    bool removeForeign(std::string_view id, WithdrawnFlag* keep = nullptr);
     // Unloads a loaded library's component, Trusted or Isolated (never another foreign registration); false while a
     // created processor holds it.
     bool unload(std::string_view id);

@@ -13,10 +13,11 @@
 // Threads: the loader owns one plug-in main thread (made at the first load). Opening, creating, activating,
 // deactivating, state, idle work and destroying an instance, and closing the file, all run there; a caller on any
 // other thread waits for it. process() and reset() run on the caller's (audio) thread, unchanged. The plug-in
-// thread never takes the engine's control lock, so a control-thread caller holding it can wait for it. A plug-in's
-// main-thread requests (CLAP's request_callback, VST3's restarts) are served there every 50 ms; idle() is the
-// control thread's pump: the same idle work without the control lock, then, when a latency changed, the
-// descriptors and the delay compensation under it (Engine::idleForeignComponents).
+// thread never waits for the engine's control lock (it only tries it, in idle()), so a control-thread caller holding
+// it can wait for the plug-in thread. A live plug-in's main-thread requests (CLAP's request_callback, VST3's
+// restarts) are served there every 50 ms; idle() is the control thread's pump: the same idle work without the
+// control lock, then, when a latency changed, the descriptors and the delay compensation under it, taken on the
+// plug-in thread (Engine::idleForeignComponents).
 //
 // Loading from what was scanned: on Linux the binary and every scanned library something in the bundle needs are
 // opened as /proc/self/fd/N (glibc then matches the binary's needed libraries by soname to those already loaded);
@@ -39,7 +40,10 @@
 // the entry's owner: the file stays open while the render holds it (unload is refused meanwhile; the render survives
 // the loader and the live engine), and the render's instances are made, activated, given state and destroyed on this
 // loader's plug-in thread, processed on the render's thread, and read their latency at activate and after a state
-// load (the pump leaves them out). An Isolated plug-in's loan is a description of its own (copyIsolatedComponent):
+// load. Their idle work runs only after a state load, until the plug-in asks nothing more for 20 ms (at most 3 s;
+// kSettleQuiet), never on the 50 ms clock nor in the pump, so a render does not depend on wall-clock timing. A render
+// checks its loans between 512-frame chunks: one withdrawn meanwhile (the user Blocked it) fails it "not loaded"
+// (withdrawnLentId). An Isolated plug-in's loan is a description of its own (copyIsolatedComponent):
 // each render instance gets its own host, under the exports' cap.
 //
 // Only built with CMake CAW_PLUGIN_HOSTING (CAW_PLUGIN_LOADER is then defined for everything linking caw_core); the
@@ -117,12 +121,18 @@ public:
     // SHA-256), all or none: refused while any instance of one of them lives, or an offline render holds a Trusted one
     // lent (API 60). The file closes with the last instance or loan (here, when none lives).
     PluginUnloadResult unload(const std::string& pathOrSha256);
-    // The control thread's pump: every live instance's idle work on the plug-in thread, under the engine's control
-    // lock, then the delay compensation again when a latency changed. Returns how many instances' latency changed.
+    // The control thread's pump: every live instance's idle work on the plug-in thread (without the engine's control
+    // lock), then, when a latency changed, the descriptors' latencies and the delay compensation under that lock,
+    // which the plug-in thread takes only if it is free within a few milliseconds (else the next pump does it): the
+    // pump never holds the lock while it waits for the plug-in thread. A render's (lent) instances are left out.
+    // Returns how many instances' latency changed.
     uint32_t idle();
 
-    // Tests: live instances of every file this loader opened (they may outlive the loader).
+    // Tests only: instances alive of every file this loader opened, a render's (lent) ones included (they may outlive
+    // the loader).
     std::size_t liveInstances() const;
+    // Tests only: the plug-in thread sleeps `ms` before running the task after the next `skipTasks` ones (any loader's).
+    static void stallPluginThreadForTest(int skipTasks, uint32_t ms) noexcept;
 
     struct Impl;
 

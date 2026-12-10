@@ -1,5 +1,6 @@
 // Exports of a project that uses a native component the live engine loaded (the export gap, API 58).
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -425,6 +426,52 @@ TEST(a_borrowed_component_withheld_since_reads_as_not_loaded) {
     CHECK(!ok(refused) && refused.find("is not loaded") != std::string::npos);
 }
 
+namespace {
+
+// A long Free export of `project` with the live engine, lending `allowed`; once it has rendered a while, the user
+// Blocks `withheld` (the app calls caw_engine_withhold_component). The job's outcome.
+JobOutcome withholdMidRender(CawEngine* live, const std::vector<const char*>& allowed, const char* project,
+                             const char* withheld, const std::string& dir) {
+    CawWorkerPool* pool = caw_worker_pool_create(1);
+    CawRenderOptions opts{};
+    opts.kind = CAW_EXPORT_FREE;
+    opts.sample_rate = 48000;
+    opts.seconds = 300;
+    const std::string out = dir + "/long.wav";
+    CawJob* job = caw_worker_pool_submit_render_with_engine(pool, live, allowed.data(),
+                                                            static_cast<int32_t>(allowed.size()), project, &opts,
+                                                            out.c_str(), CAW_JOB_OFFLINE);
+    CawJobStatus st{};
+    st.struct_size = sizeof st;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+    do {  // rendering (its progress moved): its instances are built and playing
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        caw_job_get_status(job, &st);
+    } while (st.state != CAW_JOB_SUCCEEDED && st.state != CAW_JOB_FAILED && st.progress == 0 &&
+             std::chrono::steady_clock::now() < deadline);
+    CHECK_EQ(st.state, int32_t{CAW_JOB_RUNNING});
+    CHECK_EQ(caw_engine_withhold_component(live, withheld), 1);
+    const JobOutcome o = finish(job);
+    caw_worker_pool_destroy(pool);
+    return o;
+}
+
+}  // namespace
+
+// The user Blocks a component while an export that borrowed it renders: the render stops at its next chunk and fails
+// "not loaded" (Trusted: its code would otherwise keep running in this process until the export ends).
+TEST(a_component_withheld_mid_render_fails_the_render_not_loaded) {
+    CawEngine* live = liveEngineWithGain(CAW_NATIVE_TRUST_TRUSTED);
+    if (!live) return;
+    const std::string dir = tempDir("withhold-mid");
+    const JobOutcome o = withholdMidRender(live, {kGain}, kProject, kGain, dir);
+    CHECK_EQ(o.state, int32_t{CAW_JOB_FAILED});
+    CHECK(o.error.find("is not loaded") != std::string::npos);
+    CHECK(o.error.find("during the render") != std::string::npos);
+    caw_engine_destroy(live);
+    std::filesystem::remove_all(dir);
+}
+
 #if CAW_ISOLATED_HOST
 // An Isolated component stays isolated in the export: each instance in a host of its own, which the offline render
 // waits for block by block, so the file is the same every time and matches the Trusted render.
@@ -620,10 +667,13 @@ CawEngine* liveEngineWithPlugins(int32_t trust) {
     return e;
 }
 
-ProjectSpec pluginProject() {
+// kPluginProject, the delay's state replaced by `state` (base64).
+ProjectSpec pluginProject(const char* state = nullptr) {
+    std::string json = kPluginProject;
+    if (state) json.replace(json.find("LAEAAA=="), 8, state);
     ProjectSpec p;
     std::string error;
-    CHECK(parseProject(kPluginProject, p, error));
+    CHECK(parseProject(json, p, error));
     return p;
 }
 
@@ -684,6 +734,93 @@ TEST(a_borrowed_trusted_plugin_compensates_the_latency_its_state_sets) {
     CHECK_EQ(loader.liveInstances(), size_t{2});  // the render's instances, on the loader's plug-in thread
     const std::vector<float> a = runOffline(offline);
     CHECK(peaks(a).first > 0.1);
+}
+
+// A plug-in that reports the latency its state set only after several main-thread callbacks (the fixture's second
+// state word: 8 rounds) is still compensated in the render: a lent instance's idle work runs after its state load
+// until it asks nothing more (kSettleQuiet), not once. One that never stops asking is given up on at kSettleLimit (3 s):
+// the render builds with the latency it has then.
+TEST(a_borrowed_plugin_whose_latency_settles_over_several_callbacks_is_compensated) {
+    Engine live(48000);
+    PluginLoader loader(live);
+    CHECK(loader.load(CAW_LOADER_DELAY, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    const LentComponents lent = live.lendLoadedComponents({kPluginDelay, kPluginGain});
+    {
+        Engine offline(48000);
+        offline.borrowComponents(lent);
+        CHECK(ok(offline.setProjectOffline(pluginProject("LAEAAAgAAAA="))));  // 300 frames, after 8 callbacks
+        CHECK_EQ(offline.layerLatency("t"), int64_t{300});
+    }
+    Engine endless(48000);
+    endless.borrowComponents(lent);
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(ok(endless.setProjectOffline(pluginProject("LAEAAP////8="))));  // asks for callbacks for ever
+    const auto took = std::chrono::steady_clock::now() - start;
+    CHECK(took >= std::chrono::milliseconds(2900) && took < std::chrono::seconds(20));
+    CHECK_EQ(endless.layerLatency("t"), int64_t{0});
+}
+
+// The live pump never holds the engine's control lock while it waits for the plug-in thread: with that thread slow
+// (a render's plug-in call, here a stall before the pump's second task), a live control call still returns at once,
+// and the latency is compensated once the thread gets to it.
+TEST(a_slow_plugin_thread_never_blocks_the_live_engines_control_calls) {
+    Engine live(48000);
+    PluginLoader loader(live);
+    CHECK(loader.load(CAW_LOADER_DELAY, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    CHECK(ok(live.setProject(pluginProject())));
+    CHECK_EQ(live.layerLatency("t"), int64_t{0});  // the delay's 300 frames are not pumped yet
+    PluginLoader::stallPluginThreadForTest(1, 800);
+    std::atomic<uint32_t> changed{0};
+    std::thread pump([&] { changed = loader.idle(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));  // the pump waits for its stalled second task
+    const auto start = std::chrono::steady_clock::now();
+    const int64_t during = live.layerLatency("t");
+    const auto took = std::chrono::steady_clock::now() - start;
+    pump.join();
+    PluginLoader::stallPluginThreadForTest(-1, 0);
+    CHECK(took < std::chrono::milliseconds(300));
+    CHECK_EQ(during, int64_t{0});
+    CHECK(changed.load() > 0);
+    CHECK_EQ(live.layerLatency("t"), int64_t{300});
+}
+
+// The user Blocks a plug-in while an export that borrowed it renders: the render stops at its next chunk and fails
+// "not loaded", as for a component.
+TEST(a_plugin_withheld_mid_render_fails_the_render_not_loaded) {
+    CawEngine* live = liveEngineWithPlugins(CAW_NATIVE_TRUST_TRUSTED);
+    if (!live) return;
+    const std::string dir = tempDir("plugin-withhold-mid");
+    const JobOutcome o = withholdMidRender(live, {kPluginDelay, kPluginGain}, kPluginProject, kPluginDelay, dir);
+    CHECK_EQ(o.state, int32_t{CAW_JOB_FAILED});
+    CHECK(o.error.find("is not loaded") != std::string::npos);
+    CHECK(o.error.find("during the render") != std::string::npos);
+    caw_engine_destroy(live);
+    std::filesystem::remove_all(dir);
+}
+
+// An unload refused part way (one plug-in of the file still plays) puts back the ones it removed with their withdrawn
+// flags: a plug-in the user Blocked stays withheld, never lent again.
+TEST(an_unload_refused_part_way_keeps_a_withheld_plugin_withheld) {
+    Engine live(48000);
+    PluginLoader loader(live);
+    CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    ProjectSpec playing;
+    std::string error;
+    CHECK(parseProject(R"({"caw_project":1,"bpm":120,"loop_bars":1,
+        "modules":[{"id":"hold","source":"---\nkind: pattern\nlength: 16\n---\n0 C4 4 1\n"}],
+        "layers":[{"id":"t","name":"T","pattern":"hold",
+          "instrument":{"id":"org.caw.test.osc","params":{"mode":1,"shape":0,"level":0.5}},
+          "components":[{"id":"org.example.caw-loader.invert"}]}]})",
+                       playing, error));
+    CHECK(ok(live.setProject(playing)));  // the invert plays: the file's unload is refused at it
+    CHECK(live.lendLoadedComponents({kPluginGain}));  // lendable until the user Blocks it
+    CHECK(live.withholdNativeComponent(kPluginGain));
+    const PluginUnloadResult refused = loader.unload(CAW_LOADER_FIXTURE);  // the gain goes, then the invert refuses
+    CHECK(!refused.ok && refused.error == PluginLoadError::InUse);
+    CHECK(live.componentRegistered(kPluginGain));  // put back
+    CHECK(!live.lendLoadedComponents({kPluginGain}));  // still withheld
 }
 
 // Unloading a plug-in while a render holds it is refused (the file stays open for the render, as a Trusted

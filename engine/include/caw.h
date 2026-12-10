@@ -270,7 +270,8 @@ extern "C" {
    stays open until the render ends, and caw_engine_unload_plugin of it is refused meanwhile) and Isolated (each render
    instance in a host of its own, under the exports' cap). caw_engine_withhold_component also takes a plug-in's id:
    the host must call it when the user Blocks a plug-in file (or changes or forgets its trust), and the allow-list
-   names a plug-in's ids only while its file is trusted. Nothing else changes. */
+   names a plug-in's ids only while its file is trusted. A render playing a component or plug-in withheld meanwhile
+   fails "not loaded" at its next 512-frame chunk. Nothing else changes. */
 #define CAW_API_VERSION 60
 /* The component index that names a layer's native instrument rather than one of its "components". */
 #define CAW_INSTRUMENT_INDEX 0xFFFFFFFFu
@@ -1222,7 +1223,8 @@ CAW_API CawJob* caw_worker_pool_submit_song_with_engine(CawWorkerPool* pool, Caw
 /* API 58: the user withdrew loaded component component_id (Blocked it, or changed or forgot its trust; since API 60
    also a hosted plug-in's id, for each plug-in of a file the user Blocked). It is never
    lent again (a job that starts later fails "not loaded" even if its allow-list names it), and a render that borrowed
-   it before makes no new instance of it (its next build fails "not loaded"). The live engine keeps it loaded for
+   it before makes no new instance of it (its next build fails "not loaded"); since API 60 a render already playing it
+   stops at its next 512-frame chunk and fails "not loaded" too. The live engine keeps it loaded for
    the instances its project plays; a load of it again (replace) makes it lendable. Unloading a component withdraws
    it the same way (and so does caw_engine_unload_plugin). Returns 1 when a loaded component or plug-in has that id,
    else 0. */

@@ -99,6 +99,11 @@ bool recordTo(const ProjectSpec& p, int sr, const LentComponents& lent, int64_t 
             error = "cancelled";
             return false;
         }
+        // A component or plug-in the user withdrew since the render borrowed it (Blocked) stops playing here.
+        if (const std::string gone = withdrawnLentId(lent); !gone.empty()) {
+            error = withdrawnDuringRender(gone);
+            return false;
+        }
         const int n = static_cast<int>(std::min<int64_t>(kChunk, total - done));
         eng.process(l, r, n);
         int kept = 0;
@@ -443,6 +448,10 @@ void explainOfflineBuildFailure(std::string& error) {
 #else
     (void)error;
 #endif
+}
+
+std::string withdrawnDuringRender(const std::string& id) {
+    return "native component '" + id + "' is not loaded: it was withdrawn (Blocked, or its trust changed) during the render";
 }
 
 LentComponents lentNamedBy(const ProjectSpec& project, const LentComponents& lent) {
