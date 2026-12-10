@@ -1,4 +1,5 @@
 // Installed plug-ins: folder discovery (CLAP files, VST3 bundles and their moduleinfo.json), the cache of what each file held, the per-file trust and load, and the effect browser's plug-in rows.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:caw/engine/engine.dart';
@@ -141,7 +142,7 @@ void main() {
       final lib = PluginLibrary(
         cache: PluginCache(File(p('cache.json'))),
         trust: NativeTrustStore(File(p('trust.json'))),
-        load: (path, {required format, required trust}) async {
+        load: (path, {required format, required trust, sha256}) async {
           requests.add((path, trust));
           return _loaded(const [_fx, _synth]);
         },
@@ -169,7 +170,7 @@ void main() {
     test('the choice is per exact file; a failed Isolated load drops it so it is asked again', () async {
       final trust = NativeTrustStore(File(p('trust.json')));
       final lib = PluginLibrary(cache: PluginCache(null), trust: trust,
-          load: (path, {required format, required trust}) async =>
+          load: (path, {required format, required trust, sha256}) async =>
               const PluginLoadResult(ok: false, error: 'the isolated host refused it'));
       await lib.ready();
       final f = PluginFile(path: p('X.clap'), format: PluginFormat.clap, size: 1, modified: 1);
@@ -186,7 +187,7 @@ void main() {
       final s = AppState(settings: Settings());
       addTearDown(s.dispose);
       final lib = PluginLibrary(cache: PluginCache(null),
-          load: (path, {required format, required trust}) async => _loaded(const [_fx]));
+          load: (path, {required format, required trust, sha256}) async => _loaded(const [_fx]));
       s.plugins = lib;
       lib.problems['com.acme.delay'] = (PluginProblem.needsTrust, '');
       expect(s.nativeEffectState('com.acme.delay'), NativeEffectState.needsTrust);
@@ -204,6 +205,145 @@ void main() {
     });
   });
 
+  group('loading', () {
+    PluginFile fileAt(String path) {
+      File(path)
+        ..createSync(recursive: true)
+        ..writeAsStringSync('x');
+      final st = File(path).statSync();
+      return PluginFile(path: path, format: PluginFormat.clap, size: st.size, modified: st.modified.millisecondsSinceEpoch);
+    }
+
+    test('two loads of one path at once make one engine load; the engine\'s "already loaded" keeps the choice', () async {
+      var calls = 0;
+      final gate = Completer<PluginLoadResult>();
+      final trust = NativeTrustStore(File(p('trust.json')));
+      final lib = PluginLibrary(cache: PluginCache(null), trust: trust,
+          load: (path, {required format, required trust, sha256}) {
+            calls++;
+            return gate.future;
+          });
+      await lib.ready();
+      final f = fileAt(p('One.clap'));
+      await lib.remember(f.path, 'sha1', NativeComponentTrust.isolated);
+      final a = lib.loadFile(f, NativeComponentTrust.isolated, sha256: 'sha1');
+      final b = lib.loadFile(f, NativeComponentTrust.isolated, sha256: 'sha1');
+      gate.complete(const PluginLoadResult(ok: true, sha256: 'SHA1', plugins: [_fx]));
+      expect(((await a).ok, (await b).ok), (true, true));
+      expect(calls, 1);
+      expect((await lib.loadFile(f, NativeComponentTrust.isolated, sha256: 'sha1')).ok, isTrue);
+      expect(calls, 1, reason: 'loaded: answered at once');
+      expect(lib.decide(f.path, 'sha1'), NativeComponentTrust.isolated);
+
+      // A library that didn't load it meets the engine's ALREADY_LOADED: what the cache knows stands, the choice too.
+      final cache = PluginCache(null)..remember(f, const [CachedPlugin(id: 'com.acme.delay', name: 'Acme Delay')]);
+      final other = PluginLibrary(cache: cache, trust: trust,
+          load: (path, {required format, required trust, sha256}) async =>
+              const PluginLoadResult(ok: false, error: 'already loaded', errorCode: 16));
+      final r = await other.loadFile(f, NativeComponentTrust.isolated, sha256: 'sha1');
+      expect(r.ok, isTrue);
+      expect(other.loaded.keys, ['com.acme.delay']);
+      expect(trust.decide('plugin:${f.path}', 'sha1'), NativeComponentTrust.isolated);
+      lib.dispose();
+      other.dispose();
+    });
+
+    test('a file whose bytes changed is refused, its choice kept, and its project plug-in asks again', () async {
+      final trust = NativeTrustStore(File(p('trust.json')));
+      final asked = <String?>[];
+      var answer = 'other';
+      final f = fileAt(p('Changed.clap'));
+      final cache = PluginCache(null)..remember(f, const [CachedPlugin(id: 'com.acme.delay', name: 'Acme Delay')]);
+      final lib = PluginLibrary(cache: cache, trust: trust,
+          scan: (path, {required format}) async => const ComponentScan(ok: true, sha256: 'sha1'),
+          load: (path, {required format, required trust, sha256}) async {
+            asked.add(sha256);
+            return answer == 'refused'
+                ? const PluginLoadResult(ok: false, error: 'the binary\'s SHA-256 differs: scan it again', errorCode: 4)
+                : PluginLoadResult(ok: true, sha256: answer, plugins: const [_fx]);
+          });
+      await lib.ready();
+      await lib.remember(f.path, 'sha1', NativeComponentTrust.isolated);
+      final r = await lib.loadFile(f, NativeComponentTrust.isolated, sha256: 'sha1');
+      expect((r.ok, r.errorCode), (false, PluginLibrary.fileChangedCode));
+      expect(asked, ['sha1'], reason: 'the approved hash goes to the engine');
+      expect(lib.loaded, isEmpty);
+      expect(lib.decide(f.path, 'sha1'), NativeComponentTrust.isolated, reason: 'not withdrawn');
+
+      answer = 'refused';
+      final s = AppState(settings: Settings());
+      addTearDown(s.dispose);
+      s.project = ProjectDoc(id: 'p', name: 'n', layers: [
+        LayerDoc(id: 'a', name: 'A', color: 0, components: [ComponentUseDoc('com.acme.delay')]),
+      ]);
+      s.plugins = lib;
+      await s.loadProjectPlugins();
+      expect(lib.problems['com.acme.delay'], (PluginProblem.needsTrust, PluginLibrary.fileChanged));
+      expect(lib.decide(f.path, 'sha1'), NativeComponentTrust.isolated);
+      lib.dispose();
+    });
+
+    test('opening a project clears the last one\'s problems', () async {
+      final f = fileAt(p('Proj.clap'));
+      final cache = PluginCache(null)..remember(f, const [CachedPlugin(id: 'com.acme.delay', name: 'Acme Delay')]);
+      final lib = PluginLibrary(cache: cache, trust: NativeTrustStore(File(p('trust.json'))),
+          scan: (path, {required format}) async => const ComponentScan(ok: true, sha256: 'sha1'),
+          load: (path, {required format, required trust, sha256}) async => _loaded(const [_fx]));
+      final s = AppState(settings: Settings());
+      addTearDown(s.dispose);
+      s.plugins = lib;
+      lib.problems['old.project.plugin'] = (PluginProblem.blocked, '');
+      s.project = ProjectDoc(id: 'p', name: 'n', layers: [
+        LayerDoc(id: 'a', name: 'A', color: 0, components: [ComponentUseDoc('com.acme.delay'), ComponentUseDoc('not.known')]),
+      ]);
+      await s.loadProjectPlugins();
+      expect(lib.problems, {'com.acme.delay': (PluginProblem.needsTrust, '')});
+      lib.dispose();
+    });
+
+    test('the idle pump runs only while the open project uses a loaded plug-in and the app is in front', () async {
+      final s = AppState(settings: Settings());
+      addTearDown(s.dispose);
+      s.project = ProjectDoc(id: 'p', name: 'n', layers: [LayerDoc(id: 'a', name: 'A', color: 0)]);
+      final lib = PluginLibrary(cache: PluginCache(null), idle: () async => 0,
+          load: (path, {required format, required trust, sha256}) async => _loaded(const [_fx]));
+      s.plugins = lib;
+      await lib.loadFile(PluginFile(path: '/x.clap', format: PluginFormat.clap, size: 1, modified: 1),
+          NativeComponentTrust.trusted);
+      expect(lib.idleRunning, isFalse, reason: 'loaded, but the project uses none');
+      s.project.layers.first.components.add(ComponentUseDoc('com.acme.delay'));
+      lib.updateIdle();
+      expect(lib.idleRunning, isTrue);
+      s.foreground.value = false;
+      expect(lib.idleRunning, isFalse, reason: 'in the background');
+      s.foreground.value = true;
+      expect(lib.idleRunning, isTrue);
+      s.project.layers.first.components.clear();
+      lib.updateIdle();
+      expect(lib.idleRunning, isFalse);
+      lib.dispose();
+      s.project.layers.first.components.add(ComponentUseDoc('com.acme.delay'));
+      lib.updateIdle();
+      expect(lib.idleRunning, isFalse, reason: 'never again after dispose');
+    });
+
+    test('a star on a file moves to its plug-ins on load; a long path keeps a short key', () async {
+      final s = AppState(settings: Settings());
+      addTearDown(s.dispose);
+      final lib = PluginLibrary(cache: PluginCache(null),
+          load: (path, {required format, required trust, sha256}) async => _loaded(const [_fx, _synth]));
+      s.plugins = lib;
+      final long = '/${'deep/' * 120}Acme.clap';
+      expect(pluginFileKey(long).length, lessThan(400));
+      final f = PluginFile(path: long, format: PluginFormat.clap, size: 1, modified: 1);
+      s.filesFavourites.keys.add(pluginFileKey(long));
+      await s.loadPluginFile(f, NativeComponentTrust.trusted);
+      expect(s.filesFavourites.keys, containsAll(['plugin:com.acme.delay', 'plugin:com.acme.synth']));
+      expect(s.filesFavourites.keys, isNot(contains(pluginFileKey(long))));
+      lib.dispose();
+    });
+  });
+
   group('browser', () {
     late AppState s;
     late PluginLibrary lib;
@@ -213,7 +353,7 @@ void main() {
       s.project = ProjectDoc(id: 'p', name: 'n', layers: [LayerDoc(id: 'a', name: 'Track', color: 0)]);
       s.nativeCatalog = const [];
       lib = PluginLibrary(cache: PluginCache(null),
-          load: (path, {required format, required trust}) async => _loaded(const [_fx, _synth]));
+          load: (path, {required format, required trust, sha256}) async => _loaded(const [_fx, _synth]));
       s.plugins = lib;
     });
     tearDown(() {
@@ -243,7 +383,7 @@ void main() {
       lib.files = [fresh, acme];
       await lib.loadFile(acme, NativeComponentTrust.trusted);
       await open(tester);
-      expect(find.byKey(const ValueKey('fx-browser-Plug-ins-pluginfile:/plugins/Fresh.clap')), findsOneWidget);
+      expect(find.byKey(ValueKey('fx-browser-Plug-ins-${pluginFileKey('/plugins/Fresh.clap')}')), findsOneWidget);
       expect(find.text('Fresh'), findsOneWidget);
       expect(find.text('CLAP plug-in'), findsOneWidget);
       expect(find.byKey(const ValueKey('fx-browser-Plug-ins-plugin:com.acme.delay')), findsOneWidget);
@@ -266,6 +406,23 @@ void main() {
       expect(drag, isNotNull);
       expect((drag!.kind, drag.id, drag.instrument), (AssetKind.nativeEffect, 'com.acme.delay', false));
       expect(s.effectRecents.ids.first, 'com.acme.delay', reason: 'recently used, like a built-in');
+    });
+
+    testWidgets('a plug-in\'s own row whose file no longer holds it says so and adds nothing', (tester) async {
+      final cache = PluginCache(null)..remember(acme, const [CachedPlugin(id: 'com.acme.gone', name: 'Gone FX')]);
+      final gone = PluginLibrary(cache: cache,
+          scan: (path, {required format}) async => const ComponentScan(ok: true, sha256: 'ab'),
+          load: (path, {required format, required trust, sha256}) async => _loaded(const [_fx, _synth]));
+      gone.files = [acme];
+      s.plugins = gone;
+      final picked = await open(tester);
+      await tester.tap(find.text('Gone FX'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('trust-trusted')));  // the first pick asks how it runs
+      await tester.pumpAndSettle();
+      expect(picked(), isNull, reason: 'no other plug-in is added in its place');
+      expect(find.text('Gone FX is no longer in its file.'), findsOneWidget);
+      gone.dispose();
     });
 
     testWidgets('the instrument picker lists plug-in instruments and files not loaded yet, not effects', (tester) async {

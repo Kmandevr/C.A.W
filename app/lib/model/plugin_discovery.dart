@@ -259,10 +259,11 @@ class PluginCache {
   static const maxFiles = 2000;
   static const maxPlugins = 128;
 
+  /// Reads the file in place of what is held; without a file (in memory only) what is held stays.
   Future<void> load() async {
-    _files.clear();
     final f = file;
     if (f == null) return;
+    _files.clear();
     try {
       if (!await f.exists() || await f.length() > maxBytes) return;
       loadText(await f.readAsString());

@@ -617,7 +617,9 @@ class _NativeEffectCard extends StatelessWidget {
     final pluginLoad = state.plugins.loaded[use.id];
     switch (status) {
       case NativeEffectState.needsTrust when plugin:
-        return note('A plug-in on this device: choose how it runs', buttons: [
+        return note(state.plugins.problems[use.id]?.$2 == PluginLibrary.fileChanged
+            ? 'Its file changed since you chose: choose how it runs'
+            : 'A plug-in on this device: choose how it runs', buttons: [
           TextButton(onPressed: () => askProjectPluginTrust(context, state, use.id), child: const Text('Choose')),
         ]);
       case NativeEffectState.blocked when plugin:

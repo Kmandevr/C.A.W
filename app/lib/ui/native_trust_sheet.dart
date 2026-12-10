@@ -93,39 +93,43 @@ Future<void> askNativeTrust(BuildContext context, AppState state, CppComponentDo
   await state.decideNativeTrust(component, trust: choice);
 }
 
-/// Gets plug-in [file] loaded for the browser: at once when it is loaded already; else the engine's static scan,
-/// the trust sheet when this exact file has no choice yet (remembered), then the load under that choice. Returns
-/// what the file holds, or null (closed, Blocked or failed: a line says why).
-Future<List<CachedPlugin>?> askPluginLoad(BuildContext context, AppState state, PluginFile file) async {
+/// Gets plug-in [file] loaded for the browser: at once when it is loaded already; else the engine's static scan
+/// ([scan] when the caller has one), the trust sheet when this exact file has no choice yet or [askAgain] (the choice
+/// is remembered and saved), then the load for exactly those bytes. Returns what the file holds, or null (closed,
+/// Blocked or failed: a line says why).
+Future<List<CachedPlugin>?> askPluginLoad(BuildContext context, AppState state, PluginFile file,
+    {ComponentScan? scan, bool askAgain = false}) async {
   final lib = state.plugins;
   if (lib.isLoaded(file.path)) return lib.loadedFrom(file.path);
   void say(String text) => ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
   final name = file.displayName;
-  ComponentScan scan;
-  try {
-    await lib.ready();
-    scan = await lib.scanFile(file);
-  } catch (e) {
-    scan = ComponentScan(ok: false, error: '$e');
+  var s = scan;
+  if (s == null) {
+    try {
+      await lib.ready();
+      s = await lib.scanFile(file);
+    } catch (e) {
+      s = ComponentScan(ok: false, error: '$e');
+    }
   }
   if (!context.mounted) return null;
-  if (!scan.ok || scan.sha256.isEmpty) {
-    say('Could not read $name${scan.error.isEmpty ? '' : ': ${scan.error}'}');
+  if (!s.ok || s.sha256.isEmpty) {
+    say('Could not read $name${s.error.isEmpty ? '' : ': ${s.error}'}');
     return null;
   }
-  var choice = lib.decide(file.path, scan.sha256);
+  var choice = askAgain ? null : lib.decide(file.path, s.sha256);
   if (choice == null) {
-    choice = await showNativeTrustSheet(context, name: name, scan: scan,
+    choice = await showNativeTrustSheet(context, name: name, scan: s,
         isolatedDry: isolatedPlaysDry(state.audioPeriodFrames));
-    if (choice == null) return null;
-    await lib.remember(file.path, scan.sha256, choice);
+    if (choice == null) return null;  // closed: the earlier choice, if any, stands
+    await lib.remember(file.path, s.sha256, choice);
   }
   if (!context.mounted) return null;
   if (choice == NativeComponentTrust.blocked) {
     say('$name is blocked on this device.');
     return null;
   }
-  final r = await state.loadPluginFile(file, choice, sha256: scan.sha256);
+  final r = await state.loadPluginFile(file, choice, sha256: s.sha256);
   if (!r.ok) {
     if (context.mounted) say('Could not load $name: ${r.error}');
     return null;
@@ -133,20 +137,20 @@ Future<List<CachedPlugin>?> askPluginLoad(BuildContext context, AppState state, 
   return lib.loadedFrom(file.path);
 }
 
-/// A project's plug-in [componentId] waiting for a choice (or Blocked): its file's trust sheet, then the load.
+/// A project's plug-in [componentId] waiting for a choice, Blocked, or changed since it was chosen: its file's trust
+/// sheet (scanned once), then the load; the cards follow.
 Future<void> askProjectPluginTrust(BuildContext context, AppState state, String componentId) async {
   final lib = state.plugins;
+  await lib.ready();
   final where = lib.cache.fileOf(componentId);
   final file = where == null ? null : await pluginFileAt(where.$1, where.$2);
   if (file == null || !context.mounted) return;
-  final choice = lib.decide(file.path, (await lib.scanFile(file)).sha256);
-  if (choice == NativeComponentTrust.blocked) {
-    // Asked again: the user chose Trust on a Blocked card. The old choice is forgotten so the sheet asks.
-    lib.trust?.forget('plugin:${file.path}');
-  }
+  final scan = await lib.scanFile(file);
   if (!context.mounted) return;
-  await askPluginLoad(context, state, file);
-  await state.loadProjectPlugins();  // each of the project's plug-ins' state again (the card follows)
+  // A Blocked file is asked again (the card's Change); the new choice replaces it only once one is made.
+  final blocked = scan.ok && lib.decide(file.path, scan.sha256) == NativeComponentTrust.blocked;
+  await askPluginLoad(context, state, file, scan: scan, askAgain: blocked);
+  await state.loadProjectPlugins();
 }
 
 class NativeTrustSheet extends StatelessWidget {

@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
-const int cawApiVersion = 58;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
+const int cawApiVersion = 59;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
 
 /// caw_engine_load_component_ex and caw_engine_scan_component flags (caw.h, API 37).
 const int cawLoadLegacyGrace = 1;
@@ -357,6 +357,9 @@ class Bindings {
             Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>)>('caw_engine_unload_plugin'),
         pluginIdle = lib.lookupFunction<Int32 Function(Pointer<Void>), int Function(Pointer<Void>)>(
             'caw_engine_plugin_idle'),
+        // API 59: a plug-in load for the exact file (its scan's SHA-256) the user's choice was made on.
+        loadPluginExpect = lib.lookupFunction<Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Int32, Uint32, Pointer<Utf8>),
+            Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int, int, Pointer<Utf8>)>('caw_engine_load_plugin_expect'),
         // API 58: the user withdrew a loaded component; the engine lends it to no render again.
         withholdComponent = lib.lookupFunction<
             Int32 Function(Pointer<Void>, Pointer<Utf8>),
@@ -720,6 +723,7 @@ class Bindings {
   final Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int, int) loadPlugin;
   final Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>) unloadPlugin;
   final int Function(Pointer<Void>) pluginIdle;
+  final Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int, int, Pointer<Utf8>) loadPluginExpect;
   final Pointer<Utf8> Function(Pointer<Void>) components;
   final int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, double) setComponentParam;
   /// caw_engine_set_shedding (API 51).

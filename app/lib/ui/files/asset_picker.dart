@@ -69,6 +69,7 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
     state.refreshNativeCatalog().then((_) {
       if (mounted) setState(() {});
     });
+    // The folders are listed on a helper isolate at most once a minute; the last listing shows meanwhile.
     state.plugins.refresh().then((_) {
       if (mounted) setState(() {});
     }, onError: (Object _) {});
@@ -216,13 +217,16 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
     try {
       final held = await askPluginLoad(context, state, p.file);
       if (held == null || !mounted) return;
-      final chosen = held.where((c) => c.id == p.componentId).firstOrNull ??
-          (widget.effects ? held.where((c) => !c.instrument).firstOrNull : null) ??
-          (widget.instruments ? held.where((c) => c.instrument).firstOrNull : null);
+      // A plug-in's own row adds that plug-in or nothing; only a file row takes the first that fits.
+      final chosen = p.componentId != null
+          ? held.where((c) => c.id == p.componentId).firstOrNull
+          : (widget.effects ? held.where((c) => !c.instrument).firstOrNull : null) ??
+              (widget.instruments ? held.where((c) => c.instrument).firstOrNull : null);
       if (chosen == null) {
         setState(() {});
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(
-            '${p.name} holds no ${widget.effects ? 'effect' : 'instrument'}.')));
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(p.componentId != null
+            ? '${p.name} is no longer in its file.'
+            : '${p.name} holds no ${widget.effects ? 'effect' : 'instrument'}.')));
         return;
       }
       if (!chosen.instrument) state.effectRecents.use(chosen.id);

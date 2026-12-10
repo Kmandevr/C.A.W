@@ -1,8 +1,11 @@
 // Third-party CLAP and VST3 plug-ins in the app: the browser's rows, the per-file trust choice, loading, and the idle pump.
 // ignore_for_file: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
+import 'package:caw_services/sha256.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../engine/engine.dart';
@@ -11,7 +14,15 @@ import 'arrange_fx.dart';
 import 'files_catalog.dart';
 import 'native_trust.dart';
 import 'plugin_discovery.dart';
+import 'project.dart';
 import 'project_dependencies.dart' show projectComponentUsers;
+
+/// The favourites key of plug-in file [path] before it has been loaded: a hash of the path, so a long path stays
+/// within the favourites' key limit (400 characters).
+String pluginFileKey(String path) => 'pluginfile:${sha256Hex(utf8.encode(path)).substring(0, 40)}';
+
+/// The favourites key of loaded plug-in [componentId] (at most 256 characters, [PluginCache]).
+String pluginKey(String componentId) => 'plugin:$componentId';
 
 /// One row of the effect browser for a plug-in: a plug-in the file held when it was last loaded ([componentId] set),
 /// or, for a file never loaded (or changed since), the file itself.
@@ -25,7 +36,7 @@ class PluginEntry {
   final bool? instrument;
 
   /// Unique among the rows, and its favourites key.
-  String get key => componentId == null ? 'pluginfile:${file.path}' : 'plugin:$componentId';
+  String get key => componentId == null ? pluginFileKey(file.path) : pluginKey(componentId!);
 
   String get formatLabel => file.format == PluginFormat.clap ? 'CLAP' : 'VST3';
 
@@ -43,39 +54,52 @@ enum PluginProblem { needsTrust, blocked, failed }
 
 /// The engine's plug-in calls; functions, so tests can stand in for them.
 typedef PluginLoad = Future<PluginLoadResult> Function(String path,
-    {required PluginFormat format, required NativeComponentTrust trust});
+    {required PluginFormat format, required NativeComponentTrust trust, String? sha256});
 typedef PluginScan = Future<ComponentScan> Function(String path, {required PluginFormat format});
 
 /// This device's plug-ins: the files found ([refresh]), what each held ([cache]), the user's Isolated, Trusted or
 /// Blocked per file ([trust], keyed by its path and the SHA-256 of the engine's static scan, so a changed file asks
-/// again), what is loaded this session, and the idle pump that runs only while something is loaded.
+/// again), what is loaded this session, and the idle pump.
 class PluginLibrary {
-  PluginLibrary({this.load, this.scan, this.idle, required this.cache, this.trust, this.roots});
+  PluginLibrary({this.load, this.scan, this.idle, this.unload, required this.cache, this.trust, this.roots});
 
   final PluginLoad? load;
   final PluginScan? scan;
   final Future<int> Function()? idle;
+  final Future<void> Function(String path)? unload;
   final PluginCache cache;
   final NativeTrustStore? trust;
 
-  /// Where to look: (CLAP folders, VST3 folders); null: [pluginSearchFolders] for this platform.
+  /// Where to look: (CLAP folders, VST3 folders); null: nowhere (tests set [files]).
   final Future<(List<String>, List<String>)> Function()? roots;
 
   /// The plug-in files found by the last [refresh].
   List<PluginFile> files = const [];
 
   final Map<String, (NativeComponentTrust, List<CachedPlugin>)> _loadedFiles = {};
+  final Map<String, Future<PluginLoadResult>> _loading = {};
 
   /// Component id -> the trust its file was loaded under, for every plug-in loaded this session.
   final Map<String, NativeComponentTrust> loaded = {};
 
-  /// A project's plug-ins that aren't playing, and why (with the reason for a failure).
+  /// The open project's plug-ins that aren't playing, and why (with the reason for a failure).
   final Map<String, (PluginProblem, String)> problems = {};
 
-  /// How often the idle pump runs while plug-ins are loaded (the engine asks for 50-100 ms; the slow end saves power).
+  /// [PluginLoadResult.errorCode] of a load refused because the file's bytes are no longer the ones the user's choice
+  /// was made on (the scan's SHA-256): the choice stays, and the user is asked again for the file as it is now.
+  static const fileChangedCode = -2;
+  static const fileChanged = 'the file changed since it was chosen; choose again';
+
+  /// How often the idle pump runs while it is wanted (the engine asks for 50-100 ms; the slow end saves power).
   static const idleEvery = Duration(milliseconds: 100);
+
+  /// Whether the pump is wanted besides something being loaded (the app: in the foreground and the open project
+  /// uses a loaded plug-in); null: whenever something is loaded.
+  bool Function()? idleWanted;
   Timer? _idleTimer;
   bool _idling = false;
+  bool _disposed = false;
+  bool get disposed => _disposed;
   Future<void>? _stores;
 
   /// Reads the cache and the trust store once.
@@ -84,13 +108,31 @@ class PluginLibrary {
         await trust?.load();
       }();
 
-  /// Lists the plug-in folders again (nothing is opened but folders and moduleinfo.json).
-  Future<void> refresh() async {
-    await ready();
-    final r = roots;
-    if (r == null) return;
-    final (clap, vst3) = await r();
-    files = await discoverPluginFiles(clapRoots: clap, vst3Roots: vst3);
+  /// How long a listing is used before an open of the browser lists the folders again.
+  static const listingFresh = Duration(minutes: 1);
+  DateTime? _listed;
+  Future<void>? _listing;
+
+  /// Lists the plug-in folders again, on a helper isolate (nothing is opened but folders and moduleinfo.json), unless
+  /// a listing is running or one finished less than [listingFresh] ago ([force]: list anyway once none is running).
+  Future<void> refresh({bool force = false}) {
+    final running = _listing;
+    if (running != null) return running;
+    final at = _listed;
+    if (!force && at != null && DateTime.now().difference(at) < listingFresh) return ready();
+    return _listing = () async {
+      try {
+        await ready();
+        final r = roots;
+        if (r == null || _disposed) return;
+        final (clap, vst3) = await r();
+        final found = await _discoverOffThread(clap, vst3, Platform.isWindows);
+        if (!_disposed) files = found;
+      } finally {
+        _listed = DateTime.now();
+        _listing = null;
+      }
+    }();
   }
 
   bool isLoaded(String path) => _loadedFiles.containsKey(path);
@@ -113,6 +155,7 @@ class PluginLibrary {
   /// The remembered choice for this exact file (its scan's [sha256]), or null: ask.
   NativeComponentTrust? decide(String path, String sha256) => trust?.decide(_trustId(path), sha256);
 
+  /// Remembers [choice] for this exact file (replacing an earlier one for the same bytes) and saves it.
   Future<void> remember(String path, String sha256, NativeComponentTrust choice) async {
     final t = trust;
     if (t == null) return;
@@ -128,16 +171,44 @@ class PluginLibrary {
     return s(file.path, format: file.format);
   }
 
-  /// Loads [file] under [choice] (never Blocked): what it held is remembered, and the idle pump starts. An Isolated
-  /// choice that fails is dropped (scan [sha256]), so the next try asks again, as for C++ components.
-  Future<PluginLoadResult> loadFile(PluginFile file, NativeComponentTrust choice, {String sha256 = ''}) async {
-    final l = load;
+  /// Loads [file] under [choice] (never Blocked) for the exact bytes the choice was made on ([sha256], the scan's;
+  /// the engine refuses a file that hashes otherwise, [fileChangedCode]). What it held is remembered. One load per
+  /// path at a time: a second call while one runs gets the same result, and a file already loaded answers at once.
+  /// An Isolated choice the engine can't run is dropped, so the next try asks again, as for C++ components; a changed
+  /// file or one the engine already has never drops a choice.
+  Future<PluginLoadResult> loadFile(PluginFile file, NativeComponentTrust choice, {String sha256 = ''}) {
     if (choice == NativeComponentTrust.blocked) throw ArgumentError('a Blocked plug-in is not loaded');
+    if (_loadedFiles[file.path] case final had?) return Future.value(_answer(had.$2));
+    return _loading[file.path] ??= _loadOnce(file, choice, sha256).whenComplete(() {
+      _loading.remove(file.path);  // a block: returning the removed future would wait on itself
+    });
+  }
+
+  static PluginLoadResult _answer(List<CachedPlugin> plugins) => PluginLoadResult(ok: true, plugins: [
+        for (final p in plugins) LoadedPlugin(id: p.id, name: p.name, role: p.role, format: ''),
+      ]);
+
+  Future<PluginLoadResult> _loadOnce(PluginFile file, NativeComponentTrust choice, String sha256) async {
+    final l = load;
     if (l == null) return const PluginLoadResult(ok: false, error: 'Plug-ins load when the audio engine runs.');
     await ready();  // the cache read first, so what this load remembers is kept
-    final r = await l(file.path, format: file.format, trust: choice);
+    if (_disposed) return const PluginLoadResult(ok: false, error: 'C.A.W is closing.');
+    final r = await l(file.path, format: file.format, trust: choice, sha256: sha256.isEmpty ? null : sha256);
+    if (r.errorCode == cawPluginErrorAlreadyLoaded) {
+      // The engine has it already (loaded before this library knew): what the cache remembers of it stands.
+      final known = cache.pluginsOf(file);
+      if (known == null || known.isEmpty) return r;
+      _register(file, choice, known);
+      return _answer(known);
+    }
+    final changed = (!r.ok && r.error.contains('SHA-256 differs')) ||
+        (r.ok && sha256.isNotEmpty && r.sha256.toLowerCase() != sha256.toLowerCase());
+    if (changed) {
+      if (r.ok) await unload?.call(file.path);  // never kept for bytes nobody chose
+      return const PluginLoadResult(ok: false, error: fileChanged, errorCode: fileChangedCode);
+    }
     if (!r.ok || r.plugins.isEmpty) {
-      if (choice == NativeComponentTrust.isolated && sha256.isNotEmpty && trust != null) {
+      if (choice == NativeComponentTrust.isolated && sha256.isNotEmpty && trust != null && !_disposed) {
         trust!.withdraw(_trustId(file.path), sha256);
         await trust!.save();
       }
@@ -150,22 +221,32 @@ class PluginLibrary {
           CachedPlugin(id: p.id, name: cleanPluginText(p.name), role: cleanPluginText(p.role, max: 32),
               instrument: p.role == 'instrument'),
     ];
+    _register(file, choice, plugins);
+    cache.remember(file, plugins);
+    unawaited(cache.save().catchError((_) {}));
+    return r;
+  }
+
+  void _register(PluginFile file, NativeComponentTrust choice, List<CachedPlugin> plugins) {
     _loadedFiles[file.path] = (choice, plugins);
     for (final p in plugins) {
       loaded[p.id] = choice;
       problems.remove(p.id);
     }
-    cache.remember(file, plugins);
-    unawaited(cache.save().catchError((_) {}));
-    _startIdle();
-    return r;
+    updateIdle();
   }
 
-  void _startIdle() {
+  /// Starts or stops the idle pump: it runs only while something is loaded and [idleWanted] says so.
+  void updateIdle() {
     final pump = idle;
-    if (pump == null || _idleTimer != null || loaded.isEmpty) return;
-    _idleTimer = Timer.periodic(idleEvery, (_) {
-      if (_idling) return;  // the last one is still running: skip, never pile up
+    final want = !_disposed && pump != null && loaded.isNotEmpty && (idleWanted?.call() ?? true);
+    if (!want) {
+      _idleTimer?.cancel();
+      _idleTimer = null;
+      return;
+    }
+    _idleTimer ??= Timer.periodic(idleEvery, (_) {
+      if (_idling || _disposed) return;  // the last one is still running: skip, never pile up
       _idling = true;
       pump().catchError((Object _) {
         dispose();  // the engine is gone
@@ -177,10 +258,18 @@ class PluginLibrary {
   bool get idleRunning => _idleTimer != null;
 
   void dispose() {
+    _disposed = true;
     _idleTimer?.cancel();
     _idleTimer = null;
   }
 }
+
+// The folder walk on a helper isolate (a top-level function, so nothing of the library is sent with it).
+Future<List<PluginFile>> _discoverOffThread(List<String> clap, List<String> vst3, bool windows) =>
+    Isolate.run(() => discoverPluginFiles(clapRoots: clap, vst3Roots: vst3, windows: windows));
+
+/// CAW_PLUGIN_ERROR_ALREADY_LOADED (caw.h): the engine has this file loaded already.
+const cawPluginErrorAlreadyLoaded = 16;
 
 /// Whether an Isolated plug-in or component plays dry at [periodFrames]: the engine renders a device period over
 /// 512 frames in 512-frame calls back to back, and an isolated instance's blocks miss from the second call on
@@ -195,11 +284,31 @@ extension PluginsOnState on AppState {
   PluginLibrary get plugins {
     final made = _libraries[this];
     if (made != null && (made.load != null || engine == null)) return made;
-    return _libraries[this] = _deviceLibrary(this);
+    return plugins = _deviceLibrary(this);
   }
 
-  /// Tests set a library of their own.
-  set plugins(PluginLibrary library) => _libraries[this] = library;
+  /// Tests set a library of their own. The idle pump follows this state: it runs while the app is in the foreground
+  /// and the open project uses a loaded plug-in.
+  set plugins(PluginLibrary library) {
+    _libraries[this] = library;
+    library.idleWanted = () => foreground.value && _projectUsesLoadedPlugin(library);
+    addListener(library.updateIdle);
+    foreground.addListener(library.updateIdle);
+    library.updateIdle();
+  }
+
+  bool _projectUsesLoadedPlugin(PluginLibrary lib) {
+    if (lib.loaded.isEmpty) return false;
+    final p = project;
+    bool any(Iterable<ComponentUseDoc> uses) => uses.any((u) => lib.loaded.containsKey(u.id));
+    if (any(p.masterComponents)) return true;
+    for (final l in p.layers) {
+      if (any(l.components) || any(l.noteComponents) || (l.instrument != null && lib.loaded.containsKey(l.instrument!.id))) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// The audio period now: the running stream's, else the size chosen in Settings (0: not known).
   int get audioPeriodFrames {
@@ -207,15 +316,31 @@ extension PluginsOnState on AppState {
     return st != null && st.running && st.periodFrames > 0 ? st.periodFrames : settings.bufferFrames;
   }
 
-  /// Loads [file] under [choice] and makes its plug-ins known to the browser, the device cards and playback.
+  /// Loads [file] under [choice] (for its scan's [sha256]) and makes its plug-ins known to the browser, the device
+  /// cards and playback.
   Future<PluginLoadResult> loadPluginFile(PluginFile file, NativeComponentTrust choice, {String sha256 = ''}) async {
-    final r = await plugins.loadFile(file, choice, sha256: sha256);
-    if (r.ok) await _afterPluginLoad();
+    final lib = plugins;
+    final r = await lib.loadFile(file, choice, sha256: sha256);
+    if (r.ok && !lib.disposed) {
+      _favouritesFollow(file, lib.loadedFrom(file.path));
+      await _afterPluginLoad(lib);
+    }
     return r;
   }
 
-  Future<void> _afterPluginLoad() async {
+  // A star given to a file before it was loaded moves to the plug-ins it holds.
+  void _favouritesFollow(PluginFile file, List<CachedPlugin> held) {
+    final f = filesFavourites;
+    if (!f.keys.remove(pluginFileKey(file.path))) return;
+    for (final p in held) {
+      f.keys.add(pluginKey(p.id));
+    }
+    unawaited(f.save().catchError((_) {}));
+  }
+
+  Future<void> _afterPluginLoad(PluginLibrary lib) async {
     final list = await refreshNativeCatalog();
+    if (lib.disposed) return;
     componentCatalog.set(list);
     notifyListeners();
     resyncEngine();
@@ -224,23 +349,29 @@ extension PluginsOnState on AppState {
   /// The plug-ins the open project names, loaded again under the choices remembered for their files; one without a
   /// choice waits in [PluginLibrary.problems] (its card offers the trust sheet), one Blocked or missing says so.
   Future<void> loadProjectPlugins() async {
-    if (engine == null) return;
     final lib = plugins;
+    if (lib.load == null) return;  // no engine: nothing loads
+    lib.problems.clear();  // the open project's only
     await lib.ready();
+    if (lib.disposed) return;
     final opened = project;
     var any = false;
     for (final id in projectComponentUsers(opened).keys) {
+      if (!identical(project, opened) || lib.disposed) break;
       if (isBuiltinComponent(id) || cppComponentFor(id) != null || lib.loaded.containsKey(id)) continue;
       final where = lib.cache.fileOf(id);
       if (where == null) continue;  // not a plug-in this device knows: the card says it is missing
-      if (lib.isLoaded(where.$1)) continue;  // loaded, but without this id (the file changed)
+      if (lib.isLoaded(where.$1)) {
+        lib.problems[id] = (PluginProblem.failed, 'its file no longer holds it');
+        continue;
+      }
       final file = await pluginFileAt(where.$1, where.$2);
       if (file == null) {
         lib.problems[id] = (PluginProblem.failed, 'its file is gone: ${where.$1}');
         continue;
       }
       final scan = await lib.scanFile(file);
-      if (!identical(project, opened)) return;
+      if (!identical(project, opened) || lib.disposed) break;
       if (!scan.ok || scan.sha256.isEmpty) {
         lib.problems[id] = (PluginProblem.failed, scan.error.isEmpty ? 'its file could not be read' : scan.error);
         continue;
@@ -255,15 +386,19 @@ extension PluginsOnState on AppState {
         continue;
       }
       final r = await lib.loadFile(file, choice, sha256: scan.sha256);
-      if (!identical(project, opened)) return;
       if (r.ok) {
         any = true;
+        _favouritesFollow(file, lib.loadedFrom(file.path));
+        if (!lib.loaded.containsKey(id)) lib.problems[id] = (PluginProblem.failed, 'its file no longer holds it');
       } else {
-        lib.problems[id] = (PluginProblem.failed, r.error);
+        lib.problems[id] = r.errorCode == PluginLibrary.fileChangedCode
+            ? (PluginProblem.needsTrust, PluginLibrary.fileChanged)
+            : (PluginProblem.failed, r.error);
       }
     }
+    if (lib.disposed) return;
     if (any) {
-      await _afterPluginLoad();
+      await _afterPluginLoad(lib);  // whatever loaded plays, even when another project opened meanwhile
     } else {
       notifyListeners();
     }
@@ -283,6 +418,7 @@ PluginLibrary _deviceLibrary(AppState state) {
     load: e.loadPlugin,
     scan: e.scanPlugin,
     idle: e.pluginIdle,
+    unload: (path) => e.unloadPlugin(path).then((_) {}, onError: (Object _) {}),
     cache: cache,
     trust: _LazyTrust(dir),
     roots: () async {
