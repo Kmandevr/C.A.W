@@ -3,7 +3,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart' show StringCharacters;
+
 import 'app_state.dart';
+import 'plugin_discovery.dart';
 import 'plugin_library.dart';
 import 'plugin_versions.dart';
 
@@ -134,42 +137,79 @@ List<String> formatTags(Iterable<String> words) {
 List<String> pluginFormatTags(PluginEntry p) => formatTags(p.categories);
 
 /// The key a device's tags are kept under: a built-in's component id ("native:org.caw.reverb"); a plug-in's vendor,
-/// name and kind as [pluginGroupKey] makes it, so its CLAP, VST3 and LV2 versions share their tags and a rescan
-/// keeps them; a plug-in whose vendor isn't known yet (a file not loaded), its row key.
+/// name and kind as [pluginGroupKey] makes it ("plugin:acme|delay|e"), so its CLAP, VST3 and LV2 versions share
+/// their tags and a rescan keeps them. A file not loaded yet has that key when its VST3 moduleinfo.json names one
+/// audio class with its vendor and kind; otherwise its row key, until it loads ([PluginTags.adopt]). A loaded
+/// plug-in without a vendor keeps its row key (`plugin:<component id>`).
 String tagKeyOfBuiltin(String componentId) => 'native:$componentId';
 String tagKeyOfPlugin(PluginEntry p) {
-  if (p.componentId != null && p.instrument != null) {
+  if (p.instrument != null) {
     final key = pluginGroupKey(PluginVersion(
-        id: p.componentId!, name: p.name, vendor: p.vendor, format: p.file.format, instrument: p.instrument!));
+        id: p.componentId ?? '', name: p.name, vendor: p.vendor, format: p.file.format, instrument: p.instrument!));
     if (key != null) return 'plugin:$key';
   }
   return p.key;
 }
 
+/// The key [f]'s row has before it is loaded (what [tagKeyOfPlugin] gives its file row).
+String tagKeyOfFile(PluginFile f) =>
+    tagKeyOfPlugin(PluginEntry(name: f.displayName, file: f, instrument: f.instrumentHint, vendor: f.vendorHint));
+
+/// What [PluginTags.add] did.
+enum TagAdd {
+  added,
+  empty,
+  duplicate,
+  /// The device has [PluginTags.maxTags].
+  full,
+  /// No room: too many devices with tags, a key over [PluginTags.maxKeyLength] or the file at its size.
+  noRoom,
+}
+
 /// The user's tags, and the format tags they hid, by [tagKeyOfBuiltin] / [tagKeyOfPlugin] key. App-private JSON
 /// `plugin-tags.json`: {"v": 1, "user": {key: [tag]}, "hidden": {key: [tag]}}, read as untrusted data with limits
-/// (a damaged file starts empty).
+/// (a damaged file starts empty). An edit keeps the same limits, and the file at most [maxFileBytes]; the read cap
+/// is twice that, so what the app wrote (merged with edits made before it was read) always reads back.
 class PluginTags {
   PluginTags(this.file);
   final File? file;
-  static const maxKeys = 2000, maxTags = 16, maxLength = 32, maxKeyLength = 400;
+  static const maxKeys = 2000, maxTags = 16, maxLength = 32, maxKeyLength = 400, maxFileBytes = 1024 * 1024;
   final Map<String, List<String>> user = {}, hidden = {};
   Future<void>? _loading;
   Future<void> _saving = Future.value();
 
+  /// Reads the file once. Edits made before it ends are kept (merged after what the file holds).
   Future<void> load() => _loading ??= () async {
         try {
           final f = file;
-          if (f == null || !await f.exists() || await f.length() > 1024 * 1024) return;
+          if (f == null || !await f.exists() || await f.length() > 2 * maxFileBytes) return;
           final j = jsonDecode(await f.readAsString());
           if (j is! Map) return;
           void read(Object? m, Map<String, List<String>> into) {
             if (m is! Map) return;
-            for (final MapEntry(:key, :value) in m.entries.take(maxKeys)) {
+            final kept = <String, List<String>>{};
+            for (final MapEntry(:key, :value) in m.entries) {
+              if (kept.length >= maxKeys) break;
               if (key is! String || key.length > maxKeyLength || value is! List) continue;
-              final tags = {for (final t in value.whereType<String>()) ?clean(t)}.take(maxTags).toList();
-              if (tags.isNotEmpty) into[key] = tags;
+              final tags = <String>[];
+              for (final t in value.whereType<String>()) {
+                final c = clean(t);
+                if (c != null && !tags.any((o) => o.toLowerCase() == c.toLowerCase())) tags.add(c);
+                if (tags.length >= maxTags) break;
+              }
+              if (tags.isNotEmpty) kept[key] = tags;
             }
+            // Edits made while the file was being read come after its tags.
+            for (final MapEntry(:key, :value) in into.entries) {
+              final tags = [...?kept[key]];
+              for (final t in value) {
+                if (tags.length < maxTags && !tags.any((o) => o.toLowerCase() == t.toLowerCase())) tags.add(t);
+              }
+              if (kept.containsKey(key) || kept.length < maxKeys) kept[key] = tags;
+            }
+            into
+              ..clear()
+              ..addAll(kept);
           }
           read(j['user'], user);
           read(j['hidden'], hidden);
@@ -178,11 +218,18 @@ class PluginTags {
         }
       }();
 
-  /// [text] as a tag: trimmed, control characters dropped, at most [maxLength] characters; null when empty.
+  /// [text] as a tag: control characters dropped, spaces trimmed and folded, at most [maxLength] characters (never
+  /// splitting one; and at most four UTF-16 units each on average); null when empty.
   static String? clean(String text) {
     final t = text.replaceAll(RegExp(r'[\x00-\x1f\x7f]'), '').trim().replaceAll(RegExp(r'\s+'), ' ');
     if (t.isEmpty) return null;
-    return t.length > maxLength ? t.substring(0, maxLength).trimRight() : t;
+    final out = StringBuffer();
+    for (final c in t.characters.take(maxLength)) {
+      if (out.length + c.length > maxLength * 4) break;
+      out.write(c);
+    }
+    final cut = out.toString().trimRight();
+    return cut.isEmpty ? null : cut;
   }
 
   List<String> userOf(String key) => user[key] ?? const [];
@@ -198,44 +245,92 @@ class PluginTags {
     return out;
   }
 
-  /// Adds [text] as a tag of [key]; false when it is empty, there already, or [key] has [maxTags].
-  bool add(String key, String text) {
+  /// Whether [map] may take [tags] under [key] within the limits (with the file under [maxFileBytes]).
+  bool _fits(Map<String, List<String>> map, String key, List<String> tags) {
+    if (key.length > maxKeyLength || tags.length > maxTags) return false;
+    if (!map.containsKey(key) && map.length >= maxKeys) return false;
+    final before = map[key];
+    map[key] = tags;
+    final size = utf8.encode(_text()).length;
+    before == null ? map.remove(key) : map[key] = before;
+    return size <= maxFileBytes;
+  }
+
+  /// Adds [text] as a tag of [key].
+  TagAdd add(String key, String text) {
     final t = clean(text);
-    final tags = user[key] ?? [];
-    if (t == null || tags.length >= maxTags || tags.any((o) => o.toLowerCase() == t.toLowerCase())) return false;
-    if (!user.containsKey(key) && user.length >= maxKeys) return false;
-    user[key] = [...tags, t];
+    if (t == null) return TagAdd.empty;
+    final tags = userOf(key);
+    if (tags.any((o) => o.toLowerCase() == t.toLowerCase())) return TagAdd.duplicate;
+    if (tags.length >= maxTags) return TagAdd.full;
+    final next = [...tags, t];
+    if (!_fits(user, key, next)) return TagAdd.noRoom;
+    user[key] = next;
     _save();
-    return true;
+    return TagAdd.added;
   }
 
   void remove(String key, String tag) {
+    if (!user.containsKey(key)) return;
     final tags = [...userOf(key)]..removeWhere((o) => o.toLowerCase() == tag.toLowerCase());
     tags.isEmpty ? user.remove(key) : user[key] = tags;
     _save();
   }
 
-  /// Hides or shows again one of [key]'s format tags (those can't be deleted: the format says them).
-  void setHidden(String key, String tag, bool hide) {
+  /// Hides or shows again one of [key]'s format tags (those can't be deleted: the format says them); false when
+  /// there is no room to hide it.
+  bool setHidden(String key, String tag, bool hide) {
     final tags = [...hiddenOf(key)]..removeWhere((o) => o.toLowerCase() == tag.toLowerCase());
     if (hide) {
-      if (tags.length >= maxTags || (!hidden.containsKey(key) && hidden.length >= maxKeys)) return;
-      tags.add(tag);
+      final t = clean(tag);
+      if (t == null) return false;
+      tags.add(t);
+      if (!_fits(hidden, key, tags)) return false;
     }
     tags.isEmpty ? hidden.remove(key) : hidden[key] = tags;
     _save();
+    return true;
+  }
+
+  /// Moves the tags kept under a file's key before it loaded (its row key, or its moduleinfo.json key) to the keys
+  /// of the plug-ins it turned out to hold, so a tag set before a load stays. [entries]: the library's rows.
+  void adopt(Iterable<PluginEntry> entries) {
+    final byFile = <PluginFile, Set<String>>{};
+    for (final e in entries) {
+      if (e.componentId != null) (byFile[e.file] ??= {}).add(tagKeyOfPlugin(e));
+    }
+    var changed = false;
+    for (final MapEntry(key: f, value: keys) in byFile.entries) {
+      for (final old in {pluginFileKey(f.path), tagKeyOfFile(f)}.difference(keys)) {
+        for (final map in [user, hidden]) {
+          final moved = map.remove(old);
+          if (moved == null) continue;
+          changed = true;
+          for (final k in keys) {
+            final tags = [...?map[k]];
+            for (final t in moved) {
+              if (tags.length < maxTags && !tags.any((o) => o.toLowerCase() == t.toLowerCase())) tags.add(t);
+            }
+            if (map.containsKey(k) || map.length < maxKeys) map[k] = tags;
+          }
+        }
+      }
+    }
+    if (changed) _save();
   }
 
   /// The pending write, for tests.
   Future<void> get saved => _saving.catchError((_) {});
 
+  String _text() => jsonEncode({'v': 1, 'user': user, 'hidden': hidden});
+
+  /// Writes after the file has been read (so an early edit neither is overwritten nor drops what the file held).
   void _save() {
     final f = file;
     if (f == null) return;
-    final text = jsonEncode({'v': 1, 'user': user, 'hidden': hidden});
-    _saving = _saving.catchError((_) {}).then((_) async {
+    _saving = _saving.catchError((_) {}).then((_) => load()).then((_) async {
       final tmp = File('${f.path}.tmp');
-      await tmp.writeAsString(text, flush: true);
+      await tmp.writeAsString(_text(), flush: true);
       await tmp.rename(f.path);
     });
     unawaited(_saving.catchError((_) {}));

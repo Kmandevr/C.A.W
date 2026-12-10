@@ -48,18 +48,23 @@ class _TagEditorSheetState extends State<TagEditorSheet> {
   }
 
   void _add() {
-    final text = _field.text;
-    if (PluginTags.clean(text) == null) return;
-    final ok = tags.add(widget.tagKey, text);
+    final result = tags.add(widget.tagKey, _field.text);
+    if (result == TagAdd.empty) return;
     setState(() {
-      _error = ok
-          ? null
-          : tags.userOf(widget.tagKey).length >= PluginTags.maxTags
-              ? 'At most ${PluginTags.maxTags} tags.'
-              : 'It has that tag already.';
-      if (ok) _field.clear();
+      _error = switch (result) {
+        TagAdd.added || TagAdd.empty => null,
+        TagAdd.duplicate => 'It has that tag already.',
+        TagAdd.full => 'At most ${PluginTags.maxTags} tags.',
+        TagAdd.noRoom => 'No room for more tags. Remove some from other devices first.',
+      };
+      if (result == TagAdd.added) _field.clear();
     });
     _focus.requestFocus();
+  }
+
+  void _hide(String tag, bool hide) {
+    final ok = tags.setHidden(widget.tagKey, tag, hide);
+    setState(() => _error = ok ? null : 'No room to hide more tags.');
   }
 
   @override
@@ -100,8 +105,7 @@ class _TagEditorSheetState extends State<TagEditorSheet> {
                         icon: hidden.contains(t.toLowerCase()) ? Icons.visibility_outlined : Icons.visibility_off_outlined,
                         tooltip: hidden.contains(t.toLowerCase()) ? 'Show "$t" again' : 'Hide "$t"',
                         color: Neon.dim,
-                        onPressed: () =>
-                            setState(() => tags.setHidden(widget.tagKey, t, !hidden.contains(t.toLowerCase()))),
+                        onPressed: () => _hide(t, !hidden.contains(t.toLowerCase())),
                       ),
                     ),
                 ]),

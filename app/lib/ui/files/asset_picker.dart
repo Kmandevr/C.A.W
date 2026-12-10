@@ -220,6 +220,7 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
     });
     // The folders are listed on a helper isolate at most once a minute; the last listing shows meanwhile.
     state.plugins.refresh().then((_) {
+      _adoptTags();
       if (mounted) setState(() {});
     }, onError: (Object _) {});
     state.filesFavourites.load().then((_) {
@@ -229,6 +230,7 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
       if (mounted) setState(() {});
     });
     state.pluginTags.load().then((_) {
+      _adoptTags();
       if (mounted) setState(() {});
     });
   }
@@ -253,8 +255,9 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
       if (q.isEmpty) return 0;
       final name = row.name.toLowerCase();
       final tags = _tagsOf(row).map((t) => t.toLowerCase());
+      // Only the tags it shows: a format tag the user hid finds it no more.
       return name == q ? 0 : tags.contains(q) ? 1 : name.contains(q) ? 2 : row.description.toLowerCase().contains(q) ||
-          row.categories.any((c) => c.toLowerCase().contains(q)) || tags.any((t) => t.contains(q)) ? 3 : null;
+          tags.any((t) => t.contains(q)) ? 3 : null;
     }
     final a = row as FileAsset;
     final p = _purpose;
@@ -263,12 +266,15 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
     if (q.isEmpty) return 0;
     if (a.builtin && a.native != null) {
       // Its own name or common name exactly beats another device's tag ("reverb": Roost before the convolver).
+      final key = tagKeyOfBuiltin(a.native!.id);
+      // A common name the user hid finds it no more.
+      final hidden = {for (final t in state.pluginTags.hiddenOf(key)) t.toLowerCase()};
       final n = DeviceNames.of(a.native!.id);
-      if (n != null && (n.name.toLowerCase() == q || n.plain.toLowerCase() == q)) return -1;
+      if (n != null && (n.name.toLowerCase() == q || (n.plain.toLowerCase() == q && !hidden.contains(q)))) return -1;
       // The user's own tags find it too (an exact one as well as an exact built-in tag).
-      final mine = state.pluginTags.userOf(tagKeyOfBuiltin(a.native!.id)).map((t) => t.toLowerCase());
+      final mine = state.pluginTags.userOf(key).map((t) => t.toLowerCase());
       final own = mine.contains(q) ? 0 : mine.any((t) => t.contains(q)) ? 3 : null;
-      final found = EffectCatalog.describe(a.native!).rank(q, a.name);
+      final found = EffectCatalog.describe(a.native!).rank(q, a.name, except: hidden);
       return found == null ? own : own == null ? found : math.min(found, own);
     }
     return a.name.toLowerCase().contains(q) || a.type.label.toLowerCase().contains(q) ||
@@ -313,6 +319,9 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
   List<PluginEntry> get _plugins => _listsPlugins
       ? pluginRows(state.plugins.entries, instruments: widget.instruments, effects: widget.effects)
       : const [];
+
+  /// Moves tags set on a file before it loaded to the plug-ins it held (after a listing, a load or the tags' read).
+  void _adoptTags() => state.pluginTags.adopt(state.plugins.entries);
 
   bool _pluginFavourite(PluginEntry p) => state.filesFavourites.keys.contains(p.key);
 
@@ -525,6 +534,7 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
     setState(() => _loadingKey = p.key);
     try {
       final held = await askPluginLoad(context, state, p.file);
+      if (held != null) _adoptTags();
       if (held == null || !mounted) return;
       // A plug-in's own row adds that plug-in or nothing; only a file row takes the first that fits.
       final chosen = p.componentId != null

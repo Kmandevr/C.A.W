@@ -30,7 +30,7 @@ class PluginEntry {
   const PluginEntry({required this.name, required this.file, this.componentId, this.instrument, this.vendor = ''});
   final String name;
 
-  /// Who made it, from the last load ('' while unknown).
+  /// Who made it, from the last load or, before one, a VST3 file's moduleinfo.json ('' while unknown).
   final String vendor;
   final PluginFile file;
   final String? componentId;
@@ -193,7 +193,7 @@ class PluginLibrary {
               PluginEntry(name: p.name.isEmpty ? p.id : p.name, file: f, componentId: p.id, instrument: p.instrument,
                   vendor: p.vendor)
           else
-            PluginEntry(name: f.displayName, file: f, instrument: f.instrumentHint),
+            PluginEntry(name: f.displayName, file: f, instrument: f.instrumentHint, vendor: f.vendorHint),
       ];
 
   static String _trustId(String path) => 'plugin:$path';
