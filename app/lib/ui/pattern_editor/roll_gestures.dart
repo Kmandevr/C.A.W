@@ -428,7 +428,7 @@ extension _RollGestures on _PatternEditorState {
           _pickForCurve(pending);
         } else {
           _down(pending);
-          _up();
+          _up(tap: true);
         }
       }
       return;
@@ -715,7 +715,9 @@ extension _RollGestures on _PatternEditorState {
     }
   }
 
-  void _up() {
+  /// [tap]: the gesture was a tap, whose note is drawn and let go in one step: it is quick however long drawing took
+  /// (the first preview can be slow to start on a slow device).
+  void _up({bool tap = false}) {
     _hold?.cancel();
     _hold = null;
     _boxTimer?.cancel();
@@ -736,7 +738,7 @@ extension _RollGestures on _PatternEditorState {
     _scroller.stop();
     _edge = 0;
     // A note tapped in (drawn quickly, not stretched) plays out its own length, at most 4 s; anything held stops now.
-    final quick = _drawnAt.elapsedMilliseconds < _look.holdMs;
+    final quick = tap || _drawnAt.elapsedMilliseconds < _look.holdMs;
     final tapped = _drawnNote == null || !quick || !identical(_dragBase, _doc) ? null : _doc?.byId(_drawnNote!);
     _drawnNote = null;
     if (tapped != null && _heard.isNotEmpty) {

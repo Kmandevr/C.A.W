@@ -7,6 +7,7 @@
 
 #include "caw.h"
 #include "engine.h"
+#include "json.h"
 #include "module_registry.h"
 #include "project.h"
 #include "test.h"
@@ -285,7 +286,9 @@ TEST(plugin_c_api_answers_unavailable_without_hosting_and_checks_the_trust_first
     const std::string scan = take(caw_engine_scan_plugin(nullptr, "/no/such.clap", CAW_SCAN_CLAP));
     CHECK(scan.find("\"ok\":false") != std::string::npos);
     const std::string both = take(caw_engine_scan_plugin(nullptr, "/no/such.clap", CAW_SCAN_CLAP | CAW_SCAN_VST3));
-    CHECK(both.find("CAW_SCAN_CLAP or CAW_SCAN_VST3") != std::string::npos);
+    CHECK(both.find("CAW_SCAN_CLAP, CAW_SCAN_VST3 or CAW_SCAN_LV2") != std::string::npos);
+    const std::string clapLv2 = take(caw_engine_scan_plugin(nullptr, "/no/such.lv2", CAW_SCAN_CLAP | CAW_SCAN_LV2));
+    CHECK(clapLv2.find("CAW_SCAN_CLAP, CAW_SCAN_VST3 or CAW_SCAN_LV2") != std::string::npos);
     caw_engine_destroy(e);
 }
 
@@ -313,10 +316,13 @@ TEST(plugin_c_api_isolated_starts_the_host_for_a_real_file) {
                                                                  CAW_SCAN_CLAP, std::string(64, 'b').c_str()));
     CHECK(wrong.find("\"ok\":false") != std::string::npos && wrong.find("SHA-256 differs") != std::string::npos);
     const std::string scan = take(caw_engine_scan_plugin(e, CAW_LOADER_FIXTURE, CAW_SCAN_CLAP));
-    const std::size_t at = scan.find("\"sha256\":\"");
-    CHECK(at != std::string::npos);
-    if (at != std::string::npos) {
-        const std::string sha = scan.substr(at + 10, 64);
+    // The scan's top-level "sha256": the plug-in's identity (API 61), not a "files" entry's (the file's own hash).
+    caw::Json parsed;
+    std::string parseError;
+    const bool parsedOk = caw::parseJson(scan, parsed, parseError);
+    CHECK(parsedOk && parsed.string("sha256").size() == 64);
+    if (parsedOk && parsed.string("sha256").size() == 64) {
+        const std::string sha = parsed.string("sha256");
         const std::string right = take(caw_engine_load_plugin_expect(e, CAW_LOADER_FIXTURE, CAW_NATIVE_TRUST_ISOLATED,
                                                                      CAW_SCAN_CLAP, sha.c_str()));
         CHECK(right.find("\"ok\":true") != std::string::npos);

@@ -12,6 +12,7 @@ import '../edge_fade.dart';
 import '../../actions/actions.dart';
 import '../feedback.dart';
 import '../keyboard/key_area.dart';
+import '../kit/controls.dart';
 import '../haptics.dart';
 import '../panel_motion.dart';
 import '../theme.dart';
@@ -106,12 +107,12 @@ class _SettingsPageState extends State<SettingsPage> {
           final list = _list(context, wide);
           if (!wide) {
             return Scaffold(
-              appBar: AppBar(title: const Text('Settings'), backgroundColor: Neon.panel),
+              appBar: AppBar(title: const Text('App settings'), backgroundColor: Neon.panel),
               body: SafeArea(top: false, child: SettingsKeyArea(label: 'Settings categories', autofocus: true, child: list)),
             );
           }
           return Scaffold(
-            appBar: AppBar(title: Text('Settings · ${_open.title}'), backgroundColor: Neon.panel),
+            appBar: AppBar(title: Text('App settings · ${_open.title}'), backgroundColor: Neon.panel),
             body: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               SizedBox(width: 340, child: SettingsKeyArea(label: 'Settings categories', autofocus: true, child: list)),
               const VerticalDivider(width: 1, color: Neon.line),
@@ -203,7 +204,7 @@ class _SectionTile extends StatelessWidget {
             borderRadius: BorderRadius.circular(10),
             onTap: onTap,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
               child: Row(children: [
                 Container(
                   width: 32,
@@ -220,8 +221,8 @@ class _SectionTile extends StatelessWidget {
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(section.title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                    Text(summary,
-                        maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Neon.dim, fontSize: 12)),
+                    // Wraps rather than cutting off: the summary is what the section is set to now.
+                    Text(summary, style: const TextStyle(color: Neon.dim, fontSize: 12)),
                   ]),
                 ),
                 Icon(Icons.chevron_right, size: 18, color: selected ? c : Neon.dim),
@@ -301,7 +302,7 @@ class SettingsKeyArea extends StatelessWidget {
     if (id != 'settings.left' && id != 'settings.right') return false;
     final ctx = FocusManager.instance.primaryFocus?.context;
     if (ctx == null) return false;
-    final on = findWidgetUnder<Switch>(ctx)?.value;
+    final on = findWidgetUnder<KitSwitch>(ctx)?.value;
     if (on == null) return false;
     // Already where the arrow points: nothing to do, but the key is still the switch's.
     if (on != (id == 'settings.right')) activateFocused();

@@ -82,18 +82,42 @@ void main() {
       expect(classes.single.instrument, isTrue);
     });
 
-    test('each platform\'s folders, with CLAP_PATH', () {
-      final (wc, wv) = pluginSearchFolders(os: 'windows',
-          env: {'COMMONPROGRAMFILES': r'C:\CF', 'LOCALAPPDATA': r'C:\L', 'CLAP_PATH': r'D:\a;D:\b'});
-      expect(wc, [r'C:\CF\CLAP', r'C:\L\Programs\Common\CLAP', r'D:\a', r'D:\b']);
-      expect(wv, [r'C:\CF\VST3']);
-      final (lc, lv) = pluginSearchFolders(os: 'linux', env: {'HOME': '/h', 'CLAP_PATH': '/x:/y'});
-      expect(lc, ['/h/.clap', '/usr/lib/clap', '/x', '/y']);
-      expect(lv, contains('/h/.vst3'));
-      final (ac, av) = pluginSearchFolders(os: 'android', appPlugins: '/data/plugins');
-      expect(ac, ['/data/plugins']);
-      expect(av, isEmpty, reason: 'VST3 has no Android format');
-      expect(pluginSearchFolders(os: 'ios').$1, isEmpty);
+    test('each platform\'s folders, with CLAP_PATH and LV2_PATH', () {
+      final w = pluginSearchFolders(os: 'windows', env: {'COMMONPROGRAMFILES': r'C:\CF', 'LOCALAPPDATA': r'C:\L',
+          'APPDATA': r'C:\A', 'CLAP_PATH': r'D:\a;D:\b'});
+      expect(w.clap, [r'C:\CF\CLAP', r'C:\L\Programs\Common\CLAP', r'D:\a', r'D:\b']);
+      expect(w.vst3, [r'C:\CF\VST3']);
+      expect(w.lv2, [r'C:\A\LV2', r'C:\CF\LV2'], reason: "lilv's default path");
+      final l = pluginSearchFolders(os: 'linux', env: {'HOME': '/h', 'CLAP_PATH': '/x:/y'});
+      expect(l.clap, ['/h/.clap', '/usr/lib/clap', '/x', '/y']);
+      expect(l.vst3, contains('/h/.vst3'));
+      expect(l.lv2, ['/h/.lv2', '/usr/local/lib/lv2', '/usr/lib/lv2']);
+      expect(pluginSearchFolders(os: 'linux', env: {'HOME': '/h', 'LV2_PATH': '/p:/q'}).lv2, ['/p', '/q'],
+          reason: 'LV2_PATH replaces the default, as in lilv');
+      final a = pluginSearchFolders(os: 'android', appPlugins: '/data/plugins');
+      expect(a.clap, ['/data/plugins']);
+      expect(a.vst3, isEmpty, reason: 'VST3 has no Android format');
+      expect(a.lv2, isEmpty, reason: 'the Android engine has no LV2');
+      expect(pluginSearchFolders(os: 'ios').clap, isEmpty);
+    });
+
+    test('an .lv2 folder is a bundle when it holds a manifest.ttl file', () async {
+      touch('lv2/Amp.lv2/manifest.ttl', '@prefix lv2: <http://lv2plug.in/ns/lv2core#> .');
+      touch('lv2/Amp.lv2/amp.so');
+      touch('lv2/sub/Deeper.lv2/manifest.ttl');
+      touch('lv2/NoManifest.lv2/amp.ttl');  // not a bundle
+      touch('lv2/File.lv2');  // a file, not a bundle
+      Directory(p('lv2/Linked.lv2')).createSync(recursive: true);
+      Link(p('lv2/Linked.lv2/manifest.ttl')).createSync(p('lv2/Amp.lv2/manifest.ttl'));  // a link: not read
+      final found = await discoverPluginFiles(lv2Roots: [p('lv2')], windows: false);
+      final names = {for (final f in found) f.path.substring(tmp.path.length + 1): f};
+      expect(names.keys, unorderedEquals(['lv2/Amp.lv2', 'lv2/sub/Deeper.lv2']));
+      expect(names['lv2/Amp.lv2']!.format, PluginFormat.lv2);
+      expect(names['lv2/Amp.lv2']!.size, greaterThan(0));
+      expect(names['lv2/Amp.lv2']!.displayName, 'Amp');
+      expect((await pluginFileAt(p('lv2/Amp.lv2'), PluginFormat.lv2))?.format, PluginFormat.lv2);
+      expect(await pluginFileAt(p('lv2/NoManifest.lv2'), PluginFormat.lv2), isNull);
+      expect(await pluginFileAt(p('lv2/File.lv2'), PluginFormat.lv2), isNull);
     });
   });
 
@@ -104,12 +128,13 @@ void main() {
     test('round trip; a changed size or time is stale; ids find their file', () async {
       final c = PluginCache(File(p('cache.json')));
       final f = file('/p/A.clap');
-      c.remember(f, const [CachedPlugin(id: 'a.fx', name: 'A FX', role: 'effect'),
+      c.remember(f, const [CachedPlugin(id: 'a.fx', name: 'A FX', vendor: 'Acme', role: 'effect'),
         CachedPlugin(id: 'a.syn', name: 'A Syn', role: 'instrument', instrument: true)]);
       await c.save();
       final back = PluginCache(File(p('cache.json')));
       await back.load();
       expect(back.pluginsOf(f)!.map((x) => x.name), ['A FX', 'A Syn']);
+      expect(back.pluginsOf(f)!.map((x) => x.vendor), ['Acme', '']);
       expect(back.pluginsOf(f)!.last.instrument, isTrue);
       expect(back.pluginsOf(file('/p/A.clap', size: 11)), isNull);
       expect(back.pluginsOf(file('/p/A.clap', modified: 2)), isNull);
@@ -128,6 +153,11 @@ void main() {
           '"plugins": [5, {"id": ""}, {"id": "ok", "name": 3}]}}}');
       expect(c.fileOf('ok'), ('/d', PluginFormat.vst3));
       expect(c.plugin('ok')!.name, '');
+      expect(c.plugin('ok')!.vendor, '', reason: 'a cache written before vendors were kept');
+      c.loadText('{"v": 1, "files": {"/e.lv2": {"format": "lv2", "size": 1, "modified": 1, '
+          '"plugins": [{"id": "lv2.urn:x", "name": "X", "vendor": "V\\u0007end"}]}}}');
+      expect(c.fileOf('lv2.urn:x'), ('/e.lv2', PluginFormat.lv2));
+      expect(c.plugin('lv2.urn:x')!.vendor, 'Vend', reason: 'untrusted text, control characters dropped');
       final big = File(p('big.json'))..writeAsStringSync(' ' * (PluginCache.maxBytes + 1));
       final b = PluginCache(big);
       await b.load();

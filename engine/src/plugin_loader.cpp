@@ -24,20 +24,17 @@
 #include <dlfcn.h>
 #endif
 
-#include "clap_plugin.h"
-#include "clap_processor.h"
 #include "component_file.h"
 #include "engine.h"
+#include "hosting/dlopen_held.h"
 #if CAW_ISOLATED_HOST
 #include "isolation/isolated_module.h"
 #endif
 #include "json.h"
+#include "plugin_formats.h"
+#include "scan/lv2_ttl.h"
 #include "scan/scan.h"
 #include "utf8_path.h"
-#if CAW_PLUGIN_HOSTING_VST3
-#include "vst3_plugin.h"
-#include "vst3_processor.h"
-#endif
 
 namespace caw {
 
@@ -183,6 +180,8 @@ struct OwnedDescriptor {
 
 #if defined(_WIN32)
 // The final path of an open file (reparse points resolved), without the \\?\ prefix LoadLibraryExW may refuse.
+// Empty (the load refused) when a part of it ends in a dot or a space: without the prefix, LoadLibraryExW would
+// normalise it to another path (a folder "C." read as "C").
 std::wstring finalPath(HANDLE file) {
     DWORD n = GetFinalPathNameByHandleW(file, nullptr, 0, FILE_NAME_NORMALIZED);
     if (n == 0) return {};
@@ -190,9 +189,9 @@ std::wstring finalPath(HANDLE file) {
     n = GetFinalPathNameByHandleW(file, s.data(), n, FILE_NAME_NORMALIZED);
     if (n == 0 || n >= s.size()) return {};
     s.resize(n);
-    if (s.rfind(L"\\\\?\\UNC\\", 0) == 0) return L"\\\\" + s.substr(8);
-    if (s.rfind(L"\\\\?\\", 0) == 0) return s.substr(4);
-    return s;
+    if (s.rfind(L"\\\\?\\UNC\\", 0) == 0) s = L"\\\\" + s.substr(8);
+    else if (s.rfind(L"\\\\?\\", 0) == 0) s = s.substr(4);
+    return survivesWin32Normalisation(s) ? s : std::wstring();
 }
 std::string utf8(const std::wstring& w) {
     const std::u8string u = fs::path(w).u8string();
@@ -217,7 +216,8 @@ bool moduleIsFile(HMODULE module, HANDLE held) {
 #endif
 
 // What the system loader opens for a held file: /proc/self/fd/N on Linux (the inode that was scanned), the held
-// handle's final path on Windows (the handle denies writers, renames and deletes), the path elsewhere.
+// handle's final path on Windows (the handle denies writers, renames and deletes), the path elsewhere (on Android
+// only naming it: bionic maps the held descriptor, dlopenHeld).
 std::string loadPathOf(const ComponentFile& file, const std::string& path) {
 #if defined(_WIN32)
     (void)path;
@@ -260,17 +260,11 @@ struct OpenBundle {
     std::vector<std::unique_ptr<ComponentFile>> files;  // the binary first, then the bundle's other libraries
     std::vector<std::pair<std::string, ComponentFile*>> loadedFrom;  // each name the system loader opened, its file
     std::vector<void*> preloaded;  // the bundle's libraries opened before the binary, in order
-    std::shared_ptr<hosting::ClapBundle> clap;
-#if CAW_PLUGIN_HOSTING_VST3
-    std::shared_ptr<hosting::Vst3Module> vst3;
-#endif
+    std::shared_ptr<formats::OpenedBinary> binary;  // the format's open binary (plugin_formats.h)
 
     // Plug-in thread: the bundle, then the libraries loaded for it, in reverse.
     void close() noexcept {
-        clap.reset();
-#if CAW_PLUGIN_HOSTING_VST3
-        vst3.reset();
-#endif
+        binary.reset();
         for (auto it = preloaded.rbegin(); it != preloaded.rend(); ++it) {
 #if defined(_WIN32)
             FreeLibrary(static_cast<HMODULE>(*it));
@@ -301,44 +295,17 @@ struct OpenBundle {
 // One registered plug-in: the registry's owner for its entry (each instance keeps a copy).
 struct PluginEntry {
     std::shared_ptr<OpenBundle> bundle;
-    std::string clapId;
-#if CAW_PLUGIN_HOSTING_VST3
-    hosting::Vst3ClassId cid{};
-#endif
+    std::string id;  // as the binary lists it
     OwnedDescriptor descriptor;
 };
 
 // Makes the adapter's processor of `entry` (plug-in thread). Null when the plug-in refuses.
-std::unique_ptr<ModuleProcessor> makeInner(PluginEntry& entry, hosting::ClapProcessor*& clap, void*& vst3,
-                                           std::string& error) {
-    clap = nullptr;
-    vst3 = nullptr;
-    if (entry.bundle->clap) {
-        hosting::ClapResult r;
-        auto plugin = hosting::ClapPlugin::create(entry.bundle->clap, entry.clapId, r);
-        if (!plugin) {
-            error = r.message;
-            return {};
-        }
-        auto p = std::make_unique<hosting::ClapProcessor>(std::move(plugin));
-        clap = p.get();
-        return p;
+std::unique_ptr<hosting::HostedInstance> makeInner(PluginEntry& entry, std::string& error) {
+    if (!entry.bundle->binary) {
+        error = "the file is closed";
+        return {};
     }
-#if CAW_PLUGIN_HOSTING_VST3
-    if (entry.bundle->vst3) {
-        hosting::Vst3Result r;
-        auto plugin = hosting::Vst3Plugin::create(entry.bundle->vst3, entry.cid, r);
-        if (!plugin) {
-            error = r.message;
-            return {};
-        }
-        auto p = std::make_unique<hosting::Vst3Processor>(std::move(plugin));
-        vst3 = p.get();
-        return p;
-    }
-#endif
-    error = "the file is closed";
-    return {};
+    return entry.bundle->binary->create(entry.id, error);
 }
 
 // A hosted plug-in instance as the engine sees it: the adapter's processor, with every main-thread call taken to
@@ -366,7 +333,8 @@ public:
         thread().run([this] {
             try {
                 std::string error;
-                inner_ = makeInner(entry_, clap_, vst3_, error);
+                inner_ = makeInner(entry_, error);
+                if (inner_ && lent_) inner_->runOffline();  // e.g. an LV2 worker's jobs done at once, in the render
                 if (inner_) thread().live.push_back(this);
             } catch (...) {
                 inner_.reset();
@@ -424,21 +392,10 @@ public:
     // the descriptor's (refreshLatency will change it).
     bool pluginIdle() noexcept {
         try {
-            if (clap_) {
-                clap_->plugin().idle();
-                clap_->serviceRestart();
-                noteRestartProblem(clap_->takeRestartProblem());  // a restart's, or an activation's that kept it out
-                return (clap_->plugin().active() ? clap_->plugin().latency() : 0) != clap_->descriptor().latencyFrames;
-            }
-#if CAW_PLUGIN_HOSTING_VST3
-            if (vst3_) {
-                auto* v = static_cast<hosting::Vst3Processor*>(vst3_);
-                v->plugin().idle();
-                v->serviceRestart();
-                noteRestartProblem(v->takeRestartProblem());
-                return (v->plugin().active() ? v->plugin().latency() : 0) != v->descriptor().latencyFrames;
-            }
-#endif
+            inner_->pluginIdle();
+            inner_->serviceRestart();
+            noteRestartProblem(inner_->takeRestartProblem());  // a restart's, or an activation's that kept it out
+            return inner_->currentLatency() != inner_->descriptor().latencyFrames;
         } catch (...) {
         }
         return false;
@@ -451,28 +408,13 @@ public:
     }
     // Plug-in thread (the pump's under the engine's control lock): the descriptor's latency from the adapter's (no
     // plug-in code). True when it changed.
-    bool refreshLatency() noexcept {
-        if (clap_) return clap_->refreshLatency();
-#if CAW_PLUGIN_HOSTING_VST3
-        if (vst3_) return static_cast<hosting::Vst3Processor*>(vst3_)->refreshLatency();
-#endif
-        return false;
-    }
+    bool refreshLatency() noexcept { return inner_->refreshLatency(); }
 
 private:
     PluginThread& thread() const noexcept { return *entry_.bundle->thread; }
     // Plug-in thread: whether the plug-in asked the host for more main-thread work since the last call (the requests
     // only a lent instance reads: no live code takes them).
-    bool askedForMore() noexcept {
-        if (clap_) {
-            const hosting::ClapHostRequests r = clap_->plugin().takeRequests();
-            return r.callback || r.latencyChanged || r.restart || r.paramsRescan || r.audioPortsRescan;
-        }
-#if CAW_PLUGIN_HOSTING_VST3
-        if (vst3_) return static_cast<hosting::Vst3Processor*>(vst3_)->plugin().takeRequests().restartFlags != 0;
-#endif
-        return false;
-    }
+    bool askedForMore() noexcept { return inner_->askedForMore(); }
     // A lent instance after its state loaded (the render's thread; see kSettleQuiet): idle work until quiet or the
     // limit, waiting between polls off the plug-in thread, then the latency. The only idle work a lent instance gets
     // (the plug-in thread's 50 ms sweep and the live pump leave it alone), so a render never depends on wall-clock
@@ -506,9 +448,7 @@ private:
     std::shared_ptr<void> owner_;  // first member: destroyed last (ForeignCreate's contract)
     PluginEntry& entry_;
     const bool lent_;
-    std::unique_ptr<ModuleProcessor> inner_;
-    hosting::ClapProcessor* clap_ = nullptr;
-    void* vst3_ = nullptr;  // hosting::Vst3Processor*, with CAW_PLUGIN_HOSTING_VST3
+    std::unique_ptr<hosting::HostedInstance> inner_;
     std::atomic<bool> resetPending_{false};
 };
 
@@ -711,10 +651,13 @@ struct HeldScan {
     std::string binaryFrom;  // what the system loader opens for it (loadPathOf)
     ComponentFile* binaryFile = nullptr;
     std::vector<std::pair<std::string, ComponentFile*>> libraries;  // the bundle's libraries the binary needs, in order
+    std::string root;                          // the bundle folder, or the folder holding the file
+    std::shared_ptr<const lv2::Bundle> lv2;    // an LV2 bundle's model (scan/lv2_ttl.h)
 };
 
 // The scan and every check before anything of the file runs: the scan (third-party profile) of every file the plug-in
-// loads, read through a handle kept open; a SHA-256 other than `expectedSha256` (when given; any case) refused; a
+// loads, read through a handle kept open (an LV2 bundle's Turtle too); an identity (PluginScan::identity: over the
+// binary, its libraries and LV2 Turtle) other than `expectedSha256` (when given; any case) refused; a
 // blocking verdict refused; every library it needs from the system or what was scanned; the binary's folder unchanged
 // since it was listed. False with the result's error and message set (its sha256 and scanVerdict once known).
 bool scanHeld(const std::string& path, PluginFormat format, const std::string& expectedSha256, HeldScan& out,
@@ -730,29 +673,59 @@ bool scanHeld(const std::string& path, PluginFormat format, const std::string& e
     std::map<std::string, ComponentFile*> held;
     fs::path folder;
     std::vector<std::string> listedBefore;
+    // Every file opened relative to the bundle folder (a single-file plug-in: its own folder), never through a link
+    // at any part (ComponentFile::openInside): a folder swapped for a link after the scan's path checks leads nowhere.
+    const fs::path given = utf8Path(path);
+    auto openHeldFile = [&](ComponentFile& f, const std::string& file, std::string& error) {
+        const fs::path at = utf8Path(file);
+        fs::path root = given;
+        fs::path relative = at.lexically_relative(given);
+        if (relative.empty() || relative == "." || *relative.begin() == "..") {
+            root = at.parent_path();
+            relative = at.filename();
+        }
+        const std::u8string parts = relative.generic_u8string();  // '/'-separated on every system
+        return f.openInside(pathText(root), std::string(parts.begin(), parts.end()), error);
+    };
     const scan::PluginFileReader reader = [&](const std::string& file) {
         scan::FileScan f;
-        if (held.empty()) {
+        if (folder.empty()) {  // the binary (read before its siblings): its folder is listed again before loading
             folder = utf8Path(file).parent_path();
             listedBefore = listFolder(folder);
         }
         auto handle = std::make_unique<ComponentFile>();
         std::vector<uint8_t> bytes;
         bool tooLarge = false;
-        if (!handle->open(file, f.error) || !handle->read(scan::Limits{}.maxFileBytes, bytes, tooLarge, f.error))
+        if (!openHeldFile(*handle, file, f.error) ||
+            !handle->read(scan::Limits{}.maxFileBytes, bytes, tooLarge, f.error))
             return f;
         f = scan::scanBytes(file, std::move(bytes), tooLarge);
         held[file] = handle.get();
         bundle->files.push_back(std::move(handle));
         return f;
     };
+    // An LV2 bundle's Turtle: read through a handle kept open too (the identity covers it).
+    const scan::PluginDataReader dataReader = [&](const std::string& file, std::vector<uint8_t>& bytes,
+                                                  std::string& error) {
+        auto handle = std::make_unique<ComponentFile>();
+        bool tooLarge = false;
+        if (!openHeldFile(*handle, file, error) ||
+            !handle->read(lv2::TtlLimits{}.maxFileBytes, bytes, tooLarge, error))
+            return false;
+        if (tooLarge) {
+            error = "it is larger than " + std::to_string(lv2::TtlLimits{}.maxFileBytes >> 20) + " MiB";
+            return false;
+        }
+        bundle->files.push_back(std::move(handle));
+        return true;
+    };
     const scan::PluginScan scanned =
-        scan::scanPlugin(path, format == PluginFormat::Clap ? scan::Kind::Clap : scan::Kind::Vst3, {}, reader);
-    result.sha256 = scanned.scan.sha256;
+        scan::scanPlugin(path, formats::formatOf(format).kind, {}, reader, dataReader);
+    result.sha256 = scanned.identity.empty() ? scanned.scan.sha256 : scanned.identity;
     if (!scanned.ok())
         return refuse(PluginLoadError::LoadFailed, "The pre-load scan could not read the plug-in: " +
                                                        (scanned.error().empty() ? "no scan" : scanned.error()));
-    if (!expectedSha256.empty() && lower(expectedSha256) != scanned.scan.sha256)
+    if (!expectedSha256.empty() && lower(expectedSha256) != scanned.identity)
         return refuse(PluginLoadError::LoadFailed,
                       "The plug-in file is not the one that was scanned (its SHA-256 differs); scan it again.");
     result.scanVerdict = scan::verdictId(scanned.decision.verdict);
@@ -763,13 +736,15 @@ bool scanHeld(const std::string& path, PluginFormat format, const std::string& e
     std::string why;
     if (!pluginDependenciesLoadable(scanned, why, preload))
         return refuse(PluginLoadError::UnsafeDependency, "The plug-in can't be loaded from what was scanned: " + why + ".");
-    bundle->sha256 = scanned.scan.sha256;
+    bundle->sha256 = scanned.identity;
     // What the system loader opens: the held files (binary, then the libraries it needs).
     auto heldFile = [&](const std::string& file) -> ComponentFile* {
         auto it = held.find(file);
         return it == held.end() ? nullptr : it->second;
     };
     out.binary = scanned.resolved.binary;
+    out.root = scanned.resolved.root;
+    out.lv2 = scanned.lv2;
     out.binaryFile = heldFile(out.binary);
     out.binaryFrom = out.binaryFile ? loadPathOf(*out.binaryFile, out.binary) : std::string();
     if (out.binaryFrom.empty()) return refuse(PluginLoadError::LoadFailed, "The scanned plug-in binary is not held open.");
@@ -787,10 +762,7 @@ bool scanHeld(const std::string& path, PluginFormat format, const std::string& e
     return true;
 }
 
-struct Listed {
-    std::string id;  // a CLAP id, or a VST3 class's "vst3." id
-    std::string name;
-};
+using Listed = formats::ListedPlugin;
 
 // On the thread the bundle belongs to (the plug-in thread, or the isolated host's main thread): the needed
 // libraries, then the binary, from the held files; the plug-ins listed. False with `openError`.
@@ -815,7 +787,7 @@ bool openHeld(HeldScan& h, PluginFormat format, std::vector<Listed>& listed, std
                 if (!lib) lastError = "LoadLibrary failed with Windows error " + std::to_string(GetLastError());
 #else
                 dlerror();
-                void* lib = dlopen(from.c_str(), RTLD_NOW | RTLD_LOCAL);
+                void* lib = dlopenHeld(from.c_str(), file ? file->fd : -1, RTLD_NOW | RTLD_LOCAL);
                 if (!lib) {
                     const char* detail = dlerror();
                     lastError = detail ? detail : "dlopen failed";
@@ -835,32 +807,16 @@ bool openHeld(HeldScan& h, PluginFormat format, std::vector<Listed>& listed, std
             left = std::move(again);
         }
         bundle.loadedFrom.emplace_back(h.binaryFrom, h.binaryFile);
-        void* native = nullptr;
-        if (format == PluginFormat::Clap) {
-            hosting::ClapResult r;
-            bundle.clap = hosting::ClapBundle::open(h.binary, r, h.binaryFrom);
-            if (!bundle.clap) {
-                openError = r.message;
-                return false;
-            }
-            native = bundle.clap->nativeHandle();
-            for (const std::string& why : bundle.clap->skipped()) skipped.push_back(why);
-            for (const hosting::ClapPluginInfo& info : bundle.clap->plugins()) listed.push_back({info.id, info.name});
-        }
-#if CAW_PLUGIN_HOSTING_VST3
-        else {
-            hosting::Vst3Result r;
-            bundle.vst3 = hosting::Vst3Module::open(h.binary, r, h.binaryFrom);
-            if (!bundle.vst3) {
-                openError = r.message;
-                return false;
-            }
-            native = bundle.vst3->nativeHandle();
-            for (const std::string& why : bundle.vst3->skipped()) skipped.push_back(why);
-            for (const hosting::Vst3ClassInfo& info : bundle.vst3->classes())
-                listed.push_back({"vst3." + info.idText(), info.name});
-        }
+#if defined(_WIN32)
+        const int loadFd = -1;
+#else
+        const int loadFd = h.binaryFile ? h.binaryFile->fd : -1;
 #endif
+        bundle.binary = formats::formatOf(format).open({h.binary, h.binaryFrom, h.root, h.lv2, loadFd}, openError);
+        if (!bundle.binary) return false;
+        void* native = bundle.binary->nativeHandle();
+        for (const std::string& why : bundle.binary->skipped()) skipped.push_back(why);
+        for (const Listed& l : bundle.binary->plugins()) listed.push_back(l);
 #if defined(_WIN32)
         if (!moduleIsFile(static_cast<HMODULE>(native), h.binaryFile->handle)) {
             openError = "the plug-in was not loaded from the file that was scanned";
@@ -878,21 +834,17 @@ bool openHeld(HeldScan& h, PluginFormat format, std::vector<Listed>& listed, std
     return false;
 }
 
-// The ids of a file's plug-ins, before any is registered: none in C.A.W's org.caw. namespace (in any case), none
-// registered already, none twice in the file; a VST3 id is "vst3." and 32 upper-case hex digits. Empty when they
-// pass, else the refusal (its message names the id).
+// The ids of a file's plug-ins, before any is registered: none in C.A.W's org.caw. namespace (in any case), the
+// format's own rule (formats::Format::checkId: a VST3 id is "vst3." and 32 upper-case hex digits), none registered
+// already, none twice in the file. Empty when they pass, else the refusal (its message names the id).
 std::pair<PluginLoadError, std::string> checkIds(Engine& engine, const std::vector<Listed>& listed, PluginFormat format) {
     for (std::size_t i = 0; i < listed.size(); ++i) {
         const std::string& id = listed[i].id;
         if (lower(id).rfind("org.caw.", 0) == 0)
             return {PluginLoadError::ReservedId,
                     "The plug-in id " + id + " is in C.A.W's own org.caw. namespace; the file was not loaded."};
-        if (format == PluginFormat::Vst3) {
-            bool hex = id.size() == 5 + 32 && id.rfind("vst3.", 0) == 0;
-            for (std::size_t k = 5; hex && k < id.size(); ++k)
-                hex = (id[k] >= '0' && id[k] <= '9') || (id[k] >= 'A' && id[k] <= 'F');
-            if (!hex) return {PluginLoadError::LoadFailed, "The plug-in file lists a malformed VST3 id; it was not loaded."};
-        }
+        if (std::string why = formats::formatOf(format).checkId(id); !why.empty())
+            return {PluginLoadError::LoadFailed, std::move(why)};
         if (engine.componentRegistered(id))
             return {PluginLoadError::DuplicateId,
                     "A component with the id " + id + " is already registered; the file was not loaded."};
@@ -923,9 +875,9 @@ std::unique_ptr<PluginFile> PluginFile::open(const std::string& path, PluginForm
         result.message = "A plug-in path is required.";
         return {};
     }
-    if (format == PluginFormat::Vst3 && !PluginLoader::vst3Available()) {
+    if (const formats::Format& f = formats::formatOf(format); !f.available) {
         result.error = PluginLoadError::Unavailable;
-        result.message = "VST3 hosting is not part of this build.";
+        result.message = std::string(f.name) + " hosting is not part of this build.";
         return {};
     }
     HeldScan h;
@@ -943,7 +895,8 @@ std::unique_ptr<PluginFile> PluginFile::open(const std::string& path, PluginForm
         LoadedPlugin p;
         p.id = l.id;
         p.name = l.name;
-        p.format = format == PluginFormat::Clap ? "clap" : "vst3";
+        p.vendor = l.vendor;
+        p.format = formats::formatOf(format).id;
         result.plugins.push_back(std::move(p));
     }
     result.ok = true;
@@ -963,13 +916,8 @@ std::unique_ptr<ModuleProcessor> PluginFile::create(const std::string& id, std::
         error = "the file lists no plug-in " + id;
         return {};
     }
-    if (impl_->format == PluginFormat::Clap) entry.clapId = id;
-#if CAW_PLUGIN_HOSTING_VST3
-    else entry.cid = impl_->bundle->vst3->classes()[static_cast<std::size_t>(it - impl_->listed.begin())].cid;
-#endif
-    hosting::ClapProcessor* clap = nullptr;
-    void* vst3 = nullptr;
-    auto p = makeInner(entry, clap, vst3, error);
+    entry.id = id;
+    std::unique_ptr<ModuleProcessor> p = makeInner(entry, error);
     if (p && std::string_view(p->descriptor().id) != id) {
         error = "its instance names another id";
         return {};
@@ -981,18 +929,16 @@ std::unique_ptr<ModuleProcessor> PluginFile::create(const std::string& id, std::
 }
 
 std::string PluginFile::takeRestartProblem(ModuleProcessor& instance) {
-    if (auto* c = dynamic_cast<hosting::ClapProcessor*>(&instance)) return c->takeRestartProblem();
-#if CAW_PLUGIN_HOSTING_VST3
-    if (auto* v = dynamic_cast<hosting::Vst3Processor*>(&instance)) return v->takeRestartProblem();
-#endif
+    if (auto* h = dynamic_cast<hosting::HostedInstance*>(&instance)) return h->takeRestartProblem();
     return {};
 }
 
+void PluginFile::runOffline(ModuleProcessor& instance) noexcept {
+    if (auto* h = dynamic_cast<hosting::HostedInstance*>(&instance)) h->runOffline();
+}
+
 bool PluginFile::idle(ModuleProcessor& instance) noexcept {
-    if (auto* c = dynamic_cast<hosting::ClapProcessor*>(&instance)) return c->idle();
-#if CAW_PLUGIN_HOSTING_VST3
-    if (auto* v = dynamic_cast<hosting::Vst3Processor*>(&instance)) return v->idle();
-#endif
+    if (auto* h = dynamic_cast<hosting::HostedInstance*>(&instance)) return h->idle();
     return false;
 }
 
@@ -1047,6 +993,14 @@ bool PluginLoader::vst3Available() noexcept {
 #endif
 }
 
+bool PluginLoader::lv2Available() noexcept {
+#if CAW_PLUGIN_HOSTING_LV2
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool PluginLoader::isolationAvailable() noexcept {
 #if CAW_ISOLATED_HOST
     return true;
@@ -1067,8 +1021,8 @@ PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format
     if (trust != NativeModuleTrust::Trusted && trust != NativeModuleTrust::Isolated)
         return fail(PluginLoadError::InvalidArgument, "Unknown plug-in trust level.");
     if (path.empty()) return fail(PluginLoadError::InvalidArgument, "A plug-in path is required.");
-    if (format == PluginFormat::Vst3 && !vst3Available())
-        return fail(PluginLoadError::Unavailable, "VST3 hosting is not part of this build.");
+    if (const formats::Format& f = formats::formatOf(format); !f.available)
+        return fail(PluginLoadError::Unavailable, std::string(f.name) + " hosting is not part of this build.");
 
     Impl& s = *impl_;
     std::lock_guard<std::mutex> lock(s.m);
@@ -1113,14 +1067,9 @@ PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format
             for (std::size_t i = 0; i < listed.size(); ++i) {
                 auto entry = std::make_shared<PluginEntry>();
                 entry->bundle = bundle;
-                if (format == PluginFormat::Clap) entry->clapId = listed[i].id;
-#if CAW_PLUGIN_HOSTING_VST3
-                else entry->cid = bundle->vst3->classes()[i].cid;
-#endif
-                hosting::ClapProcessor* clap = nullptr;
-                void* vst3 = nullptr;
+                entry->id = listed[i].id;
                 std::string error;
-                std::unique_ptr<ModuleProcessor> probe = makeInner(*entry, clap, vst3, error);
+                std::unique_ptr<ModuleProcessor> probe = makeInner(*entry, error);
                 if (!probe) {
                     result.skipped.push_back(listed[i].id + ": " + error);
                     continue;
@@ -1133,8 +1082,9 @@ PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format
                 LoadedPlugin p;
                 p.id = listed[i].id;
                 p.name = std::string(entry->descriptor.d.name);
+                p.vendor = listed[i].vendor;
                 p.role = roleName(entry->descriptor.d.role);
-                p.format = format == PluginFormat::Clap ? "clap" : "vst3";
+                p.format = formats::formatOf(format).id;
                 if (probe->activate(rate, kProbeFrames)) {
                     p.latency = probe->descriptor().latencyFrames;
                     probe->deactivate();
@@ -1152,7 +1102,6 @@ PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format
     if (!openError.empty()) return refuse(PluginLoadError::LoadFailed, "The plug-in could not be opened: " + openError);
     if (entries.empty()) return refuse(PluginLoadError::LoadFailed, "No plug-in in the file could be made.");
 
-    // 4. Register every one, or none.
     // 4. Register every one, or none.
     std::vector<Impl::Registered> registrations;
     for (const auto& entry : entries) registrations.push_back({&entry->descriptor.d, entry, &createHosted, &lendHosted});
@@ -1183,7 +1132,9 @@ PluginLoadResult PluginLoader::Impl::loadIsolated(const std::string& path, Plugi
         result.message = std::move(message);
         return result;
     };
-    const isolation::LoadFormat kind = format == PluginFormat::Clap ? isolation::LoadFormat::Clap : isolation::LoadFormat::Vst3;
+    const isolation::LoadFormat kind = format == PluginFormat::Clap   ? isolation::LoadFormat::Clap
+                                       : format == PluginFormat::Vst3 ? isolation::LoadFormat::Vst3
+                                                                      : isolation::LoadFormat::Lv2;
     auto codeOf = [](ModuleLoadError code) {
         return code == ModuleLoadError::IsolationUnavailable ? PluginLoadError::IsolationUnavailable : PluginLoadError::LoadFailed;
     };
@@ -1194,7 +1145,7 @@ PluginLoadResult PluginLoader::Impl::loadIsolated(const std::string& path, Plugi
     if (!isolation::listIsolatedPlugins(path, kind, result.sha256, &fromHost, &result.skipped, &code, &why))
         return refuse(codeOf(code), why);
     std::vector<Listed> listed;
-    for (const isolation::ListedPlugin& p : fromHost) listed.push_back({p.id, p.name});
+    for (const isolation::ListedPlugin& p : fromHost) listed.push_back({p.id, p.name, p.vendor});
     // 2. The ids, before any instance is made.
     if (auto [error, message] = checkIds(engine, listed, format); error != PluginLoadError::None)
         return refuse(error, std::move(message));
@@ -1220,8 +1171,9 @@ PluginLoadResult PluginLoader::Impl::loadIsolated(const std::string& path, Plugi
         LoadedPlugin p;
         p.id = l.id;
         p.name = c->described.name;
+        p.vendor = l.vendor;
         p.role = roleName(c->descriptor.role);
-        p.format = format == PluginFormat::Clap ? "clap" : "vst3";
+        p.format = formats::formatOf(format).id;
         p.latency = c->described.latencyFrames;  // the plug-in's own; its descriptor adds the exchange's delay
         result.plugins.push_back(std::move(p));
         components.push_back(std::move(c));
@@ -1391,7 +1343,8 @@ std::string pluginLoadJson(const PluginLoadResult& r) {
                     ",\"scan_verdict\":" + q(r.scanVerdict) + ",\"plugins\":[";
     for (size_t i = 0; i < r.plugins.size(); ++i) {
         const LoadedPlugin& p = r.plugins[i];
-        j += (i ? ",{" : "{") + std::string("\"id\":") + q(p.id) + ",\"name\":" + q(p.name) + ",\"role\":" + q(p.role) +
+        j += (i ? ",{" : "{") + std::string("\"id\":") + q(p.id) + ",\"name\":" + q(p.name) + ",\"vendor\":" + q(p.vendor) +
+             ",\"role\":" + q(p.role) +
              ",\"format\":" + q(p.format) + ",\"latency\":" + std::to_string(p.latency) + "}";
     }
     j += "],\"skipped\":[";

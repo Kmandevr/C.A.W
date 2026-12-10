@@ -5,6 +5,7 @@ import 'package:caw/engine/engine.dart';
 import 'package:caw/model/engine_memory.dart';
 import 'package:caw/model/memory_budget.dart';
 import 'package:caw/model/settings.dart';
+import 'package:caw/ui/kit/controls.dart';
 import 'package:caw/ui/settings/ram_budget.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -125,10 +126,12 @@ void main() {
       expect(find.textContaining('37 MB used'), findsOneWidget);
       await expectLater(goldenScreen, matchesGoldenFile('goldens/ram_budget_$name.png'));
 
-      // The total slider: shown while it moves, sent once when let go (auto split of the new total).
+      // The total (a kit value field, dragged sideways): shown while it moves, sent once when let go (auto split of
+      // the new total).
       final slider = find.byKey(const ValueKey('ram-total-slider'));
       final r = tester.getRect(slider);
       final g = await tester.startGesture(r.centerLeft + const Offset(24, 0));
+      await g.moveBy(const Offset(20, 0));
       await g.moveBy(Offset(r.width * 0.3, 0));
       await tester.pump();
       expect(fake.applied, hasLength(1), reason: 'nothing sent while the slider moves');
@@ -150,7 +153,7 @@ void main() {
       expect(a.pluginsMiB, lessThan(before.pluginsMiB));
       expect(a.engineMiB, before.engineMiB + before.pluginsMiB - a.pluginsMiB);
       expect(a.aheadMiB, before.aheadMiB);
-      expect(tester.widget<SwitchListTile>(find.byKey(const ValueKey('ram-auto'))).value, isFalse);
+      expect(tester.widget<KitSwitch>(find.byKey(const ValueKey('ram-auto'))).value, isFalse);
 
       // Divider 1 dragged right: play-ahead gives MB to the engine, plug-ins keep theirs.
       final d1 = find.byKey(const ValueKey('ram-divider-1'));

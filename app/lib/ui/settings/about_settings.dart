@@ -14,7 +14,9 @@ import '../privacy/feedback_sheet.dart';
 import '../startup_screen.dart' show openAlphaNotice;
 import '../crow.dart';
 import '../haptics.dart';
+import '../kit/controls.dart';
 import '../theme.dart';
+import '../tokens.dart';
 import '../whats_new.dart';
 import 'engine_diagnostics.dart';
 import 'privacy_settings.dart';
@@ -65,14 +67,14 @@ class AboutSettings extends StatelessWidget {
             }),
         SettingRow(
           id: 'about.report',
-          child: ListTile(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Space.s),
+            child: KitRow(
             key: const ValueKey('report-problem'),
-            dense: true,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-            leading: const Icon(Icons.bug_report_outlined, color: Neon.pink, size: 20),
-            title: const Text('Report a problem'),
-            subtitle: Text('Copies a report (version, device, recent errors) to paste at $issuesUrl',
-                style: const TextStyle(color: Neon.dim, fontSize: 12)),
+            icon: Icons.bug_report_outlined,
+            iconColor: Neon.pink,
+            title: 'Report a problem',
+            subtitle: 'Copies a report (version, device, recent errors) to paste at $issuesUrl',
             onTap: () async {
               await Clipboard.setData(ClipboardData(text: ProblemLog.report()));
               if (!context.mounted) return;
@@ -81,6 +83,7 @@ class AboutSettings extends StatelessWidget {
                 duration: const Duration(seconds: 6),
               ));
             },
+          ),
           ),
         ),
         ]),

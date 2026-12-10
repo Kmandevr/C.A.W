@@ -9,9 +9,10 @@ import '../../model/live_midi.dart';
 import '../../model/midi_mapping.dart';
 import '../../model/settings.dart';
 import '../../platform/midi_input.dart';
-import '../haptics.dart';
 import '../theme.dart';
 import 'settings_deps.dart';
+import '../kit/controls.dart';
+import '../tokens.dart';
 import 'settings_widgets.dart';
 import '../pointer_input.dart';
 import '../crow.dart';
@@ -86,19 +87,20 @@ class _DeviceRow extends StatelessWidget {
       'port' => 'MIDI port',
       _ => 'USB',
     };
-    return SwitchListTile(
+    void set(bool v) =>
+        settings.update((x) => x.midiClosed = v ? ({...x.midiClosed}..remove(port.name)) : {...x.midiClosed, port.name});
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: Space.s),
+      child: KitRow(
         key: ValueKey('midi-device-${port.name}'),
-        dense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-        secondary: _ActivityLight(midi: midi, name: port.name, on: on && port.open),
-        title: Text(port.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-        subtitle: Text('$kind${port.ump ? ' · MIDI 2.0' : ''} · ${on ? (port.open ? 'connected' : 'connecting…') : 'off'}',
-            style: const TextStyle(color: Neon.dim, fontSize: 12)),
-        value: on,
-        onChanged: (v) {
-          Haptics.tap();
-          settings.update((x) => x.midiClosed = v ? ({...x.midiClosed}..remove(port.name)) : {...x.midiClosed, port.name});
-        },
+        title: port.name,
+        subtitle: '$kind${port.ump ? ' · MIDI 2.0' : ''} · ${on ? (port.open ? 'connected' : 'connecting…') : 'off'}',
+        onTap: () => set(!on),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          _ActivityLight(midi: midi, name: port.name, on: on && port.open),
+          ExcludeFocus(child: KitSwitch(value: on, label: port.name, onChanged: set)),
+        ]),
+      ),
     );
   }
 }
@@ -190,32 +192,23 @@ class _BluetoothScan extends StatelessWidget {
                     : const Icon(Icons.chevron_right),
                 onTap: () => bluetooth.scan(!b.scanning)),
             for (final d in b.found)
-              ListTile(
-                key: ValueKey('ble-${d.address}'),
-                dense: true,
-                contentPadding: const EdgeInsets.only(left: 44, right: 8),
-                title: Text(d.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: Text(
-                    b.connected.contains(d.address)
-                        ? 'Connected'
-                        : b.connecting.contains(d.address)
-                            ? 'Connecting…'
-                            : 'Tap to connect',
-                    style: const TextStyle(color: Neon.dim, fontSize: 12)),
-                trailing: b.connected.contains(d.address)
-                    ? TextButton(
-                        onPressed: () {
-                          Haptics.tap();
-                          bluetooth.disconnect(d.address);
-                        },
-                        child: const Text('Disconnect'))
-                    : null,
-                onTap: b.connected.contains(d.address) || b.connecting.contains(d.address)
-                    ? null
-                    : () {
-                        Haptics.tap();
-                        bluetooth.connect(d.address);
-                      },
+              Padding(
+                padding: const EdgeInsets.only(left: 20 + Space.m + Space.s, right: Space.s),
+                child: KitRow(
+                  key: ValueKey('ble-${d.address}'),
+                  title: d.name,
+                  subtitle: b.connected.contains(d.address)
+                      ? 'Connected'
+                      : b.connecting.contains(d.address)
+                          ? 'Connecting…'
+                          : 'Tap to connect',
+                  trailing: b.connected.contains(d.address)
+                      ? KitButton(onPressed: () => bluetooth.disconnect(d.address), label: 'Disconnect')
+                      : null,
+                  onTap: b.connected.contains(d.address) || b.connecting.contains(d.address)
+                      ? null
+                      : () => bluetooth.connect(d.address),
+                ),
               ),
           ]);
         },
@@ -250,24 +243,21 @@ class _Mappings extends StatelessWidget {
           else
             SettingRow(id: 'midi.mappings', child: Column(children: [
               for (final m in maps)
-                ListTile(
-                key: ValueKey('midi-map-${m.channel}-${m.cc}-${m.layerId}-${m.slot}-${m.paramId}'),
-                dense: true,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                leading: const Icon(Icons.tune, color: Neon.blue, size: 20),
-                title: Text('CC ${m.cc} · channel ${m.channel + 1}', style: Neon.code(size: 13)),
-                subtitle: Text(where(m), maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Neon.dim, fontSize: 12)),
-                trailing: IconButton(
-                  key: ValueKey('midi-map-remove-${m.cc}-${m.paramId}'),
-                  tooltip: 'Remove',
-                  icon: const Icon(Icons.close, size: 18),
-                  onPressed: () {
-                    Haptics.tap();
-                    midi.forget(m);
-                  },
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: Space.s),
+                  child: KitRow(
+                    key: ValueKey('midi-map-${m.channel}-${m.cc}-${m.layerId}-${m.slot}-${m.paramId}'),
+                    icon: Icons.tune,
+                    title: 'CC ${m.cc} · channel ${m.channel + 1}',
+                    subtitle: where(m),
+                    trailing: KitIconButton(
+                      key: ValueKey('midi-map-remove-${m.cc}-${m.paramId}'),
+                      tooltip: 'Remove',
+                      icon: Icons.close,
+                      onPressed: () => midi.forget(m),
+                    ),
+                  ),
                 ),
-              ),
             ])),
         ]);
       },

@@ -1,48 +1,63 @@
-// Finds installed CLAP and VST3 plug-in files by listing folders (no plug-in code runs) and remembers what each file held.
+// Finds installed CLAP, VST3 and LV2 plug-in files by listing folders (no plug-in code runs) and remembers what each file held.
 import 'dart:convert';
 import 'dart:io';
 
 import '../engine/engine.dart' show PluginFormat;
 import 'atomic_file.dart';
 
-/// The folders to look in on this platform: (CLAP roots, VST3 roots). [appPlugins] is the app's own plug-ins folder
-/// (Android, where there is no system one). Paths that don't exist are fine; the listing skips them.
+/// Where to look for each format's plug-ins.
+typedef PluginRoots = ({List<String> clap, List<String> vst3, List<String> lv2});
+
+/// The folders to look in on this platform. [appPlugins] is the app's own plug-ins folder (Android, where there is
+/// no system one). Paths that don't exist are fine; the listing skips them.
 ///
 /// **[Fact]** CLAP 1.2.9 `clap/entry.h`: Windows `%COMMONPROGRAMFILES%\CLAP` and
 /// `%LOCALAPPDATA%\Programs\Common\CLAP`, Linux `~/.clap` and `/usr/lib/clap`, plus `CLAP_PATH` (separated by the
 /// platform's path separator). **[Assumption]** VST3 on Windows: `%COMMONPROGRAMFILES%\VST3` (Steinberg's
-/// documented folder); on Linux `~/.vst3`, `/usr/lib/vst3` and `/usr/local/lib/vst3`. Android: only [appPlugins]
-/// and `.clap` (VST3 has no Android format); iOS and macOS: none (the engine loads no plug-in there).
-(List<String>, List<String>) pluginSearchFolders(
+/// documented folder); on Linux `~/.vst3`, `/usr/lib/vst3` and `/usr/local/lib/vst3`. **[Fact, lilv's meson.build
+/// read 2026-12-10]** LV2's default path (lilv, the reference host): Linux `~/.lv2`, `/usr/local/lib/lv2` and
+/// `/usr/lib/lv2`; Windows `%APPDATA%\LV2` and `%COMMONPROGRAMFILES%\LV2`; `LV2_PATH`, when set, replaces it.
+/// Android: only [appPlugins] and `.clap` (VST3 has no Android format, and the Android engine has no LV2: AAP is
+/// Android's); iOS and macOS: none (the engine loads no plug-in there).
+PluginRoots pluginSearchFolders(
     {required String os, Map<String, String> env = const {}, String? appPlugins}) {
   String? v(String k) => (env[k] ?? '').isEmpty ? null : env[k];
   final clapPath = [
     for (final p in (v('CLAP_PATH') ?? '').split(os == 'windows' ? ';' : ':'))
       if (p.trim().isNotEmpty) p.trim(),
   ];
+  final lv2Path = [
+    for (final p in (v('LV2_PATH') ?? '').split(os == 'windows' ? ';' : ':'))
+      if (p.trim().isNotEmpty) p.trim(),
+  ];
   switch (os) {
     case 'windows':
       final common = v('COMMONPROGRAMFILES');
       final local = v('LOCALAPPDATA');
+      final appData = v('APPDATA');
       return (
-        [?(common == null ? null : '$common\\CLAP'), ?(local == null ? null : '$local\\Programs\\Common\\CLAP'),
-          ...clapPath],
-        [?(common == null ? null : '$common\\VST3')],
+        clap: [?(common == null ? null : '$common\\CLAP'),
+          ?(local == null ? null : '$local\\Programs\\Common\\CLAP'), ...clapPath],
+        vst3: [?(common == null ? null : '$common\\VST3')],
+        lv2: lv2Path.isNotEmpty ? lv2Path
+            : [?(appData == null ? null : '$appData\\LV2'), ?(common == null ? null : '$common\\LV2')],
       );
     case 'linux':
       final home = v('HOME');
       return (
-        [?(home == null ? null : '$home/.clap'), '/usr/lib/clap', ...clapPath],
-        [?(home == null ? null : '$home/.vst3'), '/usr/lib/vst3', '/usr/local/lib/vst3'],
+        clap: [?(home == null ? null : '$home/.clap'), '/usr/lib/clap', ...clapPath],
+        vst3: [?(home == null ? null : '$home/.vst3'), '/usr/lib/vst3', '/usr/local/lib/vst3'],
+        lv2: lv2Path.isNotEmpty ? lv2Path : [?(home == null ? null : '$home/.lv2'), '/usr/local/lib/lv2', '/usr/lib/lv2'],
       );
     case 'android':
-      return ([?appPlugins], const []);
+      return (clap: [?appPlugins], vst3: const [], lv2: const []);
     default:
-      return (const [], const []);
+      return (clap: const [], vst3: const [], lv2: const []);
   }
 }
 
-/// One plug-in file found on disk: a `.clap` file, or a `.vst3` bundle folder (or, on Windows, a legacy single file).
+/// One plug-in file found on disk: a `.clap` file, a `.vst3` bundle folder (or, on Windows, a legacy single file) or
+/// an `.lv2` bundle folder (one holding a `manifest.ttl`).
 class PluginFile {
   const PluginFile({required this.path, required this.format, required this.size, required this.modified,
       this.moduleName = '', this.classes = const []});
@@ -54,7 +69,8 @@ class PluginFile {
   final int size, modified;
 
   /// From a VST3 bundle's `Contents/Resources/moduleinfo.json` (untrusted, read with limits): its name and audio
-  /// classes; empty for a CLAP file or a bundle without a readable one.
+  /// classes; empty for a CLAP file, an LV2 bundle (its Turtle is read by the engine only) or a bundle without a
+  /// readable one.
   final String moduleName;
   final List<ModuleClass> classes;
 
@@ -95,11 +111,13 @@ const pluginScanEntries = 20000;
 const pluginScanFiles = 1000;
 const moduleInfoMaxBytes = 512 * 1024;
 
-/// Lists the plug-in files under [clapRoots] and [vst3Roots] (each searched to [maxDepth] folders deep, links not
-/// followed, at most [maxEntries] entries and [maxFiles] files in all). Nothing is opened but directory entries and
-/// a VST3 bundle's moduleinfo.json. [windows]: a single-file `.vst3` counts (the legacy Windows form).
+/// Lists the plug-in files under [clapRoots], [vst3Roots] and [lv2Roots] (each searched to [maxDepth] folders deep,
+/// links not followed, at most [maxEntries] entries and [maxFiles] files in all). Nothing is opened but directory
+/// entries and a VST3 bundle's moduleinfo.json. [windows]: a single-file `.vst3` counts (the legacy Windows form).
+/// An `.lv2` folder counts when it holds a `manifest.ttl` file (not a link).
 Future<List<PluginFile>> discoverPluginFiles(
-    {List<String> clapRoots = const [], List<String> vst3Roots = const [], bool? windows,
+    {List<String> clapRoots = const [], List<String> vst3Roots = const [], List<String> lv2Roots = const [],
+    bool? windows,
     int maxDepth = pluginScanDepth, int maxEntries = pluginScanEntries, int maxFiles = pluginScanFiles}) async {
   final onWindows = windows ?? Platform.isWindows;
   final out = <PluginFile>[];
@@ -127,11 +145,15 @@ Future<List<PluginFile>> discoverPluginFiles(
       }
       if (format == PluginFormat.vst3 && lower.endsWith('.vst3')) {
         if (e is Directory && seen.add(e.path)) {
-          out.add(await _bundleEntry(e));
+          out.add(await _bundleEntry(e, format));
         } else if (e is File && onWindows && seen.add(e.path)) {
           final f = await _fileEntry(e.path, format);
           if (f != null) out.add(f);
         }
+        continue;  // never inside a bundle
+      }
+      if (format == PluginFormat.lv2 && lower.endsWith('.lv2')) {
+        if (e is Directory && await _isLv2Bundle(e) && seen.add(e.path)) out.add(await _bundleEntry(e, format));
         continue;  // never inside a bundle
       }
       if (e is Directory) await walk(e, depth + 1, format);
@@ -144,14 +166,31 @@ Future<List<PluginFile>> discoverPluginFiles(
   for (final r in vst3Roots) {
     await walk(Directory(r), 1, PluginFormat.vst3);
   }
+  for (final r in lv2Roots) {
+    await walk(Directory(r), 1, PluginFormat.lv2);
+  }
   return out;
+}
+
+Future<bool> _isLv2Bundle(Directory bundle) async {
+  final manifest = '${bundle.path}${Platform.pathSeparator}manifest.ttl';
+  try {
+    return await FileSystemEntity.type(manifest, followLinks: false) == FileSystemEntityType.file;
+  } on FileSystemException {
+    return false;
+  }
 }
 
 /// The plug-in file at [path] as [discoverPluginFiles] would list it (a project's plug-in found again by its path),
 /// or null when it is gone.
 Future<PluginFile?> pluginFileAt(String path, PluginFormat format) async {
   if (await FileSystemEntity.isLink(path)) return null;
-  if (format == PluginFormat.vst3 && await FileSystemEntity.isDirectory(path)) return _bundleEntry(Directory(path));
+  if (format == PluginFormat.vst3 && await FileSystemEntity.isDirectory(path)) return _bundleEntry(Directory(path), format);
+  if (format == PluginFormat.lv2) {
+    return await FileSystemEntity.isDirectory(path) && await _isLv2Bundle(Directory(path))
+        ? _bundleEntry(Directory(path), format)
+        : null;
+  }
   return await FileSystemEntity.isFile(path) ? _fileEntry(path, format) : null;
 }
 
@@ -164,9 +203,9 @@ Future<PluginFile?> _fileEntry(String path, PluginFormat format) async {
   }
 }
 
-// A VST3 bundle: its files' total size and newest time (at most 256 entries, 4 deep, links skipped), and its
-// moduleinfo.json.
-Future<PluginFile> _bundleEntry(Directory bundle) async {
+// A VST3 or LV2 bundle: its files' total size and newest time (at most 256 entries, links skipped), and a VST3
+// bundle's moduleinfo.json.
+Future<PluginFile> _bundleEntry(Directory bundle, PluginFormat format) async {
   var size = 0, modified = 0, n = 0;
   try {
     final s = await bundle.stat();
@@ -181,6 +220,7 @@ Future<PluginFile> _bundleEntry(Directory bundle) async {
   } on FileSystemException {
     // What could be read stands.
   }
+  if (format != PluginFormat.vst3) return PluginFile(path: bundle.path, format: format, size: size, modified: modified);
   final sep = Platform.pathSeparator;
   final (name, classes) = await readModuleInfo(File('${bundle.path}${sep}Contents${sep}Resources${sep}moduleinfo.json'));
   return PluginFile(path: bundle.path, format: PluginFormat.vst3, size: size, modified: modified,
@@ -239,17 +279,18 @@ String cleanPluginText(Object? v, {int max = 128}) {
 
 /// One plug-in a loaded file held, remembered so the browser can list it by name without loading anything.
 class CachedPlugin {
-  const CachedPlugin({required this.id, required this.name, this.role = '', this.instrument = false});
-  final String id, name, role;
+  const CachedPlugin({required this.id, required this.name, this.vendor = '', this.role = '', this.instrument = false});
+  final String id, name, vendor, role;
   final bool instrument;
 
-  Map<String, Object> toJson() => {'id': id, 'name': name, 'role': role, 'instrument': instrument};
+  Map<String, Object> toJson() => {'id': id, 'name': name, 'vendor': vendor, 'role': role, 'instrument': instrument};
 }
 
 /// What each plug-in file held when it was last loaded, by path, with the size and modified time it had then: a file
 /// whose size or time changed is stale (listed by its file again until it is loaded). App-private JSON
-/// `plugin-cache.json`: {"v": 1, "files": {path: {"format", "size", "modified", "plugins": [{id, name, role,
-/// instrument}]}}}. Read as untrusted data with limits (a damaged file starts empty).
+/// `plugin-cache.json`: {"v": 1, "files": {path: {"format", "size", "modified", "plugins": [{id, name, vendor, role,
+/// instrument}]}}} ("vendor" since API 61; an older entry without it reads as ''). Read as untrusted data with limits
+/// (a damaged file starts empty).
 class PluginCache {
   PluginCache(this.file);
   final File? file;
@@ -291,7 +332,7 @@ class PluginCache {
       _files[path] = (format, size, modified, [
         for (final p in plugins.take(maxPlugins))
           if (p is Map && p['id'] is String && (p['id'] as String).isNotEmpty && (p['id'] as String).length <= 256)
-            CachedPlugin(id: p['id'] as String, name: cleanPluginText(p['name']),
+            CachedPlugin(id: p['id'] as String, name: cleanPluginText(p['name']), vendor: cleanPluginText(p['vendor']),
                 role: cleanPluginText(p['role'], max: 32), instrument: p['instrument'] == true),
       ]);
     }

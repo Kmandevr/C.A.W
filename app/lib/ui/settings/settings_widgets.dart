@@ -1,8 +1,9 @@
-// Settings' building blocks: a group's glass card with its More fold (#244), a row that a search can scroll to and flash, and its switch, choice and slider forms.
+// Settings' building blocks on the control kit: a group's glass card with its More fold (#244), a row that a search can scroll to and flash, and its switch, segmented, choice-field, value-field and action forms (48 dp targets).
 import 'package:flutter/material.dart';
 
 import '../../model/settings.dart';
 import '../glass.dart';
+import '../kit/controls.dart';
 import '../haptics.dart';
 import '../motion.dart';
 import '../theme.dart';
@@ -84,109 +85,165 @@ class _SettingRowState extends State<SettingRow> with SingleTickerProviderStateM
 String _title(String id) => settingEntry(id)?.title ?? id;
 String _description(String id) => settingEntry(id)?.description ?? '';
 
-Text _sub(String text) => Text(text, style: const TextStyle(color: Neon.dim, fontSize: 12));
+/// A row's side padding inside its card.
+const _rowPad = EdgeInsets.symmetric(horizontal: Space.s);
 
-/// A setting with a switch.
-Widget settingSwitch(String id, bool value, ValueChanged<bool>? onChanged, {String? subtitle, IconData? icon}) =>
+/// The widest a value field grows on a wide page (the kit mockup's fields sit in a grid, not across a desktop).
+const double settingFieldMaxWidth = 360;
+
+/// A dim line under a control: what it does or what its value means now.
+Widget _under(String text, {double left = 0}) => text.isEmpty
+    ? const SizedBox.shrink()
+    : Padding(
+        padding: EdgeInsets.only(left: left, top: Space.xs),
+        child: Text(text, style: const TextStyle(fontSize: TypeScale.label, color: Neon.dim)),
+      );
+
+/// The icon column of a row whose control sits under its title (a value field, segments).
+const double _iconInset = 20 + Space.m;
+
+/// A setting with a switch (the kit's [KitSwitch]): the whole 48 dp row toggles it; left and right arrows turn it
+/// off and on ([SettingsKeyArea]).
+Widget settingSwitch(String id, bool value, ValueChanged<bool>? onChanged,
+        {String? subtitle, IconData? icon, Widget? below}) =>
     SettingRow(
       id: id,
-      child: SwitchListTile(
-        key: ValueKey('switch-$id'),
-        dense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-        secondary: icon == null ? null : Icon(icon, color: Neon.blue, size: 20),
-        title: Text(_title(id)),
-        subtitle: _sub(subtitle ?? _description(id)),
-        value: value,
-        onChanged: onChanged == null
-            ? null
-            : (v) {
-                Haptics.tap();
-                onChanged(v);
-              },
-      ),
+      child: _withBelow(below, Padding(
+        padding: _rowPad,
+        child: KitRow(
+          title: _title(id),
+          subtitle: subtitle ?? _description(id),
+          icon: icon,
+          onTap: onChanged == null ? null : () => onChanged(!value),
+          // The row is the one focus stop; the switch shows the state and takes a tap of its own.
+          trailing: ExcludeFocus(
+            child: KitSwitch(key: ValueKey('switch-$id'), value: value, onChanged: onChanged, label: _title(id)),
+          ),
+        ),
+      )),
     );
 
-/// A setting with a few choices side by side (segmented), under its title.
+/// [row] with [below] (a [SettingReveal]) under it, inside the same setting row.
+Widget _withBelow(Widget? below, Widget row) =>
+    below == null ? row : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [row, below]);
+
+/// A setting with a few choices side by side (the kit's [KitSegmented], 48 dp segments that wrap on a narrow
+/// screen), under its title.
 Widget settingChoice<T>(String id, T value, List<(T, String)> choices, ValueChanged<T>? onChanged,
-        {String? subtitle, IconData? icon}) =>
+        {String? subtitle, IconData? icon, Widget? below}) =>
     SettingRow(
       id: id,
-      child: ListTile(
-        dense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-        leading: icon == null ? null : Icon(icon, color: Neon.blue, size: 20),
-        title: Text(_title(id)),
-        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          _sub(subtitle ?? _description(id)),
-          const SizedBox(height: 6),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: SegmentedButton<T>(
-              key: ValueKey('choice-$id'),
-              showSelectedIcon: false,
-              style: const ButtonStyle(visualDensity: VisualDensity.compact, tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-              segments: [for (final (v, label) in choices) ButtonSegment(value: v, label: Text(label))],
-              selected: {value},
-              onSelectionChanged: onChanged == null
-                  ? null
-                  : (v) {
-                      Haptics.tap();
-                      onChanged(v.first);
-                    },
+      child: _withBelow(below, Padding(
+        padding: _rowPad.copyWith(bottom: Space.s),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          KitRow(title: _title(id), subtitle: subtitle ?? _description(id), icon: icon),
+          Padding(
+            padding: EdgeInsets.only(left: icon == null ? 0 : _iconInset),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: KitSegmented<T>(key: ValueKey('choice-$id'), value: value, choices: choices, onChanged: onChanged),
             ),
+          ),
+        ]),
+      )),
+    );
+
+/// A row whose control is a kit value field: the field (its caption the setting's title) beside the icon, the
+/// description under it.
+Widget _fieldRow(String id, Widget field, {String? subtitle, IconData? icon}) => SettingRow(
+      id: id,
+      child: Padding(
+        padding: _rowPad.copyWith(top: Space.xs, bottom: Space.s),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (icon != null) ...[
+            Padding(padding: const EdgeInsets.only(top: 19), child: Icon(icon, size: 20, color: Neon.dim)),
+            const SizedBox(width: Space.m),
+          ],
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: settingFieldMaxWidth),
+                  child: SizedBox(width: double.infinity, child: field)),
+              _under(subtitle ?? _description(id)),
+            ]),
           ),
         ]),
       ),
     );
 
-/// Choices longer than this go under the title, full width; shorter ones sit on the right.
-const int _dropdownInlineChars = 14;
-
-/// A setting with a drop-down list of choices: on the right when every choice is short, else under the title at
-/// full width, so a long choice (an audio device's name) never squeezes the title into a sliver (owner, 2026-11-18).
+/// A setting with a list of choices (the kit's choice field, owner 2026-12-08: it replaces drop-downs and rows of
+/// buttons): drag it sideways to step through them, tap it for the list. A long choice (an audio device's name) has
+/// the field's full width, so it never squeezes the title. A value not among [choices] (a saved device that is gone)
+/// shows as a dash until another is chosen. The choice is applied once the gesture ends, so a drag across a list of
+/// devices opens only the one it stops on.
 Widget settingDropdown<T>(String id, T? value, List<(T, String)> choices, ValueChanged<T>? onChanged,
     {String? subtitle, IconData? icon}) {
-  final below = choices.any((c) => c.$2.length > _dropdownInlineChars);
-  Widget dropdown({required bool expanded}) => DropdownButton<T>(
-        key: ValueKey('dropdown-$id'),
-        value: choices.any((c) => c.$1 == value) ? value : null,
-        underline: const SizedBox.shrink(),
-        isDense: true,
-        isExpanded: expanded,
-        items: [
-          for (final (v, label) in choices)
-            DropdownMenuItem(value: v, child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis)),
-        ],
-        onChanged: onChanged == null
-            ? null
-            : (v) {
-                if (v == null) return;
-                Haptics.tap();
-                onChanged(v);
-              },
-      );
-  return SettingRow(
-    id: id,
-    child: ListTile(
-      dense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-      leading: icon == null ? null : Icon(icon, color: Neon.blue, size: 20),
-      title: Text(_title(id)),
-      subtitle: below
-          ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              _sub(subtitle ?? _description(id)),
-              const SizedBox(height: 6),
-              dropdown(expanded: true),
-            ])
-          : _sub(subtitle ?? _description(id)),
-      trailing: below ? null : ConstrainedBox(constraints: const BoxConstraints(maxWidth: 160), child: dropdown(expanded: true)),
+  final at = choices.indexWhere((c) => c.$1 == value);
+  final missing = at < 0;
+  final options = [if (missing) '—', for (final c in choices) c.$2];
+  return _fieldRow(
+    id,
+    KitValueField.choice(
+      key: ValueKey('dropdown-$id'),
+      label: _title(id),
+      options: options,
+      index: missing ? 0 : at,
+      onChanged: onChanged == null ? null : (_) {},
+      onChangeEnd: onChanged == null
+          ? null
+          : (v) {
+              final i = v.round() - (missing ? 1 : 0);
+              if (i < 0 || i >= choices.length || choices[i].$1 == value) return;
+              onChanged(choices[i].$1);
+            },
     ),
+    subtitle: subtitle,
+    icon: icon,
   );
 }
 
-/// A setting with a slider: [settings.adjust] while it moves (shown, not saved), saved when let go; a double-tap
-/// puts back [reset].
+/// Reads a typed value for a field shown as [show]: the number in it, a percentage back to 0 to 1.
+double? Function(String) _reader(String Function(double) show, double max) => (text) {
+      final n = double.tryParse(text.replaceAll(RegExp(r'[^0-9.\-]'), ''));
+      if (n == null) return null;
+      return show(max).contains('%') && max <= 2 ? n / 100 : n;
+    };
+
+/// A kit value field for one number of [settings] (owner 2026-12-08: "drag to scrub, tap to type, double-tap to
+/// reset"): [Settings.adjust] while it moves (shown, not saved), saved when the gesture ends; a double-tap puts back
+/// [reset]. [divisions] sets its step (a hundredth of the range when null). Keyed `slider-<key>`.
+Widget settingValueField(String key, String label, Settings settings,
+        {required double value,
+        required double min,
+        required double max,
+        int? divisions,
+        required String Function(double) show,
+        required void Function(Settings, double) set,
+        double? reset,
+        bool enabled = true,
+        VoidCallback? onEnd}) =>
+    KitValueField(
+      key: ValueKey('slider-$key'),
+      label: label,
+      value: value.clamp(min, max).toDouble(),
+      min: min,
+      max: max,
+      step: (max - min) / (divisions ?? 100),
+      perPixel: (max - min) / 240,
+      decimals: 2,
+      format: show,
+      parse: _reader(show, max),
+      defaultValue: reset,
+      onChanged: enabled ? (v) => settings.adjust((s) => set(s, v)) : null,
+      onChangeEnd: enabled
+          ? (_) {
+              settings.save();
+              onEnd?.call();
+            }
+          : null,
+    );
+
+/// A setting with a value: its [settingValueField] (the setting's title as its caption) and the description under it.
 Widget settingSlider(String id, Settings settings,
         {required double value,
         required double min,
@@ -197,58 +254,74 @@ Widget settingSlider(String id, Settings settings,
         double? reset,
         bool enabled = true,
         String? subtitle,
-        IconData? icon}) =>
-    SettingRow(
-      id: id,
-      child: ListTile(
-        dense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-        leading: icon == null ? null : Icon(icon, color: Neon.blue, size: 20),
-        title: Row(children: [
-          Expanded(child: Text(_title(id))),
-          Text(show(value), style: Neon.code(size: 12, color: Neon.yellow)),
-        ]),
-        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          _sub(subtitle ?? _description(id)),
-          ResetOnDoubleTap(
-            onReset: () => reset == null ? null : settings.update((s) => set(s, reset)),
-            child: Slider(
-              key: ValueKey('slider-$id'),
-              value: value.clamp(min, max).toDouble(),
-              min: min,
-              max: max,
-              divisions: divisions,
-              onChanged: enabled ? (v) => settings.adjust((s) => set(s, v)) : null,
-              onChangeEnd: enabled
-                  ? (v) {
-                      settings.save();
-                      Haptics.tick();
-                    }
-                  : null,
-            ),
-          ),
-        ]),
-      ),
+        IconData? icon,
+        VoidCallback? onEnd}) =>
+    _fieldRow(
+      id,
+      settingValueField(id, _title(id), settings,
+          value: value,
+          min: min,
+          max: max,
+          divisions: divisions,
+          show: show,
+          set: set,
+          reset: reset,
+          enabled: enabled,
+          onEnd: onEnd),
+      subtitle: subtitle,
+      icon: icon,
     );
 
-/// A setting that opens something (a sheet, a page) or shows a value, with a chevron when it opens something.
+/// [child] when [shown], else nothing, growing and fading in and out through the motion tokens: a control that only
+/// matters for one value of the row above it (the Fixed curve's velocity).
+class SettingReveal extends StatelessWidget {
+  const SettingReveal({super.key, required this.shown, required this.child, this.indent = _iconInset});
+  final bool shown;
+  final Widget child;
+  final double indent;
+
+  @override
+  Widget build(BuildContext context) {
+    final level = Motion.of(context);
+    return AnimatedSize(
+      duration: Motion.move(Motion.panel, level),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: AnimatedSwitcher(
+        duration: Motion.fade(Motion.standard, level),
+        child: shown
+            ? Padding(
+                key: const ValueKey('reveal-on'),
+                padding: EdgeInsets.fromLTRB(Space.s + indent, 0, Space.s, Space.s),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: settingFieldMaxWidth),
+                      child: SizedBox(width: double.infinity, child: child)),
+                ),
+              )
+            : const SizedBox(width: double.infinity, key: ValueKey('reveal-off')),
+      ),
+    );
+  }
+}
+
+/// A setting that opens something (a sheet, a page) or shows a value: a 48 dp kit row, with a chevron when it opens
+/// something.
 Widget settingAction(String id, {String? subtitle, IconData? icon, Color? iconColor, VoidCallback? onTap, Widget? trailing}) =>
     SettingRow(
       id: id,
-      child: ListTile(
-        key: ValueKey('action-$id'),
-        dense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-        leading: icon == null ? null : Icon(icon, color: iconColor ?? Neon.blue, size: 20),
-        title: Text(_title(id)),
-        subtitle: _sub(subtitle ?? _description(id)),
-        trailing: trailing ?? (onTap == null ? null : const Icon(Icons.chevron_right)),
-        onTap: onTap == null
-            ? null
-            : () {
-                Haptics.tap();
-                onTap();
-              },
+      child: Padding(
+        padding: _rowPad,
+        child: KitRow(
+          key: ValueKey('action-$id'),
+          title: _title(id),
+          subtitle: subtitle ?? _description(id),
+          icon: icon,
+          iconColor: iconColor,
+          onTap: onTap,
+          trailing: trailing ?? (onTap == null ? null : const Icon(Icons.chevron_right, color: Neon.dim)),
+        ),
       ),
     );
 
@@ -342,8 +415,9 @@ class _SettingsCardViewState extends State<SettingsCardView> {
             InkWell(
               key: ValueKey('more-${card.name}'),
               onTap: _toggle,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: kitTarget),
+                padding: const EdgeInsets.fromLTRB(12, 0, 8, 0),
                 child: Row(children: [
                   Expanded(
                     child: Text(_open ? 'Less' : 'More (${card.entries.where((e) => e.more && settingAvailable(e)).length})',

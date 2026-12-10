@@ -269,9 +269,10 @@ private:
 class Vst3Module {
 public:
     // `binaryPath` (UTF-8) is the shared library itself (see the top of this file). macOS is refused.
-    // `loadFrom`, when given, is what the system loader opens instead (as ClapBundle::open takes it).
+    // `loadFrom`, when given, is what the system loader opens instead, `loadFd` the held file's descriptor (as
+    // ClapBundle::open takes them).
     static std::shared_ptr<Vst3Module> open(const std::string& binaryPath, Vst3Result& result,
-                                            const std::string& loadFrom = {});
+                                            const std::string& loadFrom = {}, int loadFd = -1);
     ~Vst3Module();
     Vst3Module(const Vst3Module&) = delete;
     Vst3Module& operator=(const Vst3Module&) = delete;
