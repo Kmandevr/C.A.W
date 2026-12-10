@@ -13,8 +13,10 @@ import '../../platform/audio_route.dart';
 import '../haptics.dart';
 import '../motion.dart';
 import '../theme.dart';
+import '../tokens.dart';
 import '../widgets.dart' show typeValue;
 import 'latency_sheet.dart';
+import '../kit/controls.dart';
 import 'settings_widgets.dart';
 
 /// The latency sheet (latency_sheet.dart) with its way on to this page.
@@ -45,18 +47,16 @@ String _platformLabel(String source) => switch (source) {
 
 /// A row of the Latency page (its own titles: Settings' search finds the page by its one entry, audio.outputLatency).
 Widget _action(String id, String title, {String? subtitle, IconData? icon, VoidCallback? onTap, Widget? trailing}) =>
-    SettingRow(id: id, child: ListTile(
-      key: ValueKey('action-$id'),
-      dense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-      leading: icon == null ? null : Icon(icon, color: Neon.blue, size: 20),
-      title: Text(title),
-      subtitle: subtitle == null ? null : Text(subtitle, style: const TextStyle(color: Neon.dim, fontSize: 11)),
-      trailing: trailing ?? (onTap == null ? null : const Icon(Icons.chevron_right)),
-      onTap: onTap == null ? null : () {
-        Haptics.tap();
-        onTap();
-      },
+    SettingRow(id: id, child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: Space.s),
+      child: KitRow(
+        key: ValueKey('action-$id'),
+        icon: icon,
+        title: title,
+        subtitle: subtitle,
+        onTap: onTap,
+        trailing: trailing ?? (onTap == null ? null : const Icon(Icons.chevron_right, color: Neon.dim)),
+      ),
     ));
 
 /// The row in Settings › Sound that opens the Latency page.
@@ -186,9 +186,9 @@ class _LatencyPageState extends State<LatencyPage> {
           icon: Icons.tune,
           subtitle: '${_signed(off.extraMs)} for this device (${_sourceLabel(off.source)}); tap to type the total',
           onTap: () => _type(output: output),
-          trailing: off.source == OffsetSource.preset ? null : TextButton(
+          trailing: off.source == OffsetSource.preset ? null : KitButton(
               key: ValueKey(output ? 'latency-output-reset' : 'latency-input-reset'),
-              onPressed: () => output ? l.resetOutput() : l.resetInput(), child: const Text('Preset'))),
+              onPressed: () => output ? l.resetOutput() : l.resetInput(), label: 'Preset')),
       if (output)
         _action('audio.latencyListen', 'Adjust while listening', icon: Icons.linear_scale,
             subtitle: 'A slider with ±1 ms to line the playhead up with the click as the song plays',
@@ -196,19 +196,14 @@ class _LatencyPageState extends State<LatencyPage> {
       if (output)
         _action('audio.latencyTap', 'Tap along', icon: Icons.touch_app_outlined,
             subtitle: 'Plays the click; tap on every click you hear (8 taps)',
-            trailing: FilledButton.tonal(key: const ValueKey('latency-tap'), onPressed: _tapAlong, child: const Text('Tap'))),
+            trailing: KitButton(key: const ValueKey('latency-tap'), onPressed: _tapAlong, label: 'Tap')),
       if (!output)
         _action('audio.latencyLoopback', 'Loopback measurement', icon: Icons.av_timer,
             subtitle: hasInput ? 'A noise ping from the output into the input splits the round trip'
                 : 'Turn audio input on (Settings › Sound › Audio devices) to measure',
-            trailing: FilledButton.tonal(key: const ValueKey('latency-loopback'),
+            trailing: KitButton(key: const ValueKey('latency-loopback'),
                 onPressed: hasInput && !_pinging ? _ping : null,
-                child: AnimatedSwitcher(
-                  duration: Motion.fade(Motion.small, level),
-                  child: _pinging
-                      ? Text('$_pingDone / $pingRuns', key: const ValueKey('pinging'))
-                      : const Text('Measure', key: ValueKey('measure')),
-                ))),
+                label: _pinging ? '$_pingDone / $pingRuns' : 'Measure')),
       if (output) Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: LatencyCards(state: widget.state)),
     ]);
   }
@@ -219,18 +214,20 @@ class _LatencyPageState extends State<LatencyPage> {
         body: ListenableBuilder(
           listenable: l,
           builder: (context, _) => ListView(padding: const EdgeInsets.all(8), children: [
-            SettingRow(id: 'audio.latencyCompensate', child: SwitchListTile(
-              key: const ValueKey('switch-audio.latencyCompensate'),
-              dense: true,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-              secondary: const Icon(Icons.sync_alt, color: Neon.blue, size: 20),
-              title: const Text('Compensate latency'),
-              subtitle: const Text('The playhead, meters and note highlights show what you hear; takes land where you played'),
-              value: l.enabled,
-              onChanged: (v) {
-                Haptics.tap();
-                l.enabled = v;
-              },
+            SettingRow(id: 'audio.latencyCompensate', child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Space.s),
+              child: KitRow(
+                icon: Icons.sync_alt,
+                title: 'Compensate latency',
+                subtitle: 'The playhead, meters and note highlights show what you hear; takes land where you played',
+                onTap: () => l.enabled = !l.enabled,
+                trailing: ExcludeFocus(child: KitSwitch(
+                  key: const ValueKey('switch-audio.latencyCompensate'),
+                  value: l.enabled,
+                  label: 'Compensate latency',
+                  onChanged: (v) => l.enabled = v,
+                )),
+              ),
             )),
             AnimatedSize(
               duration: Motion.move(Motion.panel, Motion.of(context)),

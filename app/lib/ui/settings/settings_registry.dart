@@ -244,27 +244,21 @@ const List<SettingEntry> settingEntries = [
       ['monitor', 'monitoring', 'input', 'hear', 'new track', 'default']),
   _E.more('audio.recordFormat', _C.recording, 'Recording format', '32-bit float or 24-bit WAV takes', ['wav', 'bits', 'float', 'format']),
   _E('midi.devices', _C.midi, 'MIDI devices', 'The connected keyboards and pad controllers: on or off, and a light as each plays',
-      ['usb', 'bluetooth', 'controller', 'pads', 'keyboard', 'device', 'connect']),
-  _E('midi.device', _C.midi, 'MIDI keyboard', 'Which connected keyboard plays; every one by default',
-      ['controller', 'usb', 'bluetooth', 'input', 'device']),
+      ['usb', 'bluetooth', 'controller', 'pads', 'keyboard', 'device', 'connect', 'input', 'which keyboard']),
   _E('midi.channel', _C.midi, 'MIDI channel', 'Listen on every channel or on one of 1 to 16', ['channel', 'omni']),
-  _E('midi.velocity', _C.midi, 'Velocity curve', 'How hard you play becomes how loud: Linear, Soft, Hard or Fixed',
-      ['velocity', 'dynamics', 'touch', 'sensitivity']),
+  _E('midi.velocity', _C.midi, 'Velocity curve', 'How hard you play becomes how loud: Linear, Soft, Hard or Fixed (at one velocity)',
+      ['velocity', 'dynamics', 'touch', 'sensitivity', 'fixed velocity']),
   _E('midi.thru', _C.midi, 'MIDI thru', 'A keyboard plays the selected track when not recording',
       ['thru', 'through', 'monitor', 'play']),
   _E.more('midi.bluetooth', _C.midi, 'Scan for Bluetooth MIDI', 'Find and connect a Bluetooth LE MIDI keyboard or controller',
       ['bluetooth', 'ble', 'pair', 'wireless']),
-  _E.more('midi.fixedVelocity', _C.midi, 'Fixed velocity', 'The velocity every note gets with the Fixed curve',
-      ['velocity', 'fixed']),
   _E.more('midi.mpe', _C.midi, 'MPE', 'MIDI Polyphonic Expression: each note on its own channel bends and presses alone',
       ['mpe', 'expression', 'seaboard', 'linnstrument', 'per-note']),
   _E.more('midi.bendRange', _C.midi, 'Pitch bend range', 'Semitones a full pitch bend moves', ['bend', 'wheel', 'range', 'semitones']),
   _E.more('midi.mappings', _C.midi, 'Controller mappings', 'Hardware knobs mapped with Learn MIDI CC; remove them here',
       ['learn', 'cc', 'knob', 'map', 'controller']),
   _E.more('midi.keysVelocity', _C.midi, 'On-screen keys velocity', 'From where a key is touched, or one fixed velocity',
-      ['piano', 'pads', 'touch', 'keys']),
-  _E.more('midi.keysFixedVelocity', _C.midi, 'On-screen keys fixed velocity', 'The keys\' and pads\' velocity when not by touch',
-      ['piano', 'pads', 'velocity']),
+      ['piano', 'pads', 'touch', 'keys', 'fixed velocity']),
   _E.more('midi.keysOctave', _C.midi, 'On-screen keys octave', 'The octave the keys and pads open on', ['piano', 'pads', 'range']),
   _E('editing.follow', _C.arrange, 'Follow the playhead', 'The arrangement scrolls to keep the playhead in view while playing',
       ['auto scroll', 'autoscroll', 'scroll', 'playback']),
@@ -405,10 +399,9 @@ const List<SettingEntry> settingEntries = [
       ['memory', 'ram', 'mb', 'samples', 'play-ahead', 'plugins', 'cache']),
   _E('performance.benchmark', _C.performance, 'Benchmark', 'How much this device can play: tracks, voices and effects, and what takes the time',
       ['stress test', 'test', 'speed', 'cpu', 'tracks', 'voices', 'limits', 'score']),
-  _E.more('performance.hardware', _C.performance, 'Hardware profile', 'Cores, work-memory budget, SIMD and GPU compute the engine found',
-      ['cpu', 'cores', 'memory', 'simd']),
-  _E.more('performance.plan', _C.performance, 'Workload plan', 'Workers, jobs and batch size the engine plans for live work',
-      ['threads', 'workers', 'jobs']),
+  _E.more('performance.hardware', _C.performance, 'Engine hardware and plan',
+      'Cores, work-memory budget, SIMD and GPU compute the engine found, and the workers, jobs and batch size it plans',
+      ['cpu', 'cores', 'memory', 'simd', 'threads', 'workers', 'jobs', 'workload', 'plan']),
   _E('code.autoUpdate', _C.code, 'Auto-update', 'Code swaps in by itself after you stop typing', ['live coding', 'run']),
   _E('code.delay', _C.code, 'Auto-update delay', 'How long after the last key the code swaps in', ['live coding', 'ms']),
   _E('code.swap', _C.code, 'Swap timing', 'When new code takes over: now, on the beat or on the bar', ['live coding', 'quantize']),
@@ -458,11 +451,16 @@ const List<SettingEntry> settingEntries = [
   _E.page('privacy.dashboard', _C.privacy, 'Public dashboard', 'Everything collected, from every device'),
 ];
 
-/// Ids the settings rework (#244) folded into another, each to the one place it now lives.
+/// Ids folded into another (the settings rework, #244, and the kit rework, 2026-12-10), each to the one place it now
+/// lives.
 const Map<String, String> mergedSettings = {
   'about.policy': 'privacy.policy',
   'about.terms': 'privacy.terms',
   'privacy.feedback': 'about.feedback',
+  'performance.plan': 'performance.hardware',
+  'midi.device': 'midi.devices',
+  'midi.fixedVelocity': 'midi.velocity',
+  'midi.keysFixedVelocity': 'midi.keysVelocity',
 };
 
 /// Settings that exist only on Android (their rows hide elsewhere, so search leaves them out there).
