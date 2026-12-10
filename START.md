@@ -1,12 +1,12 @@
 # C.A.W start file for chat agents
 
-Generated from `20ac0f6c824b693e3e1309d02889a84cff68009b` on the default branch at 2026-12-03T22:23:04Z by `scripts/agent-context.js`. Don't edit it; edit the files it bundles.
+Generated from `0c075d5ca99b7b74fae7cff58fcca339d14f5e65` on the default branch at 2026-12-10T01:38:18Z by `scripts/agent-context.js`. Don't edit it; edit the files it bundles.
 
 Read this whole file before doing anything else. It replaces separately reading `AGENTS.md`, `CLAUDE.md`, `docs/roadmap.md` and `.claude/rules/*.md`.
 
 ## Before you start: confirm in your first reply
 
-1. The commit this file was generated from (`20ac0f6`).
+1. The commit this file was generated from (`0c075d5`).
 2. The task issue number and your branch (`gpt/<issue>-<short-name>`).
 3. The progress comment's next action, or "new task" if there is none yet.
 4. Which area rules below apply to the files you will touch.
@@ -416,7 +416,7 @@ The design is in `docs/architecture.md` ("Audio and code execution"); this is th
 - Start each file with a one-line `//` comment saying what it is for (the repo map reads it).
 - **Bits are per build** (fast-math flags: Arm64 fuses multiply-adds, x86-64's baseline has none, Clang and GCC reassociate differently). Bit-exact compat tables need one per build (x86-64, Arm64, win64, x64 Debug; a missing one only prints). `_caw_fp_strict` on a file makes it identical everywhere but changes its x86-64 bits, breaking those tables; `-ffp-contract=off` alone keeps x86-64's bits but changes Arm64's. Chaotic devices (Timber's bowed string) differ by up to ~1 dB between compilers whatever the flags: compare per-device loudness before spending time on flags.
 - **Reproduce off-CI:** `aarch64-linux-gnu-g++` + `qemu-aarch64` (a static Release build of `caw_core` and a small render harness) and `clang++` (its RelWithDebInfo `caw_core` is LTO bitcode: link with `-flto -fuse-ld=lld`) both work in the cloud container.
-- **Cost ceilings:** cost tests are `RUN_SERIAL`; CI runners read 10–20 % slower than a local x86 box, Arm64 more: set a new ceiling about 1.4× the local x86 figure. A Debug sanitizer `libcaw` is over the pre-load scan's 256 MiB limit.
+- **Cost ceilings:** cost tests are `RUN_SERIAL`; CI runners read 10–20 % slower than a local x86 box, Arm64 more: set a new ceiling about 1.4× the local x86 figure. A CI CPU model that reads over the shared ceilings gets its own per row, from its readings (`kRunnerCeilings`, `bench/reference_cost.h`, keyed by `CAW_RUNNER_CPU`; #362). A Debug sanitizer `libcaw` is over the pre-load scan's 256 MiB limit.
 
 ---
 
