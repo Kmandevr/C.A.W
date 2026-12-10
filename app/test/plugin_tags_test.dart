@@ -191,14 +191,14 @@ void main() {
 
       // Long keys with full tags reach the size cap before the counts.
       final f = PluginTags(null);
-      final full = [for (var n = 0; n < PluginTags.maxTags; n++) '${'\u{1F3B8}' * 31}$n'];
+      final full = [for (var n = 0; n < PluginTags.maxTags; n++) '${'\u{1F3B8}' * 30}$n'];
       for (var i = 0; i < 410; i++) {
         f.user['${'k' * (PluginTags.maxKeyLength - 6)}$i'] = full; // about 2.7 KB each, about 1 MB in all
       }
       var refused = false;
       for (var i = 0; i < 40 && !refused; i++) {
         for (var n = 0; n < PluginTags.maxTags && !refused; n++) {
-          refused = f.add('last $i', '${'\u{1F3B8}' * 31}$n') == TagAdd.noRoom;
+          refused = f.add('last $i', '${'\u{1F3B8}' * 30}$n') == TagAdd.noRoom;
         }
       }
       expect(f.user.length, lessThan(PluginTags.maxKeys));
@@ -219,6 +219,90 @@ void main() {
       expect(t.userOf(tagKeyOfPlugin(loaded)), ['plate']);
       expect(t.hiddenOf(tagKeyOfPlugin(loaded)), ['Reverb']);
       expect(t.userOf(tagKeyOfPlugin(before)), isEmpty, reason: 'moved, not copied');
+    });
+
+    test('a moduleinfo.json key another row still has is copied, not moved', () {
+      ModuleClass echo() => const ModuleClass(name: 'Echo', vendor: 'Acme', subCategories: ['Fx', 'Delay']);
+      final one = PluginFile(path: '/a/Echo.vst3', format: PluginFormat.vst3, size: 1, modified: 1, classes: [echo()]);
+      final two = PluginFile(path: '/b/Echo.vst3', format: PluginFormat.vst3, size: 1, modified: 1, classes: [echo()]);
+      final shared = tagKeyOfFile(one);
+      expect(tagKeyOfFile(two), shared);
+      final t = PluginTags(null);
+      t.add(shared, 'slapback');
+      // The first copy loads and names its vendor differently, so its key differs; the second isn't loaded.
+      final loaded = PluginEntry(name: 'Echo', file: one, componentId: 'vst3.01', instrument: false, vendor: 'Acme Inc');
+      final waiting = PluginEntry(name: 'Echo', file: two, instrument: false, vendor: 'Acme');
+      t.adopt([loaded, waiting]);
+      expect(t.userOf(tagKeyOfPlugin(loaded)), ['slapback']);
+      expect(t.userOf(shared), ['slapback'], reason: 'the second copy still shows it');
+      // Copied once: a tag removed from the loaded plug-in doesn't come back.
+      t.remove(tagKeyOfPlugin(loaded), 'slapback');
+      t.add(tagKeyOfPlugin(loaded), 'own');
+      t.adopt([loaded, waiting]);
+      expect(t.userOf(tagKeyOfPlugin(loaded)), ['own']);
+      // With no row left keeping it, it moves.
+      t.adopt([loaded]);
+      expect(t.userOf(shared), isEmpty);
+      expect(t.userOf(tagKeyOfPlugin(loaded)), ['own', 'slapback']);
+    });
+
+    /// Fills [t] with long keys of full tags to within [room] bytes of [PluginTags.maxFileBytes].
+    void fill(PluginTags t, int room) {
+      final full = [for (var n = 0; n < PluginTags.maxTags; n++) '${'\u{1F3B8}' * 30}$n'];
+      for (var i = 0; ; i++) {
+        t.user['${'k' * 390}$i'] = full;
+        if (utf8.encode(jsonEncode({'v': 1, 'user': t.user, 'hidden': t.hidden})).length >
+            PluginTags.maxFileBytes - room) {
+          t.user.remove('${'k' * 390}$i');
+          return;
+        }
+      }
+    }
+
+    int size(PluginTags t) => utf8.encode(jsonEncode({'v': 1, 'user': t.user, 'hidden': t.hidden})).length;
+
+    test('a move that would take the file over its size waits', () {
+      final file = PluginFile(path: '/p/Trio.clap', format: PluginFormat.clap, size: 1, modified: 1);
+      final t = PluginTags(null);
+      final fileKey = tagKeyOfPlugin(PluginEntry(name: 'Trio', file: file));
+      fill(t, 4000);
+      t.user[fileKey] = [for (var n = 0; n < PluginTags.maxTags; n++) '${'\u{1F3B8}' * 30}$n'];
+      final three = [
+        for (final id in ['a', 'b', 'c'])
+          PluginEntry(name: 'Trio $id', file: file, componentId: 'com.trio.$id', instrument: false, vendor: 'Trio'),
+      ];
+      t.adopt(three); // three copies of 2 KB of tags: over
+      expect(t.userOf(fileKey), hasLength(PluginTags.maxTags), reason: 'left where it was');
+      expect(t.userOf(tagKeyOfPlugin(three.first)), isEmpty);
+      expect(size(t), lessThanOrEqualTo(PluginTags.maxFileBytes));
+    });
+
+    test('a file and edits made before it was read that don\'t fit together: the file wins, and stays readable',
+        () async {
+      final file = File('${dir.path}/plugin-tags.json');
+      final a = PluginTags(file);
+      await a.load();
+      fill(a, 1500);
+      a.add('last', 'x'); // a write, within the limits
+      await a.saved;
+      expect(file.lengthSync(), lessThanOrEqualTo(PluginTags.maxFileBytes));
+
+      final b = PluginTags(file);
+      // About 6 KB: fits on its own, not with the file (at most about 4 KB from its cap).
+      for (final key in ['early', 'early 2', 'early 3']) {
+        for (var n = 0; n < PluginTags.maxTags; n++) {
+          b.add(key, '${'\u{1F3B8}' * 30}$n');
+        }
+      }
+      await b.load();
+      expect(b.userOf('early'), isEmpty, reason: 'the file won');
+      expect(b.userOf('last'), ['x']);
+      expect(size(b), lessThanOrEqualTo(PluginTags.maxFileBytes));
+      await b.saved;
+      expect(file.lengthSync(), lessThanOrEqualTo(PluginTags.maxFileBytes));
+      final c = PluginTags(file);
+      await c.load();
+      expect(c.userOf('last'), ['x'], reason: 'it still reads');
     });
 
     test('a VST3 file not loaded is keyed by its moduleinfo.json vendor and name, as it will be once loaded', () {
