@@ -149,6 +149,59 @@ void main() {
         await _settle(tester);
       });
 
+      testWidgets('closing the panel mid-series releases the tap series cleanly', (tester) async {
+        final s = _state();
+        var clock = DateTime(2026);
+        s.tapClock = () => clock;
+        await _pump(tester, s, size);
+        await _open(tester, size);
+        for (var i = 0; i < 4; i++) {
+          if (i > 0) clock = clock.add(const Duration(milliseconds: 400));
+          await tester.tap(_in('tempo-tap'));
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(s.project.bpm, 150);
+        Navigator.of(tester.element(find.byKey(const ValueKey('tempo-panel')))).pop();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'no listener told while the tree is locked');
+        expect(find.byKey(const ValueKey('tempo-panel')), findsNothing);
+        // The history is no longer held: the next edit is a step of its own.
+        await _settle(tester);
+        s.editProject((p) => p.bpm = 90);
+        await _settle(tester);
+        expect(s.undo(), isTrue);
+        expect(s.project.bpm, 150);
+        expect(s.undo(), isTrue);
+        expect(s.project.bpm, 120, reason: 'the taps were one step');
+        await _settle(tester);
+      });
+
+      testWidgets('a drag right after tapping is an undo step of its own', (tester) async {
+        final s = _state();
+        var clock = DateTime(2026);
+        s.tapClock = () => clock;
+        await _pump(tester, s, size);
+        await _open(tester, size);
+        for (var i = 0; i < 4; i++) {
+          if (i > 0) clock = clock.add(const Duration(milliseconds: 400));
+          await tester.tap(_in('tempo-tap'));
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(s.project.bpm, 150);
+        final swing = _in('tempo-swing');
+        await tester.ensureVisible(swing);
+        await tester.pump(const Duration(milliseconds: 100)); // still within the series' two seconds
+        await _drag(tester, swing, 96);
+        expect(s.project.swing.on, isTrue);
+        await _settle(tester);
+        expect(s.undo(), isTrue);
+        expect(s.project.swing.on, isFalse);
+        expect(s.project.bpm, 150, reason: 'the tempo stays: the taps were a step of their own');
+        expect(s.undo(), isTrue);
+        expect(s.project.bpm, 120);
+        await _settle(tester);
+      });
+
       testWidgets('time signature: beats dragged, the note picked from its list, a double-tap back to 4/4',
           (tester) async {
         final s = _state();

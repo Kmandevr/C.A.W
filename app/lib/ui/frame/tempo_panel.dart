@@ -191,7 +191,7 @@ class _TempoPanelState extends State<TempoPanel> {
   int? _sigBar, _sigNum, _sigDen;
 
   void _sigStart(TimeSignature sig) {
-    s.endUndoStep();
+    _gestureStart();
     _sigBar = sig.bar;
     _sigNum = sig.num;
     _sigDen = sig.den;
@@ -202,9 +202,27 @@ class _TempoPanelState extends State<TempoPanel> {
     _sigBar = _sigNum = _sigDen = null;
   }
 
+  /// A field's gesture starts: a tap series still open ends first (while the history is held, a step can't end), so
+  /// the gesture is an undo step of its own.
+  void _gestureStart() {
+    if (_series != null) {
+      _endSeries();
+      setState(() => _taps = 0);
+    }
+    s.endUndoStep();
+  }
+
   @override
   void dispose() {
-    _endSeries();
+    // Closing mid-series: the hold is released after this frame, since releasing it tells the app's listeners while
+    // the tree is locked.
+    final held = _series != null;
+    _series?.cancel();
+    _series = null;
+    if (held) {
+      final state = s;
+      WidgetsBinding.instance.addPostFrameCallback((_) => state.holdHistory(false));
+    }
     super.dispose();
   }
 
@@ -262,7 +280,7 @@ class _TempoPanelState extends State<TempoPanel> {
                     unit: 'BPM',
                     format: bpmText,
                     parse: parseBpm,
-                    onChangeStart: (_) => s.endUndoStep(),
+                    onChangeStart: (_) => _gestureStart(),
                     onChanged: (v) => setTempoHere(s, v),
                     onChangeEnd: (_) => s.endUndoStep(),
                   )),
@@ -314,7 +332,7 @@ class _TempoPanelState extends State<TempoPanel> {
                     perPixel: 0.5,
                     format: (v) => v.round() == 0 ? 'Straight' : '${v.round()} %',
                     parse: parseSwing,
-                    onChangeStart: (_) => s.endUndoStep(),
+                    onChangeStart: (_) => _gestureStart(),
                     onChanged: (v) => s.editProject((p) => p.swing = p.swing.copyWith(amount: v.round())),
                     onChangeEnd: (_) => s.endUndoStep(),
                   )),
@@ -326,7 +344,7 @@ class _TempoPanelState extends State<TempoPanel> {
                     options: const ['1/8', '1/16'],
                     index: p.swing.grid == 8 ? 0 : 1,
                     defaultIndex: 1,
-                    onChangeStart: (_) => s.endUndoStep(),
+                    onChangeStart: (_) => _gestureStart(),
                     onChanged: (i) => s.editProject((p) => p.swing = p.swing.copyWith(grid: i.round() == 0 ? 8 : 16)),
                     onChangeEnd: (_) => s.endUndoStep(),
                   )),
