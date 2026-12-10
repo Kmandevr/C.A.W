@@ -67,14 +67,15 @@ class EffectEntry {
   bool matches(String query, String name) => rank(query, name) != null;
 
   /// How well [query] finds it (lower first; null: not at all): its [DeviceNames] name or a tag exactly (0), a word
-  /// of one starting with it (1), one containing it (2), then [name], the description, keywords, id or tab (3).
-  int? rank(String query, String name) {
+  /// of one starting with it (1), one containing it (2), then [name], the description, keywords, id or tab (3);
+  /// [except]: words or phrases, lower case, it is not found by (taken out where they stand whole, [withoutWords]).
+  int? rank(String query, String name, {Set<String> except = const {}}) {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return 0;
-    final byName = DeviceNames.rank(id, q, also: [name, ...keywords]);
+    final byName = DeviceNames.rank(id, q, also: [name, ...keywords], except: except);
     if (byName != null) return byName;
-    return description.toLowerCase().contains(q) || id.toLowerCase().contains(q) ||
-        category.label.toLowerCase().contains(q) ? 3 : null;
+    bool has(String text) => withoutWords(text.toLowerCase(), except).contains(q);
+    return has(description) || has(id) || has(category.label) ? 3 : null;
   }
 }
 

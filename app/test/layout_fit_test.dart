@@ -20,6 +20,9 @@ import 'package:caw/model/music_video_edit.dart';
 import 'package:caw/model/latency_comp.dart';
 import 'package:caw/model/music_video_overlay.dart';
 import 'package:caw/model/music_video_director.dart';
+import 'package:caw/model/files_catalog.dart';
+import 'package:caw/model/plugin_discovery.dart';
+import 'package:caw/model/plugin_library.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/settings.dart';
 import 'package:caw/model/startup_progress.dart';
@@ -644,11 +647,44 @@ void main() {
   }
   _sweep('fxbrowser', (c) async {
     final s = await _engineState(c.tester);
+    await c.tester.runAsync(s.refreshNativeCatalog);
+    // Two installed plug-ins: one file loaded (an effect and an instrument), one not loaded yet.
+    final acme = PluginFile(path: '/plugins/Acme.clap', format: PluginFormat.clap, size: 2, modified: 2);
+    final lib = PluginLibrary(cache: PluginCache(null), load: (path, {required format, required trust, sha256}) async =>
+        PluginLoadResult(ok: true, sha256: 'ab', plugins: const [
+          LoadedPlugin(id: 'com.acme.delay', name: 'Acme Delay', role: 'effect', format: 'clap'),
+          LoadedPlugin(id: 'com.acme.synth', name: 'Acme Synth', role: 'instrument', format: 'clap'),
+        ]));
+    addTearDown(lib.dispose);
+    lib.files = [
+      PluginFile(path: '/plugins/Fresh Verb.clap', format: PluginFormat.clap, size: 1, modified: 1),
+      // A VST3 bundle tagged from its moduleinfo.json sub categories.
+      PluginFile(path: '/plugins/Echo Pro.vst3', format: PluginFormat.vst3, size: 1, modified: 1,
+          classes: const [ModuleClass(name: 'Echo Pro', subCategories: ['Fx', 'Delay', 'Spatial'])]),
+      acme,
+    ];
+    await lib.loadFile(acme, NativeComponentTrust.trusted);
+    s.plugins = lib;
     await _pump(c, const Scaffold(body: SizedBox.expand()));
     unawaited(showAssetPicker(_navCtx(c.tester), s, kinds: {AssetKind.nativeEffect}));
     await _settle(c.tester);
     await c.shot('');
     await c.end('');
+    // A search that finds nothing.
+    await c.tester.enterText(find.byKey(const ValueKey('fx-browser-search')), 'zzzz');
+    await _settle(c.tester);
+    await c.shot('nomatch');
+    // The tag editor, from a plug-in row's hold menu, with a tag of the user's own.
+    await c.tester.enterText(find.byKey(const ValueKey('fx-browser-search')), 'echo');
+    await _settle(c.tester);
+    await c.tester.longPress(find.text('Echo Pro'));
+    await _settle(c.tester);
+    await c.tester.tap(find.byKey(const ValueKey('menu-item-Edit tags…')));
+    await _settle(c.tester);
+    await c.tester.enterText(find.byKey(const ValueKey('tag-add-field')), 'tape echo');
+    await c.tester.tap(find.byKey(const ValueKey('tag-add')));
+    await _settle(c.tester);
+    await c.shot('tags');
   }, engine: true);
 
   // --- Files with a library (no engine) ---
