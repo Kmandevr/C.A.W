@@ -355,7 +355,7 @@ class _CameraEditorState extends State<_CameraEditor> {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       VideoTiles<bool>(keyPrefix: 'video-camera', values: const [false, true], selected: move != null, height: 40,
           label: (v) => v ? 'Keyframed' : 'Auto',
-          onPick: (v) => h.edit(() => c.camera = v ? VideoCameraMove() : null)),
+          onPick: (v) => h.edit(() => c.setKeyframed(v))),
       VideoReveal(move == null
           ? const VideoNote('The auto camera follows the playhead and eases in from the opening zoom.')
           : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
