@@ -66,9 +66,10 @@ private:
                          std::string* text, ControlWriter* body, bool* quit);
     ControlStatus load(ControlReader& r, std::string* text);
     ControlStatus list(ControlReader& r, uint64_t* value, std::string* text, ControlWriter* body);
-    // Load's plug-in half: the file opened (PluginFile), the instance made, activated once for its latency.
+    // Load's plug-in half: the file opened (PluginFile), the instance made (an offline render's: runOffline),
+    // activated once for its latency.
     ControlStatus loadPlugin(LoadFormat format, const std::string& path, const std::string& id,
-                             const std::string& sha256, double rate, uint32_t frames, std::string* text);
+                             const std::string& sha256, double rate, uint32_t frames, bool offline, std::string* text);
     // Main thread: a plug-in's idle work, then its latency read again (latency_). True when the latency changed.
     bool idle();
     bool isPlugin() const noexcept;
@@ -202,7 +203,9 @@ ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
     const uint32_t format = r.u32();
     const double rate = r.f64();
     const uint32_t frames = r.u32();
-    if (!r.done() || path.empty() || id.empty() || format > static_cast<uint32_t>(LoadFormat::Lv2))
+    const uint32_t flags = r.u32();
+    if (!r.done() || path.empty() || id.empty() || format > static_cast<uint32_t>(LoadFormat::Lv2) ||
+        (flags & ~kLoadOffline) != 0)
         return ControlStatus::BadMessage;
     if (format == static_cast<uint32_t>(LoadFormat::Component)) {
         if (!sha256.empty() && sha256.size() != kMaxControlSha256) return ControlStatus::BadMessage;
@@ -219,7 +222,8 @@ ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
     }
     uint32_t latency = 0;
     if (format != static_cast<uint32_t>(LoadFormat::Component)) {
-        const ControlStatus status = loadPlugin(static_cast<LoadFormat>(format), path, id, sha256, rate, frames, text);
+        const ControlStatus status = loadPlugin(static_cast<LoadFormat>(format), path, id, sha256, rate, frames,
+                                                (flags & kLoadOffline) != 0, text);
         if (status != ControlStatus::Ok) return status;
         latency = processor_->descriptor().latencyFrames;  // as the plug-in reported it, activated at the rate
     } else {
@@ -291,7 +295,8 @@ ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
 }
 
 ControlStatus PluginHost::loadPlugin(LoadFormat format, const std::string& path, const std::string& id,
-                                     const std::string& sha256, double rate, uint32_t frames, std::string* text) {
+                                     const std::string& sha256, double rate, uint32_t frames, bool offline,
+                                     std::string* text) {
 #if CAW_PLUGIN_LOADER
     if (!std::isfinite(rate) || rate < 1000.0 || rate > 1536000.0 || frames == 0 || frames > side_.params().frames)
         return ControlStatus::BadMessage;
@@ -312,6 +317,7 @@ ControlStatus PluginHost::loadPlugin(LoadFormat format, const std::string& path,
         return ControlStatus::LoadFailed;
     };
     if (!processor_) return refuse("the plug-in " + id + " could not be made: " + why);
+    if (offline) PluginFile::runOffline(*processor_);  // an export's: worker jobs done at once, in the block
     // Notes and MIDI do not reach the host yet (no event kind carries them): an instrument or a note effect is refused.
     if (processor_->usesProcessPorts())
         return refuse("it takes notes or MIDI (an instrument or a note effect), which the isolated host does not pass "
@@ -321,7 +327,7 @@ ControlStatus PluginHost::loadPlugin(LoadFormat format, const std::string& path,
     processor_->deactivate();
     return ControlStatus::Ok;
 #else
-    (void)format, (void)path, (void)id, (void)sha256, (void)rate, (void)frames;
+    (void)format, (void)path, (void)id, (void)sha256, (void)rate, (void)frames, (void)offline;
     *text = "this host was built without plug-in hosting";
     return ControlStatus::Unsupported;
 #endif

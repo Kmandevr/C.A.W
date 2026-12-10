@@ -50,6 +50,9 @@ struct IsolatedConfig {
     // The SHA-256 (64 lowercase hex digits) of the file the engine scanned: the host refuses to load a file whose own
     // scan gives another (Load). Empty: not checked (tests that start a host directly).
     std::string librarySha256;
+    // Started by an offline render (export, stems: buildingOffline): a plug-in's work a format would hand to another
+    // thread is done at once in its process() (HostedInstance::runOffline), so the render does not depend on timing.
+    bool offline = false;
     double sampleRate = 48000.0;
     uint32_t maxFrames = 512;      // the most frames a process() call carries (the ring's block size)
     // The most frames the component is activated for (Load's latency probe and Prepare): the engine's block, as the

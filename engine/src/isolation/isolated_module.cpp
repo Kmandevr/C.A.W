@@ -362,6 +362,7 @@ bool IsolatedModuleProcessor::activate(double sampleRate, uint32_t maxFrames) no
     try {
         IsolatedConfig config = baseConfig(component, component.descriptor.id, sampleRate);
         config.initialParameters = initial_;
+        config.offline = offline;
         // The project build's budget: what is left of it bounds this start's waits.
         bool clamped = false;
         if (tBudgetSet) {

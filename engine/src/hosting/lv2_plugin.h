@@ -28,8 +28,10 @@ namespace caw::hosting {
 // entries and a fixed arena of kUridArenaBytes for the URIs, both made once. A lookup is a hash probe of atomically
 // published slots; a new URI claims a slot and arena bytes with atomic operations (no lock, no allocation), so a
 // plug-in may map from run(). Every URI the host itself uses is mapped before any plug-in is instantiated. A URI
-// longer than kUridMaxBytes, or one past the table's or arena's room, maps to 0 (the urid:map spec's failure). A
-// slot being written by another thread is waited for at most a bounded number of spins (then 0).
+// longer than kUridMaxBytes, or one past the table's or arena's room, maps to 0 (the urid:map spec's failure); a full
+// arena leaves the table as it was (no slot is used up by a URI that did not fit). A slot another thread is writing
+// is waited for only a short spin, never a yield or sleep (the audio thread may be the one waiting); a slot not ready
+// by then maps to 0.
 class UridMap {
 public:
     static constexpr uint32_t kUridSlots = 16384;
@@ -37,19 +39,25 @@ public:
     static constexpr std::size_t kUridMaxBytes = 4096;
 
     static UridMap& instance();
+    // Tests: a map of its own, `slots` (a power of two) entries and `arenaBytes` of URI text.
+    static std::unique_ptr<UridMap> makeForTest(uint32_t slots, std::size_t arenaBytes);
     uint32_t map(std::string_view uri) noexcept;
     // The URI of `urid`, or null; valid for the process's life.
     const char* unmap(uint32_t urid) const noexcept;
     uint32_t size() const noexcept { return used_.load(std::memory_order_relaxed); }
+    // Tests: the slots no URI holds or is being written into.
+    uint32_t freeSlotsForTest() const noexcept;
 
 private:
-    UridMap();
+    UridMap(uint32_t slots, std::size_t arenaBytes, bool hostUris);
     struct Slot {
-        std::atomic<uint32_t> state{0};  // 0 empty, 1 being written, 2 ready, 3 dead (arena full)
+        std::atomic<uint32_t> state{0};  // 0 empty, 1 being written, 2 ready
         uint32_t hash = 0;
         uint32_t length = 0;
         const char* text = nullptr;
     };
+    const uint32_t slotCount_;
+    const std::size_t arenaBytes_;
     std::unique_ptr<Slot[]> slots_;
     std::unique_ptr<char[]> arena_;
     std::atomic<std::size_t> arenaUsed_{0};

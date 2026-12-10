@@ -924,6 +924,10 @@ std::string PluginFile::takeRestartProblem(ModuleProcessor& instance) {
     return {};
 }
 
+void PluginFile::runOffline(ModuleProcessor& instance) noexcept {
+    if (auto* h = dynamic_cast<hosting::HostedInstance*>(&instance)) h->runOffline();
+}
+
 bool PluginFile::idle(ModuleProcessor& instance) noexcept {
     if (auto* h = dynamic_cast<hosting::HostedInstance*>(&instance)) return h->idle();
     return false;

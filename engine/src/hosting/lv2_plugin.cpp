@@ -40,7 +40,7 @@ uint32_t fnv1a(std::string_view s) noexcept {
     return h;
 }
 
-constexpr uint32_t kMaxSpins = 1u << 16;   // waiting for a slot another thread is writing
+constexpr uint32_t kMaxSpins = 256;      // waiting for a slot another thread is writing: a short spin, no yield
 constexpr uint32_t kMaxDescriptors = 4096;  // descriptors read from one binary
 
 // Every URI the host maps itself, mapped when the map is made (so the host's own lookups find a ready slot).
@@ -57,30 +57,41 @@ const char* const kHostUris[] = {
 
 }  // namespace
 
-UridMap::UridMap() : slots_(new Slot[kUridSlots]), arena_(new char[kUridArenaBytes]) {
-    for (const char* u : kHostUris) map(u);
+UridMap::UridMap(uint32_t slots, std::size_t arenaBytes, bool hostUris)
+    : slotCount_(slots), arenaBytes_(arenaBytes), slots_(new Slot[slots]), arena_(new char[arenaBytes]) {
+    if (hostUris)
+        for (const char* u : kHostUris) map(u);
 }
 
 UridMap& UridMap::instance() {
-    static UridMap* map = new UridMap();  // never freed: plug-ins may keep URIDs (and unmapped text) to the end
+    static UridMap* map = new UridMap(kUridSlots, kUridArenaBytes, true);  // never freed: plug-ins may keep URIDs
     return *map;
+}
+
+std::unique_ptr<UridMap> UridMap::makeForTest(uint32_t slots, std::size_t arenaBytes) {
+    return std::unique_ptr<UridMap>(new UridMap(slots, arenaBytes, false));
 }
 
 uint32_t UridMap::map(std::string_view uri) noexcept {
     if (uri.empty() || uri.size() > kUridMaxBytes) return 0;
     const uint32_t hash = fnv1a(uri);
-    for (uint32_t probe = 0; probe < kUridSlots; ++probe) {
-        const uint32_t index = (hash + probe) & (kUridSlots - 1);
+    const std::size_t need = uri.size() + 1;
+    for (uint32_t probe = 0; probe < slotCount_; ++probe) {
+        const uint32_t index = (hash + probe) & (slotCount_ - 1);
         Slot& slot = slots_[index];
         uint32_t state = slot.state.load(std::memory_order_acquire);
         if (state == 0) {
+            // Room in the arena first: a URI that can't fit takes no slot (the arena only fills, so it never will).
+            if (arenaUsed_.load(std::memory_order_relaxed) + need > arenaBytes_) return 0;
             uint32_t expected = 0;
             if (slot.state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
-                const std::size_t at = arenaUsed_.fetch_add(uri.size() + 1, std::memory_order_relaxed);
-                if (at + uri.size() + 1 > kUridArenaBytes) {
-                    slot.state.store(3, std::memory_order_release);
-                    return 0;
-                }
+                std::size_t at = arenaUsed_.load(std::memory_order_relaxed);
+                do {
+                    if (at + need > arenaBytes_) {
+                        slot.state.store(0, std::memory_order_release);  // given back: the arena filled meanwhile
+                        return 0;
+                    }
+                } while (!arenaUsed_.compare_exchange_weak(at, at + need, std::memory_order_relaxed));
                 char* text = arena_.get() + at;
                 std::memcpy(text, uri.data(), uri.size());
                 text[uri.size()] = '\0';
@@ -94,21 +105,28 @@ uint32_t UridMap::map(std::string_view uri) noexcept {
             state = expected;
         }
         for (uint32_t spins = 0; state == 1; ++spins) {
-            if (spins >= kMaxSpins) return 0;
-            std::this_thread::yield();
+            if (spins >= kMaxSpins) return 0;  // still being written: not waited for any longer
             state = slot.state.load(std::memory_order_acquire);
         }
-        if (state == 2 && slot.hash == hash && slot.length == uri.size() &&
-            std::memcmp(slot.text, uri.data(), uri.size()) == 0)
+        if (state == 0) {  // given back (the arena filled): this URI can't be added either
+            return 0;
+        }
+        if (slot.hash == hash && slot.length == uri.size() && std::memcmp(slot.text, uri.data(), uri.size()) == 0)
             return index + 1;
     }
     return 0;
 }
 
 const char* UridMap::unmap(uint32_t urid) const noexcept {
-    if (urid == 0 || urid > kUridSlots) return nullptr;
+    if (urid == 0 || urid > slotCount_) return nullptr;
     const Slot& slot = slots_[urid - 1];
     return slot.state.load(std::memory_order_acquire) == 2 ? slot.text : nullptr;
+}
+
+uint32_t UridMap::freeSlotsForTest() const noexcept {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < slotCount_; ++i) n += slots_[i].state.load(std::memory_order_acquire) == 0;
+    return n;
 }
 
 bool lv2FeatureSupported(std::string_view uri) noexcept {

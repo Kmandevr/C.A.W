@@ -170,6 +170,9 @@ public:
     static bool idle(ModuleProcessor& instance) noexcept;
     // Main thread: why the last restart left the instance out of the chain (cleared); empty when it did not.
     static std::string takeRestartProblem(ModuleProcessor& instance);
+    // Main thread, before the first activate: an offline render's instance (the isolated host's, for an export), whose
+    // work a format would hand to another thread is done at once instead (HostedInstance::runOffline).
+    static void runOffline(ModuleProcessor& instance) noexcept;
 
     struct Impl;
 

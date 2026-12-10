@@ -16,11 +16,22 @@
 #include <lv2/worker/worker.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdarg>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <thread>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <semaphore.h>
+#endif
 
 #include "fp_environment.h"
 
@@ -31,11 +42,26 @@ namespace {
 constexpr uint32_t kRingBytes = 1u << 16;          // each worker ring
 constexpr uint32_t kMinAtomBytes = 8192;           // an atom port's buffer, at least
 constexpr uint32_t kMaxAtomBytes = 1u << 20;       // and at most
+// The MIDI input's buffer: the sequence header, kLv2EventCapacity notes and the reset's 48 controllers (each MIDI event
+// 24 bytes: time, header, 3 bytes padded to 8), and a time:Position object (well under 1 KiB), rounded up.
+constexpr uint32_t kMidiSequenceBytes = ((16 + (kLv2EventCapacity + 48) * 24 + 1024) + 7) / 8 * 8;
+static_assert(kMidiSequenceBytes <= kMaxAtomBytes);
 constexpr uint32_t kMaxStateKeyBytes = 4096;
 constexpr uint32_t kMaxStateProperties = 65536;
 constexpr char kStateMagic[8] = {'C', 'A', 'W', 'L', 'V', '2', 'S', '1'};
 
-thread_local const void* tInRun = nullptr;  // the instance whose run() this thread is in (worker routing)
+thread_local const void* tInRun = nullptr;   // the instance whose run() this thread is in (worker routing)
+thread_local const void* tMain = nullptr;    // the instance whose main-thread call (instantiate, restore, activate)
+                                             // this thread is in, the audio thread kept out: work is done at once
+thread_local const void* tDirect = nullptr;  // the instance whose worker responses go straight to work_response here
+
+// Sets a thread-local to `value` for a scope.
+struct ThreadMark {
+    ThreadMark(const void*& slot, const void* value) noexcept : slot_(slot), was_(slot) { slot = value; }
+    ~ThreadMark() { slot_ = was_; }
+    const void*& slot_;
+    const void* was_;
+};
 
 uint32_t urid(const char* u) noexcept { return UridMap::instance().map(u); }
 
@@ -79,6 +105,35 @@ struct Lv2Processor::Ring {
     bool empty() const noexcept { return head.load(std::memory_order_acquire) == tail.load(std::memory_order_acquire); }
 };
 
+// The live worker's thread and the semaphore that wakes it. Posting is real-time safe (sem_post: a futex wake on
+// Linux and Android; ReleaseSemaphore on Windows): scheduleWork posts from the audio thread, never locking.
+struct Lv2Processor::WorkerThread {
+#if defined(_WIN32)
+    HANDLE semaphore = CreateSemaphoreW(nullptr, 0, 0x7fffffff, nullptr);
+    ~WorkerThread() {
+        if (semaphore) CloseHandle(semaphore);
+    }
+    bool made() const noexcept { return semaphore != nullptr; }
+    void post() noexcept { ReleaseSemaphore(semaphore, 1, nullptr); }
+    void wait() noexcept { WaitForSingleObject(semaphore, INFINITE); }
+#else
+    sem_t semaphore{};
+    const bool semaphoreMade = sem_init(&semaphore, 0, 0) == 0;  // not on macOS (no unnamed semaphores): no thread
+    ~WorkerThread() {
+        if (semaphoreMade) sem_destroy(&semaphore);
+    }
+    bool made() const noexcept { return semaphoreMade; }
+    void post() noexcept { sem_post(&semaphore); }
+    void wait() noexcept {
+        while (sem_wait(&semaphore) != 0 && errno == EINTR) {
+        }
+    }
+#endif
+    std::atomic<bool> stop{false};
+    std::vector<uint8_t> message;  // one request, read off the ring (made before the thread starts)
+    std::thread thread;
+};
+
 struct Lv2Processor::Param {
     uint32_t port = 0;
     bool rateScaled = false;      // lv2:sampleRate: the parameter is a fraction of the rate
@@ -98,7 +153,8 @@ struct Lv2Processor::Host {
     LV2_Options_Option options[6]{};
     LV2_Feature fMap{}, fUnmap{}, fOptions{}, fBounded{}, fSchedule{}, fLog{}, fMapPath{}, fFreePath{};
     const LV2_Feature* instantiateFeatures[9]{};
-    const LV2_Feature* stateFeatures[4]{};
+    const LV2_Feature* saveFeatures[3]{};     // map and free path: no worker (save() runs beside run())
+    const LV2_Feature* restoreFeatures[4]{};  // and worker:schedule (restore keeps the audio thread out)
     LV2_Atom_Forge forge{};
     // URIDs the blocks use.
     uint32_t sequence = 0, chunk = 0, midiEvent = 0, position = 0, speed = 0, bpm = 0, bar = 0, barBeat = 0,
@@ -132,7 +188,7 @@ struct Lv2Processor::Host {
     static LV2_Worker_Status respond(LV2_Worker_Respond_Handle handle, uint32_t size, const void* data) {
         auto* self = static_cast<Lv2Processor*>(handle);
         if (size && !data) return LV2_WORKER_ERR_UNKNOWN;
-        if (self->direct_) {  // the main thread, audio kept out: straight to the plug-in
+        if (tDirect == self) {  // a main-thread call, audio kept out (or an offline run): straight to the plug-in
             const auto* w = static_cast<const LV2_Worker_Interface*>(self->worker_);
             if (w && w->work_response) w->work_response(self->handle_, size, data);
             return LV2_WORKER_SUCCESS;
@@ -148,12 +204,19 @@ struct Lv2Processor::Host {
         if (size && !data) return LV2_WORKER_ERR_UNKNOWN;
         const auto* w = static_cast<const LV2_Worker_Interface*>(self->worker_);
         const bool inRun = tInRun == self;
-        if (inRun && !self->offline_.load(std::memory_order_acquire)) {  // live run(): to the plug-in thread
+        if (inRun && !self->offline_.load(std::memory_order_acquire)) {  // live run(): to the worker thread
             if (!self->requests_->write(data, size)) {
                 self->workerRefused_.fetch_add(1, std::memory_order_relaxed);
                 return LV2_WORKER_ERR_NO_SPACE;
             }
+            if (WorkerThread* t = self->wake_.load(std::memory_order_acquire)) t->post();
             return LV2_WORKER_SUCCESS;
+        }
+        if (!inRun && tMain != self) {
+            // Not from run() nor from a call that keeps the audio thread out (a plug-in thread of its own, or save(),
+            // which runs beside run()): the spec gives no such caller, and doing the work here would race run().
+            self->workerRefused_.fetch_add(1, std::memory_order_relaxed);
+            return LV2_WORKER_ERR_UNKNOWN;
         }
         if (!self->handle_) {  // during instantiate: done once it returns
             try {
@@ -166,12 +229,10 @@ struct Lv2Processor::Host {
         }
         if (!w || !w->work) return LV2_WORKER_ERR_UNKNOWN;
         self->worked_.store(true, std::memory_order_relaxed);
-        // At once: an offline run()'s responses are delivered after it, a main-thread call's straight away.
-        const bool wasDirect = self->direct_;
-        if (!inRun) self->direct_ = true;
-        const LV2_Worker_Status s = w->work(self->handle_, &respond, self, size, data);
-        self->direct_ = wasDirect;
-        return s;
+        // At once: an offline run()'s responses go through the ring (delivered right after it, in the same block), a
+        // main-thread call's straight to the plug-in.
+        const ThreadMark direct(tDirect, inRun ? tDirect : self);
+        return w->work(self->handle_, &respond, self, size, data);
     }
 
     // The state blob being written (save) or read (restore).
@@ -373,10 +434,13 @@ std::unique_ptr<Lv2Processor> Lv2Processor::create(std::shared_ptr<Lv2Library> l
     h.fFreePath = {LV2_STATE__freePath, &h.freePath};
     const LV2_Feature* all[] = {&h.fMap, &h.fUnmap, &h.fOptions, &h.fBounded, &h.fSchedule, &h.fLog, &h.fMapPath, &h.fFreePath, nullptr};
     std::copy(std::begin(all), std::end(all), h.instantiateFeatures);
-    h.stateFeatures[0] = &h.fMapPath;
-    h.stateFeatures[1] = &h.fFreePath;
-    h.stateFeatures[2] = &h.fSchedule;
-    h.stateFeatures[3] = nullptr;
+    h.saveFeatures[0] = &h.fMapPath;
+    h.saveFeatures[1] = &h.fFreePath;
+    h.saveFeatures[2] = nullptr;
+    h.restoreFeatures[0] = &h.fMapPath;
+    h.restoreFeatures[1] = &h.fFreePath;
+    h.restoreFeatures[2] = &h.fSchedule;
+    h.restoreFeatures[3] = nullptr;
     lv2_atom_forge_init(&h.forge, &h.map);
     h.sequence = urid(LV2_ATOM__Sequence);
     h.chunk = urid(LV2_ATOM__Chunk);
@@ -398,6 +462,7 @@ std::unique_ptr<Lv2Processor> Lv2Processor::create(std::shared_ptr<Lv2Library> l
 Lv2Processor::~Lv2Processor() { destroyInstance(); }
 
 void Lv2Processor::destroyInstance() noexcept {
+    stopWorker();
     if (!handle_) return;
     const auto* d = static_cast<const LV2_Descriptor*>(lv2_);
     if (active_ && d->deactivate) d->deactivate(handle_);
@@ -417,7 +482,9 @@ bool Lv2Processor::instantiate(double sampleRate, uint32_t maxFrames) noexcept {
             if (port.kind == lv2::PortKind::Audio || port.kind == lv2::PortKind::Cv)
                 audio_[port.index].assign(maxFrames, 0.0f);
             if (port.kind == lv2::PortKind::Atom && port.sequence) {
-                const uint32_t bytes = std::clamp(port.minimumSize, kMinAtomBytes, kMaxAtomBytes);
+                uint32_t bytes = std::clamp(port.minimumSize, kMinAtomBytes, kMaxAtomBytes);
+                if (static_cast<int32_t>(port.index) == midiIn_ || static_cast<int32_t>(port.index) == positionIn_)
+                    bytes = std::max(bytes, kMidiSequenceBytes);  // every note a block takes, the reset's and a position
                 atoms_[port.index].assign((bytes + 7) / 8, 0);
             }
         }
@@ -435,6 +502,7 @@ bool Lv2Processor::instantiate(double sampleRate, uint32_t maxFrames) noexcept {
         for (const lv2::Port& port : plugin_->ports)
             if (port.kind == lv2::PortKind::Control && port.sampleRate && port.hasDefault && sampleRate_ != sampleRate)
                 controls_[port.index] = static_cast<float>(port.defaultValue * sampleRate);
+        const ThreadMark main(tMain, this);
         handle_ = d->instantiate(d, sampleRate, library_->bundlePath().c_str(), h.instantiateFeatures);
         if (!handle_) return false;
         sampleRate_ = sampleRate;
@@ -446,12 +514,11 @@ bool Lv2Processor::instantiate(double sampleRate, uint32_t maxFrames) noexcept {
         const auto* s = static_cast<const LV2_State_Interface*>(state_);
         if (s && (!s->save || !s->restore)) state_ = nullptr;
         // Work scheduled during instantiate: done now, its responses straight to the plug-in.
-        if (worker_)
-            for (const std::vector<uint8_t>& q : queued_) {
-                direct_ = true;
+        if (worker_) {
+            const ThreadMark direct(tDirect, this);
+            for (const std::vector<uint8_t>& q : queued_)
                 w->work(handle_, &Host::respond, this, static_cast<uint32_t>(q.size()), q.empty() ? nullptr : q.data());
-                direct_ = false;
-            }
+        }
         queued_.clear();
         connectAll();
         return true;
@@ -477,36 +544,62 @@ void Lv2Processor::connectAll() noexcept {
 
 bool Lv2Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
     gate_.open();  // the engine activates only an instance no block runs
+    stopWorker();
     if (maxFrames == 0 || !(sampleRate > 0.0)) return false;
     const auto* d = static_cast<const LV2_Descriptor*>(lv2_);
     if (active_ && d->deactivate) d->deactivate(handle_);
     active_ = false;
     maxFrames_ = 0;
     try {
+        const ThreadMark main(tMain, this);
         if (!handle_ || sampleRate != sampleRate_ || maxFrames > instanceFrames_) {
-            // Made again at this rate or block size: the state carried over.
+            // Made again at this rate or block size: the state carried over. What the old instance's worker had in
+            // flight is dropped with it (its requests and responses mean nothing to a new instance).
             std::vector<uint8_t> carried;
             bool carry = false;
             if (handle_) {
                 carry = saveBlob(carried);
+                if (!carry) {
+                    restartProblem_ = "its state could not be saved to carry it to the new sample rate or block size";
+                    if (hasPendingState_) {
+                        carried = pendingState_;  // the last state it was given, still not restored
+                        carry = true;
+                    }
+                }
                 destroyInstance();
+                dropWork();
             } else if (hasPendingState_) {
                 carried = pendingState_;
                 carry = true;
             }
-            if (!instantiate(sampleRate, maxFrames)) return false;
-            if (carry && !carried.empty()) {
-                direct_ = true;
-                const bool restored = restoreBlob(carried.data(), carried.size());
-                direct_ = false;
-                if (!restored && hasPendingState_) return false;
+            if (!instantiate(sampleRate, maxFrames)) {
+                if (carry && !carried.empty()) {  // kept: saved with the project, restored by a later activate
+                    pendingState_ = std::move(carried);
+                    hasPendingState_ = true;
+                }
+                restartProblem_ = "it could not be made again at " + std::to_string(static_cast<long long>(sampleRate)) +
+                                  " Hz; its state is kept";
+                return false;
             }
-            hasPendingState_ = false;
-            pendingState_.clear();
-        }
-        while (requests_->read(audioScratch_.data(), static_cast<uint32_t>(audioScratch_.size())) != -1) {
-        }
-        while (responses_->read(audioScratch_.data(), static_cast<uint32_t>(audioScratch_.size())) != -1) {
+            if (carry && !carried.empty()) {
+                const bool loaded = hasPendingState_;  // a state the project gave it (else the old instance's)
+                if (!restoreBlob(carried.data(), carried.size())) {
+                    pendingState_ = std::move(carried);
+                    hasPendingState_ = true;
+                    restartProblem_ = "its state could not be restored into the instance made at the new sample rate "
+                                      "or block size; it plays from its defaults, and its state is kept (saved with "
+                                      "the project) until it restores";
+                    if (loaded) return false;
+                } else {
+                    hasPendingState_ = false;
+                    pendingState_.clear();
+                }
+            } else {
+                hasPendingState_ = false;
+                pendingState_.clear();
+            }
+        } else {
+            finishWork();  // the same instance: its worker's requests and responses delivered, not lost
         }
         sentPosition_ = false;
         notesOff_.store(false, std::memory_order_relaxed);
@@ -521,6 +614,7 @@ bool Lv2Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
             run(in, out, 1, nullptr, 0, nullptr, nullptr);
         }
         descriptor_.latencyFrames = latency_.load(std::memory_order_relaxed);
+        startWorker();
         return true;
     } catch (...) {
         active_ = false;
@@ -529,12 +623,84 @@ bool Lv2Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
 }
 
 void Lv2Processor::deactivate() noexcept {
+    stopWorker();
     if (active_ && handle_) {
         const auto* d = static_cast<const LV2_Descriptor*>(lv2_);
         if (d->deactivate) d->deactivate(handle_);
     }
     active_ = false;
     maxFrames_ = 0;
+}
+
+void Lv2Processor::startWorker() noexcept {
+    if (!worker_ || !handle_ || offline_.load(std::memory_order_acquire) || workerThread_) return;
+    try {
+        auto t = std::make_unique<WorkerThread>();
+        if (!t->made()) return;  // no thread: the plug-in thread's idle work does the requests (pluginIdle)
+        t->message.assign(kRingBytes, 0);
+        WorkerThread* raw = t.get();
+        t->thread = std::thread([this, raw] { workerLoop(*raw); });
+        wake_.store(raw, std::memory_order_release);
+        workerThread_ = std::move(t);
+        if (!requests_->empty()) raw->post();  // made before it started
+    } catch (...) {
+        wake_.store(nullptr, std::memory_order_release);
+    }
+}
+
+void Lv2Processor::stopWorker() noexcept {
+    if (!workerThread_) return;
+    wake_.store(nullptr, std::memory_order_release);
+    workerThread_->stop.store(true, std::memory_order_release);
+    workerThread_->post();
+    if (workerThread_->thread.joinable()) workerThread_->thread.join();
+    workerThread_.reset();
+}
+
+void Lv2Processor::workerLoop(WorkerThread& t) noexcept {
+    for (;;) {
+        t.wait();
+        if (t.stop.load(std::memory_order_acquire)) return;
+        doRequests(t.message);
+    }
+}
+
+void Lv2Processor::doRequests(std::vector<uint8_t>& message) noexcept {
+    const auto* w = static_cast<const LV2_Worker_Interface*>(worker_);
+    if (!handle_ || !w) return;
+    for (;;) {
+        const int64_t n = requests_->read(message.data(), static_cast<uint32_t>(message.size()));
+        if (n == -1) return;
+        if (n < 0) continue;
+        worked_.store(true, std::memory_order_relaxed);
+        w->work(handle_, &Host::respond, this, static_cast<uint32_t>(n), n ? message.data() : nullptr);
+    }
+}
+
+void Lv2Processor::finishWork() noexcept {
+    // Main thread, audio kept out, the worker thread stopped: responses already made go straight to the plug-in,
+    // then requests still waiting are done, their responses straight to it too (no run() between to take them).
+    const auto* w = static_cast<const LV2_Worker_Interface*>(worker_);
+    const ThreadMark direct(tDirect, this);
+    for (;;) {
+        const int64_t n = responses_->read(audioScratch_.data(), static_cast<uint32_t>(audioScratch_.size()));
+        if (n == -1) break;
+        if (n >= 0 && w && w->work_response) w->work_response(handle_, static_cast<uint32_t>(n), n ? audioScratch_.data() : nullptr);
+    }
+    for (;;) {
+        const int64_t n = requests_->read(audioScratch_.data(), static_cast<uint32_t>(audioScratch_.size()));
+        if (n == -1) break;
+        if (n < 0 || !w) continue;
+        worked_.store(true, std::memory_order_relaxed);
+        w->work(handle_, &Host::respond, this, static_cast<uint32_t>(n), n ? audioScratch_.data() : nullptr);
+    }
+}
+
+void Lv2Processor::dropWork() noexcept {
+    while (requests_->read(audioScratch_.data(), static_cast<uint32_t>(audioScratch_.size())) != -1) {
+    }
+    while (responses_->read(audioScratch_.data(), static_cast<uint32_t>(audioScratch_.size())) != -1) {
+    }
 }
 
 void Lv2Processor::reset() noexcept {
@@ -627,6 +793,9 @@ void Lv2Processor::writeSequence(int32_t port, const EventInput* notes, const Tr
             LV2_Atom_Forge_Frame object;
             const double beat = transport->beat;
             const double bar = std::floor(beat / perBar);
+            // Rolled back whole when it does not fit, so no half-written object is counted in the sequence.
+            const uint32_t offsetBefore = forge.offset;
+            const uint32_t sizeBefore = reinterpret_cast<const LV2_Atom*>(buffer.data())->size;
             bool ok = lv2_atom_forge_frame_time(&forge, 0) && lv2_atom_forge_object(&forge, &object, 0, h.position);
             ok = ok && lv2_atom_forge_key(&forge, h.speed) && lv2_atom_forge_float(&forge, playing ? 1.0f : 0.0f);
             ok = ok && lv2_atom_forge_key(&forge, h.bpm) && lv2_atom_forge_float(&forge, static_cast<float>(transport->tempo));
@@ -636,7 +805,13 @@ void Lv2Processor::writeSequence(int32_t port, const EventInput* notes, const Tr
                  lv2_atom_forge_float(&forge, static_cast<float>(beat - bar * perBar));
             ok = ok && lv2_atom_forge_key(&forge, h.beatUnit) && lv2_atom_forge_int(&forge, 4);
             ok = ok && lv2_atom_forge_key(&forge, h.beatsPerBar) && lv2_atom_forge_float(&forge, static_cast<float>(perBar));
-            if (ok) lv2_atom_forge_pop(&forge, &object);
+            if (ok) {
+                lv2_atom_forge_pop(&forge, &object);
+            } else {
+                forge.offset = offsetBefore;
+                forge.stack = &sequence;
+                reinterpret_cast<LV2_Atom*>(buffer.data())->size = sizeBefore;
+            }
             sentPosition_ = ok;
             sentPlaying_ = playing;
             sentTempo_ = transport->tempo;
@@ -645,13 +820,20 @@ void Lv2Processor::writeSequence(int32_t port, const EventInput* notes, const Tr
         nextBeat_ = transport->beat + (playing && sampleRate_ > 0.0 ? transport->tempo / 60.0 * frames / sampleRate_ : 0.0);
     }
     if (port == midiIn_) {
+        // One MIDI event, only when the whole of it fits (time, header and padded body): the forge would otherwise
+        // leave a half-written event counted in the sequence.
+        auto event = [&](uint32_t frame, const uint8_t* bytes, uint32_t n) {
+            if (forge.offset + sizeof(LV2_Atom_Event) + lv2_atom_pad_size(n) > forge.size) return false;
+            return lv2_atom_forge_frame_time(&forge, frame) && lv2_atom_forge_atom(&forge, n, h.midiEvent) &&
+                   lv2_atom_forge_write(&forge, bytes, n);
+        };
         if (notesOff_.exchange(false, std::memory_order_acq_rel))
-            for (uint8_t channel = 0; channel < 16; ++channel) {
-                const uint8_t bytes[3] = {static_cast<uint8_t>(0xB0 | channel), 123, 0};
-                if (!lv2_atom_forge_frame_time(&forge, 0) || !lv2_atom_forge_atom(&forge, 3, h.midiEvent) ||
-                    !lv2_atom_forge_write(&forge, bytes, 3))
-                    break;
-            }
+            // Sustain off (CC 64), All Sound Off (CC 120) and All Notes Off (CC 123) on every channel, in that order.
+            for (uint8_t channel = 0; channel < 16; ++channel)
+                for (const uint8_t controller : {uint8_t{64}, uint8_t{120}, uint8_t{123}}) {
+                    const uint8_t bytes[3] = {static_cast<uint8_t>(0xB0 | channel), controller, 0};
+                    if (!event(0, bytes, 3)) break;
+                }
         if (notes && notes->events) {
             uint32_t written = 0, last = 0;
             for (uint32_t k = 0; k < notes->count; ++k) {
@@ -662,8 +844,7 @@ void Lv2Processor::writeSequence(int32_t port, const EventInput* notes, const Tr
                     continue;
                 }
                 const uint32_t frame = std::min(std::max(notes->events[k].frame, last), frames ? frames - 1 : 0);
-                if (!lv2_atom_forge_frame_time(&forge, frame) || !lv2_atom_forge_atom(&forge, n, h.midiEvent) ||
-                    !lv2_atom_forge_write(&forge, bytes, n)) {
+                if (!event(frame, bytes, n)) {
                     droppedNotes_.fetch_add(notes->count - k, std::memory_order_relaxed);
                     break;
                 }
@@ -779,19 +960,19 @@ bool Lv2Processor::processPorts(const ProcessBlock& block) noexcept {
 }
 
 void Lv2Processor::pluginIdle() noexcept {
-    const auto* w = static_cast<const LV2_Worker_Interface*>(worker_);
-    if (!handle_ || !w || requests_->empty()) return;
+    // Only where no worker thread runs (none could be made): the requests are done here instead.
+    if (workerThread_ || !handle_ || !worker_ || requests_->empty()) return;
     try {
         std::vector<uint8_t> message(kRingBytes);
-        for (;;) {
-            const int64_t n = requests_->read(message.data(), static_cast<uint32_t>(message.size()));
-            if (n == -1) break;
-            if (n < 0) continue;
-            worked_.store(true, std::memory_order_relaxed);
-            w->work(handle_, &Host::respond, this, static_cast<uint32_t>(n), n ? message.data() : nullptr);
-        }
+        doRequests(message);
     } catch (...) {
     }
+}
+
+std::string Lv2Processor::takeRestartProblem() {
+    std::string out;
+    out.swap(restartProblem_);
+    return out;
 }
 
 uint32_t Lv2Processor::currentLatency() const noexcept { return active_ ? latency_.load(std::memory_order_relaxed) : 0; }
@@ -805,7 +986,7 @@ bool Lv2Processor::refreshLatency() noexcept {
 
 bool Lv2Processor::askedForMore() noexcept {
     const bool worked = worked_.exchange(false, std::memory_order_relaxed);
-    return worked || !requests_->empty() || currentLatency() != descriptor_.latencyFrames;
+    return worked || (!workerThread_ && !requests_->empty()) || currentLatency() != descriptor_.latencyFrames;
 }
 
 bool Lv2Processor::saveBlob(std::vector<uint8_t>& out) const {
@@ -815,7 +996,7 @@ bool Lv2Processor::saveBlob(std::vector<uint8_t>& out) const {
     if (!handle_ || !s) return true;
     Host::StateWriter writer{&out};
     const LV2_State_Status status =
-        s->save(handle_, &Host::store, &writer, LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE, host_->stateFeatures);
+        s->save(handle_, &Host::store, &writer, LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE, host_->saveFeatures);
     if (status != LV2_STATE_SUCCESS || writer.failed) return false;
     for (int i = 0; i < 4; ++i) out[8 + i] = static_cast<uint8_t>(writer.count >> (8 * i));
     return true;
@@ -856,7 +1037,9 @@ bool Lv2Processor::restoreBlob(const uint8_t* data, std::size_t size) noexcept {
         if (!handle_) return true;  // validated only (no instance yet)
         const auto* s = static_cast<const LV2_State_Interface*>(state_);
         if (!s) return count == 0;
-        return s->restore(handle_, &Host::retrieve, &reader, 0, host_->stateFeatures) == LV2_STATE_SUCCESS;
+        const ThreadMark main(tMain, this);
+        const ThreadMark direct(tDirect, this);
+        return s->restore(handle_, &Host::retrieve, &reader, 0, host_->restoreFeatures) == LV2_STATE_SUCCESS;
     } catch (...) {
         return false;
     }
@@ -866,7 +1049,7 @@ bool Lv2Processor::saveState(uint8_t* destination, uint32_t capacity, uint32_t& 
     written = 0;
     try {
         std::vector<uint8_t> bytes;
-        if (!handle_ && hasPendingState_) bytes = pendingState_;
+        if (hasPendingState_) bytes = pendingState_;  // not restored yet (no instance, or a restore that failed)
         else if (!saveBlob(bytes)) return false;
         if (bytes.size() > capacity || !destination) return false;
         std::memcpy(destination, bytes.data(), bytes.size());
@@ -887,14 +1070,20 @@ bool Lv2Processor::loadState(const uint8_t* source, uint32_t size, uint32_t vers
             hasPendingState_ = true;
             return true;
         }
-        // restore() is in the instantiation class: no run() meanwhile (a block that comes is refused).
+        // restore() is in the instantiation class: no run() meanwhile (a block that comes is refused), and no work()
+        // on the worker thread either (stopped, then started again).
         if (!gate_.close()) {
             gate_.open();
             return false;
         }
-        direct_ = true;
+        const bool running = workerThread_ != nullptr;
+        stopWorker();
         const bool ok = restoreBlob(source, size);
-        direct_ = false;
+        if (ok) {
+            hasPendingState_ = false;  // a state kept from a failed restore is replaced by this one
+            pendingState_.clear();
+        }
+        if (running) startWorker();
         gate_.open();
         return ok;
     } catch (...) {

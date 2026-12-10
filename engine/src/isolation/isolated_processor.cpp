@@ -262,6 +262,7 @@ bool IsolatedProcessor::launch(bool restart, std::string* error) {
     load.u32(static_cast<uint32_t>(config_.format));
     load.f64(config_.sampleRate);
     load.u32(config_.processFrames ? config_.processFrames : config_.maxFrames);
+    load.u32(config_.offline ? kLoadOffline : 0u);
     if (!request(ControlType::Load, load, nullptr, error, config_.loadTimeoutMs, true)) return false;
     IsolatedDescriptor described;
     if (!describe(&described, error)) return false;

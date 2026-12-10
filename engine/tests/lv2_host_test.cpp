@@ -191,6 +191,17 @@ bool scaled(const Stereo& in, const Stereo& out, float k) {
     return true;
 }
 
+// Runs blocks 1 ms apart (as a device's come) until out == in * k: the blocks it took, or -1 after `most`.
+int blocksUntilScaled(ModuleProcessor& p, Stereo& in, Stereo& out, uint32_t frames, double gain, double request, float k,
+                      int most) {
+    for (int b = 1; b <= most; ++b) {
+        if (!runGain(p, in, out, frames, gain, request)) return -1;
+        if (scaled(in, out, k)) return b;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return -1;
+}
+
 Event note(uint32_t frame, bool on, uint32_t key, double velocity, uint32_t noteId) {
     Event e;
     e.frame = frame;
@@ -503,21 +514,16 @@ TEST(lv2_host_plays_a_gain_exactly_and_follows_its_parameters) {
     p->deactivate();
 }
 
-TEST(lv2_host_worker_round_trips_live_through_the_plugin_thread_and_at_once_offline) {
+TEST(lv2_host_worker_round_trips_live_on_its_thread_and_at_once_offline) {
     constexpr uint32_t kFrames = 64;
     auto library = openLibrary(gainBundle("worker"));
     auto live = make(library, kGainUri);
     if (!live) return;
     CHECK(live->activate(kRate, kFrames));
     Stereo in = ramp(kFrames, 0.25f), out(kFrames);
-    CHECK(runGain(*live, in, out, kFrames, 1.0, 50));  // schedules work: the trim is not there yet
+    CHECK(runGain(*live, in, out, kFrames, 1.0, 50));  // schedules work: the trim is not there yet (a block late)
     CHECK(scaled(in, out, 1.0f));
-    CHECK(runGain(*live, in, out, kFrames, 1.0, 50));
-    CHECK(scaled(in, out, 1.0f));  // nothing done until the plug-in thread's idle work runs
-    CHECK(live->askedForMore());  // a request waits: the loader's pump runs idle work again soon
-    live->pluginIdle();  // work() runs here; its response waits for the next run
-    CHECK(runGain(*live, in, out, kFrames, 1.0, 50));
-    CHECK(scaled(in, out, 0.5f));
+    CHECK(blocksUntilScaled(*live, in, out, kFrames, 1.0, 50, 0.5f, 200) > 0);  // the worker thread's response
     CHECK_EQ(live->workerRefused(), uint64_t(0));
     CHECK(live->droppedLogs() >= 1u);  // the fixture logs at instantiate; never printed
     live->deactivate();
@@ -631,6 +637,191 @@ TEST(lv2_host_refuses_a_required_feature_it_lacks_naming_it) {
     CHECK(e.nativeComponentsJson().find("lv2.") == std::string::npos);
 }
 
+// Review A3: a live request's response comes from the instance's own worker thread within a few blocks (1 ms apart,
+// as a device's come), not on the plug-in thread's 50 ms idle (nothing here calls pluginIdle); a slow work() (a disk
+// load) delays only its own response, and deactivate joins the thread with it in flight.
+TEST(lv2_host_live_worker_answers_within_a_few_blocks_on_its_own_thread) {
+    constexpr uint32_t kFrames = 64;
+    auto library = openLibrary(gainBundle("worker-thread"));
+    auto p = make(library, kGainUri);
+    if (!p) return;
+    CHECK(p->activate(kRate, kFrames));
+    Stereo in = ramp(kFrames, 0.25f), out(kFrames);
+    const int blocks = blocksUntilScaled(*p, in, out, kFrames, 1.0, 50, 0.5f, 200);
+    if (blocks < 0 || blocks > 10) std::fprintf(stderr, "the response took %d blocks\n", blocks);
+    CHECK(blocks >= 1 && blocks <= 10);
+    // A 40 ms job: the audio keeps running meanwhile, and its response comes once it is done.
+    const auto start = std::chrono::steady_clock::now();
+    const int slow = blocksUntilScaled(*p, in, out, kFrames, 1.0, 1040, 0.25f, 400);
+    CHECK(slow >= 0);
+    CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(40));
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 1080));  // an 80 ms job in flight...
+    p->deactivate();                                   // ...joined here
+    CHECK_EQ(p->workerRefused(), uint64_t(0));
+}
+
+// Review A2: activate() of the same instance (same rate and block) delivers the worker's waiting responses and does
+// its waiting requests, instead of dropping them (a lost "sample loaded" reply, and memory it hands over).
+TEST(lv2_host_activate_keeps_the_workers_requests_and_responses) {
+    constexpr uint32_t kFrames = 64;
+    auto library = openLibrary(gainBundle("worker-activate"));
+    auto p = make(library, kGainUri);
+    if (!p) return;
+    Stereo in = ramp(kFrames, 0.25f), out(kFrames);
+    for (int round = 0; round < 20; ++round) {
+        CHECK(p->activate(kRate, kFrames));
+        const double request = 20 + round;  // a new request each round, made in the block just before deactivate
+        CHECK(runGain(*p, in, out, kFrames, 1.0, request));
+        p->deactivate();
+        CHECK(p->activate(kRate, kFrames));  // the request done, or its response waiting: delivered now
+        CHECK(runGain(*p, in, out, kFrames, 1.0, request));  // the same value: nothing scheduled again
+        CHECK(scaled(in, out, static_cast<float>(request / 100.0)));
+        p->deactivate();
+    }
+}
+
+// Review A4: a block with more notes than the sequence holds (and the reset's 48 controllers) drops the rest whole,
+// never a half-written event, and every note up to kLv2EventCapacity arrives.
+TEST(lv2_host_a_full_block_of_notes_drops_the_rest_cleanly) {
+    constexpr uint32_t kFrames = 64;
+    auto library = openLibrary(bothBundle("full-sequence"));
+    auto p = make(library, kSynthUri);
+    if (!p) return;
+    CHECK(p->activate(kRate, kFrames));
+    Stereo out(kFrames);
+    std::vector<Event> events;
+    for (uint32_t k = 0; k + 1 < hosting::kLv2EventCapacity; ++k) events.push_back(note(0, false, 1, 0.0, k + 1));
+    events.push_back(note(10, true, 60, 1.0, 9000));  // the last note that fits
+    for (uint32_t k = 0; k < 904; ++k) events.push_back(note(20, false, 60, 0.0, 9001 + k));  // dropped, whole
+    p->reset();  // its 48 controllers come first
+    CHECK(runSynth(*p, out, kFrames, events.data(), static_cast<uint32_t>(events.size())));
+    for (uint32_t k = 0; k < kFrames; ++k) CHECK_EQ(out.l[k], k < 10 ? 0.0f : 1.0f);
+    CHECK_EQ(p->droppedNotes(), uint64_t(904));
+    p->deactivate();
+}
+
+// Review A8: reset() releases the sustain pedal and sends All Sound Off as well as All Notes Off, so a note the pedal
+// holds stops too.
+TEST(lv2_host_reset_releases_the_sustain_pedal_and_sounds_off) {
+    constexpr uint32_t kFrames = 64;
+    auto library = openLibrary(bothBundle("reset-sustain"));
+    auto p = make(library, kSynthUri);
+    if (!p) return;
+    CHECK(p->activate(kRate, kFrames));
+    Stereo out(kFrames);
+    Event pedal;
+    pedal.frame = 0;
+    pedal.kind = EventKind::Midi;
+    pedal.data[0] = (0x4u << 28) | (0xBu << 20) | (64u << 8);  // CC 64 (sustain) fully down
+    pedal.data[1] = 0xFFFFFFFFu;
+    const Event held[3] = {pedal, note(1, true, 60, 1.0, 1), note(2, false, 60, 0.0, 1)};
+    CHECK(runSynth(*p, out, kFrames, held, 3));
+    CHECK_EQ(out.l[kFrames - 1], 1.0f);  // let go, but the pedal holds it
+    p->reset();
+    CHECK(runSynth(*p, out, kFrames, nullptr, 0));
+    CHECK_EQ(out.l[0], 0.0f);
+    CHECK_EQ(out.l[kFrames - 1], 0.0f);
+    p->deactivate();
+}
+
+// Review A5: save() (which runs beside run()) gets no worker:schedule, so a plug-in can't make the host do work (and
+// deliver its response) on the saving thread while run() runs; scheduling from anywhere but run() and the calls that
+// keep the audio thread out is refused.
+TEST(lv2_host_save_gets_no_worker_and_runs_nothing_beside_run) {
+    constexpr uint32_t kFrames = 64;
+    auto library = openLibrary(gainBundle("save-worker"));
+    auto p = make(library, kGainUri);
+    if (!p) return;
+    p->runOffline();  // the trim is the request's at once, so any later change is the save's
+    CHECK(p->activate(kRate, kFrames));
+    Stereo in = ramp(kFrames, 0.25f), out(kFrames);
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 40));
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 40));
+    CHECK(scaled(in, out, 0.4f));
+    std::vector<uint8_t> blob(4096);
+    uint32_t written = 0;
+    CHECK(p->saveState(blob.data(), static_cast<uint32_t>(blob.size()), written));  // the fixture would ask for 75
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 40));
+    CHECK(scaled(in, out, 0.4f));  // nothing was done for it
+    p->deactivate();
+}
+
+// Review A6: on the audio thread a plug-in may map a URI never seen and log, without allocating or waiting; a full
+// URID arena uses up no slot (a URI that does not fit leaves the table as it was).
+TEST(lv2_host_maps_and_logs_from_run_without_allocating_and_a_full_map_keeps_its_slots) {
+    constexpr uint32_t kFrames = 64;
+    auto library = openLibrary(gainBundle("map-from-run"));
+    auto p = make(library, kGainUri);
+    if (!p) return;
+    CHECK(p->activate(kRate, kFrames));
+    Stereo in = ramp(kFrames, 0.25f), out(kFrames);
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 0));
+    const uint32_t mappedBefore = hosting::UridMap::instance().size();
+    const uint64_t logsBefore = p->droppedLogs();
+    {
+#if CAW_HOSTING_COUNT_ALLOCATIONS
+        cawtest::AllocationScope scope;
+#endif
+        CHECK(runGain(*p, in, out, kFrames, 1.0, 99));  // maps urn:caw:test:lv2#from-run-..., logs
+#if CAW_HOSTING_COUNT_ALLOCATIONS
+        CHECK_EQ(scope.count(), 0u);
+#endif
+    }
+    CHECK_EQ(hosting::UridMap::instance().size(), mappedBefore + 1);
+    CHECK_EQ(p->droppedLogs(), logsBefore + 1);
+    p->deactivate();
+
+    auto small = hosting::UridMap::makeForTest(64, 40);
+    CHECK(small->map("urn:a") != 0 && small->map("urn:b") != 0);
+    const uint32_t a = small->map("urn:a");
+    uint32_t fitted = 2;
+    while (small->map("urn:fill-" + std::to_string(fitted)) != 0) ++fitted;  // until the 40 bytes are used
+    const uint32_t freeSlots = small->freeSlotsForTest();
+    for (int k = 0; k < 200; ++k) CHECK_EQ(small->map("urn:too-late-" + std::to_string(k)), 0u);
+    CHECK_EQ(small->freeSlotsForTest(), freeSlots);  // no slot used up by a URI that did not fit
+    CHECK_EQ(small->map("urn:a"), a);                // and what is there still maps
+    CHECK(std::string(small->unmap(a)) == "urn:a");
+}
+
+// Review A7: made again at another rate, a state that can't be saved or restored is reported, and a restored-later
+// state is kept (saveState returns it) rather than lost to the plug-in's defaults.
+TEST(lv2_host_a_rate_change_that_loses_the_state_keeps_it_and_says_so) {
+    constexpr uint32_t kFrames = 64;
+    auto library = openLibrary(gainBundle("carry"));
+    auto p = make(library, kGainUri);
+    if (!p) return;
+    p->runOffline();
+    CHECK(p->activate(kRate, kFrames));
+    Stereo in = ramp(kFrames, 0.25f), out(kFrames);
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 50));
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 50));
+    CHECK(scaled(in, out, 0.5f));
+    std::vector<uint8_t> before(4096), after(4096);
+    uint32_t beforeSize = 0, afterSize = 0;
+    CHECK(p->saveState(before.data(), static_cast<uint32_t>(before.size()), beforeSize));
+    CHECK(p->takeRestartProblem().empty());
+    // 22050 Hz: the fixture can't restore there. The state is kept and the problem named.
+    p->deactivate();
+    CHECK(p->activate(22050.0, kFrames));
+    const std::string problem = p->takeRestartProblem();
+    CHECK(problem.find("restored") != std::string::npos);
+    CHECK(p->saveState(after.data(), static_cast<uint32_t>(after.size()), afterSize));
+    CHECK(afterSize == beforeSize && std::equal(before.begin(), before.begin() + beforeSize, after.begin()));
+    // Back at 48 kHz: made again from the kept state, which restores.
+    p->deactivate();
+    CHECK(p->activate(kRate, kFrames));
+    CHECK(p->takeRestartProblem().empty());
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 50));
+    CHECK(scaled(in, out, 0.5f));
+    // A save that fails (the fixture at trim 0.13) before a rate change: said, not silent.
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 13));
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 13));
+    p->deactivate();
+    CHECK(p->activate(44100.0, kFrames));
+    CHECK(p->takeRestartProblem().find("saved") != std::string::npos);
+    p->deactivate();
+}
+
 #if CAW_HOSTING_COUNT_ALLOCATIONS  // not under ThreadSanitizer (CMakeLists.txt)
 TEST(lv2_host_process_never_allocates) {
     constexpr uint32_t kFrames = 256;
@@ -655,13 +846,11 @@ TEST(lv2_host_process_never_allocates) {
         CHECK(runSynth(*synth, notesOut, kFrames, nullptr, 0));
         CHECK_EQ(scope.count(), 0u);
     }
-    gain->pluginIdle();  // the requests' work, off the audio thread
     {
-        cawtest::AllocationScope scope;
-        CHECK(runGain(*gain, in, out, kFrames, 1.0, 30));  // their responses delivered
+        cawtest::AllocationScope scope;  // the worker thread's responses delivered, a block or more later
+        CHECK(blocksUntilScaled(*gain, in, out, kFrames, 1.0, 30, 0.3f, 200) > 0);
         CHECK_EQ(scope.count(), 0u);
     }
-    CHECK(scaled(in, out, 0.3f));
     gain->deactivate();
     synth->deactivate();
 }
@@ -848,5 +1037,58 @@ TEST(lv2_loader_isolated_plays_an_effect_and_refuses_an_instrument) {
     CHECK_NEAR(r2, 1.0 * kCentre, 1e-5);
     e.stop();
     CHECK(ok(e.setProject(dcProject({}))));
+}
+
+// Review A1: an Isolated plug-in in an export runs its worker at once in the host (the Load's offline flag), so the
+// render is the same every time and the trim lands where the Trusted export's does, not on the host's 50 ms idle.
+TEST(lv2_loader_isolated_export_runs_the_worker_at_once_and_repeats_exactly) {
+    auto render = [](NativeModuleTrust trust, const std::string& name) {
+        Engine live(48000);
+        PluginLoader loader(live);
+        std::vector<float> all;
+        const PluginLoadResult r = loader.load(gainBundle(name).string(), PluginFormat::Lv2, trust);
+        CHECK(r.ok);
+        if (!r.ok) return all;
+        LentComponents lent = live.lendLoadedComponents({kGainId});
+        CHECK(lent && lent->size() == 1);
+        {
+            Engine offline(48000);
+            offline.setMasterBypass(true);
+            offline.borrowComponents(lent);
+            CHECK(ok(offline.setProjectOffline(dcProject({{kGainId, {{"gain", 2.0}, {"request", 50.0}}}}))));
+            offline.play();
+            std::vector<float> l(512), r2(512);
+            for (int i = 0; i < 6; ++i) {
+                offline.process(l.data(), r2.data(), 512);
+                all.insert(all.end(), l.begin(), l.end());
+            }
+        }
+        lent.reset();
+        return all;
+    };
+    const std::vector<float> trusted = render(NativeModuleTrust::Trusted, "export-trusted");
+    const std::vector<float> first = render(NativeModuleTrust::Isolated, "export-isolated-1");
+    const std::vector<float> second = render(NativeModuleTrust::Isolated, "export-isolated-2");
+    CHECK(!first.empty() && first == second);
+    CHECK_EQ(first.size(), trusted.size());
+    if (first.size() == trusted.size() && !first.empty()) {
+        // The host's block in flight: the isolated render starts later (silence first); past that it is the
+        // Trusted render, the trim landing at the same point.
+        std::size_t late = 0;
+        while (late < first.size() && first[late] == 0.0f) ++late;
+        CHECK(late < first.size() / 2);
+        double worst = 0.0;
+        std::size_t at = first.size();
+        for (std::size_t i = 0; i + late < first.size(); ++i) {
+            const double d = std::fabs(double(first[i + late]) - trusted[i]);
+            if (d > 1e-5 && at == first.size()) at = i;
+            worst = std::max(worst, d);
+        }
+        if (worst > 1e-5)
+            std::fprintf(stderr, "isolated export (%zu frames late) differs from trusted by %g from frame %zu\n", late,
+                         worst, at);
+        CHECK(worst <= 1e-5);
+        CHECK_NEAR(first.back(), 0.5 * kCentre, 1e-5);  // 0.5 * gain 2 * trim 0.5
+    }
 }
 #endif
