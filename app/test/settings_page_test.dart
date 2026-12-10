@@ -243,6 +243,47 @@ void main() {
     });
   }
 
+  testWidgets('the searched-for row flashes once: folding and reopening its group neither flashes nor jumps again',
+      (tester) async {
+    final s = Settings();
+    const id = 'editing.gridLines';
+    final e = settingEntry(id)!;
+    await tester.pumpWidget(MaterialApp(
+      theme: Neon.theme(),
+      home: Scaffold(
+          body: SettingsSectionBody(section: e.section, deps: SettingsDeps(settings: s), highlight: id)),
+    ));
+    final row = find.byKey(const ValueKey('setting-$id'));
+    double alpha() => (tester.widget<DecoratedBox>(find.descendant(of: row, matching: find.byType(DecoratedBox)).first)
+            .decoration as BoxDecoration)
+        .color!
+        .a;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(alpha(), greaterThan(0), reason: 'the first flash');
+    await tester.pumpAndSettle();
+    expect(alpha(), 0);
+    // Scroll away, fold the group and open it again: the row is built anew but neither flashes nor pulls the page.
+    final page = tester.state<ScrollableState>(find
+        .descendant(of: find.byKey(ValueKey('section-page-${e.section.name}')), matching: find.byType(Scrollable))
+        .first).position;
+    page.jumpTo(0);
+    await tester.pump();
+    final heading = find.byKey(ValueKey('group-${e.card.name}'));
+    await tester.ensureVisible(heading);
+    await tester.pumpAndSettle();
+    await tester.tap(heading);
+    await tester.pumpAndSettle();
+    expect(row, findsNothing);
+    final at = page.pixels;
+    await tester.tap(heading);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(alpha(), 0, reason: 'no second flash');
+    await tester.pumpAndSettle();
+    expect(page.pixels, at, reason: 'no second jump');
+  });
+
   testWidgets('every search hit in a folded group opens the group, scrolled to the row', (tester) async {
     for (final e in settingEntries.where((e) => e.card.folded && e.searchable && settingAvailable(e))) {
       await tester.pumpWidget(MaterialApp(
@@ -305,22 +346,47 @@ void main() {
     final dir = await Directory.systemTemp.createTemp('caw_settings_old');
     addTearDown(() => dir.deleteSync(recursive: true));
     final first = await Settings.open(base: dir);
-    // A settings.json as the app wrote it before 2026-12-10 (no settings_folds), some values changed.
-    final old = Settings()
-      ..followPlayhead = false
-      ..rollGrid = 8
-      ..clickVolume = 0.5
-      ..velocityCurve = VelocityCurve.fixed
-      ..midiFixedVelocity = 0.6
-      ..reactiveGlow = 0.7
-      ..hapticStrength = 0.3
-      ..codeTabWidth = 2
-      ..exportKind = 'midi';
-    final json = old.toJson();
-    expect(json.containsKey('settings_folds'), isFalse, reason: 'nothing new is written until a group is folded');
-    await File('${first.dir!.path}${Platform.pathSeparator}settings.json').writeAsString(jsonEncode(json));
+    // settings.json exactly as origin/Main (9ac43f2, before the regrouping) wrote it, frozen here: Settings() with
+    // follow off, grid 8, click 0.5, the Fixed curve at 0.6, glow 0.7, haptics 0.3, tab width 2 and MIDI export.
+    final written =
+    r'{"theme":"Raven","theme_families":2,"theme_mode":"dark","density":"compact","live_update":true,"live_delay_ms":400,'
+    r'"swap_timing":"now","performance_mode":"balanced","light_mode":false,"buffer_tuning":true,"buffer_tuning_on":true,'
+    r'"tuned_buffer_frames":{},"frame_rate":0,"vim_code":false,"vim_keys":false,"motion":"full","edit_motion_style":"subtle",'
+    r'"motion_feel":"normal,smooth,standard,standard","haptic_feel":"","clip_corner":"rounded","corners":"cut",'
+    r'"clip_fill":"standard","edit_motion_kinds":["notes","clips","tracks","lengths","panels"],"ui_font":"system",'
+    r'"text_scale":1.0,"roundness":1.0,"glow_strength":1.0,"haptics":true,"knob_sideways":true,"full_startup_animation":true,'
+    r'"haptic_strength":0.3,"layout_mode":"auto","focus_panel_share":0.6666666666666666,"glass":true,"quick_actions":false,'
+    r'"background_hint_off":false,"track_gap":6.0,"meter_fall":96.0,"long_press_menu":"list","glass_blur":true,'
+    r'"dock_layouts":{},"reactive_glow":0.7,"export_profiles":[],"export_history":[],"roll":{"row_height":16.0,'
+    r'"velocity_lane":56.0,"chance_lane":40.0,"grid_strength":1.0,"key_labels":"octaves","grab":12.0,"empty_drag":"scroll",'
+    r'"hold_ms":500,"value_grid":"eighth","hear_notes":true},"editor":{"key_row":["t",">>","<<","&","|","^",'
+    r'"%","(",")","?",":","~","*","+","-","/","=","255","let ","param "],"solo_button":true,"scope":true,"bar_on_top":false},'
+    r'"metronome":"recording","count_in_bars":1,"automation_mode":"touch","sound_quality":"normal","audio_buffer":"auto",'
+    r'"settings_version":2,"audio_device":"","audio_device_id":"","sample_rate":48000,"buffer_frames":0,"exclusive_audio":false,'
+    r'"midi_device":"","midi_channel":0,"velocity_curve":"fixed","midi_fixed_velocity":0.6,"midi_thru":true,'
+    r'"midi_closed":[],"midi_mpe":false,"midi_bend_range":2,"keys_velocity":0.0,"keys_octave":3,"click_sound":"classic",'
+    r'"click_volume":0.5,"pre_roll_bars":0,"record_offset_ms":0.0,"midi_record_mode":"takes","roll_grid":8,'
+    r'"roll_snap":true,"roll_tool":"draw","roll_note_steps":0.0,"follow_playhead":false,"follow_resume":2.5,'
+    r'"follow_smooth":false,"wheel_zooms":false,"confirm_delete":false,"code_font_size":15.0,"code_tab_width":2,'
+    r'"code_line_numbers":true,"code_wrap":false,"autosave_ms":500,"restore_points_kept":20,"new_project_bpm":140.0,'
+    r'"new_project_beats_per_bar":4,"new_project_template":"","generated_project_names":true,"export_kind":"midi",'
+    r'"export_sample_rate":48000,"export_float32":false,"export_seconds":8.0,"export_naming":"detailed","pause_on_unplug":true,'
+    r'"silence_notifications":false,"safety_limiter":true,"play_ahead":true,"auto_gain_new_devices":false,'
+    r'"keep_awake":"playing","new_track_monitor":"auto","new_track_instrument":"org.caw.synth.flagship","track_colors":"cycle",'
+    r'"track_naming":"numbered","remember_zoom":true,"left_handed":false}';
+    final json = jsonDecode(written) as Map<String, dynamic>;
+    expect(json.containsKey('settings_folds'), isFalse);
+    await File('${first.dir!.path}${Platform.pathSeparator}settings.json').writeAsString(written);
     final back = await Settings.open(base: dir);
-    expect(jsonEncode(back.toJson()), jsonEncode(json));
+    // Every key and value comes back as it was, and nothing new is written until a group is folded.
+    expect(back.toJson(), json);
+    expect(back.followPlayhead, isFalse);
+    expect(back.rollGrid, 8);
+    expect(back.clickVolume, 0.5);
+    expect(back.velocityCurve, VelocityCurve.fixed);
+    expect(back.midiFixedVelocity, 0.6);
+    expect(back.codeTabWidth, 2);
+    expect(back.exportKind, 'midi');
     expect(back.settingsFolds, isEmpty);
     expect(back.settingsGroupFolded('drawing'), isFalse);
     expect(back.settingsGroupFolded('rollView', byDefault: SettingsCard.rollView.folded), isTrue);

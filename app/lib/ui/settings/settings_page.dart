@@ -298,7 +298,7 @@ class SettingsSectionPage extends StatelessWidget {
 }
 
 /// A section's settings, scrolled to [highlight] (which flashes) when one is given.
-class SettingsSectionBody extends StatelessWidget {
+class SettingsSectionBody extends StatefulWidget {
   const SettingsSectionBody({
     super.key,
     required this.section,
@@ -314,45 +314,57 @@ class SettingsSectionBody extends StatelessWidget {
   final bool autofocus;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: deps.settings,
-    builder: (context, _) => SettingsKeyArea(
-      label: 'Settings: ${section.title}',
-      autofocus: autofocus,
-      child: SettingsHighlight(
-        id: highlight,
-        // A column, not a lazy list, so the row a search jumps to exists to scroll to.
-        child: SingleChildScrollView(
-          key: ValueKey('section-page-${section.name}'),
-          padding: const EdgeInsets.fromLTRB(8, 8, 8, 32),
-          child: SettingsFoldScope(
-            settings: deps.settings,
-            child: switch (section) {
-              SettingsSection.audio => AudioDeviceSettings(deps: deps),
-              SettingsSection.recording => RecordingSettings(deps: deps),
-              SettingsSection.midi => MidiSettings(deps: deps),
-              SettingsSection.roll => PianoRollSettings(deps: deps),
-              SettingsSection.arrange => ArrangeSettings(deps: deps),
-              SettingsSection.code => Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  CodeSettings(deps: deps),
-                  KeysSettings(deps: deps),
-                ],
-              ),
-              SettingsSection.look => LookSettings(deps: deps),
-              SettingsSection.projects => ProjectsSettings(deps: deps),
-              SettingsSection.performance => PerformanceSettings(deps: deps),
-              SettingsSection.ai => AiSettings(deps: deps),
-              SettingsSection.collab => CollabSettings(deps: deps),
-              SettingsSection.privacy => PrivacyUpdatesSettings(deps: deps),
-              SettingsSection.about => AboutSettings(deps: deps),
-            },
+  State<SettingsSectionBody> createState() => _SettingsSectionBodyState();
+}
+
+class _SettingsSectionBodyState extends State<SettingsSectionBody> {
+  /// The highlight's flash plays once per visit: folding and reopening its group doesn't play it again.
+  final _flashed = <String>{};
+
+  @override
+  Widget build(BuildContext context) {
+    final SettingsSectionBody(:section, :deps, :highlight, :autofocus) = widget;
+    return ListenableBuilder(
+      listenable: deps.settings,
+      builder: (context, _) => SettingsKeyArea(
+        label: 'Settings: ${section.title}',
+        autofocus: autofocus,
+        child: SettingsHighlight(
+          id: highlight,
+          flashed: _flashed,
+          // A column, not a lazy list, so the row a search jumps to exists to scroll to.
+          child: SingleChildScrollView(
+            key: ValueKey('section-page-${section.name}'),
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 32),
+            child: SettingsFoldScope(
+              settings: deps.settings,
+              child: switch (section) {
+                SettingsSection.audio => AudioDeviceSettings(deps: deps),
+                SettingsSection.recording => RecordingSettings(deps: deps),
+                SettingsSection.midi => MidiSettings(deps: deps),
+                SettingsSection.roll => PianoRollSettings(deps: deps),
+                SettingsSection.arrange => ArrangeSettings(deps: deps),
+                SettingsSection.code => Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    CodeSettings(deps: deps),
+                    KeysSettings(deps: deps),
+                  ],
+                ),
+                SettingsSection.look => LookSettings(deps: deps),
+                SettingsSection.projects => ProjectsSettings(deps: deps),
+                SettingsSection.performance => PerformanceSettings(deps: deps),
+                SettingsSection.ai => AiSettings(deps: deps),
+                SettingsSection.collab => CollabSettings(deps: deps),
+                SettingsSection.privacy => PrivacyUpdatesSettings(deps: deps),
+                SettingsSection.about => AboutSettings(deps: deps),
+              },
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// A Settings list's keys (owner, 2026-11-11): up and down (or W and S) move between rows, left and right turn the

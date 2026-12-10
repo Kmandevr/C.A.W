@@ -52,13 +52,14 @@ class MidiSettings extends StatelessWidget {
           (v) => s.update((x) => x.velocityCurve = v),
           icon: Icons.show_chart,
           subtitle: switch (s.velocityCurve) {
-            VelocityCurve.linear => 'As played',
-            VelocityCurve.soft => 'Light playing comes out louder',
-            VelocityCurve.hard => 'It takes a harder touch to get loud',
-            VelocityCurve.fixed => 'Every note at the velocity below',
+            VelocityCurve.linear => 'As played. Drag the curve right for softer, left for harder',
+            VelocityCurve.soft => 'Light playing comes out louder. Drag the curve sideways to change it',
+            VelocityCurve.hard => 'It takes a harder touch to get loud. Drag the curve sideways to change it',
+            VelocityCurve.fixed => 'Every note at the velocity below. Drag the line sideways to set it',
           },
-          // The curve drawn (owner, 2026-12-10: "live pictures"): drag it up for softer, down for harder; with Fixed,
-          // drag the line to the velocity. The Fixed curve's one velocity is a slider under it (a felt amount).
+          // The curve drawn (owner, 2026-12-10: "live pictures"): drag it sideways, right for softer, left for harder,
+          // as the kit's other values move; a vertical drag stays the page's scroll. With Fixed, a sideways drag moves
+          // the one velocity. The Fixed curve's one velocity is a slider under it (a felt amount).
           below: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             VelocityCurvePicture(settings: s),
             SettingReveal(
@@ -112,8 +113,10 @@ class MidiSettings extends StatelessWidget {
 }
 
 /// The velocity curve drawn: how hard you play (across) to how loud it sounds (up), through
-/// [VelocityCurve.apply]. A drag up or down steps Hard, Linear, Soft (up is softer, louder for a light touch), one
-/// step per [stepPixels]; with Fixed, the drag moves the one velocity, shown as it moves and saved when it ends.
+/// [VelocityCurve.apply]. A sideways drag steps Hard, Linear, Soft (right is softer, louder for a light touch), one
+/// step per [stepPixels], as the kit's value fields step; a vertical drag is left to the page's scroll. With Fixed,
+/// the drag moves the one velocity. Either shows as it moves ([Settings.adjust]) and saves once when the drag ends
+/// (Flutter ends an accepted drag whose pointer is cancelled too); a drag cancelled before it began changes nothing.
 class VelocityCurvePicture extends StatefulWidget {
   const VelocityCurvePicture({super.key, required this.settings});
   final Settings settings;
@@ -126,25 +129,53 @@ class VelocityCurvePicture extends StatefulWidget {
 }
 
 class _VelocityCurvePictureState extends State<VelocityCurvePicture> {
-  double _dy = 0;
+  double _dx = 0;
+
+  /// The values when the drag began, put back if it is cancelled.
+  VelocityCurve? _startCurve;
+  double _startFixed = 0;
 
   Settings get s => widget.settings;
 
-  void _drag(DragUpdateDetails d, double height) {
+  void _start() {
+    _dx = 0;
+    _startCurve = s.velocityCurve;
+    _startFixed = s.midiFixedVelocity;
+  }
+
+  void _drag(DragUpdateDetails d, double width) {
     if (s.velocityCurve == VelocityCurve.fixed) {
-      s.adjust((x) => x.midiFixedVelocity = (x.midiFixedVelocity - d.delta.dy / height).clamp(0.05, 1.0));
+      s.adjust((x) => x.midiFixedVelocity = (x.midiFixedVelocity + d.delta.dx / width).clamp(0.05, 1.0));
       return;
     }
-    _dy += d.delta.dy;
+    _dx += d.delta.dx;
     final at = VelocityCurvePicture._order.indexOf(s.velocityCurve);
-    final steps = (-_dy / VelocityCurvePicture.stepPixels).truncate();
+    final steps = (_dx / VelocityCurvePicture.stepPixels).truncate();
     if (steps == 0) return;
     final next = (at + steps).clamp(0, VelocityCurvePicture._order.length - 1);
-    _dy += steps * VelocityCurvePicture.stepPixels;
+    _dx -= steps * VelocityCurvePicture.stepPixels;
     if (next != at) {
       Haptics.tap();
-      s.update((x) => x.velocityCurve = VelocityCurvePicture._order[next]);
+      s.adjust((x) => x.velocityCurve = VelocityCurvePicture._order[next]);
     }
+  }
+
+  void _end() {
+    final changed = _startCurve != null &&
+        (s.velocityCurve != _startCurve || s.midiFixedVelocity != _startFixed);
+    _startCurve = null;
+    // One save, and one ordinary change for listeners that skip adjustments.
+    if (changed) s.update((_) {});
+  }
+
+  void _cancel() {
+    final curve = _startCurve;
+    _startCurve = null;
+    if (curve == null) return;
+    final fixed = _startFixed;
+    s.adjust((x) => x
+      ..velocityCurve = curve
+      ..midiFixedVelocity = fixed);
   }
 
   @override
@@ -153,7 +184,7 @@ class _VelocityCurvePictureState extends State<VelocityCurvePicture> {
     const height = 88.0;
     return Semantics(
       label: 'Velocity curve: ${s.velocityCurve.label}',
-      hint: 'Drag up for softer, down for harder',
+      hint: 'Drag right for softer, left for harder',
       child: Padding(
         padding: const EdgeInsets.fromLTRB(Space.s + 20 + Space.m, 0, Space.s, Space.s),
         child: Align(
@@ -163,11 +194,10 @@ class _VelocityCurvePictureState extends State<VelocityCurvePicture> {
             child: GestureDetector(
               key: const ValueKey('velocity-curve-picture'),
               behavior: HitTestBehavior.opaque,
-              onVerticalDragStart: (_) => _dy = 0,
-              onVerticalDragUpdate: (d) => _drag(d, height),
-              onVerticalDragEnd: (_) {
-                if (s.velocityCurve == VelocityCurve.fixed) s.save();
-              },
+              onHorizontalDragStart: (_) => _start(),
+              onHorizontalDragUpdate: (d) => _drag(d, context.size?.width ?? settingFieldMaxWidth),
+              onHorizontalDragEnd: (_) => _end(),
+              onHorizontalDragCancel: _cancel,
               child: SizedBox(
                 height: height,
                 width: double.infinity,

@@ -12,10 +12,21 @@ import 'settings_registry.dart';
 
 /// The setting a search jumped to: its row scrolls into view and flashes once.
 class SettingsHighlight extends InheritedWidget {
-  const SettingsHighlight({super.key, required this.id, required super.child});
+  const SettingsHighlight({super.key, required this.id, this.flashed, required super.child});
   final String? id;
 
+  /// The ids that have flashed on this visit (the section body's), so a row rebuilt by its group folding and
+  /// opening again doesn't flash twice.
+  final Set<String>? flashed;
+
   static String? of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<SettingsHighlight>()?.id;
+
+  /// Whether [id]'s row should flash now; true once per visit (and every time with no [flashed] to remember it).
+  static bool takeFlash(BuildContext context, String id) {
+    final h = context.getInheritedWidgetOfExactType<SettingsHighlight>();
+    if (h == null || h.id != id) return false;
+    return h.flashed?.add(id) ?? true;
+  }
 
   @override
   bool updateShouldNotify(SettingsHighlight old) => old.id != id;
@@ -40,7 +51,7 @@ class _SettingRowState extends State<SettingRow> with SingleTickerProviderStateM
   void didChangeDependencies() {
     super.didChangeDependencies();
     final id = SettingsHighlight.of(context);
-    if (id == widget.id && _shown != id) {
+    if (id == widget.id && _shown != id && SettingsHighlight.takeFlash(context, id!)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final level = Motion.of(context);

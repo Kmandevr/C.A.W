@@ -13,7 +13,8 @@ import 'kit_button.dart' show kitTarget;
 
 /// A slider for an amount you feel rather than type (exact numbers take a [KitValueField]). A drag anywhere on it
 /// moves the thumb under the finger at once; a double-tap goes back to [defaultValue]; focused, the arrow keys move
-/// it by [step] (Shift: a tenth) and Backspace resets. [onChangeStart] gets the value before a gesture, [onChanged]
+/// it by [step] (Shift: a tenth when free; one division when [divisions] is set), holding one is one gesture ended on
+/// release, and Backspace resets. [onChangeStart] gets the value before a gesture, [onChanged]
 /// each value while it moves, [onChangeEnd] the value after, once.
 class KitSlider extends StatefulWidget {
   const KitSlider({
@@ -62,6 +63,15 @@ class _KitSliderState extends State<KitSlider> {
   bool _dragging = false;
 
   @override
+  void initState() {
+    super.initState();
+    // A key released after the focus moved away never reaches [_key]: end its gesture here.
+    _focus.addListener(() {
+      if (!_focus.hasFocus) _endHeld();
+    });
+  }
+
+  @override
   void dispose() {
     _focus.dispose();
     super.dispose();
@@ -99,20 +109,40 @@ class _KitSliderState extends State<KitSlider> {
     _once(d);
   }
 
+  /// The arrow key held down, if any: its first press starts one gesture, repeats only change the value, and its
+  /// release ends it, so holding an arrow is one undo step and one save.
+  LogicalKeyboardKey? _held;
+
+  void _endHeld() {
+    if (_held == null) return;
+    _held = null;
+    widget.onChangeEnd?.call(widget.value);
+  }
+
   KeyEventResult _key(FocusNode _, KeyEvent e) {
-    if (!_enabled || e is KeyUpEvent) return KeyEventResult.ignored;
-    final fine = HardwareKeyboard.instance.isShiftPressed;
-    final step = fine ? widget.step / 10 : widget.step;
     final k = e.logicalKey;
-    if (k == LogicalKeyboardKey.arrowRight || k == LogicalKeyboardKey.arrowUp) {
-      _once(widget.value + step);
+    final up = k == LogicalKeyboardKey.arrowRight || k == LogicalKeyboardKey.arrowUp;
+    final down = k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowDown;
+    if (e is KeyUpEvent) {
+      if (k != _held) return KeyEventResult.ignored;
+      _endHeld();
       return KeyEventResult.handled;
     }
-    if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowDown) {
-      _once(widget.value - step);
+    if (!_enabled) return KeyEventResult.ignored;
+    if (up || down) {
+      // Shift is fine: a tenth of a step on a free slider; a divided one can't hold a tenth, so it moves one division.
+      final fine = HardwareKeyboard.instance.isShiftPressed && widget.divisions == null;
+      final step = fine ? widget.step / 10 : widget.step;
+      if (_held != k) {
+        _endHeld();
+        _held = k;
+        widget.onChangeStart?.call(widget.value);
+      }
+      _set(_snap(widget.value + (up ? step : -step)));
       return KeyEventResult.handled;
     }
-    if (k == LogicalKeyboardKey.backspace || k == LogicalKeyboardKey.delete) {
+    if (e is KeyDownEvent && (k == LogicalKeyboardKey.backspace || k == LogicalKeyboardKey.delete)) {
+      _endHeld();
       _reset();
       return KeyEventResult.handled;
     }

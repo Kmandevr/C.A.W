@@ -9,6 +9,7 @@ import 'package:caw/ui/settings/settings_registry.dart';
 import 'package:caw/ui/settings/settings_widgets.dart';
 import 'package:caw/ui/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -287,14 +288,31 @@ void main() {
       await tester.ensureVisible(picture);
       await tester.pumpAndSettle();
       expect(tester.getSize(picture).height, greaterThanOrEqualTo(48));
-      // Up is softer, down is harder, a step per 28 px.
-      await tester.drag(picture, const Offset(0, -50));
+      // A vertical drag that starts on the picture is the page's scroll: the page moves, the curve doesn't.
+      final page = tester.state<ScrollableState>(find
+          .descendant(of: find.byKey(const ValueKey('section-page-midi')), matching: find.byType(Scrollable))
+          .first).position;
+      final before = page.pixels;
+      s.saved.clear(); // the groups unfolded to get here
+      expect(before, greaterThan(0), reason: 'scrolled down to the picture, so it can scroll back');
+      await tester.drag(picture, const Offset(0, 120));
+      await tester.pumpAndSettle();
+      expect(page.pixels, lessThan(before), reason: 'the page scrolled');
+      expect(s.velocityCurve, VelocityCurve.linear);
+      expect(s.saved, isEmpty, reason: 'nothing changed, nothing saved');
+      await tester.ensureVisible(picture);
+      await tester.pumpAndSettle();
+      // Sideways: right is softer, left is harder, a step per 28 px, shown while moving and saved once at the end.
+      await tester.drag(picture, const Offset(50, 0));
       await tester.pumpAndSettle();
       expect(s.velocityCurve, VelocityCurve.soft);
+      expect(s.saved, hasLength(1));
       expect(s.last('velocity_curve'), 'soft');
-      await tester.drag(picture, const Offset(0, 80));
+      await tester.drag(picture, const Offset(-90, 0));
       await tester.pumpAndSettle();
       expect(s.velocityCurve, VelocityCurve.hard);
+      expect(s.saved, hasLength(2), reason: 'two steps in one drag, one save');
+      expect(s.last('velocity_curve'), 'hard');
       // Fixed, from the choice field, opens its velocity inside the row.
       final fixed = find.byKey(const ValueKey('amount-midi.fixedVelocity'));
       expect(fixed, findsNothing);
@@ -307,14 +325,71 @@ void main() {
       await tester.pumpAndSettle();
       expect(s.midiFixedVelocity, lessThan(0.8));
       expect(s.last('midi_fixed_velocity'), s.midiFixedVelocity);
-      // With Fixed, dragging the drawn line moves the one velocity, saved when the drag ends.
+      // With Fixed, dragging the drawn line sideways moves the one velocity, saved when the drag ends.
       final v0 = s.midiFixedVelocity;
       await tester.ensureVisible(picture);
       await tester.pumpAndSettle();
-      await tester.drag(picture, const Offset(0, -30));
+      await tester.drag(picture, const Offset(60, 0));
       await tester.pumpAndSettle();
       expect(s.midiFixedVelocity, greaterThan(v0));
       expect(s.last('midi_fixed_velocity'), s.midiFixedVelocity);
+    });
+  }
+
+  for (final (kind, divisions) in [('divided', 19), ('free', null)]) {
+    testWidgets('a $kind kit slider: Shift+arrow moves it, holding an arrow is one gesture ended on release',
+        (tester) async {
+      var value = 0.6;
+      var starts = 0, changes = 0, ends = 0;
+      await tester.pumpWidget(MaterialApp(
+        theme: Neon.theme(),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => KitSlider(
+              key: const ValueKey('slider'),
+              label: 'Velocity',
+              format: (v) => '${(v * 100).round()}%',
+              value: value,
+              min: 0.05,
+              max: 1,
+              divisions: divisions,
+              onChangeStart: (_) => starts++,
+              onChanged: (v) => setState(() {
+                changes++;
+                value = v;
+              }),
+              onChangeEnd: (_) => ends++,
+            ),
+          ),
+        ),
+      ));
+      tester
+          .widget<Focus>(find.descendant(of: find.byKey(const ValueKey('slider')), matching: find.byType(Focus)).first)
+          .focusNode!
+          .requestFocus();
+      await tester.pump();
+      value = 0.6;
+      starts = changes = ends = 0;
+      final step = (1 - 0.05) / (divisions ?? 100);
+      // Shift is fine: a tenth of a step when free, one division when divided (a tenth would snap back).
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      final moved = value - 0.6;
+      expect(moved, greaterThan(0), reason: 'Shift+Right moved it');
+      expect(moved, closeTo(divisions == null ? step / 10 : step, divisions == null ? 1e-9 : step / 2));
+      expect((starts, ends), (1, 1));
+      // Holding Right: one start, a change per repeat, one end on release.
+      starts = changes = ends = 0;
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+      for (var i = 0; i < 5; i++) {
+        await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowRight);
+      }
+      expect((starts, ends), (1, 0), reason: 'nothing ends while the key is held');
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect((starts, changes, ends), (1, 6, 1));
     });
   }
 
