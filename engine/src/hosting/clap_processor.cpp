@@ -62,7 +62,31 @@ bool ClapProcessor::activate(double sampleRate, uint32_t maxFrames) noexcept {
     sampleRate_ = sampleRate;
     wantedFrames_ = maxFrames;
     problem_.clear();
+    restartFailed_ = false;
+    budget_.clear();
+    gate_.open();  // the engine activates only an instance no block runs (a gate left shut by a stuck block)
+    if (layoutRefused_) {
+        // A restart found ports it can't run: read them again; still so, it stays out of the chain (not a failure
+        // of the project, which plays it dry).
+        plugin_->deactivate();
+        active_ = false;
+        maxFrames_ = 0;
+        std::string why;
+        try {
+            if (const ClapResult r = plugin_->rescanAudioPorts(); !r.ok) why = r.message;
+            else runnable(why);
+        } catch (...) {
+            why = "its ports could not be read";
+        }
+        if (!why.empty()) {
+            problem_ = plugin_->info().name + " is out of the chain: " + why;
+            descriptor_.latencyFrames = 0;
+            return true;
+        }
+        layoutRefused_ = false;
+    }
     start(sampleRate, maxFrames);
+    plugin_->takeRestartRequest();  // one raised during its own activation is not a new one
     descriptor_.latencyFrames = active_ ? plugin_->latency() : 0;
     return active_;
 }
@@ -111,21 +135,48 @@ bool ClapProcessor::runnable(std::string& why) const {
     return true;
 }
 
+void ClapProcessor::takeOut(const std::string& why) noexcept {
+    try {
+        restartFailed_ = true;
+        if (gate_.close()) {
+            plugin_->deactivate();
+            active_ = false;
+            maxFrames_ = 0;
+            gate_.open();
+        }  // else a block still runs: the gate stays shut (out of the chain) and nothing is deactivated under it
+        problem_ = plugin_->info().name + " is out of the chain until it is made again: " + why;
+    } catch (...) {
+    }
+}
+
 bool ClapProcessor::serviceRestart() noexcept {
-    if (!plugin_->takeRestartRequest()) return false;
-    gate_.close();  // from here until open(), no block runs the instance
+    if (!plugin_->takeRestartRequest() || restartFailed_) return false;
+    if (!budget_.take()) {
+        takeOut("it asked for more than " + std::to_string(RestartBudget::kMaxRestarts) + " restarts in " +
+                std::to_string(RestartBudget::kWindow.count()) + " s");
+        return true;
+    }
+    if (!gate_.close()) {  // a block still runs after the limit: fail closed, touch nothing
+        takeOut("a block did not finish while it restarted");
+        return true;
+    }
     plugin_->deactivate();
     active_ = false;
     maxFrames_ = 0;
     try {
         std::string why;
         if (const ClapResult r = plugin_->rescanAudioPorts(); !r.ok) why = r.message;
-        else if (!runnable(why)) {
-        } else if (wanted_ && !start(sampleRate_, wantedFrames_)) why = "it refused to activate again";
-        if (!why.empty()) problem_ = plugin_->info().name + " restarted and is out of the chain until it is made again: " + why;
+        else if (!runnable(why)) layoutRefused_ = true;
+        else if (wanted_ && !start(sampleRate_, wantedFrames_)) why = "it refused to activate again";
+        plugin_->takeRestartRequest();  // one raised during the restart's own activation is not a new one
+        if (!why.empty()) {
+            restartFailed_ = true;
+            problem_ = plugin_->info().name + " restarted and is out of the chain until it is made again: " + why;
+        }
     } catch (...) {
         active_ = false;
         maxFrames_ = 0;
+        restartFailed_ = true;
         problem_ = plugin_->info().name + " failed while it restarted and is out of the chain";
     }
     gate_.open();

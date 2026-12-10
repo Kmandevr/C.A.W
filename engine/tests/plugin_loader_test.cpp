@@ -479,7 +479,7 @@ namespace {
 
 constexpr const char* kRestart = "org.example.caw-loader.restart";  // "7" a gain 0..4, "11" its next latency, "12" no output
 
-// The restart fixture's state: gain, next latency, no output, tag, activations.
+// The restart fixture's state: gain, next latency, no output, tag, activations, process calls while inactive.
 std::vector<double> restartValues(const std::vector<uint8_t>& bytes) {
     std::vector<double> v(bytes.size() / sizeof(double));
     if (!v.empty()) std::memcpy(v.data(), bytes.data(), v.size() * sizeof(double));
@@ -498,11 +498,12 @@ ComponentSpec restartWithTag(double gain, double tag) {
 // Blocks on a thread of their own (the device's callback) until stopped: every sample finite and bounded.
 struct AudioThread {
     Engine& e;
+    const float dry;  // a block whose last sample is this played the plug-in dry
     std::atomic<bool> stop{false}, bad{false};
-    std::atomic<uint64_t> blocks{0};
+    std::atomic<uint64_t> blocks{0}, dryBlocks{0};
     std::atomic<float> last{0.0f};
     std::thread thread;
-    explicit AudioThread(Engine& engine) : e(engine), thread([this] {
+    AudioThread(Engine& engine, float dryValue) : e(engine), dry(dryValue), thread([this] {
         std::vector<float> l(64), r(64);
         while (!stop.load()) {
             e.process(l.data(), r.data(), 64);
@@ -510,6 +511,7 @@ struct AudioThread {
                 if (!std::isfinite(l[i]) || !std::isfinite(r[i]) || std::fabs(l[i]) > 4.0f || std::fabs(r[i]) > 4.0f)
                     bad.store(true);
             last.store(l.back());
+            if (std::fabs(l.back() - dry) < 1e-4f) dryBlocks.fetch_add(1);
             blocks.fetch_add(1);
             std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
@@ -552,10 +554,11 @@ TEST(plugin_loader_acts_on_a_clap_restart_while_playing) {
     CHECK_NEAR(l, 1.25 * kCentre, 1e-5);  // 0.5 times 2, and the plain track's 0.25
     CHECK_EQ(e.layerLatency("t"), int64_t(0));
     const std::vector<double> before = restartValues(firstState(e.componentStatesJson("t")));
-    CHECK_EQ(before.size(), size_t(5));
-    if (before.size() != 5) return;
+    CHECK_EQ(before.size(), size_t(6));
+    if (before.size() != 6) return;
+    const float dry = static_cast<float>(0.75 * kCentre);  // 0.5 dry and the plain track's 0.25
     {
-        AudioThread audio(e);
+        AudioThread audio(e, dry);
         while (audio.blocks.load() < 20) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         // The next latency: the plug-in asks for a restart from its next block.
         CHECK(e.setComponentParam("t", 0, "11", 256.0));
@@ -565,15 +568,19 @@ TEST(plugin_loader_acts_on_a_clap_restart_while_playing) {
         while (audio.blocks.load() < at + 200) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         CHECK(!audio.bad.load());
         CHECK_NEAR(audio.last.load(), 1.25 * kCentre, 1e-5);  // the gain stayed
+        // The gap: the blocks refused while the instance was deactivated and activated again, a handful at most.
+        if (audio.dryBlocks.load() > 4) std::fprintf(stderr, "dry blocks %llu\n", (unsigned long long)audio.dryBlocks.load());
+        CHECK(audio.dryBlocks.load() <= 4);
     }
     CHECK(loader.takeRestartProblems().empty());
     const std::vector<double> after = restartValues(firstState(e.componentStatesJson("t")));
-    CHECK_EQ(after.size(), size_t(5));
-    if (after.size() == 5) {
+    CHECK_EQ(after.size(), size_t(6));
+    if (after.size() == 6) {
         CHECK_EQ(after[0], 2.0);              // its gain
         CHECK_EQ(after[1], 256.0);            // the latency it asked for
         CHECK_EQ(after[3], 42.0);             // the tag only its state holds: the same instance
         CHECK_EQ(after[4], before[4] + 1.0);  // activated once more
+        CHECK_EQ(after[5], 0.0);              // no block while it was inactive
     }
     CHECK_EQ(loader.idle(), 0u);  // nothing new
     runLast(e, 2048, l, r);
@@ -582,7 +589,7 @@ TEST(plugin_loader_acts_on_a_clap_restart_while_playing) {
     // Its output port gone from the restart on: out of the chain (the track plays dry), the latency back to 0, and
     // the reason reported.
     {
-        AudioThread audio(e);
+        AudioThread audio(e, dry);
         while (audio.blocks.load() < 20) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         CHECK(e.setComponentParam("t", 0, "12", 1.0));
         CHECK(pumpWhilePlaying(e, loader, 0));
@@ -591,6 +598,8 @@ TEST(plugin_loader_acts_on_a_clap_restart_while_playing) {
         CHECK(!audio.bad.load());
         CHECK_NEAR(audio.last.load(), 0.75 * kCentre, 1e-5);  // 0.5 dry and the plain track's 0.25
     }
+    const std::vector<double> out = restartValues(firstState(e.componentStatesJson("t")));
+    CHECK(out.size() == 6 && out[5] == 0.0);  // no block while it was inactive
     const std::vector<std::string> problems = loader.takeRestartProblems();
     CHECK_EQ(problems.size(), size_t(1));
     if (!problems.empty()) {
@@ -605,5 +614,130 @@ TEST(plugin_loader_acts_on_a_clap_restart_while_playing) {
     CHECK(ok(e.setProject(dcProject({restartWithTag(2.0, 42.0)}, true))));
     runLast(e, 2048, l, r);
     CHECK_NEAR(l, 1.25 * kCentre, 1e-5);
+}
+
+namespace {
+
+// An instance of the restart fixture made as the engine makes one (the loader's wrapper), driven here: one 64-frame
+// block with the engine's values for "7", "11", "12", "13" and "14", and the state's six values.
+struct Driven {
+    std::unique_ptr<ModuleProcessor> p;
+    double values[5] = {1.0, 0.0, 0.0, 0.0, 0.0};
+    std::vector<float> inL = std::vector<float>(64, 0.5f), inR = std::vector<float>(64, 0.5f), outL = std::vector<float>(64),
+                       outR = std::vector<float>(64);
+    bool block() {
+        ParameterValue pv[5];
+        for (int k = 0; k < 5; ++k) pv[k].value = values[k];
+        const float* in[2] = {inL.data(), inR.data()};
+        float* out[2] = {outL.data(), outR.data()};
+        AudioProcessBlock b;
+        b.input = {in, 2, 64};
+        b.output = {out, 2, 64};
+        b.frames = 64;
+        b.sampleRate = 48000.0;
+        b.parameters = pv;
+        b.parameterCount = 5;
+        return p->process(b);
+    }
+    std::vector<double> state() {
+        std::vector<uint8_t> bytes(256);
+        uint32_t written = 0;
+        if (!p->saveState(bytes.data(), static_cast<uint32_t>(bytes.size()), written)) return {};
+        bytes.resize(written);
+        return restartValues(bytes);
+    }
+};
+
+// Blocks and the pump, one after the other, `rounds` times (the pump's restart done between two blocks).
+void blocksAndPump(Driven& d, PluginLoader& loader, int rounds) {
+    for (int k = 0; k < rounds; ++k) {
+        d.block();
+        loader.idle();
+    }
+}
+
+}  // namespace
+
+// A request a plug-in raises from its own activate is not a new restart: one restart for one change, not a loop.
+TEST(plugin_loader_drops_a_restart_asked_for_during_its_own_activation) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    CHECK(loader.load(CAW_LOADER_RESTART, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    Driven d{e.createNativeComponent(kRestart)};
+    CHECK(d.p != nullptr);
+    if (!d.p) return;
+    CHECK(d.p->activate(48000.0, 64));
+    d.values[3] = 1.0;  // asks again from every activate
+    blocksAndPump(d, loader, 5);
+    const std::vector<double> before = d.state();
+    CHECK_EQ(before.size(), size_t(6));
+    d.values[1] = 128.0;  // one change: one restart
+    blocksAndPump(d, loader, 40);
+    const std::vector<double> after = d.state();
+    CHECK(after.size() == 6 && before.size() == 6);
+    if (after.size() == 6 && before.size() == 6) {
+        CHECK_EQ(after[4], before[4] + 1.0);
+        CHECK_EQ(after[5], 0.0);
+    }
+    CHECK(d.block());
+    CHECK_EQ(d.p->descriptor().latencyFrames, 128u);  // the pump refreshed it
+    CHECK(loader.takeRestartProblems().empty());
+}
+
+// A plug-in that asks for a restart from every block is restarted at most RestartBudget's count in its window, then
+// left out of the chain (its blocks refused: the engine plays them dry) with the reason; the engine's next activate
+// gives it another budget.
+TEST(plugin_loader_bounds_a_plugin_that_restarts_forever) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    CHECK(loader.load(CAW_LOADER_RESTART, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    Driven d{e.createNativeComponent(kRestart)};
+    CHECK(d.p != nullptr);
+    if (!d.p) return;
+    CHECK(d.p->activate(48000.0, 64));
+    const std::vector<double> before = d.state();
+    d.values[4] = 1.0;
+    blocksAndPump(d, loader, 60);
+    const std::vector<double> after = d.state();
+    CHECK(after.size() == 6 && before.size() == 6);
+    if (after.size() == 6 && before.size() == 6) {
+        CHECK_EQ(after[4], before[4] + 8.0);  // RestartBudget::kMaxRestarts, then no more
+        CHECK_EQ(after[5], 0.0);
+    }
+    CHECK(!d.block());
+    const std::vector<std::string> problems = loader.takeRestartProblems();
+    CHECK_EQ(problems.size(), size_t(1));
+    if (!problems.empty()) CHECK(problems[0].find("restarts in") != std::string::npos);
+    d.p->deactivate();
+    CHECK(d.p->activate(48000.0, 64));
+    CHECK(d.block());
+}
+
+// Ports a restart refused keep it out when the engine activates it again: its ports are read and checked there too,
+// and the activation succeeds (the project plays it dry) with the reason.
+TEST(plugin_loader_keeps_ports_it_cannot_run_out_after_the_next_activate) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    CHECK(loader.load(CAW_LOADER_RESTART, PluginFormat::Clap, NativeModuleTrust::Trusted).ok);
+    Driven d{e.createNativeComponent(kRestart)};
+    CHECK(d.p != nullptr);
+    if (!d.p) return;
+    CHECK(d.p->activate(48000.0, 64));
+    CHECK(d.block());
+    d.values[2] = 1.0;  // no output from the next ports read
+    blocksAndPump(d, loader, 5);
+    CHECK(!d.block());
+    std::vector<std::string> problems = loader.takeRestartProblems();
+    CHECK_EQ(problems.size(), size_t(1));
+    d.p->deactivate();
+    CHECK(d.p->activate(48000.0, 64));
+    CHECK(!d.block());
+    CHECK_EQ(d.p->descriptor().latencyFrames, 0u);
+    loader.idle();  // the activation's reason, collected with the restarts'
+    problems = loader.takeRestartProblems();
+    CHECK_EQ(problems.size(), size_t(1));
+    if (!problems.empty()) CHECK(problems[0].find("out of the chain") != std::string::npos);
+    const std::vector<double> v = d.state();
+    CHECK(v.size() == 6 && v[5] == 0.0);
 }
 #endif

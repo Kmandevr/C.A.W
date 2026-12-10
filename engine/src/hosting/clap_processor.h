@@ -26,9 +26,12 @@
 // its audio ports read again and, if the engine had it active, activated again at the same rate and block size; its
 // own state and parameter values stay (CLAP keeps them across activations) and every engine value is sent again. The
 // new latency is not written to the descriptor there: refreshLatency() takes it (under the engine's lock in process).
-// Ports it can't run (no output of 1 or 2 channels, or none of 1 or 2 channels for an effect's input) or a refused
-// activation leave it inactive, out of the chain (every block refused) until the engine activates it again, with
-// the reason for takeRestartProblem().
+// A request the plug-in raises during the restart's own activation is dropped (it would restart it forever), and
+// at most RestartBudget::kMaxRestarts restarts are done in a window. Out of the chain (inactive, every block refused,
+// the reason for takeRestartProblem()): ports it can't run (no main output of 1 or 2 channels, or, for an effect, no
+// main input of 1 or 2 channels), a refused activation, one restart too many, or a block still running when the gate
+// times out (then nothing is deactivated under it). The engine's next activate() tries again; ports it can't run are
+// read and checked again there too, and keep it out (activate() still succeeds: the project plays it dry; a later restart the plug-in asks for may bring it back).
 
 #include <atomic>
 #include <cstdint>
@@ -83,6 +86,7 @@ public:
 private:
     bool start(double sampleRate, uint32_t maxFrames) noexcept;  // activate() but the descriptor's latency
     bool runnable(std::string& why) const;
+    void takeOut(const std::string& why) noexcept;  // out of the chain until the next activate(), with the reason
     bool run(const float* const* in, float* const* out, uint32_t frames, const ParameterValue* parameters,
              uint32_t parameterCount, const EventInput* notes, const Transport* transport) noexcept;
 
@@ -106,6 +110,9 @@ private:
     double sampleRate_ = 0.0;
     uint32_t wantedFrames_ = 0;
     std::string problem_;
+    bool restartFailed_ = false;  // out of the chain: requests are dropped until the next activate()
+    bool layoutRefused_ = false;  // a restart found ports it can't run: activate() checks them again
+    RestartBudget budget_;
     ProcessGate gate_;
 };
 

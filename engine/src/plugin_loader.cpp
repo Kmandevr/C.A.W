@@ -403,14 +403,16 @@ public:
         try {
             if (clap_) {
                 clap_->plugin().idle();
-                if (clap_->serviceRestart()) noteRestartProblem(clap_->takeRestartProblem());
+                clap_->serviceRestart();
+                noteRestartProblem(clap_->takeRestartProblem());  // a restart's, or an activation's that kept it out
                 return (clap_->plugin().active() ? clap_->plugin().latency() : 0) != clap_->descriptor().latencyFrames;
             }
 #if CAW_PLUGIN_HOSTING_VST3
             if (vst3_) {
                 auto* v = static_cast<hosting::Vst3Processor*>(vst3_);
                 v->plugin().idle();
-                if (v->serviceRestart()) noteRestartProblem(v->takeRestartProblem());
+                v->serviceRestart();
+                noteRestartProblem(v->takeRestartProblem());
                 return (v->plugin().active() ? v->plugin().latency() : 0) != v->descriptor().latencyFrames;
             }
 #endif

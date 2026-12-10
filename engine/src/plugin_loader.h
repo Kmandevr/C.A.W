@@ -112,9 +112,10 @@ public:
     // The control thread's pump: every live instance's idle work on the plug-in thread, under the engine's control
     // lock, then the delay compensation again when a latency changed. Returns how many instances' latency changed.
     uint32_t idle();
-    // Why a restart a plug-in asked for (CLAP request_restart, VST3 kIoChanged or kReloadComponent) left an instance
-    // out of the chain, each "id: reason", as idle() collected them since the last call (cleared). The restarts
-    // themselves are done on the plug-in thread (the adapters' serviceRestart), each in the 50 ms sweep or the pump.
+    // Why a restart a plug-in asked for (CLAP request_restart, VST3 kIoChanged or kReloadComponent), or an activation
+    // after one, left an instance out of the chain, each "id: reason", as idle() collected them since the last call
+    // (cleared). The restarts themselves are done on the plug-in thread (the adapters' serviceRestart, reached only from
+    // the instances' idle work), each in the 50 ms sweep or the pump.
     std::vector<std::string> takeRestartProblems();
 
     // Tests: live instances of every file this loader opened (they may outlive the loader).

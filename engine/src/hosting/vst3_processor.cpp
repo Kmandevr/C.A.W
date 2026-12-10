@@ -65,8 +65,24 @@ bool Vst3Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
     sampleRate_ = sampleRate;
     wantedFrames_ = maxFrames;
     restartFailed_ = false;
+    budget_.clear();
     problem_.clear();
+    gate_.open();  // the engine activates only an instance no block runs (a gate left shut by a stuck block)
     start(sampleRate, maxFrames);
+    if (layoutRefused_) {
+        // A restart found buses it can't run (read again by the activation): still so, it stays out of the chain
+        // (not a failure of the project, which plays it dry).
+        std::string why;
+        if (active_ && !runnable(*plugin_, why)) {
+            plugin_->deactivate();
+            active_ = false;
+            maxFrames_ = 0;
+            problem_ = plugin_->info().name + " is out of the chain: " + why;
+            descriptor_.latencyFrames = 0;
+            return true;
+        }
+        if (active_) layoutRefused_ = false;
+    }
     descriptor_.latencyFrames = active_ ? plugin_->latency() : 0;
     return active_;
 }
@@ -97,8 +113,8 @@ bool Vst3Processor::idle() noexcept {
     return refreshLatency();
 }
 
-bool Vst3Processor::runnable(std::string& why) const {
-    const auto& outs = plugin_->audioOutputs();
+bool Vst3Processor::runnable(const Vst3Plugin& plugin, std::string& why) const {
+    const auto& outs = plugin.audioOutputs();
     if (outs.empty() || outs[0].channels < 1 || outs[0].channels > 2) {
         why = "its main audio output is now " +
               (outs.empty() ? std::string("gone") : std::to_string(outs[0].channels) + " channels") +
@@ -107,7 +123,7 @@ bool Vst3Processor::runnable(std::string& why) const {
     }
     const bool hasInput = std::any_of(ports_.begin(), ports_.end(),
                                       [](const PortDescriptor& p) { return p.type == PortType::Audio && p.input; });
-    const auto& ins = plugin_->audioInputs();
+    const auto& ins = plugin.audioInputs();
     if (hasInput && (ins.empty() || ins[0].channels < 1 || ins[0].channels > 2)) {
         why = "its main audio input is now " +
               (ins.empty() ? std::string("gone") : std::to_string(ins[0].channels) + " channels") +
@@ -117,49 +133,116 @@ bool Vst3Processor::runnable(std::string& why) const {
     return true;
 }
 
-// Main thread, the gate shut and the old instance inactive: a new instance with the old one's state (component and
-// controller: the plug-in's own parameter values with it). The controller's view is not copied value by value: it
-// may lag what the processor holds, which the component state has.
-bool Vst3Processor::recreate(std::string& why) {
-    std::vector<uint8_t> component, controller;
-    const bool saved = plugin_->saveState(component, controller).ok;
-    Vst3Result made;
-    std::unique_ptr<Vst3Plugin> fresh = plugin_->createAnother(made);
-    if (!fresh) {
-        why = "a new instance could not be made (" + made.message + ")";
-        return false;
+void Vst3Processor::takeOut(const std::string& why) noexcept {
+    try {
+        restartFailed_ = true;
+        if (gate_.close()) {
+            plugin_->deactivate();
+            active_ = false;
+            maxFrames_ = 0;
+            gate_.open();
+        }  // else a block still runs: the gate stays shut (out of the chain) and nothing is deactivated under it
+        problem_ = plugin_->info().name + " is out of the chain until it is made again: " + why;
+    } catch (...) {
     }
-    if (saved) {
-        if (const Vst3Result r = fresh->loadState(component.data(), component.size(), controller.data(), controller.size());
-            !r.ok) {
-            why = "the new instance refused the old one's state (" + r.message + ")";
-            return false;
+}
+
+// kReloadComponent: a new instance with the old one's state (component and controller: the plug-in's own parameter
+// values with it; the controller's view is not copied value by value, it may lag what the processor holds), made,
+// loaded and activated while the old one keeps playing. The state is read while blocks still run, so it may miss
+// the last few blocks' changes (a value the plug-in itself moved then); the engine's values are all sent again. The
+// gate is shut only for the swap; the old instance is stopped and destroyed after it, which no block reaches any more.
+void Vst3Processor::replace() noexcept {
+    try {
+        std::vector<uint8_t> component, controller;
+        const bool saved = plugin_->saveState(component, controller).ok;
+        Vst3Result made;
+        std::unique_ptr<Vst3Plugin> fresh = plugin_->createAnother(made);
+        if (!fresh) {
+            takeOut("a new instance could not be made (" + made.message + ")");
+            return;
         }
+        if (saved) {
+            if (const Vst3Result r =
+                    fresh->loadState(component.data(), component.size(), controller.data(), controller.size());
+                !r.ok) {
+                takeOut("the new instance refused the old one's state (" + r.message + ")");
+                return;
+            }
+        }
+        std::string why;
+        bool freshActive = false;
+        if (wanted_) {
+            freshActive = wantedFrames_ > 0 && fresh->activate(sampleRate_, wantedFrames_).ok;
+            if (!freshActive) why = "the new instance refused to activate";
+            else if (!runnable(*fresh, why)) {
+                fresh->deactivate();
+                freshActive = false;
+                layoutRefused_ = true;
+            }
+        } else if (std::string unused; !runnable(*fresh, unused)) {
+            layoutRefused_ = true;  // inactive: the engine's next activate() checks and reports it
+        }
+        // What the audio thread reads with the new instance, made here; every engine value sent in its first block.
+        std::vector<Vst3InputEvent> events(paramIds_.size() + kVst3EventCapacity, Vst3InputEvent{});
+        std::vector<uint8_t> accepted(events.size(), 0);
+        std::vector<double> sent(paramIds_.size(), std::numeric_limits<double>::quiet_NaN());
+        if (!gate_.close()) {  // a block still runs after the limit: fail closed, touch nothing of the old one
+            fresh->deactivate();
+            restartFailed_ = true;
+            problem_ = plugin_->info().name + " is out of the chain until it is made again: a block did not finish while it was replaced";
+            return;
+        }
+        std::unique_ptr<Vst3Plugin> old = std::move(plugin_);
+        plugin_ = std::move(fresh);
+        events_.swap(events);
+        accepted_.swap(accepted);
+        lastSent_.swap(sent);
+        resend_.store(false, std::memory_order_relaxed);
+        active_ = freshActive;
+        maxFrames_ = freshActive ? wantedFrames_ : 0;
+        gate_.open();
+        old->deactivate();
+        old.reset();  // on the main thread, no block reaching it
+        if (!why.empty()) {
+            restartFailed_ = true;
+            problem_ = plugin_->info().name + " restarted and is out of the chain until it is made again: " + why;
+        }
+    } catch (...) {
+        takeOut("it failed while it was replaced");
     }
-    plugin_ = std::move(fresh);  // the old instance is destroyed here, on the main thread
-    return true;
 }
 
 bool Vst3Processor::serviceRestart() noexcept {
     const bool recreating = plugin_->needsRecreate();
     // Buses changed while inactive are read at the next activate; only an active instance needs one now.
     if (restartFailed_ || !(recreating || (wanted_ && plugin_->needsReactivate()))) return false;
-    gate_.close();  // from here until open(), no block runs the instance
+    if (!budget_.take()) {
+        takeOut("it asked for more than " + std::to_string(RestartBudget::kMaxRestarts) + " restarts in " +
+                std::to_string(RestartBudget::kWindow.count()) + " s");
+        return true;
+    }
+    if (recreating) {
+        replace();
+        return true;
+    }
+    if (!gate_.close()) {  // a block still runs after the limit: fail closed, touch nothing
+        takeOut("a block did not finish while it restarted");
+        return true;
+    }
     plugin_->deactivate();
     active_ = false;
     maxFrames_ = 0;
     try {
         std::string why;
-        if (recreating && !recreate(why)) {
-        } else if (wanted_ && !start(sampleRate_, wantedFrames_)) {
+        if (!start(sampleRate_, wantedFrames_)) {
             why = "it refused to activate again";
-        } else if (!runnable(why)) {
+        } else if (!runnable(*plugin_, why)) {
             plugin_->deactivate();
             active_ = false;
             maxFrames_ = 0;
+            layoutRefused_ = true;
         }
-        // A new instance gets every engine value again in its first block (one equal to its own is harmless).
-        if (why.empty() && recreating) resend_.store(true, std::memory_order_release);
         if (!why.empty()) {
             restartFailed_ = true;
             problem_ = plugin_->info().name + " restarted and is out of the chain until it is made again: " + why;

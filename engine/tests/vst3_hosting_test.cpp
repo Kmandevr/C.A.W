@@ -878,9 +878,14 @@ TEST(vst3_host_acts_on_restarts_and_forwards_reported_values_in_idle) {
     CHECK(hosted.takeRestartProblem().empty());
     CHECK(!runNotes(hosted, out, 64, nullptr, 0));
     hosted.deactivate();
-    CHECK(hosted.activate(kRate, 64));  // the engine's own activation takes it as it is, as before
+    // The engine's next activation reads the buses again and, still 64 channels, keeps it out (it succeeds: the
+    // project plays it dry), with the reason.
+    CHECK(hosted.activate(kRate, 64));
     CHECK(!p.needsReactivate());
     CHECK_EQ(p.audioOutputs().size(), size_t(16));
+    CHECK(!p.active());
+    CHECK(hosted.takeRestartProblem().find("64 channels") != std::string::npos);
+    CHECK(!runNotes(hosted, out, 64, nullptr, 0));
     // While inactive: re-read at once. A reload asks for a new instance (its parameters), made at once: the old
     // one's reload is reported, the new one asks for nothing.
     hosted.deactivate();
@@ -932,6 +937,31 @@ TEST(vst3_host_reload_component_makes_a_new_instance_with_the_old_state) {
     // Every engine value is sent again in the new instance's first block, and it plays.
     CHECK(runNotes(hosted, out, 64, nullptr, 0, values, 4));
     CHECK_NEAR(out.r[0], 0.3, 1e-6);
+}
+
+// A plug-in that keeps asking for a restart is restarted at most RestartBudget's count in its window, then left out
+// of the chain with the reason; the engine's next activate gives it another budget.
+TEST(vst3_host_bounds_a_plugin_that_restarts_forever) {
+    FixtureControls controls(binaryOf(CAW_VST3_HOSTING_FIXTURE_BUNDLE));
+    auto module = openBundle(CAW_VST3_HOSTING_FIXTURE_BUNDLE);
+    if (!module) return;
+    auto plugin = make(module, "Fixture synth");
+    if (!plugin) return;
+    Vst3Processor hosted(std::move(plugin));
+    CHECK(hosted.activate(kRate, 64));
+    Stereo out(64);
+    int restarts = 0;
+    for (int k = 0; k < 20; ++k) {
+        controls(5, kIoChanged);
+        hosted.idle();
+        if (hosted.plugin().active()) ++restarts;
+    }
+    CHECK_EQ(restarts, int(RestartBudget::kMaxRestarts));
+    CHECK(hosted.takeRestartProblem().find("restarts in") != std::string::npos);
+    CHECK(!runNotes(hosted, out, 64, nullptr, 0));
+    hosted.deactivate();
+    CHECK(hosted.activate(kRate, 64));
+    CHECK(runNotes(hosted, out, 64, nullptr, 0));
 }
 
 TEST(vst3_host_resends_parameter_values_a_refused_block_did_not_take) {

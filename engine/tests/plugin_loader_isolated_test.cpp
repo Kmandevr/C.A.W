@@ -600,7 +600,7 @@ TEST(plugin_loader_isolated_host_acts_on_a_clap_restart) {
     CHECK(loaded.ok);
     if (!loaded.ok) return;
     ComponentSpec c{"org.example.caw-loader.restart", {{"7", 2.0}}};
-    const double v[5] = {2.0, 0.0, 0.0, 42.0, 0.0};  // gain, next latency, no output, tag, activations
+    const double v[5] = {2.0, 0.0, 0.0, 42.0, 0.0};  // gain, next latency, no output, tag, activations (a load reads 5)
     c.hasState = true;
     c.stateVersion = 1;
     c.state.assign(reinterpret_cast<const uint8_t*>(v), reinterpret_cast<const uint8_t*>(v) + sizeof(v));
@@ -616,7 +616,7 @@ TEST(plugin_loader_isolated_host_acts_on_a_clap_restart) {
         return out;
     };
     const std::vector<double> before = values();
-    CHECK_EQ(before.size(), size_t(5));
+    CHECK_EQ(before.size(), size_t(6));
     CHECK(e.setComponentParam("a", 0, "11", 256.0));
     bool compensated = false;
     for (int tries = 0; tries < 400 && !compensated; ++tries) {
@@ -628,12 +628,13 @@ TEST(plugin_loader_isolated_host_acts_on_a_clap_restart) {
     CHECK(compensated);
     CHECK_EQ(misses(lastLive()), 0u);
     const std::vector<double> after = values();
-    CHECK_EQ(after.size(), size_t(5));
-    if (before.size() == 5 && after.size() == 5) {
+    CHECK_EQ(after.size(), size_t(6));
+    if (before.size() == 6 && after.size() == 6) {
         CHECK_EQ(after[0], 2.0);
         CHECK_EQ(after[1], 256.0);
         CHECK_EQ(after[3], 42.0);             // the same instance
         CHECK_EQ(after[4], before[4] + 1.0);  // activated once more
+        CHECK_EQ(after[5], 0.0);              // no block while it was inactive
     }
     // It plays on: the sine through gain 2, every sample finite.
     l.clear();
