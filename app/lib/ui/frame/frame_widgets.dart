@@ -500,6 +500,10 @@ class _StopButtonState extends State<StopButton> {
   bool _pointer = false; // a press by finger or mouse acts on its down; the button's own press is the keyboard's
   bool _stopped = false; // the last press stopped: the next one goes to the start, not on to the project start
 
+  // The button's own press comes in the same pointer-up dispatch, so the flag clears once that dispatch is done: a
+  // drag that started here (no press) doesn't swallow the next keyboard press.
+  void _release() => scheduleMicrotask(() => _pointer = false);
+
   void _press({required bool twice}) {
     final s = widget.state;
     if (s.transportOn || s.paused) {
@@ -520,12 +524,20 @@ class _StopButtonState extends State<StopButton> {
       onPointerDown: follows
           ? null
           : (e) {
+              // The primary button or a finger only: a right or middle click doesn't stop.
+              if ((e.buttons & kPrimaryButton) == 0) return;
               _pointer = true;
               _clicks.down(e, target: this);
               Haptics.tap();
               _press(twice: _clicks.twice);
             },
-      onPointerUp: follows ? null : _clicks.up,
+      onPointerUp: follows
+          ? null
+          : (e) {
+              _clicks.up(e);
+              _release();
+            },
+      onPointerCancel: follows ? null : (_) => _release(),
       child: Pressable(child: IconButton(
         key: const ValueKey('transport-stop'),
         tooltip: live ? 'Stop (Shift+Space)' : s.project.loopsRange ? 'Back to the loop start (double tap: the project start)'
