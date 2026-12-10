@@ -186,6 +186,13 @@ void main() {
     return r.structured!;
   }
   double fader(String id) => host.project.layers.firstWhere((l) => l.id == id).volume;
+  // Track [id] plays a note through the first two bars (caw_mix_check tells tracks with notes in the span from tails).
+  void notes(String id) {
+    host.project.modules.add(ModuleDoc(id: 'm$id', name: id,
+        source: '---\ncaw: 1\nkind: pattern\nname: $id\nlength: 16\n---\n0 C2 16 1\n'));
+    host.project.layers.firstWhere((l) => l.id == id).clips
+        .add(ClipDoc(id: 'c$id', patternId: 'm$id', startSteps: 0, lengthSteps: 32));
+  }
   Map<String, List<Object?>> rows(Map<String, Object?> r) => {for (final t in r['tracks'] as List) (t as List)[0] as String: t};
 
   test('caw_level sets faders to LUFS and relative targets, trims volume automation, and is one undo step', () async {
@@ -276,6 +283,9 @@ void main() {
     // The pad shares the keys' band at about their level; the drums clip once turned up.
     host.project.layers.add(LayerDoc(id: 'pad', name: 'Pad', color: 3));
     host.project.layers.firstWhere((l) => l.id == 'drums').volume = 2.5;
+    for (final id in ['drums', 'bass', 'keys', 'pad']) {
+      notes(id);
+    }
     final before = jsonEncode(host.project.toJson());
     final r = await call('caw_mix_check', {'length_beats': 8});
     expect(jsonEncode(host.project.toJson()), before);
@@ -291,6 +301,21 @@ void main() {
     expect((r['suggestions'] as List).join(' '), contains('caw_level'));
     expect((r['ids'] as Map)['Drums'], track('drums'));
     expect(jsonEncode(r).length, lessThan(2500));
+  });
+
+  test('caw_mix_check lists a track with nothing of its own in the span as a tail, not a quiet track', () async {
+    // AI tester, 2026-12-10: an arp with no clips in bars 17-24 read as -49 LUFS. The fake renders every track's tone
+    // whether or not it has notes, as a reverb tail would ring on.
+    for (final id in ['drums', 'keys']) {
+      notes(id);
+    }
+    host.project.layers.firstWhere((l) => l.id == 'bass').volume = 4;  // a loud tail: still not a clipping track
+    final r = await call('caw_mix_check', {'length_beats': 8});
+    expect((r['tail_only'] as Map).keys, ['Bass']);
+    expect(r['silent'], isNull);
+    expect([for (final t in (r['phone'] as Map)['tracks'] as List) (t as List)[0]], unorderedEquals(['Drums', 'Keys']));
+    expect((r['clipping'] as List).join(' '), isNot(contains('Bass')));
+    expect((r['ids'] as Map).keys, isNot(contains('Bass')));
   });
 
   test('a render waits for the engine, and a track that comes back silent while its notes play is rendered again',

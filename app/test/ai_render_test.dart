@@ -510,7 +510,7 @@ void main() {
       gate = Completer();
       final first = r.render({'length_beats': 1});
       final second = await r.render({'length_beats': 1});
-      expect(second.reason, contains('one at a time'));
+      expect(second.reason, allOf(contains('one at a time'), contains('caw_render'), contains('s ago')));
       gate!.complete();
       expect((await first).available, true);
       host.renderBlocked = 'session only';

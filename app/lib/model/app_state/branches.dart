@@ -53,7 +53,10 @@ extension AppStateBranches on AppState {
       return 'This live session\'s song is the host\'s: only the host branches it. To try ideas on your own, leave '
           'the session keeping your copy, or duplicate it';
     }
-    if (onProjectEdit != null && !(liveSnapshots && hostingLiveSong)) {
+    // Only the session's song is held back: another project open while the session runs is this device's own (AI
+    // tester, 2026-12-10: caw_branch was refused on it while hosting, since any running session blocked it).
+    final songOpen = onProjectEdit != null && sessionCopy?.sessionProjectId == project.id;
+    if (songOpen && !(liveSnapshots && hostingLiveSong)) {
       return 'Branches are for your own copy: leave the live session first';
     }
     if (_historyHeld) return 'Recording or previewing: try again in a moment';

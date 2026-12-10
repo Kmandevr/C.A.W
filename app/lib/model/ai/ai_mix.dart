@@ -432,7 +432,14 @@ class AgentMixTools {
     if (mix == null || mix.silent) return const RenderOutcome.unavailable('The mix is silent in that span');
     final nodeOf = {for (final t in tree.children(rootId, 'tracks')) tree.node(t)!.fields['id']: t};
     final suggestions = <String>[];
-    final playing = [for (final l in tracks) if (!(m[l.id]?.silent ?? true)) l];
+    // A track with nothing of its own in the span (no note sounding, no audio clip) that still measures is a tail
+    // (a reverb, a delay, a release) from before it (AI tester, 2026-12-10: an arp with no clips in the span read as
+    // -49 LUFS, like a level problem): listed apart, and left out of the balance, phone, masking and clipping checks.
+    final tails = [
+      for (final l in tracks)
+        if (!(m[l.id]?.silent ?? true) && expectedSound(p, spec.startStep, spec.endStep, l.id).isEmpty) l,
+    ];
+    final playing = [for (final l in tracks) if (!(m[l.id]?.silent ?? true) && !tails.contains(l)) l];
 
     // Clipping: the mix's true peak, and any track over full scale before the master.
     final clipping = [
@@ -508,6 +515,7 @@ class AgentMixTools {
       'phone': {'columns': ['track', 'lufs', 'phone_lufs', 'drop_db'], 'tracks': phone},
       'masking': masking.take(6).toList(),
       if (silent.isNotEmpty) 'silent': silent,
+      if (tails.isNotEmpty) 'tail_only': {for (final l in tails) l.name: _r1(m[l.id]!.lufs!)},
       'ids': {for (final l in playing) l.name: nodeOf[l.id]},
       'suggestions': suggestions,
       'span_note': ?note,

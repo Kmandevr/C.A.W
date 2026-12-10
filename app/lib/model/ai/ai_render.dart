@@ -179,26 +179,35 @@ class AppAgentRenderer implements AgentRenderer, AgentMixer, AgentBouncer {
   final AgentIdentity agent;
   final SongRenderStarter _starter;
   final DateTime Function() _clock;
-  bool _busy = false;
+  /// The render running now (its tool) and when it started, for the busy answer; null while none runs.
+  String? _busy;
+  DateTime? _busySince;
 
   @override
-  Future<RenderOutcome> render(Map<String, Object?> a) => _once(() => _render(a, keep: true));
+  Future<RenderOutcome> render(Map<String, Object?> a) => _once('caw_render', () => _render(a, keep: true));
 
   @override
-  Future<RenderOutcome> analyse(Map<String, Object?> a) => _once(() => _render(a, keep: false));
+  Future<RenderOutcome> analyse(Map<String, Object?> a) => _once('caw_analyse', () => _render(a, keep: false));
 
   /// caw_level, caw_master and caw_mix_check (ai_mix.dart), one render at a time like the others.
   @override
   Future<RenderOutcome> mix(String tool, Map<String, Object?> a) =>
-      _once(() => mixOutcome(() => AgentMixTools(host, _starter).run(tool, a)));
+      _once(tool, () => mixOutcome(() => AgentMixTools(host, _starter).run(tool, a)));
 
   /// caw_bounce (ai_bounce.dart), one render at a time like the others.
   @override
-  Future<RenderOutcome> bounce(Map<String, Object?> a) => _once(() => agentBounce(host, _starter, a, now: _clock()));
+  Future<RenderOutcome> bounce(Map<String, Object?> a) => _once('caw_bounce', () => agentBounce(host, _starter, a, now: _clock()));
 
-  Future<RenderOutcome> _once(Future<RenderOutcome> Function() f) async {
-    if (_busy) return const RenderOutcome.unavailable('Another render is running: one at a time, try again when it ends');
-    _busy = true;
+  Future<RenderOutcome> _once(String tool, Future<RenderOutcome> Function() f) async {
+    if (_busy case final running?) {
+      // Which job holds the one render, and for how long (AI tester, 2026-12-10: a call it had stopped waiting on held
+      // it minutes later, and the answer didn't say so).
+      final secs = _clock().difference(_busySince!).inSeconds;
+      return RenderOutcome.unavailable('Another render is running ($running, started ${secs}s ago, possibly a call '
+          'you stopped waiting on): one at a time, try again when it ends');
+    }
+    _busy = tool;
+    _busySince = _clock();
     try {
       return await f();
     } on ArgumentError catch (e) {
@@ -206,7 +215,8 @@ class AppAgentRenderer implements AgentRenderer, AgentMixer, AgentBouncer {
     } on FileSystemException catch (e) {
       return RenderOutcome.unavailable('Could not write the file: ${e.message}');
     } finally {
-      _busy = false;
+      _busy = null;
+      _busySince = null;
     }
   }
 

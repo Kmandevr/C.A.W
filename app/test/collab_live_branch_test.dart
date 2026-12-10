@@ -147,6 +147,18 @@ void main() {
     expect((await branches.branch('discard', name: 'before fx'))['branches'], hasLength(1));
   });
 
+  test('another project open while hosting is the host\'s own: its branches open as usual', () async {
+    await start();
+    await host.state.newProject();
+    expect(host.state.project.id, isNot(host.session.sessionProjectId));
+    expect(host.state.hostingLiveSong, isFalse);
+    expect(host.state.branchBlocked, isNull);
+    final made = await AppAgentBranches(host.state).branch('create', name: 'idea');
+    expect(made['snapshot'], isNull);
+    expect(host.state.currentBranch, 'idea');
+    expect(host.shared, isNot(contains('idea')));
+  });
+
   test('a member\'s edit that arrives just before a restore: both sides converge, the restore lands', () async {
     await start();
     final drums = host.layer('tdrums001').volume;
