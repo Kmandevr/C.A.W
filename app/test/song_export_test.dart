@@ -241,7 +241,9 @@ void main() {
     expect(lent.single, {'org.me.a'});
     expect(asked.last, {'org.me.a': 'fp-a'});
     expect(NativeEngineWorkPool.lendable, {'org.open.project'}, reason: 'only around that submit');
-    // Saved with the job: after a restart the re-run is checked against the same code.
+    // Saved with the job: after a restart the re-run is checked against the same code. The save is asynchronous:
+    // a second queue read before it is written found no job (Main's CI, 2026-12-10).
+    await q.saved;
     final again = queue();
     await again.load();
     expect(again.jobs.single.sources, {'org.me.a': 'fp-a'});
