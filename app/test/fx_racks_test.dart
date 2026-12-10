@@ -248,9 +248,14 @@ void main() {
       final s = state('org.caw.eq');
       await openBrowser(tester, s, rackChild: true)();
       expect(find.text('INSTRUMENTS'), findsNothing);
-      await tab(tester, 'racks');
-      expect(find.text('FX rack'), findsNothing);
-      expect(find.text('No Racks effects yet.'), findsOneWidget);
+      // A kind with nothing a slot can hold has no tab; no row anywhere is a rack.
+      expect(find.byKey(const ValueKey('fx-tab-racks')), findsNothing);
+      expect(find.byKey(const ValueKey('fx-tab-dynamics')), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('fx-browser-search')), 'rack');
+      await tester.pump();
+      expect(find.text('Nest · FX rack'), findsNothing);
+      expect(find.text('Branch · Multiband rack'), findsNothing);
+      expect(find.byKey(const ValueKey('fx-tab-plugins')), findsNothing, reason: 'a slot holds built-ins only');
     });
   });
 

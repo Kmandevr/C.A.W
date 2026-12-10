@@ -170,6 +170,9 @@ void main() {
 
     testWidgets('a purpose chip lists its chain templates, then its devices; a template adds its chain', (tester) async {
       await pump(tester);
+      // The purposes follow the kinds of effect in the one filter row, which scrolls sideways.
+      await tester.scrollUntilVisible(find.byKey(const ValueKey('fx-purpose-guitar')), 120, scrollable: find.descendant(
+          of: find.byKey(const ValueKey('fx-browser-tabs')), matching: find.byType(Scrollable)).first);
       await tester.tap(find.byKey(const ValueKey('fx-purpose-guitar')));
       await tester.pump();
       for (final id in ['chain:guitar-clean', 'chain:guitar-crunch', 'chain:guitar-lead']) {
