@@ -44,6 +44,9 @@ public:
     using Task = void (*)(void* context, uint32_t index) noexcept;
     virtual void begin(Task task, void* context, uint32_t count) noexcept = 0;
     virtual void finish() noexcept = 0;
+    // The fewest parallel nodes a level needs to go to begin(): 2, so a level with one runs on the caller as before;
+    // 1 while MixPool offloads a little-core callback's work to the workers (mix_pool.h, OffloadRule).
+    virtual uint32_t minTasks() const noexcept { return 2; }
     void run(Task task, void* context, uint32_t count) noexcept {
         begin(task, context, count);
         finish();
@@ -253,7 +256,7 @@ public:
     // Tests only, from the next setRouting() on: false runs the order as given, as one level (the old serial order).
     void setLevelOrderForTest(bool on) noexcept { levelOrder_ = on; }
     // Parallel levels (speed phases 5c, 5d). Audio thread, between process() calls. With a runner, each level with
-    // at least two nodes that may run in parallel hands them to it as one run, longest first (each node's time in
+    // at least two nodes that may run in parallel (the runner's minTasks()) hands them to it as one run, longest first (each node's time in
     // the last chunk it ran on the runner); the level's other nodes run on the calling thread once the run is
     // published, before it claims any. With or without a runner, every node of a level runs before a failure in it
     // is reported (the first in level order), and a failure stops the graph after that level (a graph without
@@ -275,6 +278,10 @@ public:
     // at the start of the next process(). False if the executor is not ready, the node or
     // parameter index is out of range, the value is not finite, or the queue is full
     // (kParameterQueueCapacity commands); a false call has no effect.
+    // Audio thread, from inside node `node`'s own process() (a one-in/one-out node): every channel of its output is +0
+    // throughout this block, so summing inputs skip it without a scan (idle tracks, 2026-12-09). Unsaid, a block's
+    // outputs are whatever the node wrote; saying it of output that is not +0 would drop that output from the sums.
+    void markOutputSilent(uint32_t node) noexcept;
     bool queueParameter(uint32_t node, uint32_t parameter, double value) noexcept;
     // The same queue: ends every touch (call when playback starts or restarts), so automation
     // rules again.
@@ -384,6 +391,7 @@ private:
     std::vector<ChannelBufferView> audioOutViews_;
     std::vector<float> channelStorage_;           // every audio and modulation output channel, maxFrames each
     std::vector<float*> outputTable_;             // output channel pointers, concatenated per node
+    std::vector<uint8_t> outputSilent_;           // per outputTable_ entry: its node said it is +0 this block
     std::vector<const float*> inputTable_;        // input channel pointers, concatenated per node
     std::vector<float> controlStorage_;           // control output values, then control input defaults
     std::vector<float*> controlOutTable_;

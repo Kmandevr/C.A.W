@@ -96,6 +96,13 @@ bool Engine::slotForeign(const Slot& s) noexcept {
     return fx && fx->foreign();
 }
 
+bool Engine::slotQuiet(const Slot& s) noexcept {
+    if (!s.instrument || s.instrumentFading || s.insertsFading || s.instrumentFadeLeft > 0 || s.insertsFadeLeft > 0 ||
+        s.playTailAt < s.playTailLen || s.playFadeIn > 0 || noteFx_->forSlot(s.index))
+        return false;
+    return s.instrument->quiet() && (!s.inserts || s.inserts->quiet());
+}
+
 // Audio thread: slot i joins the in-use list (kept ascending, so loops over it run in index order as
 // the full scans did). It leaves in processChunk once nothing is left for a loop to do there.
 // Stopped: an audio track monitoring its input runs as a held preview would, so its input is heard through its chain.
@@ -2121,7 +2128,7 @@ void Engine::playTail(Slot& s, int most) noexcept {
     s.playTailAt = 0;
 }
 
-void Engine::runInstrument(Slot& s, int m, const TrackClock& c) noexcept {
+bool Engine::runInstrument(Slot& s, int m, const TrackClock& c) noexcept {
     ChainTime time{c.g, c.stepLen, c.touchEpoch, c.bpm, static_cast<uint32_t>(c.beatsPerBar), c.playing && !c.previewChunk};
     time.song = c.song;  // the tempo map at the playhead (1.0.3)
     time.steps = c.timeConstant ? nullptr : c.steps;  // the chunk's song steps (from c.g)
@@ -2147,6 +2154,7 @@ void Engine::runInstrument(Slot& s, int m, const TrackClock& c) noexcept {
         s.instrumentIdle = false;
         s.chase = true;  // unmuted (or back from silence) inside a note: it sounds from here (#226)
     }
+    bool silent = true;  // instL/instR hold only +0 (filled so, or a sleeping instrument's)
     if (s.instrument) {
         NoteEvents& notes = *s.instrument->notes();
         NoteFxHost* noteFx = c.ahead ? nullptr : noteFx_->forSlot(s.index);
@@ -2169,6 +2177,7 @@ void Engine::runInstrument(Slot& s, int m, const TrackClock& c) noexcept {
         {
             const PartScope devices(c.parts(), Part::Devices);
             s.instrument->process(s.instL, s.instR, static_cast<uint32_t>(m), sr_, &time);
+            silent = s.instrument->sleptLastBlock();
         }
         if (noteFx) {
             const PartScope voices(c.parts(), Part::Voices);
@@ -2215,11 +2224,13 @@ void Engine::runInstrument(Slot& s, int m, const TrackClock& c) noexcept {
             s.instR[i] *= w;
         }
     }
+    // (Play's fade in keeps +0 at +0: its weights are positive.)
+    if (s.playTailAt < s.playTailLen) silent = false;
     for (int i = 0; i < m && s.playTailAt < s.playTailLen; ++i, ++s.playTailAt) {
         s.instL[i] += s.playTailL[s.playTailAt];
         s.instR[i] += s.playTailR[s.playTailAt];
     }
-    if (s.instrumentFadeLeft <= 0) return;
+    if (s.instrumentFadeLeft <= 0) return silent;
     // A replaced instrument (a rebuild, another choice) rings out under the new one for 20 ms.
     if (s.instrumentFading) {
         ChainTime fadeTime = time;
@@ -2245,6 +2256,7 @@ void Engine::runInstrument(Slot& s, int m, const TrackClock& c) noexcept {
             s.instrumentFadeLeft = 1;  // no room to hand it back yet: try again next block
         }
     }
+    return false;
 }
 
 // The turn of the layer's loop the frame c.g is in (0 for a free layer): planTrack's, with no side effects.
@@ -2470,8 +2482,10 @@ int Engine::processChunk(float* l, float* r, int maxFrames) noexcept {
     // Speed phase 5c: the pool runs each level's nodes at once, but a node holding third-party native code stays on
     // this thread (the serial lane: such code may not be safe to run twice at once; docs/decisions.md), and so does
     // one with nothing to run this chunk (silent or idle: it only writes zeros), so a level with one busy node isn't
-    // handed to the pool for nothing.
-    if (mixParallel_) {
+    // handed to the pool for nothing. Offloading (a level's one node is enough), a playing track known quiet before
+    // the chunk stays here too (slotQuiet), so silent tracks don't wake workers; a note that wakes it this chunk
+    // runs here once, and the next chunk goes to the workers again. Which thread runs a node never changes a bit.
+    if (mixParallel_ || offloadNow_) {
         const PartScope pool(parts(), Part::MixPool);
         MixGraph& g = *mixGraph_;
         for (int k = 0; k < liveCount_; ++k) {
@@ -2479,7 +2493,8 @@ int Engine::processChunk(float* l, float* r, int maxFrames) noexcept {
             const Slot& s = slotAt(i);
             // An ahead slot only copies its ring (a test's fills it in the node: it runs as a live one does).
             const bool aheadHere = s.mode == Slot::Mode::Ahead && !ahead_->threaded();
-            const bool serial = (s.mode != Slot::Mode::Play && s.mode != Slot::Mode::Bus && !aheadHere) || slotForeign(s);
+            const bool serial = (s.mode != Slot::Mode::Play && s.mode != Slot::Mode::Bus && !aheadHere) || slotForeign(s) ||
+                                (offloadNow_ && s.mode == Slot::Mode::Play && slotQuiet(s));
             g.executor.setNodeSerial(g.trackNode(i), serial);
             g.executor.setNodeSerial(g.busNode(i), serial);
         }
@@ -2677,7 +2692,7 @@ void Engine::updateRouting() noexcept {
 }
 
 // A track's latency compensation, with the crossfade of a delay change.
-void Engine::runDelay(Slot& s, float* outL, float* outR, int m) noexcept {
+bool Engine::runDelay(Slot& s, float* outL, float* outR, int m, bool silent) noexcept {
     const PartScope routing(parts(), Part::Routing);  // latency compensation (engine_parts.h)
     if (s.delayStale) {  // it held the song's last frames from before a stop or a silence
         if (s.delay) s.delay->clear();
@@ -2698,8 +2713,8 @@ void Engine::runDelay(Slot& s, float* outL, float* outR, int m) noexcept {
         std::copy_n(outR, m, s.fadeR);
         if (s.delayFading) s.delayFading->run(s.fadeL, s.fadeR, m);
     }
-    if (s.delay) s.delay->run(outL, outR, m);
-    if (!fading) return;
+    const bool kept = s.delay ? s.delay->run(outL, outR, m, silent && !fading) : silent;
+    if (!fading) return kept;
     const int len = std::max(1, static_cast<int>(kSwapSeconds * sr_));
     for (int i = 0; i < m; ++i) {
         const float w = s.delayFadeLeft > 0 ? static_cast<float>(len - s.delayFadeLeft + 1) / static_cast<float>(len + 1) : 1.0f;
@@ -2716,10 +2731,11 @@ void Engine::runDelay(Slot& s, float* outL, float* outR, int m) noexcept {
             s.delayFadeLeft = 1;  // no room to hand it back yet: try again next block
         }
     }
+    return false;
 }
 
 // A slot's native inserts in place, crossfading from a replaced chain (or the dry signal) over 20 ms.
-void Engine::runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c) noexcept {
+bool Engine::runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c, bool silent) noexcept {
     const PartScope devices(c.parts(), Part::Devices);
     ComponentChain* const inserts = s.inserts;
     const bool fading = s.insertsFadeLeft > 0;
@@ -2736,6 +2752,7 @@ void Engine::runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c)
     time.modulation = c.ahead ? (c.aheadMod ? aheadModulation(s, ModChainKind::Inserts, c, m) : nullptr)
                               : modulation_->forChain(s.index, ModChainKind::Inserts, inserts, 0);  // #161
     time.profile = c.profile;  // the Benchmark (setProfile)
+    time.inputSilent = silent;
     const ChainTime* t = &time;
     if (fading) {
         std::copy_n(L, m, s.fadeL);
@@ -2745,7 +2762,8 @@ void Engine::runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c)
         if (s.insertsFading) s.insertsFading->process(s.fadeL, s.fadeR, static_cast<uint32_t>(m), sr_, &fadeTime);
     }
     if (inserts) inserts->process(L, R, static_cast<uint32_t>(m), sr_, t);
-    if (fading) {
+    if (!fading) return silent && (!inserts || inserts->sleptLastBlock());  // slept: what came in went on
+    {
         const int len = std::max(1, static_cast<int>(kSwapSeconds * sr_));
         for (int i = 0; i < m; ++i) {
             const float w = s.insertsFadeLeft > 0
@@ -2761,6 +2779,7 @@ void Engine::runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c)
             s.insertsFadeLeft = 1;  // no room to hand it back yet: hold the new chain at full and try again
         }
     }
+    return false;
 }
 
 // Sends and keys (runRoutes): each route's gain ramps across the block to its level (0 while muted, and for a
@@ -2770,7 +2789,7 @@ void Engine::runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c)
 // tap fades the route to 0 and back. Each route's delay keeps it in time where it arrives; the result adds into
 // the destination's input for this chunk. `bus`: the slot is a folder bus (its pan is a balance).
 void Engine::runRoutes(Slot& s, const float* preL, const float* preR, const float* postL, const float* postR, int m,
-                       bool silenced, bool bus) noexcept {
+                       bool silenced, bool bus, bool tapsSilent) noexcept {
     const PartScope sends(parts(), Part::Sends);
     SendTable& t = *s.sends;
     // The fader's volume and pan per frame, for post keys (worked out only when some route needs them).
@@ -2859,10 +2878,14 @@ void Engine::runRoutes(Slot& s, const float* preL, const float* preR, const floa
         // A level change glides at a fixed rate per sample (full scale in 5 ms), so it is the same at any block size.
         const double most = 1.0 / std::max(1.0, kGainSeconds * sr_);
         double g = from;
-        if (g == want && r.tapPre == r.pre && !(key && !r.tapPre) && !r.delay && peakAbs(xl, m) == 0.0f &&
-            peakAbs(xr, m) == 0.0f) {
+        if (g == want && r.tapPre == r.pre && !(key && !r.tapPre) &&
+            (r.delay ? idleSkips() && r.delay->silent() && (tapsSilent || (allPositiveZero(xl, m) && allPositiveZero(xr, m)))
+                     : tapsSilent || (peakAbs(xl, m) == 0.0f && peakAbs(xr, m) == 0.0f))) {
             // Settled and silent: every routed sample is a zero, and adding a zero leaves the destination's sum as
-            // it was (it starts at +0 and is never -0), so nothing is added.
+            // it was (it starts at +0 and is never -0), so nothing is added. A route with latency compensation
+            // too once its ring holds only +0 and +0 comes in (idle tracks, 2026-12-09): it would give out +0
+            // and keep holding only +0 (DelayLine::silent).
+            if (r.delay) countIdleSkip(idleSkipCountsForTest.routes);
             continue;
         }
         if (g == want && r.tapPre == r.pre && !(key && !r.tapPre)) {
@@ -2941,10 +2964,12 @@ bool Engine::pullRoutes(Slot& d, int m) noexcept {
         if (r.chunk != chunkId_) continue;  // it didn't reach here this chunk (its source was silent or didn't run)
         float* dl = nullptr;
         float* dr = nullptr;
+        bool* heard = nullptr;
         if (r.key >= 0) {
             ComponentChain::KeyInput* in = d.inserts ? d.inserts->keyInput(static_cast<size_t>(r.key)) : nullptr;
             if (!in) continue;  // never: the source checked it this chunk
-            in->begin(chunkId_);
+            heard = &in->heard;
+            if (in->begin(chunkId_)) in->tracked = true;  // it keeps `heard` (a sleeping ducker needn't scan)
             dl = in->l;
             dr = in->r;
             // Merged by frame with what earlier sources gave (each list is in frame order).
@@ -2966,6 +2991,7 @@ bool Engine::pullRoutes(Slot& d, int m) noexcept {
             dr = d.recvR;
         }
         if (!r.audio) continue;  // settled and silent: adding its zeros would leave the sum as it is
+        if (heard) *heard = true;
         // A float sum (two floats' sum rounded once to float: the bits of the double sum's rounding), saturating.
         for (int i = 0; i < m; ++i) {
             dl[i] = routeAdd(dl[i], r.outL[i]);
@@ -3054,6 +3080,7 @@ void Engine::runTrackNode(int slot, float* outL, float* outR, int m) noexcept {
     if (s.mode != Slot::Mode::Play && s.mode != Slot::Mode::Ahead) {
         std::fill_n(outL, m, 0.0f);
         std::fill_n(outR, m, 0.0f);
+        mixGraph_->executor.markOutputSilent(mixGraph_->trackNode(slot));
         return;
     }
     const double target = s.target;
@@ -3062,6 +3089,7 @@ void Engine::runTrackNode(int slot, float* outL, float* outR, int m) noexcept {
     // An ahead slot (play-ahead) has nothing routed in; its progress is the ring's, not s.n0's (its producer's).
     int64_t n0Last = 0;
     double layerLen = 1;
+    bool insSilent = false;  // insL/insR hold only +0, known without a scan
     const bool received = !ahead && pullRoutes(s, m);  // sends into its input (after its instrument), keys into its inserts
     const double pan = bitsToDouble(s.pan.load(std::memory_order_relaxed));
     if ((!s.automation || s.automation->pan.empty()) && pan != s.panCache) {
@@ -3075,10 +3103,11 @@ void Engine::runTrackNode(int slot, float* outL, float* outR, int m) noexcept {
     } else {
         // The instrument (#17) into the native inserts, stereo through volume and pan (the pan law then works per side,
         // as balance).
-        runInstrument(s, m, clock_);
+        bool silent = runInstrument(s, m, clock_) && idleSkips();  // +0 throughout, known without a scan (idle tracks)
         if (samplePreview_->route() == slot) {  // the sample preview through this track's effects (API 33)
             samplePreview_->render(s.instL, s.instR, m);
             previewTaken_.store(true, std::memory_order_relaxed);
+            silent = false;
         }
         if (received) {  // sends into the track sum with its instrument, before its inserts
             for (int i = 0; i < m; ++i) {
@@ -3089,7 +3118,8 @@ void Engine::runTrackNode(int slot, float* outL, float* outR, int m) noexcept {
             std::copy_n(s.instL, m, s.insL);
             std::copy_n(s.instR, m, s.insR);
         }
-        runInserts(s, s.insL, s.insR, m, clock_);
+        silent = runInserts(s, s.insL, s.insR, m, clock_, silent && !received);
+        insSilent = silent;  // (the fade in below keeps +0 at +0: its weights are positive)
         if (s.aheadFadeIn > 0) {  // back from an underrun or a drop: in over 5 ms
             for (int i = 0; i < m && s.aheadFadeIn > 0; ++i, --s.aheadFadeIn) {
                 const float w = static_cast<float>(s.aheadFadeLen - s.aheadFadeIn + 1) / static_cast<float>(s.aheadFadeLen + 1);
@@ -3101,7 +3131,10 @@ void Engine::runTrackNode(int slot, float* outL, float* outR, int m) noexcept {
         layerLen = s.layerLen;
     }
     float peakL = 0, peakR = 0, sig = 0;
+    bool silentOut = false;  // the output is +0 throughout (the meters then know it without a scan)
     int sp = s.scopePos.load(std::memory_order_relaxed);
+    const int scopeZeros = s.scopeZeros;
+    s.scopeZeros = 0;  // only the silent branch below writes +0 throughout
     const bool volumeAutomated = s.automation && !s.automation->volume.empty();
     const bool panAutomated = s.automation && !s.automation->pan.empty();
     const double settled = target > 0.0 ? target : 0.0;
@@ -3110,18 +3143,24 @@ void Engine::runTrackNode(int slot, float* outL, float* outR, int m) noexcept {
     const float* panMod = modulation_->pan(slot);
     const double* vca = s.vcaOn ? s.vca : nullptr;  // its VCA groups' gain per frame (null: in none)
     const bool steady = !volumeAutomated && !panAutomated && s.gain == settled && !volumeMod && !panMod && !vca;
-    if (steady && allPositiveZero(s.insL, m) && allPositiveZero(s.insR, m) && !std::signbit(s.gain) &&
+    if (steady && (insSilent || (allPositiveZero(s.insL, m) && allPositiveZero(s.insR, m))) && !std::signbit(s.gain) &&
         !std::signbit(s.gl) && !std::signbit(s.gr)) {
         // Silence from the instrument and inserts (an asleep track): what the loop below gives, +0 everywhere
         // (+0 times gains that are not negative), without its sums.
         std::fill_n(outL, m, 0.0f);
         std::fill_n(outR, m, 0.0f);
+        silentOut = true;
         const PartScope metering(parts(), Part::Metering);  // the scope
-        for (int i = 0; i < m;) {
-            const int run = std::min(m - i, kScopeSize - sp);
-            for (int k = 0; k < run; ++k) s.scope[sp + k].store(0.0f, std::memory_order_relaxed);
-            i += run;
-            sp = (sp + run) % kScopeSize;
+        s.scopeZeros = std::min(kScopeSize, scopeZeros + m);
+        if (scopeZeros >= kScopeSize && idleSkips()) {
+            sp = (sp + m) % kScopeSize;  // it holds only +0 already: only where the newest frame is moves on
+        } else {
+            for (int i = 0; i < m;) {
+                const int run = std::min(m - i, kScopeSize - sp);
+                for (int k = 0; k < run; ++k) s.scope[sp + k].store(0.0f, std::memory_order_relaxed);
+                i += run;
+                sp = (sp + run) % kScopeSize;
+            }
         }
     } else if (steady) {
         // The usual case: volume settled, no lanes. The same sums as the loop below, without its per-sample
@@ -3188,15 +3227,20 @@ void Engine::runTrackNode(int slot, float* outL, float* outR, int m) noexcept {
         const PartScope metering(parts(), Part::Metering);
         storeMax(s.peakL, peakL);
         storeMax(s.peakR, peakR);
-        s.correlation.process(outL, outR, m);
+        if (silentOut && idleSkips()) s.correlation.processSilence(m);
+        else s.correlation.process(outL, outR, m);
     }
     // A modulator hears this track (#161): after its effects, and after the fader.
     if (modulation_->listens(slot)) {
         const PartScope automation(parts(), Part::Automation);
         modulation_->tapAudio(slot, s.insL, s.insR, outL, outR, static_cast<uint32_t>(m));
     }
-    if (s.sends && s.sends->count > 0) runRoutes(s, s.insL, s.insR, outL, outR, m, !(target > 0.0), false);
-    if (s.delay || s.delayFadeLeft > 0) runDelay(s, outL, outR, m);  // in time where it meets the others
+    // Silent out (+0 throughout) from silent insL/insR: every tap is +0, known without a scan.
+    const bool tapsSilent = silentOut && insSilent;
+    if (s.sends && s.sends->count > 0) runRoutes(s, s.insL, s.insR, outL, outR, m, !(target > 0.0), false, tapsSilent);
+    // in time where it meets the others; still +0 after it, the sums skip it (GraphExecutor::markOutputSilent)
+    if (s.delay || s.delayFadeLeft > 0 ? runDelay(s, outL, outR, m, silentOut) : silentOut)
+        mixGraph_->executor.markOutputSilent(mixGraph_->trackNode(slot));
     if (s.tapL) {  // an offline stem: what the track sends on, as it meets the others (or before its fader)
         std::copy_n(s.tapPre ? s.insL : outL, m, s.tapL + tapAt_);
         std::copy_n(s.tapPre ? s.insR : outR, m, s.tapR + tapAt_);
@@ -3220,6 +3264,7 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
     if (s.mode != Slot::Mode::Bus && !ahead) {
         std::fill_n(outL, m, 0.0f);
         std::fill_n(outR, m, 0.0f);
+        mixGraph_->executor.markOutputSilent(mixGraph_->busNode(slot));
         return;
     }
     // A folder bus (engine_parts.h), with its children's sum into its input; its effects, sends and meters apart.
@@ -3227,6 +3272,10 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
     const double target = slotTarget(s);
     const bool received = !ahead && pullRoutes(s, m);  // sends into its input, keys into its inserts
     const bool inserts = s.inserts || s.insertsFadeLeft > 0;
+    // Its children's sum and sends all +0 (a silent source adds nothing to a sum that starts at +0), and with no
+    // inserts or sleeping ones, what it sends on is +0 too (insSilent): the gains below then change nothing.
+    const bool silentIn = idleSkips() && !ahead && !received && allPositiveZero(inL, m) && allPositiveZero(inR, m);
+    bool insSilent = silentIn && !inserts;
     if (ahead) {
         int64_t n0Last = 0;
         double layerLen = 1;
@@ -3235,6 +3284,13 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
             s.outL[j] = s.insL[j];
             s.outR[j] = s.insR[j];
         }
+    } else if (silentIn && inserts) {
+        // Nothing in (idle tracks, 2026-12-09): +0 into its inserts, known without another scan.
+        std::fill_n(s.insL, m, 0.0f);
+        std::fill_n(s.insR, m, 0.0f);
+        insSilent = runInserts(s, s.insL, s.insR, m, clock_, true);
+        std::copy_n(s.insL, m, s.outL);
+        std::copy_n(s.insR, m, s.outR);
     } else if (received || inserts) {
         for (int j = 0; j < m; ++j) {
             s.insL[j] = received ? routeSample(static_cast<double>(inL[j]) + s.recvL[j]) : inL[j];
@@ -3269,10 +3325,17 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
     const float* panMod = modulation_->pan(slot);
     const bool laneFree = !s.automation || (s.automation->volume.empty() && s.automation->pan.empty());
     const double* vca = s.vcaOn ? s.vca : nullptr;  // its VCA groups' gain per frame (null: in none)
-    if (laneFree && !volumeMod && !panMod && !vca && s.gain == (target > 0.0 ? target : 0.0)) {
+    const bool settledGains = laneFree && !volumeMod && !panMod && !vca && s.gain == (target > 0.0 ? target : 0.0);
+    const double leftPan = pan > 0.0 ? 1.0 - pan : 1.0;
+    const double rightPan = pan < 0.0 ? 1.0 + pan : 1.0;
+    // +0 in, gains that are not negative: +0 out (the steady loop's and routeSample's bits), with no fade in.
+    const bool silentOut = insSilent && settledGains && s.aheadFadeIn == 0 && !std::signbit(s.gain * leftPan) &&
+                           !std::signbit(s.gain * rightPan);
+    if (silentOut) {
+        std::fill_n(outL, m, 0.0f);
+        std::fill_n(outR, m, 0.0f);
+    } else if (settledGains) {
         // Settled, no lanes, no modulation (the usual case): the loop below with every frame's gains the same.
-        const double leftPan = pan > 0.0 ? 1.0 - pan : 1.0;
-        const double rightPan = pan < 0.0 ? 1.0 + pan : 1.0;
         const double gain = s.gain;
         for (int j = 0; j < m; ++j) {
             s.outL[j] *= gain * leftPan;
@@ -3302,7 +3365,7 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
     }
     // Graph edges carry 32-bit float (owner, 2026-11-03), saturating at +/-FLT_MAX (route_math.h).
     float peakL = 0, peakR = 0;
-    for (int j = 0; j < m; ++j) {
+    for (int j = 0; j < m && !silentOut; ++j) {
         outL[j] = routeSample(s.outL[j]);
         outR[j] = routeSample(s.outR[j]);
         peakL = std::max(peakL, std::fabs(outL[j]));
@@ -3327,11 +3390,14 @@ void Engine::runBusNode(int slot, const float* inL, const float* inR, float* out
         const PartScope metering(parts(), Part::Metering);
         storeMax(s.peakL, peakL);  // a folder's meter: its mix after volume and pan
         storeMax(s.peakR, peakR);
-        s.correlation.process(outL, outR, m);
+        if (silentOut && idleSkips()) s.correlation.processSilence(m);
+        else s.correlation.process(outL, outR, m);
     }
     s.previewQuiet = std::max(peakL, peakR) > kPreviewQuiet ? 0 : s.previewQuiet + m;
-    if (routes) runRoutes(s, s.insL, s.insR, outL, outR, m, !(target > 0.0), true);
-    if (s.delay || s.delayFadeLeft > 0) runDelay(s, outL, outR, m);  // in time where it meets the others
+    if (routes) runRoutes(s, s.insL, s.insR, outL, outR, m, !(target > 0.0), true, silentOut);  // silentOut: the pre tap (insL) is +0 too
+    // In time where it meets the others; still +0 after it, the sums skip it (GraphExecutor::markOutputSilent).
+    if (s.delay || s.delayFadeLeft > 0 ? runDelay(s, outL, outR, m, silentOut) : silentOut)
+        mixGraph_->executor.markOutputSilent(mixGraph_->busNode(slot));
     if (s.tapL) {  // an offline stem: the bus's output, as it meets the others (or after its effects, pre-fader)
         const bool inIns = ahead || received || inserts || routes;
         std::copy_n(!s.tapPre ? outL : inIns ? s.insL : inL, m, s.tapL + tapAt_);
@@ -3670,6 +3736,13 @@ void Engine::process(float* left, float* right, int frames) noexcept {
     updateSolo();
     // The pool for this callback (speed phase 5c); idle workers sleep at once while nothing plays. Speed phase 5d:
     // a wake goes out now, so sleeping workers are up by the first level (the chunk's planning runs meanwhile).
+    // The offload's rule starts again on a new device or a new mix mode (Auto, Always, Off and back to Auto must
+    // not resume an old trial or On).
+    const auto mixMode = static_cast<uint8_t>(mixMode_.load(std::memory_order_relaxed));
+    if (mixMode != offloadMode_) {
+        offloadMode_ = mixMode;
+        offload_->reset();
+    }
     if (mixRestart_.exchange(false, std::memory_order_acq_rel)) {  // a new device (startLiveMixPool)
         mixAuto_ = false;
         mixActive_ = pool_ ? pool_->workers() : 0;
@@ -3679,15 +3752,31 @@ void Engine::process(float* left, float* right, int frames) noexcept {
         peakOffAgo_ = 1e9;
         mixByPeaks_ = false;
         tailPool_ = tailPoolWeight_ = tailSerial_ = tailSerialWeight_ = tailPoolSeconds_ = tailOverSeconds_ = 0;
+        offload_->reset();
     }
     // The Benchmark's profile: serial (setProfile), by the profile this call read, so a profile set or cleared
     // meanwhile never has workers filling it.
     mixParallel_ = wantsMixPool() && !chunkProfile_;
     mixOn_.store(mixParallel_, std::memory_order_relaxed);
+    // The little-core offload (mix_pool.h OffloadRule, decided in reportLoad; on Auto): every level with a parallel
+    // node goes to the workers while the callback spins. A stall of 5% of the callback (0.1 to 1 ms) with no task
+    // claimed and it claims one itself; past the callback's budget it is late (MixPool::setOffload). Tests
+    // (setMixOffloadForTest): every other callback of a pool on Always.
+    offloadNow_ = false;
+    if (pool_ && pool_->workers() != 0 && !chunkProfile_) {
+        const auto mode = static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed));
+        if (offloadFlip_ != 0 && mode == MixParallel::Always) offloadNow_ = (++offloadFlip_ & 1u) == 0;
+        else offloadNow_ = mode == MixParallel::Auto && offload_->on();
+    }
+    if (pool_) {
+        const auto budget = static_cast<int64_t>(1e9 * static_cast<double>(std::max(frames, 0)) / sr_);
+        pool_->setOffload(offloadNow_, std::clamp<int64_t>(budget / 20, 100'000, 1'000'000), budget);
+    }
+    const bool useRunner = mixParallel_ || offloadNow_;
     if (pool_) {
         const PartScope pool(parts(), Part::MixPool);
         // (A scheduled start's silent wait, API 56, is idle too: it may last minutes.)
-        const bool idle = !mixParallel_ || paused_ || (!playing_ && !previewing_ && (countInLeft_ == 0 || !countInClicks_));
+        const bool idle = !useRunner || paused_ || (!playing_ && !previewing_ && (countInLeft_ == 0 || !countInClicks_));
         pool_->park(idle);
         // Only when the last callback handed the pool a level: a project whose levels have one busy node each
         // (one heavy instrument) never has idle workers spinning beside the callback (on a hyperthreaded core they
@@ -3827,6 +3916,8 @@ void Engine::process(float* left, float* right, int frames) noexcept {
         processNs_ += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - processStart).count();
     }
     if (poolUsed_) pooledCallbacks_.fetch_add(1, std::memory_order_relaxed);  // one writer: the audio thread
+    if (poolUsed_ && offloadNow_) offloadCallbacks_.fetch_add(1, std::memory_order_relaxed);
+    processCalls_.store(processCalls_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     poolUsedLast_ = poolUsed_;
     poolUsed_ = false;
     if (PartProfile* p = parts()) p->end();
@@ -3912,6 +4003,21 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
     waitAvg_ = loadKeep_ * waitAvg_ + (1.0 - loadKeep_) * waitShare;
     workAvg_ = loadKeep_ * workAvg_ + (1.0 - loadKeep_) * workShare;
     waitShare_.store(static_cast<float>(waitAvg_), std::memory_order_relaxed);
+    // The little-core offload's decision (mix_pool.h OffloadRule), on Auto with workers: the callback's core and
+    // load, and what the workers did with the levels it handed them. Starting, it holds shedding off as Auto does,
+    // for the whole trial (the settle and the measured second): a layer shed meanwhile would make it look as if it
+    // paid.
+    const bool autoOn = static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed)) == MixParallel::Auto;
+    if (pool_) {
+        const MixPool::OffloadStats offloaded = pool_->takeOffloadStats();
+        if (autoOn && pool_->workers() != 0) {
+            const bool was = offload_->on();
+            offload_->update({measured, loadAvg_, dt, pool_->callbackKind(), offloaded});
+            if (!was && offload_->on())
+                mixSettleSeconds_ =
+                    std::max(mixSettleSeconds_, OffloadRule::kSettleSeconds + OffloadRule::kTrialSeconds);
+        }
+    }
     // The pool's Auto mode (speed phase 5c), with hysteresis: on after a while above kMixParallelLoad, off only
     // after longer below kMixSerialLoad (the load measured while parallel is lower: it must not flip straight back).
     // The off test leaves out the wait (time the callback spun for workers, not work of its own).
@@ -3966,7 +4072,9 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
     }
     // The tail guard's samples: this callback used the pool (it handed a level to the workers) or ran serial.
     const double late = raw >= kMixTailLoad ? 1.0 : 0.0;
-    if (poolUsedLast_ && mixParallel_) {
+    if (offloadNow_) {
+        // Offloaded: neither the pool's tail nor serial's (the callback waits by design).
+    } else if (poolUsedLast_ && mixParallel_) {
         if (!settling) {
             tailPool_ = tailKeep_ * tailPool_ + (1.0 - tailKeep_) * late;
             tailPoolWeight_ = tailKeep_ * tailPoolWeight_ + (1.0 - tailKeep_);
@@ -3977,8 +4085,7 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
         tailSerialWeight_ = tailKeep_ * tailSerialWeight_ + (1.0 - tailKeep_);
     }
     // Auto's workers: one fewer while the pool costs the callback more than it gives, one more while it waits little.
-    const bool autoOn = static_cast<MixParallel>(mixMode_.load(std::memory_order_relaxed)) == MixParallel::Auto;
-    if (pool_ && autoOn && mixAuto_ && mixParallel_) {
+    if (pool_ && autoOn && mixAuto_ && mixParallel_ && !offloadNow_) {
         const uint32_t all = pool_->workers();
         // The tail guard: late callbacks more often on the pool than serial, for a while: one thread again.
         const bool tailWorse = tailPoolSeconds_ >= kMixTailSeconds - kSlackSeconds && tailSerialWeight_ > 0 &&
@@ -4018,7 +4125,11 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
             mixLosingSeconds_ = mixGrowSeconds_ = 0;
         }
     }
-    if (pool_) pool_->setActive(autoOn ? mixActive_ : pool_->workers());
+    // Offloading next: as many workers as a level had tasks lately (the rest sleep rather than spin).
+    if (pool_)
+        pool_->setActive(autoOn && offload_->on() ? offload_->workers(pool_->workers())
+                         : autoOn                  ? mixActive_
+                                                   : pool_->workers());
     if (offline_.load(std::memory_order_relaxed)) return;  // an export renders as fast as it can: it never sheds
     // While the pool's Auto settles, its callbacks' cost is the pool starting, not the song: they don't count
     // toward the over-budget share, and nothing is shed. A callback is over when its load per frame rendered
@@ -4039,7 +4150,7 @@ void Engine::reportLoad(double load, int frames, int rendered) noexcept {
     // And over now (1.1.2: the meter's ~0.1 s average over kRestoreCeiling): a layer never goes for load that has
     // already passed.
     if (!settling && overShare_ > kOverShare && loadAvg_ > kRestoreCeiling && coolSeconds_ <= kSlackSeconds) {
-        if (pool_ && autoOn && mixAuto_ && waitAvg_ > kMixWaitShare) {
+        if (pool_ && autoOn && mixAuto_ && waitAvg_ > kMixWaitShare && !offload_->on()) {
             // The pool itself may be the overload (the callback waiting on its workers): one thread first, for
             // kMixRetrySeconds, and the share starts again; a song still over on one thread then sheds.
             mixAuto_ = false;

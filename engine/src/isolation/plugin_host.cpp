@@ -1,4 +1,4 @@
-// The isolated plug-in host process's body: attach the ring, answer control requests, run the component's audio.
+// The isolated plug-in host process's body: attach the ring, answer control requests, run the component's or plug-in's audio.
 #include "isolation/plugin_host.h"
 
 #include <algorithm>
@@ -22,12 +22,28 @@
 #include "module_registry.h"
 #include "isolation/host_parameters.h"
 #include "thread_tuning.h"
+#if CAW_PLUGIN_LOADER
+#include "plugin_loader.h"
+#endif
 
 namespace caw::isolation {
 
 namespace {
 
 constexpr int kBadStart = 2;  // the exit code for bad arguments or a malformed control stream
+// How often the main thread does a plug-in's idle work (its main-thread callbacks): on a deadline it checks after
+// every request and between them, however many requests come.
+constexpr auto kIdleEvery = std::chrono::milliseconds(50);
+
+constexpr const char* kNeedsSha256 = "a plug-in opens only with the engine's SHA-256 of the file (64 hex digits)";
+
+// A SHA-256 as the engine's scan gives it: 64 hex digits.
+bool isSha256(const std::string& s) {
+    if (s.size() != kMaxControlSha256) return false;
+    for (const char c : s)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
+    return true;
+}
 
 class PluginHost {
 public:
@@ -40,6 +56,13 @@ private:
     ControlStatus handle(const ControlHeader& h, const std::vector<unsigned char>& payload, uint64_t* value,
                          std::string* text, ControlWriter* body, bool* quit);
     ControlStatus load(ControlReader& r, std::string* text);
+    ControlStatus list(ControlReader& r, uint64_t* value, std::string* text, ControlWriter* body);
+    // Load's plug-in half: the file opened (PluginFile), the instance made, activated once for its latency.
+    ControlStatus loadPlugin(LoadFormat format, const std::string& path, const std::string& id,
+                             const std::string& sha256, double rate, uint32_t frames, std::string* text);
+    // Main thread: a plug-in's idle work, then its latency read again (latency_). True when the latency changed.
+    bool idle();
+    bool isPlugin() const noexcept;
     ControlStatus prepare(ControlReader& r, std::string* text);
     ControlStatus describe(ControlReader& r, uint64_t* value, std::string* text, ControlWriter* body);
     ControlStatus stateSave(ControlReader& r, uint64_t* value, std::string* text, ControlWriter* body);
@@ -73,8 +96,12 @@ private:
     HostSide side_;
     ControlChannel channel_;
     ModuleRegistry registry_;  // before the processor: it outlives it (the library stays loaded)
+#if CAW_PLUGIN_LOADER
+    std::unique_ptr<PluginFile> pluginFile_;  // a plug-in's file, before the processor: it outlives it
+#endif
     std::unique_ptr<ModuleProcessor> processor_;
     double sampleRate_ = 48000.0;
+    uint32_t latency_ = 0;  // the loaded component's latency now (Latency): main thread
     uint32_t maxFrames_ = 0;
     uint32_t channels_ = 0;
     std::vector<float> zeros_;  // an input channel the engine did not send
@@ -163,8 +190,17 @@ ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
     const std::string path = r.str(kMaxControlPath);
     const std::string id = r.str(kMaxControlId);
     const std::string sha256 = r.str(kMaxControlSha256);
-    if (!r.done() || path.empty() || id.empty() || (!sha256.empty() && sha256.size() != kMaxControlSha256))
+    const uint32_t format = r.u32();
+    const double rate = r.f64();
+    const uint32_t frames = r.u32();
+    if (!r.done() || path.empty() || id.empty() || format > static_cast<uint32_t>(LoadFormat::Vst3))
         return ControlStatus::BadMessage;
+    if (format == static_cast<uint32_t>(LoadFormat::Component)) {
+        if (!sha256.empty() && sha256.size() != kMaxControlSha256) return ControlStatus::BadMessage;
+    } else if (!isSha256(sha256)) {
+        *text = kNeedsSha256;  // a plug-in is never opened without the check against the engine's scan
+        return ControlStatus::LoadFailed;
+    }
     if (processor_) return ControlStatus::WrongState;
     if (testMode_ == "hang-load")
         for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));  // until the engine kills this process
@@ -172,17 +208,25 @@ ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
         *text = std::string("bad\0name ", 9) + std::string(kMaxReplyText, 'x') + "\xe2\x82\xac";
         return ControlStatus::LoadFailed;
     }
-    // The file the engine scanned and the user trusted, or nothing: compared before the library is opened.
-    const ModuleLoadResult result =
-        registry_.loadSharedLibrary(path, id, NativeModuleTrust::Trusted, false, {}, sha256);
-    if (!result.success) {
-        *text = result.message;
-        return ControlStatus::LoadFailed;
-    }
-    processor_ = registry_.create(id);
-    if (!processor_) {
-        *text = "the component did not create an instance";
-        return ControlStatus::LoadFailed;
+    uint32_t latency = 0;
+    if (format != static_cast<uint32_t>(LoadFormat::Component)) {
+        const ControlStatus status = loadPlugin(static_cast<LoadFormat>(format), path, id, sha256, rate, frames, text);
+        if (status != ControlStatus::Ok) return status;
+        latency = processor_->descriptor().latencyFrames;  // as the plug-in reported it, activated at the rate
+    } else {
+        // The file the engine scanned and the user trusted, or nothing: compared before the library is opened.
+        const ModuleLoadResult result =
+            registry_.loadSharedLibrary(path, id, NativeModuleTrust::Trusted, false, {}, sha256);
+        if (!result.success) {
+            *text = result.message;
+            return ControlStatus::LoadFailed;
+        }
+        processor_ = registry_.create(id);
+        if (!processor_) {
+            *text = "the component did not create an instance";
+            return ControlStatus::LoadFailed;
+        }
+        latency = processor_->descriptor().latencyFrames;
     }
     // The description the engine asks for (Describe), and a resolver per parameter.
     const ModuleDescriptor& d = processor_->descriptor();
@@ -197,7 +241,8 @@ ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
         if (port.type != PortType::Audio) continue;
         (port.input ? out.inputChannels : out.outputChannels) += portChannelCount(port);
     }
-    out.latencyFrames = d.latencyFrames;
+    out.latencyFrames = latency;
+    latency_ = latency;
     out.tailFrames = d.tailFrames;
     out.maxStateBytes = static_cast<uint32_t>(std::min<uint64_t>(d.maxStateBytes, kMaxIsolatedStateBytes));
     params_.configure(d.parameters, d.parameterCount);
@@ -234,6 +279,114 @@ ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
         out.parameters.push_back(q);
     }
     return ControlStatus::Ok;
+}
+
+ControlStatus PluginHost::loadPlugin(LoadFormat format, const std::string& path, const std::string& id,
+                                     const std::string& sha256, double rate, uint32_t frames, std::string* text) {
+#if CAW_PLUGIN_LOADER
+    if (!std::isfinite(rate) || rate < 1000.0 || rate > 1536000.0 || frames == 0 || frames > side_.params().frames)
+        return ControlStatus::BadMessage;
+    if (pluginFile_) return ControlStatus::WrongState;
+    // Scanned, checked against the engine's SHA-256 and opened as the loader's Trusted path does (PluginFile).
+    PluginLoadResult opened;
+    pluginFile_ = PluginFile::open(path, format == LoadFormat::Clap ? PluginFormat::Clap : PluginFormat::Vst3, sha256,
+                                   opened);
+    if (!pluginFile_) {
+        *text = opened.message;
+        return ControlStatus::LoadFailed;
+    }
+    std::string why;
+    processor_ = pluginFile_->create(id, why);
+    auto refuse = [&](std::string reason) {
+        processor_.reset();
+        pluginFile_.reset();
+        *text = std::move(reason);
+        return ControlStatus::LoadFailed;
+    };
+    if (!processor_) return refuse("the plug-in " + id + " could not be made: " + why);
+    // Notes and MIDI do not reach the host yet (no event kind carries them): an instrument or a note effect is refused.
+    if (processor_->usesProcessPorts())
+        return refuse("it takes notes or MIDI (an instrument or a note effect), which the isolated host does not pass "
+                      "yet; choose Trusted to run it");
+    // Activated once at the engine's rate for the latency it reports (the description's), as the Trusted path does.
+    if (!processor_->activate(rate, frames)) return refuse("the plug-in refused to activate");
+    processor_->deactivate();
+    return ControlStatus::Ok;
+#else
+    (void)format, (void)path, (void)id, (void)sha256, (void)rate, (void)frames;
+    *text = "this host was built without plug-in hosting";
+    return ControlStatus::Unsupported;
+#endif
+}
+
+ControlStatus PluginHost::list(ControlReader& r, uint64_t* value, std::string* text, ControlWriter* body) {
+    const std::string path = r.str(kMaxControlPath);
+    const std::string sha256 = r.str(kMaxControlSha256);
+    const uint32_t format = r.u32();
+    if (!r.done() || path.empty() ||
+        (format != static_cast<uint32_t>(LoadFormat::Clap) && format != static_cast<uint32_t>(LoadFormat::Vst3)))
+        return ControlStatus::BadMessage;
+    if (!isSha256(sha256)) {
+        *text = kNeedsSha256;
+        return ControlStatus::LoadFailed;
+    }
+    if (processor_) return ControlStatus::WrongState;
+#if CAW_PLUGIN_LOADER
+    // Opened as Load opens it, listed, and closed again.
+    PluginLoadResult opened;
+    std::unique_ptr<PluginFile> file = PluginFile::open(
+        path, format == static_cast<uint32_t>(LoadFormat::Clap) ? PluginFormat::Clap : PluginFormat::Vst3, sha256, opened);
+    if (!file) {
+        *text = opened.message;
+        return ControlStatus::LoadFailed;
+    }
+    std::vector<ListedPlugin> plugins;
+    std::vector<std::string> skipped;
+    for (const LoadedPlugin& p : opened.plugins) {
+        if (p.id.size() > kMaxControlId) skipped.push_back("a plug-in id over " + std::to_string(kMaxControlId) + " bytes");
+        else plugins.push_back({p.id, p.name});
+    }
+    for (const std::string& why : opened.skipped) skipped.push_back(why);
+    if (plugins.size() > kMaxListedPlugins) {
+        *text = "the file holds more than " + std::to_string(kMaxListedPlugins) + " plug-ins";
+        return ControlStatus::Unsupported;
+    }
+    if (skipped.size() > kMaxListedSkipped) skipped.resize(kMaxListedSkipped);
+    if (!encodeList(plugins, skipped, body)) {
+        *body = ControlWriter{};
+        *text = "the file's listing does not fit a frame";
+        return ControlStatus::Unsupported;
+    }
+    *value = plugins.size();
+    return ControlStatus::Ok;
+#else
+    (void)value, (void)body;
+    *text = "this host was built without plug-in hosting";
+    return ControlStatus::Unsupported;
+#endif
+}
+
+bool PluginHost::isPlugin() const noexcept {
+#if CAW_PLUGIN_LOADER
+    return pluginFile_ && processor_;
+#else
+    return false;
+#endif
+}
+
+bool PluginHost::idle() {
+#if CAW_PLUGIN_LOADER
+    // A plug-in's main-thread callbacks (CLAP's request_callback, VST3's restarts), then the latency it reports now:
+    // the engine asks for it (Latency) and compensates a change.
+    if (!isPlugin()) return false;
+    PluginFile::idle(*processor_);
+    const uint32_t now = processor_->descriptor().latencyFrames;
+    if (now == latency_) return false;
+    latency_ = now;
+    return true;
+#else
+    return false;
+#endif
 }
 
 ControlStatus PluginHost::describe(ControlReader& r, uint64_t* value, std::string* text, ControlWriter* body) {
@@ -329,11 +482,22 @@ ControlStatus PluginHost::stateLoad(ControlType type, ControlReader& r, std::str
         loading_.clear();
         return ControlStatus::Ok;
     }
-    // While the audio runs: the loop pauses for the load (the component's process never runs beside loadState).
-    stopAudio();
-    const bool ok = processor_->loadState(loading_.data(), static_cast<uint32_t>(loading_.size()), loadVersion_);
+    bool ok;
+    if (isPlugin()) {
+        // A CLAP or VST3 plug-in loads state on its main thread while it processes (both formats allow it; the
+        // adapters send every parameter value again after it, as the Trusted path relies on): the audio goes on.
+        ok = processor_->loadState(loading_.data(), static_cast<uint32_t>(loading_.size()), loadVersion_);
+        idle();  // a latency the state sets
+    } else {
+        // A component: the loop pauses for the load (its process never runs beside loadState).
+        stopAudio();
+        ok = processor_->loadState(loading_.data(), static_cast<uint32_t>(loading_.size()), loadVersion_);
+        if (!startAudio(text)) {
+            loading_.clear();
+            return ControlStatus::StateFailed;  // no audio thread: the engine's heartbeat watch restarts
+        }
+    }
     loading_.clear();
-    if (!startAudio(text)) return ControlStatus::StateFailed;  // no audio thread: the engine's heartbeat watch restarts
     if (!ok) {
         *text = "the component refused the state";
         return ControlStatus::StateFailed;
@@ -383,6 +547,7 @@ ControlStatus PluginHost::prepare(ControlReader& r, std::string* text) {
             return ControlStatus::StateFailed;
         }
     }
+    idle();  // a plug-in's latency at this rate, with the state just loaded (Latency reports it)
     sampleRate_ = rate;
     maxFrames_ = frames;
     channels_ = channels;
@@ -481,6 +646,13 @@ ControlStatus PluginHost::handle(const ControlHeader& h, const std::vector<unsig
         return stateLoad(static_cast<ControlType>(h.type), r, text);
     case ControlType::SetParameters:
         return setParameters(r);
+    case ControlType::List:
+        return list(r, value, text, body);
+    case ControlType::Latency:
+        if (!r.done()) return ControlStatus::BadMessage;
+        if (!processor_) return ControlStatus::WrongState;
+        *value = latency_;
+        return ControlStatus::Ok;
     default:
         return ControlStatus::BadMessage;
     }
@@ -573,10 +745,19 @@ int PluginHost::run(int argc, char** argv) {
         return kBadStart;
     }
     std::vector<unsigned char> payload;
+    auto idleDue = std::chrono::steady_clock::now() + kIdleEvery;
     for (;;) {
+        // The idle work's deadline, checked between requests and after each one.
+        auto now = std::chrono::steady_clock::now();
+        if (now >= idleDue) {
+            idle();
+            idleDue = now + kIdleEvery;
+        }
         ControlHeader h;
         error.clear();
-        const auto io = channel_.readFrame(&h, &payload, -1, &error);
+        const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(idleDue - now).count();
+        const auto io = channel_.readFrameWithin(&h, &payload, static_cast<int>(std::max<long long>(wait, 1)), &error);
+        if (io == ControlChannel::Io::Timeout) continue;  // no request: the idle work is due
         if (io == ControlChannel::Io::Closed) break;  // the engine is gone
         if (io != ControlChannel::Io::Ok) {
             std::fprintf(stderr, "caw_plugin_host: %s\n", error.empty() ? "control read failed" : error.c_str());

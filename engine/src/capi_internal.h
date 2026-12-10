@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "caw.h"  // CawRenderOptions (cawRenderLent), so the header stands alone (midi_out_android.cpp includes it first)
 #include "engine.h"
 
 // The Benchmark's live mode (capi_stress.cpp, API 27): what the device callback measured while a stress run listens.
@@ -86,6 +87,15 @@ struct CawEngine {
     std::string inputName;
     int inputChannels = 2;
 
+    // API 58: what a render job borrows components from (worker_api.cpp *_with_engine): the engine while it lives,
+    // null from the start of caw_engine_destroy. A job holds the gate, never the engine, so destroying the engine
+    // never waits for a render (at most for one lend under the gate's lock).
+    struct LendGate {
+        std::mutex mutex;
+        caw::Engine* engine = nullptr;
+    };
+    std::shared_ptr<LendGate> lendGate = std::make_shared<LendGate>();
+
     // Async control jobs retain the handle until their worker callback has finished.
     bool retainAsync() {
         std::lock_guard<std::mutex> lock(asyncMutex);
@@ -109,6 +119,13 @@ private:
     uint32_t asyncJobs = 0;
     bool destroying = false;
 };
+
+// caw_render and caw_render_song with the live engine's loaded components lent to the render (API 58; worker_api.cpp's
+// *_with_engine jobs). Null `lent`: exactly the plain calls.
+int32_t cawRenderLent(const char* project_json, const CawRenderOptions* options, const char* out_path,
+                      int32_t* progress, int32_t* cancel, char* error, int32_t error_len, const caw::LentComponents& lent);
+char* cawRenderSongLent(const char* project_json, const char* request_json, int32_t* progress, int32_t* cancel,
+                        const caw::LentComponents& lent);
 
 // Underruns the running device has reported since it opened (AAudio's XRun count); -1 where the platform reports
 // none or no device runs. engine/platform (audio_miniaudio.cpp, audio_none.cpp).

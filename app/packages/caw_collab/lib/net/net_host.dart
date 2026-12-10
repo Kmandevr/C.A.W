@@ -274,6 +274,9 @@ class NetHost implements HostTransport {
   final _hosts = <String, HostCore>{};
   final _outboxes = <String, _Outbox>{};
   final _peers = <String, _Peer>{};
+  // Each session's last announced candidates, sent again to each member it welcomes after (one that reconnected
+  // or joined since would otherwise keep the old paths).
+  final _announced = <String, String>{};
   final _knocks = <String, Knock>{};
   int _next = 0, _sending = 0;
   bool _closed = false;
@@ -328,6 +331,7 @@ class NetHost implements HostTransport {
   void attach(String sessionId, HostCore? host) {
     if (host == null) {
       _hosts.remove(sessionId);
+      _announced.remove(sessionId);
     } else {
       _hosts[sessionId] = host;
     }
@@ -668,6 +672,7 @@ class NetHost implements HostTransport {
   int announceCandidates(String sessionId, List<InviteCandidate> candidates) {
     if (candidates.isEmpty) return 0;
     final text = netCandidatesMessage(candidates);
+    _announced[sessionId] = text;
     var n = 0;
     for (final p in _peers.values.toList()) {
       if (p.session != sessionId || p.stage != _Stage.admitted || !p.welcomed || p.gone) continue;
@@ -782,7 +787,8 @@ class NetHost implements HostTransport {
     final p = _peers[connection];
     if (p == null || p.stage != _Stage.admitted) return;
     if (message is Refused && message.reason == Refused.wrongPassword && p.passwordTried) _passwordFailed(p);
-    if (message is Welcome && !p.welcomed) {
+    final welcome = message is Welcome && !p.welcomed;
+    if (welcome) {
       p.welcomed = true;
       p.deadline?.cancel();
       p.deadline = null;
@@ -794,6 +800,10 @@ class NetHost implements HostTransport {
     _sending++;
     try {
       p.ws?.send(encodeMessage(message));
+      // After the welcome, a member hears the paths the host announced before it joined or reconnected.
+      if (welcome && p.stage == _Stage.admitted && !p.gone) {
+        if (_announced[p.session] case final text?) p.ws?.send(text);
+      }
     } finally {
       _sending--;
     }

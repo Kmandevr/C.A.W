@@ -49,22 +49,7 @@ bool IsolatedProcessor::start(const IsolatedConfig& config, std::string* error) 
     if (config_.hostPath.empty() || config_.libraryPath.empty() || config_.componentId.empty())
         return fail(error, "isolated: no host, library or component id");
     if (config_.maxCrashes == 0) config_.maxCrashes = 1;
-    RingParams params;
-    params.channels = config_.channels;
-    params.frames = config_.maxFrames;
-    params.slots = config_.ringSlots;
-    RingLayout layout;
-    if (!computeLayout(params, &layout, error)) return false;
-    std::string why;
-    region_ = ShmRegion::createIsolated(layout.totalBytes, &why);
-    if (!region_.valid()) return fail(error, "isolated: " + why);
-    RegionView view;
-    if (!formatRegion(region_.data(), region_.size(), params, &view, &why)) return fail(error, "isolated: " + why);
-    std::memcpy(&savedHeader_, region_.data(), sizeof savedHeader_);
-    wake_ = WakeEvent::create(&why);
-    if (!audio_.init(region_.data(), region_.size(), config_.latencyFrames, &wake_, &why))
-        return fail(error, "isolated: " + why);
-    audio_.setMissPolicy(config_.missPolicy);
+    if (!makeRegion(error)) return false;
     descriptor_ = IsolatedDescriptor{};
     savedState_.clear();
     savedVersion_ = 0;
@@ -99,6 +84,65 @@ bool IsolatedProcessor::start(const IsolatedConfig& config, std::string* error) 
         return false;
     }
     return true;
+}
+
+bool IsolatedProcessor::makeRegion(std::string* error) {
+    RingParams params;
+    params.channels = config_.channels;
+    params.frames = config_.maxFrames;
+    params.slots = config_.ringSlots;
+    RingLayout layout;
+    if (!computeLayout(params, &layout, error)) return false;
+    std::string why;
+    region_ = ShmRegion::createIsolated(layout.totalBytes, &why);
+    if (!region_.valid()) return fail(error, "isolated: " + why);
+    RegionView view;
+    if (!formatRegion(region_.data(), region_.size(), params, &view, &why)) return fail(error, "isolated: " + why);
+    std::memcpy(&savedHeader_, region_.data(), sizeof savedHeader_);
+    wake_ = WakeEvent::create(&why);
+    if (!audio_.init(region_.data(), region_.size(), config_.latencyFrames, &wake_, &why))
+        return fail(error, "isolated: " + why);
+    audio_.setMissPolicy(config_.missPolicy);
+    return true;
+}
+
+bool IsolatedProcessor::list(const IsolatedConfig& config, std::vector<ListedPlugin>* plugins,
+                             std::vector<std::string>* skipped, std::string* error) {
+    stop();
+    config_ = config;
+    plugins->clear();
+    skipped->clear();
+    if (config_.hostPath.empty() || config_.libraryPath.empty() ||
+        (config_.format != LoadFormat::Clap && config_.format != LoadFormat::Vst3))
+        return fail(error, "isolated: no host or plug-in file to list");
+    if (!makeRegion(error)) return false;
+    cancel_.store(false, std::memory_order_release);
+    bool ok;
+    {
+        std::lock_guard<std::mutex> lock(controlMutex_);
+        ok = spawn(false, error);
+        if (ok) {
+            ControlWriter w;
+            w.str(config_.libraryPath, kMaxControlPath);
+            w.str(config_.librarySha256, kMaxControlSha256);
+            w.u32(static_cast<uint32_t>(config_.format));
+            uint64_t count = 0;
+            std::vector<unsigned char> body;
+            ok = request(ControlType::List, w, &count, error, config_.loadTimeoutMs, true, &body);
+            if (ok) {
+                ControlReader r(body.data(), body.size());
+                std::string why;
+                if (!decodeList(r, plugins, skipped, &why)) ok = fail(error, "isolated: " + why);
+                else if (count != plugins->size()) ok = fail(error, "isolated: list: the plug-in counts disagree");
+            }
+        }
+    }
+    shutdownHost();
+    if (!ok) {
+        plugins->clear();
+        skipped->clear();
+    }
+    return ok;
 }
 
 void IsolatedProcessor::stop() {
@@ -172,7 +216,7 @@ bool IsolatedProcessor::request(ControlType type, const ControlWriter& payload, 
     return true;
 }
 
-bool IsolatedProcessor::launch(bool restart, std::string* error) {
+bool IsolatedProcessor::spawn(bool restart, std::string* error) {
     channel_.reset();
     channelBroken_ = false;
     host_ = std::make_unique<HostProcess>();
@@ -206,11 +250,18 @@ bool IsolatedProcessor::launch(bool restart, std::string* error) {
     ControlWriter hello;
     hello.u16(kControlVersion);
     uint64_t pid = 0;
-    if (!request(ControlType::Hello, hello, &pid, error, config_.controlTimeoutMs, true)) return false;
+    return request(ControlType::Hello, hello, &pid, error, config_.controlTimeoutMs, true);
+}
+
+bool IsolatedProcessor::launch(bool restart, std::string* error) {
+    if (!spawn(restart, error)) return false;
     ControlWriter load;
     load.str(config_.libraryPath, kMaxControlPath);
     load.str(config_.componentId, kMaxControlId);
     load.str(config_.librarySha256, kMaxControlSha256);
+    load.u32(static_cast<uint32_t>(config_.format));
+    load.f64(config_.sampleRate);
+    load.u32(config_.processFrames ? config_.processFrames : config_.maxFrames);
     if (!request(ControlType::Load, load, nullptr, error, config_.loadTimeoutMs, true)) return false;
     IsolatedDescriptor described;
     if (!describe(&described, error)) return false;
@@ -232,7 +283,7 @@ bool IsolatedProcessor::launch(bool restart, std::string* error) {
     }
     ControlWriter prepare;
     prepare.f64(config_.sampleRate);
-    prepare.u32(config_.maxFrames);
+    prepare.u32(config_.processFrames ? config_.processFrames : config_.maxFrames);
     prepare.u32(config_.channels);
     if (!request(ControlType::Prepare, prepare, nullptr, error, config_.controlTimeoutMs, true)) return false;
     std::lock_guard<std::mutex> lock(statusMutex_);
@@ -399,6 +450,20 @@ void IsolatedProcessor::dropOutOfStepHost() {
     // The supervisor sees the host exit at its next tick and restarts it as after a crash (the state kept here and
     // the parameters go to the new one).
     if (channelBroken_ && host_) host_->kill();
+}
+
+bool IsolatedProcessor::latency(uint32_t* frames, std::string* error, uint32_t timeoutMs) {
+    std::lock_guard<std::mutex> lock(controlMutex_);
+    if (state() != HostState::Running || !channel_.valid() || channelBroken_)
+        return fail(error, "isolated: no running host");
+    uint64_t value = 0;
+    if (!request(ControlType::Latency, ControlWriter{}, &value, error, timeoutMs, true)) {
+        dropOutOfStepHost();
+        return false;
+    }
+    if (value > kMaxDescribedLatency) return fail(error, "isolated: a latency over the limit");
+    *frames = static_cast<uint32_t>(value);
+    return true;
 }
 
 bool IsolatedProcessor::saveState(std::vector<uint8_t>* out, uint32_t* version, std::string* error) {

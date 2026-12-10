@@ -1067,7 +1067,7 @@ void Engine::aheadShadowRoutes(AheadMember& p, AheadTrack& t, int m, const Track
         float* dl = nullptr;
         float* dr = nullptr;
         if (key) {
-            in->begin(c.chunk);
+            if (in->begin(c.chunk)) in->tracked = true;  // it keeps `heard` (a sleeping ducker needn't scan)
             dl = in->l;
             dr = in->r;
             for (uint32_t k2 = 0; k2 < p.keyEventCount && in->count < ComponentChain::kMaxKeyEvents; ++k2) {
@@ -1088,6 +1088,7 @@ void Engine::aheadShadowRoutes(AheadMember& p, AheadTrack& t, int m, const Track
             dr = d.recvR;
         }
         if (!audio) continue;
+        if (key) in->heard = true;
         for (int i = 0; i < m; ++i) {
             dl[i] = routeAdd(dl[i], r.outL[i]);
             dr[i] = routeAdd(dr[i], r.outR[i]);

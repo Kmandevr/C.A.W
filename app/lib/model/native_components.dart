@@ -40,6 +40,7 @@ Future<NativeComponentManager?> deviceNativeComponentManager(Engine engine, Proj
     build: (project, component) => service.buildInApp(project: project, component: component, builder: builder),
     load: engine.loadNativeComponent,
     scan: engine.scanNativeComponent,
+    withhold: engine.withholdNativeComponent,
   );
   await manager.migrateLegacyTrust();
   return manager;
@@ -61,7 +62,19 @@ class NativeComponentsStatus {
 /// is reused while its sources are unchanged (cached by source fingerprint), so opening a project doesn't
 /// rebuild everything. A component already loaded from other sources is reloaded (it switches while playing).
 class NativeComponentManager {
-  NativeComponentManager({required this.trust, required this.build, required this.load, required this.cacheFile, this.scan});
+  NativeComponentManager(
+      {required this.trust, required this.build, required this.load, required this.cacheFile, this.scan, this.withhold}) {
+    // A component the user withdraws (Blocked or forgotten) stops being lent to renders, even one already submitted
+    // but not started when the withhold lands (API 58; queued with the loads), and what the engine has of it no longer
+    // counts: trusted again, it reloads.
+    trust.onRevoked = (id) {
+      _forgetLoaded(id);
+      withhold?.call(id);
+    };
+  }
+
+  /// Engine.withholdNativeComponent: stops the live engine lending [id] to renders; null in tests without an engine.
+  final Future<bool> Function(String id)? withhold;
 
   final NativeTrustStore trust;
 
@@ -76,6 +89,7 @@ class NativeComponentManager {
   final Map<String, String> _loadedFingerprint = {};  // component id -> fingerprint of what the engine has
   final Map<String, String> _loadedArtifact = {};     // component id -> the library file the engine loaded
   final Map<String, String> _loadedLibraryKey = {};   // component id -> an imported build's trust key ('library:...')
+  final Map<String, NativeComponentTrust> _loadedTrust = {};  // component id -> the trust the engine loaded it under
   final Set<String> _engineHas = {};                  // ids the engine has loaded at some point (the next load reloads)
   Map<String, Map<String, String>>? _cache;
 
@@ -96,11 +110,43 @@ class NativeComponentManager {
     return library == null || trust.decide(id, library) == NativeComponentTrust.trusted;
   }
 
+  /// The ids of [project]'s components an export may borrow from the live engine (API 58's allow-list): loaded for
+  /// their current sources, under the trust the user's choice for those sources still gives (never Blocked, never a
+  /// choice forgotten or changed since the load), and, for a packaged build, while that file is still Trusted. A
+  /// component Blocked since it loaded stays in the engine until playback lets it go, so the engine is never asked
+  /// to lend it.
+  Set<String> exportable(ProjectDoc project) => exportableFor(sourcesOf(project));
+
+  /// [project]'s C++ components as {component id: source fingerprint}: what an export queued now names, kept with the
+  /// job (ExportQueue saves it), so the allow-list is decided at submit for the job's own sources, never another open
+  /// project's.
+  static Map<String, String> sourcesOf(ProjectDoc project) => {
+        for (final c in project.cppComponents)
+          if (c.componentId.isNotEmpty) c.componentId: NativeTrustStore.sourceFingerprint(c),
+      };
+
+  /// [exportable] for components given as {id: source fingerprint} ([sourcesOf]), with the trust and loads as they
+  /// are now.
+  Set<String> exportableFor(Map<String, String> sources) {
+    final out = <String>{};
+    for (final MapEntry(key: id, value: fingerprint) in sources.entries) {
+      if (id.isEmpty) continue;
+      final choice = trust.decide(id, fingerprint);
+      if (choice == null || choice == NativeComponentTrust.blocked) continue;
+      if (_loadedFingerprint[id] != fingerprint || _loadedTrust[id] != choice) continue;
+      final library = _loadedLibraryKey[id];
+      if (library != null && trust.decide(id, library) != NativeComponentTrust.trusted) continue;
+      out.add(id);
+    }
+    return out;
+  }
+
   // What the engine has of [id] is no longer playable or benchable here (blocked, or the choice forgotten).
   void _forgetLoaded(String id) {
     _loadedFingerprint.remove(id);
     _loadedArtifact.remove(id);
     _loadedLibraryKey.remove(id);
+    _loadedTrust.remove(id);
   }
 
   /// Gets [project]'s components playable. [buildMissing] false loads only builds made already (launch: a build
@@ -161,6 +207,7 @@ class NativeComponentManager {
         _engineHas.add(id);
         _loadedFingerprint[id] = fingerprint;
         _loadedArtifact[id] = artifact;
+        _loadedTrust[id] = choice;
         if (libraryKey != null) {
           _loadedLibraryKey[id] = libraryKey;
         } else {

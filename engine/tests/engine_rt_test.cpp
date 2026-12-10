@@ -11,6 +11,7 @@
 #include "alloc_counter.h"
 #include "block_fifo.h"
 #include "engine.h"
+#include "mix_pool.h"
 #include "native_component_test_path.h"
 #include "params.h"
 #include "test.h"
@@ -869,4 +870,37 @@ TEST(tempo_map_swaps_and_playback_on_the_map_never_allocate) {
     }
     CHECK_EQ(operations, 0u);
     CHECK(peak > 0.01f);
+}
+
+TEST(the_little_core_offload_never_allocates_on_the_audio_thread) {
+    // The callback taken for one on a little core (the pool's test hook), heavy: Auto's offload starts, keeps its
+    // trial and hands every level to the worker; then the callback is on a big core and it stops. None of it allocates.
+    ProjectSpec p;
+    p.bpm = 120;
+    p.loopBars = 1;
+    p.modules.push_back({"acid", kAcidLine});
+    p.layers = {layer("b", "org.caw.synth.flagship", "acid", {{"org.caw.distortion", {}}})};
+    Engine e(48000);
+    CHECK(e.startMixPool(2));
+    e.setMixParallel(Engine::MixParallel::Auto);
+    e.mixPoolForTest()->setCallbackKindForTest(tuning::CoreKind::Little);
+    CHECK(e.setProject(p).find("\"ok\":true") != std::string::npos);
+    e.play();
+    std::vector<float> l(512), r(512);
+    for (int k = 0; k < 20; ++k) e.process(l.data(), r.data(), 512);
+    std::size_t operations = 0;
+    bool offloaded = false;
+    {
+        cawtest::AllocationScope scope;
+        for (int k = 0; k < 940; ++k) {  // 10 s: on after about 2.5 s; a big core from 7.5 s
+            if (k == 700) e.mixPoolForTest()->setCallbackKindForTest(tuning::CoreKind::Big);
+            e.process(l.data(), r.data(), 512);
+            e.reportLoad(e.mixOffloadForTest() ? 0.3 : 0.8, 512);
+            offloaded = offloaded || e.mixOffloadForTest();
+        }
+        operations = scope.count();
+    }
+    CHECK_EQ(operations, std::size_t{0});
+    CHECK(offloaded);
+    CHECK(!e.mixOffloadForTest());
 }

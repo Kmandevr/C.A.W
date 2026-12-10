@@ -49,6 +49,7 @@ inline constexpr Mode kModes[] = {
     {601, "drift", "", "", "per-track drift against 64-frame callbacks"},
     {602, "spikes", "caw_spike_check", "1 --runs 3 --check 3", "the one-off slow callbacks"},
     {603, "set_project", "", "", "applying a whole project (small, typical, large): cold, and remote edits while playing"},
+    {604, "idle_tracks", "", "", "16 and 64 tracks playing nothing: stopped, empty clips, after their tails (604 N [stopped|empty|tails|wakeups])"},
 };
 
 consteval bool unique() {

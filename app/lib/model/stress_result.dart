@@ -62,6 +62,7 @@ class ScenarioResult {
     this.mixWorkers = 0,
     this.mixActiveWorkers = 0,
     this.mixPooledPct = 0,
+    this.offloadPct = 0,
     this.warmupXruns,
     this.deviceSizes = false,
     this.spikes = 0,
@@ -140,6 +141,10 @@ class ScenarioResult {
   /// Local only: the timed callbacks that ran a mix level on the pool (Auto had it on, and a level had two busy
   /// nodes), a percentage (`mix_pooled_pct`).
   final double mixPooledPct;
+
+  /// Local only: of the timed callbacks, those whose mix levels the little-core offload handed to the pool's
+  /// workers (the callback on a little core and heavy; engine `OffloadRule`), a percentage (`offload_pct`).
+  final double offloadPct;
   final double firstCallbackUs, worstAtS, warmupS, slopePctPerMin;
   final int? warmupXruns;
 
@@ -251,6 +256,7 @@ class ScenarioResult {
       mixWorkers: i('mix_workers'),
       mixActiveWorkers: i('mix_active_workers'),
       mixPooledPct: d('mix_pooled_pct'),
+      offloadPct: d('offload_pct'),
       warmupXruns: wx >= 0 ? wx : null,
       deviceSizes: j['mode'] == 'live' && j['device_sizes'] == true,
       spikes: i('spikes'),
@@ -317,6 +323,7 @@ class ScenarioResult {
           'mix_workers': mixWorkers,
           'mix_active_workers': mixActiveWorkers,
           'mix_pooled_pct': _r2(mixPooledPct),
+          'offload_pct': _r2(offloadPct),
           'core_khz_start': coreKhzStart,
           'core_khz_end': coreKhzEnd,
           'core_max_khz': coreMaxKhz,

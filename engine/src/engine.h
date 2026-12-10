@@ -34,7 +34,8 @@ inline PartProfile* TrackClock::parts() const noexcept { return profile ? &profi
 
 class SamplePreview;  // sample_preview.h: the sample browser's preview voice (API 33)
 
-class MixPool;  // mix_pool.h
+class MixPool;      // mix_pool.h
+class OffloadRule;  // mix_pool.h
 
 constexpr int kBlock = 64;  // frames the mixer runs at most at once (a chunk); component chains run in these blocks
 constexpr int kScopeSize = 1024;
@@ -95,6 +96,15 @@ public:
     ModuleLoadResult loadNativeComponent(const std::string& path, const std::string& expectedId, NativeModuleTrust trust,
                                          const std::string& legacySha256 = {});
     bool unloadNativeComponent(const std::string& id);
+    // Export gap (API 58): an offline render's Engine is made from the project JSON alone, so it borrows the live
+    // engine's loaded components named in `ids` (the app's allow-list: what it counts as loaded and trusted for this
+    // project; ModuleRegistry::lend, under the trust the user chose, never reopened, hosted plug-ins left out) before
+    // setProjectOffline. Any thread.
+    LentComponents lendLoadedComponents(const std::vector<std::string>& ids);
+    // The user withdrew loaded component `id` (ModuleRegistry::withhold): never lent again, and renders that borrowed
+    // it fail "not loaded" from their next build. False when no loaded component has that id.
+    bool withholdNativeComponent(const std::string& id);
+    void borrowComponents(const LentComponents& lent);
     // A foreign component (ModuleRegistry::addForeign: a hosted plug-in's processor, made by its loader), registered
     // and removed under the same lock as a loaded library's; a project names it by id like any component. The C API
     // reaches it through the plug-in loader only (caw_engine_load_plugin, API 57).
@@ -197,6 +207,8 @@ public:
     // Control thread: each layer's last AheadWhy (a diagnostic: the audio thread writes it every callback), by id.
     std::vector<std::pair<std::string, std::string>> aheadReasons();
     AheadStats aheadStats() const noexcept;
+    // Tests: play-ahead's producers in their cold sleep now (PlayAhead::coldForTest; 0 with play-ahead off).
+    int aheadColdForTest() const noexcept;
     // The app's intent on a layer (API 50): Hold while a finger is down on one of its controls or its device page is
     // open (it comes back live, by the drain, and stays live; holds are counted), Release ends one hold (the 3 s quiet
     // time starts then), Edit is a one-shot touch before an edit. Always true: a layer with no slot yet (or not in the
@@ -586,6 +598,18 @@ public:
     // Tests only, between process() calls: whether the last callback ran the graph with the pool.
     bool mixParallelForTest() const noexcept { return mixParallel_; }
     MixPool* mixPoolForTest() noexcept { return pool_.get(); }
+    // The little-core offload (mix_pool.h OffloadRule; on Auto, with a pool): whether the last callback offloaded
+    // (tests, between process() calls), and the callbacks so far that handed it a level (any thread: the Benchmark's
+    // offload_pct).
+    bool mixOffloadForTest() const noexcept { return offloadNow_; }
+    uint64_t mixOffloadCallbacks() const noexcept { return offloadCallbacks_.load(std::memory_order_relaxed); }
+    // Any thread: process() calls so far (a device callback of more than 512 frames makes several: BlockFifo's
+    // chunks), the denominator of the Benchmark's mix_pooled_pct and offload_pct.
+    uint64_t processCalls() const noexcept { return processCalls_.load(std::memory_order_relaxed); }
+    const OffloadRule& mixOffloadRule() const noexcept { return *offload_; }
+    // Tests only, before Engines are made (caw_tests --mix-offload 1): every Engine with a pool on Always offloads
+    // every other callback whatever its core and load, so the parallel shards check the offload's bits as well.
+    static void setMixOffloadForTest(bool alternate) noexcept;
     // Tests only, between process() calls: whether the layer's node ran in the serial lane at the last parallel
     // callback, and the levels the last chunk handed to the pool.
     bool mixLayerSerialForTest(const std::string& layerId) const;
@@ -659,17 +683,20 @@ private:
     int64_t passAt(const Slot& s, const TrackClock& c) const noexcept;  // planTrack's turn, with no side effects
     // Graph nodes (audio thread): a track (its instrument, inserts and mix), a folder bus, and the master stage.
     void runTrackNode(int slot, float* outL, float* outR, int m) noexcept;
-    void runDelay(Slot& s, float* outL, float* outR, int m) noexcept;
+    // `silent`: outL/outR are known to be +0 throughout (no scan for it). True when they still are after it.
+    bool runDelay(Slot& s, float* outL, float* outR, int m, bool silent = false) noexcept;
     void runBusNode(int slot, const float* inL, const float* inR, float* outL, float* outR, int m) noexcept;
-    // A slot's native inserts over L/R in place, with the crossfade of a chain change (tracks and buses).
-    void runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c) noexcept;
+    // A slot's native inserts over L/R in place, with the crossfade of a chain change (tracks and buses). `silent`:
+    // L/R come in as +0 throughout. True when they are known to leave as +0 (silent in, and the inserts slept).
+    bool runInserts(Slot& s, float* L, float* R, int m, const TrackClock& c, bool silent = false) noexcept;
     // ... its devices [first, last) only, with no chain crossfade running (play-ahead's stages).
     void runInsertsRange(Slot& s, float* L, float* R, int m, const TrackClock& c, size_t first, size_t last) noexcept;
     // A slot's sends and keys: pre taps after its effects, post taps after volume and pan (before its delay).
     uint32_t keyNotes(const Slot& s, int m, Event* out, uint32_t max) const noexcept;
     uint32_t keyNotesAt(const Slot& s, int m, Event* out, uint32_t max, const TrackClock& c) const noexcept;
+    // `tapsSilent`: every tap is known to be +0 throughout (no scan for it).
     void runRoutes(Slot& s, const float* preL, const float* preR, const float* postL, const float* postR, int m,
-                   bool silenced, bool bus) noexcept;
+                   bool silenced, bool bus, bool tapsSilent = false) noexcept;
     // A destination's sends and keys when it runs, summed from its sources' route outputs; true if a send arrived.
     bool pullRoutes(Slot& d, int m) noexcept;
     void runMasterNode(const float* inL, const float* inR, float* outL, float* outR, int m) noexcept;
@@ -754,8 +781,9 @@ private:
     void updateSolo() noexcept;
     void runVca(int m) noexcept;  // audio thread, once a chunk: each member slot's VCA ramp (Slot::vca)
     // A track's instrument, first in its track node: its pattern notes and note motion as events, then
-    // the instrument (and one it replaced, crossfading out) into the slot's instL/instR.
-    void runInstrument(Slot& s, int m, const TrackClock& c) noexcept;
+    // the instrument (and one it replaced, crossfading out) into the slot's instL/instR. True when they are known
+    // to hold only +0 (its instrument slept through, or there is none, and no tail or crossfade adds to them).
+    bool runInstrument(Slot& s, int m, const TrackClock& c) noexcept;
     void instrumentNotes(Slot& s, NoteEvents& notes, int m, const TrackClock& c) noexcept;
     void chaseNotes(Slot& s, NoteEvents& notes, const Pattern* pat, size_t e, int64_t n0, const TrackClock& c) noexcept;
     // A pattern note's pitch as the instruments get it (#226): bends reach 96 semitones, so it stays within
@@ -982,6 +1010,9 @@ private:
     int64_t processNs_ = 0;  // process() time since the last reportLoad (with a pool), for Auto's shares
     bool wantsMixPool() const noexcept;
     bool slotForeign(const Slot& s) noexcept;  // a node in the serial lane: it holds third-party native code
+    // Audio thread, before a chunk's graph: a playing track with nothing running in it (its instrument and inserts
+    // asleep, no crossfade, play tail, fade-in or per-note FX), so the little-core offload keeps it off the workers.
+    bool slotQuiet(const Slot& s) noexcept;
     // Retirements waiting for room in the queue (pendingMax_ entries: two per slot at maxLayers() and
     // some slack; owned, so a throwing constructor cannot leak it).
     std::unique_ptr<Retired[]> pending_;
@@ -1292,6 +1323,16 @@ private:
     bool liveDevice_ = false;  // control thread: startLiveMixPool counted this Engine in liveDevices()
     bool offlinePool_ = false; // useOfflineMixPool's: serial while any live device runs (checked each callback)
     std::unique_ptr<MixPool> pool_;
+    // The little-core offload (audio thread): its decision, this callback's use of it, and the mix mode its rule
+    // last saw (a change starts it again).
+    std::unique_ptr<OffloadRule> offload_;
+    bool offloadNow_ = false;
+    uint8_t offloadMode_ = 0xFF;
+    std::atomic<uint64_t> offloadCallbacks_{0};
+    // Its test hook (setMixOffloadForTest, read once here at construction; never set by the app): nonzero, every
+    // other callback of a pool on Always offloads, whatever its core and load (odd: the next one does not).
+    uint32_t offloadFlip_ = 0;
+    std::atomic<uint64_t> processCalls_{0};  // one writer: the audio thread
 };
 
 }  // namespace caw

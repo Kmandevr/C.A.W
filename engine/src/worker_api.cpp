@@ -17,6 +17,7 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <vector>
 
 namespace {
 enum class TaskKind { Project, Render, Song, Stress, ComponentBench };
@@ -45,7 +46,12 @@ struct WorkItem {
     std::string param;
     std::string request;  // Song: the render request JSON
     CawRenderOptions options{};
-    CawEngine* engine = nullptr;
+    CawEngine* engine = nullptr;  // Project: the engine updated
+    // Render, Song (API 58): the live engine's lend gate, the ids the app allows it to lend (loaded and trusted for this
+    // project), and what it lent when the job started.
+    std::shared_ptr<CawEngine::LendGate> lender;
+    std::vector<std::string> allowed;
+    caw::LentComponents lent;
     std::shared_ptr<caw::stress::Job> stress;
     caw::bench::Request bench;  // ComponentBench
     ~WorkItem() { if (engine) engine->releaseAsync(); }
@@ -55,6 +61,22 @@ char* duplicate(const std::string& value) {
     auto* result = static_cast<char*>(std::malloc(value.size() + 1));
     if (result) std::memcpy(result, value.c_str(), value.size() + 1);
     return result;
+}
+
+// The _with_engine calls' allow-list (API 58): at most kMaxAllowedComponents ids, each 1..kMaxAllowedIdBytes long.
+constexpr int32_t kMaxAllowedComponents = 1024;
+constexpr size_t kMaxAllowedIdBytes = 256;
+
+bool allowList(const char* const* ids, int32_t count, std::vector<std::string>& out) {
+    if (count < 0 || count > kMaxAllowedComponents || (count > 0 && !ids)) return false;
+    out.reserve(static_cast<size_t>(count));
+    for (int32_t i = 0; i < count; ++i) {
+        if (!ids[i]) return false;
+        const size_t n = strnlen(ids[i], kMaxAllowedIdBytes + 1);
+        if (n == 0 || n > kMaxAllowedIdBytes) return false;
+        out.emplace_back(ids[i], n);
+    }
+    return true;
 }
 
 int32_t atomicLoad(int32_t* value) {
@@ -108,6 +130,12 @@ void execute(void* raw) noexcept {
         return;
     }
     try {
+        if (item->lender) {
+            // The allowed components the live engine has loaded now, under the trust they were loaded with (none once
+            // the engine is being destroyed); Trusted libraries stay loaded by reference until the render ends.
+            std::lock_guard<std::mutex> lock(item->lender->mutex);
+            if (item->lender->engine) item->lent = item->lender->engine->lendLoadedComponents(item->allowed);
+        }
         if (item->kind == TaskKind::Project) {
             char* output = caw_engine_set_project(item->engine, item->projectJson.c_str());
             if (!output) {
@@ -166,8 +194,8 @@ void execute(void* raw) noexcept {
         }
 
         if (item->kind == TaskKind::Song) {
-            char* output = caw_render_song(item->projectJson.c_str(), item->request.c_str(), &state->progress,
-                                           &state->cancel);
+            char* output = cawRenderSongLent(item->projectJson.c_str(), item->request.c_str(), &state->progress,
+                                             &state->cancel, item->lent);
             const std::string text = output ? output : "";
             caw_free(output);
             caw::Json parsed;
@@ -187,8 +215,8 @@ void execute(void* raw) noexcept {
         item->options.target = item->target.empty() ? nullptr : item->target.c_str();
         item->options.param = item->param.empty() ? nullptr : item->param.c_str();
         char error[512] = {};
-        const int32_t code = caw_render(item->projectJson.c_str(), &item->options, item->outPath.c_str(),
-                                        &state->progress, &state->cancel, error, sizeof(error));
+        const int32_t code = cawRenderLent(item->projectJson.c_str(), &item->options, item->outPath.c_str(),
+                                           &state->progress, &state->cancel, error, sizeof(error), item->lent);
         state->resultCode.store(code, std::memory_order_relaxed);
         if (code != 0) {
             std::lock_guard<std::mutex> lock(state->mutex);
@@ -319,9 +347,18 @@ CawJob* caw_worker_pool_submit_project(CawWorkerPool* pool, CawEngine* engine, c
 
 CawJob* caw_worker_pool_submit_render(CawWorkerPool* pool, const char* project_json,
                                        const CawRenderOptions* options, const char* out_path,
-                                       int32_t priority) try {
+                                       int32_t priority) {
+    return caw_worker_pool_submit_render_with_engine(pool, nullptr, nullptr, 0, project_json, options, out_path,
+                                                     priority);
+}
+
+CawJob* caw_worker_pool_submit_render_with_engine(CawWorkerPool* pool, CawEngine* engine,
+                                                  const char* const* component_ids, int32_t component_count,
+                                                  const char* project_json, const CawRenderOptions* options,
+                                                  const char* out_path, int32_t priority) try {
     if (!pool || !project_json || !options || !out_path) return nullptr;
     auto item = std::make_unique<WorkItem>();
+    if (!allowList(component_ids, component_count, item->allowed)) return nullptr;
     item->state = std::make_shared<JobState>();
     item->kind = TaskKind::Render;
     item->projectJson = project_json;
@@ -329,19 +366,29 @@ CawJob* caw_worker_pool_submit_render(CawWorkerPool* pool, const char* project_j
     item->options = *options;
     if (options->target) item->target = options->target;
     if (options->param) item->param = options->param;
+    if (engine) item->lender = engine->lendGate;
     return submit(pool, std::move(item), priority);
 } catch (...) {
     return nullptr;
 }
 
 CawJob* caw_worker_pool_submit_song(CawWorkerPool* pool, const char* project_json, const char* request_json,
-                                    int32_t priority) try {
+                                    int32_t priority) {
+    return caw_worker_pool_submit_song_with_engine(pool, nullptr, nullptr, 0, project_json, request_json, priority);
+}
+
+CawJob* caw_worker_pool_submit_song_with_engine(CawWorkerPool* pool, CawEngine* engine,
+                                                const char* const* component_ids, int32_t component_count,
+                                                const char* project_json, const char* request_json,
+                                                int32_t priority) try {
     if (!pool || !project_json || !request_json) return nullptr;
     auto item = std::make_unique<WorkItem>();
+    if (!allowList(component_ids, component_count, item->allowed)) return nullptr;
     item->state = std::make_shared<JobState>();
     item->kind = TaskKind::Song;
     item->projectJson = project_json;
     item->request = request_json;
+    if (engine) item->lender = engine->lendGate;
     return submit(pool, std::move(item), priority);
 } catch (...) {
     return nullptr;

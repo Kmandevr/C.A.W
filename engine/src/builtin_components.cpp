@@ -1,5 +1,6 @@
 // Built-in components (the C.A.W. Library, #121): stereo effects and an instrument, registered in every Engine.
 #include "builtin_components.h"
+#include "route_math.h"
 #include "midi_fx.h"
 #include "builtin_modulators.h"
 
@@ -376,17 +377,39 @@ public:
         } catch (...) {
             return false;
         }
+        zeros_ = chorus_.lineFrames();  // a new line holds only +0
         return true;
     }
     void reset() noexcept override {
         chorus_.clear();
         left_ = 0;
+        zeros_ = chorus_.lineFrames();
     }
     using ModuleProcessor::process;
     // The LFO runs at the control rate (lib::Chorus::control every 16 frames, carried across blocks so a
     // block's size doesn't move it), the sweep gliding in between: perceptually the per-sample sweep.
     bool process(const AudioProcessBlock& b) noexcept override {
         if (!stereo(b)) return false;
+        const int n = static_cast<int>(b.frames);
+        const bool zeroIn = allPositiveZero(b.input.channels[0], n) && allPositiveZero(b.input.channels[1], n);
+        if (zeroIn && zeros_ >= chorus_.lineFrames() && idleSkips()) {
+            countIdleSkip(idleSkipCountsForTest.chorus);
+            // Silence in, only +0 in its line (idle tracks, 2026-12-09): it never sleeps (its sweep runs on), but
+            // each frame would give +0 out and write +0 in, so only the sweep moves, with the same bits.
+            const bool steady = steadyKnobs(b, 3);
+            for (uint32_t i = 0; i < b.frames; ++i) {
+                if (left_ == 0) {
+                    chorus_.control(paramAt(b, 0, steady ? 0 : i, 0.6), paramAt(b, 1, steady ? 0 : i, 0.5), kControlFrames);
+                    left_ = kControlFrames;
+                }
+                --left_;
+                chorus_.stepSilent();
+                b.output.channels[0][i] = 0.0f;
+                b.output.channels[1][i] = 0.0f;
+            }
+            return true;
+        }
+        zeros_ = zeroIn ? zeros_ + b.frames : 0;
         if (steadyKnobs(b, 3)) {  // the knobs read once (the same bits as the loop below)
             const double rate = paramAt(b, 0, 0, 0.6), depth = paramAt(b, 1, 0, 0.5), mix = paramAt(b, 2, 0, 0.5);
             for (uint32_t i = 0; i < b.frames; ++i) {
@@ -420,6 +443,7 @@ private:
     static constexpr uint32_t kControlFrames = 16;
     lib::Chorus chorus_;
     uint32_t left_ = 0;  // frames until the next control
+    size_t zeros_ = 0;   // +0 frames in a row put in its line (from chorus_.lineFrames() on, it holds only +0)
 };
 
 

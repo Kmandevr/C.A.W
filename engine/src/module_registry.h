@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -28,6 +29,15 @@ class InitialParameters {
 public:
     virtual ~InitialParameters() = default;
     virtual void setInitialParameters(const double* values, uint32_t count) noexcept = 0;
+};
+
+// A foreign instance (ForeignCreate) that shows the owner copy it holds, so create checks directly that it holds the
+// registration's owner (the same control block) instead of comparing use_count() before and after, which another
+// thread copying or releasing the owner meanwhile would upset. An Isolated instance has it. Engine-internal.
+class HeldForeignOwner {
+public:
+    virtual ~HeldForeignOwner() = default;
+    virtual const std::shared_ptr<void>& heldForeignOwner() const noexcept = 0;
 };
 
 enum class NativeModuleTrust : uint8_t {
@@ -86,7 +96,18 @@ struct ModuleRegistration {
     // A C.A.W component loaded Isolated (loadSharedLibrary, CAW_ISOLATED_HOST): a foreign entry the registry itself
     // made, so unload and a rebuild (replace) treat it as a loaded library's, and removeForeign leaves it alone.
     bool isolated = false;
+    // Lending (API 58): set (true) once the user withdrew the loaded component (withhold: Blocked, or its trust
+    // changed or forgotten) or it was unloaded. Shared with every lent copy (lend), so lend never lends it again and a
+    // render that borrowed it before refuses to make an instance of it (`lent` marks such a copy; the live entry's
+    // own instances are not refused, so playback lets it go only when the project stops using it). Made at the first
+    // lend or withhold, under the owning engine's lock; a reload (replace) starts a new one.
+    mutable std::shared_ptr<std::atomic<bool>> withdrawn{};
+    bool lent = false;
 };
+
+// A live engine's loaded components lent to an offline render's engine (ModuleRegistry::lend and borrow): copies of
+// their registrations, each sharing its library or isolated description, so the libraries stay loaded while it lives.
+using LentComponents = std::shared_ptr<const std::vector<ModuleRegistration>>;
 
 class ModuleRegistry {
 public:
@@ -138,6 +159,22 @@ public:
     // Unloads a loaded library's component, Trusted or Isolated (never another foreign registration); false while a
     // created processor holds it.
     bool unload(std::string_view id);
+
+    // The loaded libraries' components named in `ids`, Trusted and Isolated, under the trust they were loaded with: for
+    // an offline render of this engine's project (an export, stems, freeze) to borrow. A Trusted entry is shared by
+    // reference (its library stays loaded while the result lives, and unload of it is refused meanwhile); an Isolated
+    // one is lent as a description of its own (isolation::copyIsolatedComponent: never the live entry's owner; a load
+    // timeout the live entry had is carried into it). A withheld or unloaded entry is not lent. Hosted plug-ins'
+    // foreign registrations are never lent (their loader's thread and latency updates belong to its own engine): an
+    // entry that is neither a loaded library nor Isolated is skipped. Null when nothing is lent.
+    LentComponents lend(const std::vector<std::string>& ids) const;
+    // The user withdrew loaded component `id` (Blocked, or its trust changed or forgotten): it is never lent again,
+    // and renders that borrowed it make no new instance of it. It stays loaded for the live engine's instances. False
+    // when no loaded (Trusted or Isolated) component has that id.
+    bool withhold(std::string_view id);
+    // Adds what another registry lent (lend()): nothing is opened or loaded again, and the trust stays the one the
+    // user chose. An id this registry already has is skipped.
+    void borrow(const LentComponents& lent);
 
     const ModuleDescriptor* find(std::string_view id) const noexcept;
     // Whether create(id) makes a dynamically loaded (third-party) component or a foreign one, not a built-in.

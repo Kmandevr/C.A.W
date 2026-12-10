@@ -345,6 +345,7 @@ void GraphExecutor::reset() noexcept {
     audioOutViews_.clear();
     channelStorage_.clear();
     outputTable_.clear();
+    outputSilent_.clear();
     inputTable_.clear();
     controlStorage_.clear();
     controlOutTable_.clear();
@@ -575,6 +576,7 @@ GraphError GraphExecutor::prepare(const std::vector<GraphNode>& nodes,
         channelStorage_.assign(static_cast<std::size_t>(outputCursor) * maxFrames, 0.0f);
         zero_.assign(maxFrames, 0.0f);
         outputTable_.resize(outputCursor);
+        outputSilent_.assign(outputCursor, 0);
         for (uint32_t c = 0; c < outputCursor; ++c)
             outputTable_[c] = channelStorage_.data() + static_cast<std::size_t>(c) * maxFrames;
         // Null marks an input channel no connection feeds yet; resolved to host or silence below.
@@ -1089,10 +1091,11 @@ bool GraphExecutor::processValidated(const ConstChannelBufferView& input, const 
         for (uint32_t l = 0; l < levelCount_; ++l) {
             uint32_t tasks = 0, failed = UINT32_MAX;
             const uint32_t first = levelStart_[l], end = levelStart_[l + 1];
-            if (end - first >= 2)
+            const uint32_t least = std::max<uint32_t>(1, runner_->minTasks());  // 1: the little-core offload
+            if (end - first >= least)
                 for (uint32_t k = first; k < end; ++k)
                     if (parallelNode(order_[k])) levelTasks_[tasks++] = k;
-            if (tasks < 2) tasks = 0;
+            if (tasks < least) tasks = 0;
             if (tasks != 0) {
                 const uint32_t* cost = nodeCost_.data();
                 const uint32_t* order = order_.data();
@@ -1149,6 +1152,12 @@ bool GraphExecutor::runNode(uint32_t node, uint32_t frames, const EventInput& ev
                 for (uint32_t s = 0; s < sum.sourceCount; ++s) {
                     const Port& from = ports_[sumSources_[sum.sourceBase + s]];
                     const float* source = outputTable_[from.table + (from.channels == 1 ? 0 : c)];  // mono: duplicated
+                    // A silent source adds nothing: the sum starts at +0 and is never -0, and x + 0 is x (idle
+                    // tracks, 2026-12-09). Its node said so (markOutputSilent), or every sample is +0 or -0 (a
+                    // sounding one rarely starts on a zero: no scan then).
+                    if (idleSkips() && (outputSilent_[from.table + (from.channels == 1 ? 0 : c)] ||
+                                        (source[0] == 0.0f && peakAbs(source, static_cast<int>(frames)) == 0.0f)))
+                        continue;
                     for (uint32_t i = 0; i < frames; ++i) destination[i] = routeAdd(destination[i], routeSample(source[i]));
                 }
             }
@@ -1157,6 +1166,8 @@ bool GraphExecutor::runNode(uint32_t node, uint32_t frames, const EventInput& ev
         if (b.paramCount) resolveParameters(b, frames);
         const ParameterValue* parameters = b.paramCount ? parameterValues_.data() + b.paramBase : nullptr;
         if (!b.typed) {
+            // What it says of this block's outputs (markOutputSilent) starts unsaid.
+            std::fill_n(outputSilent_.begin() + outputBase_[node], outputCount_[node], uint8_t{0});
             const AudioProcessBlock block{
                 {inputTable_.data() + inputBase_[node], inputCount_[node], frames},
                 {outputTable_.data() + outputBase_[node], outputCount_[node], frames},
@@ -1200,6 +1211,12 @@ bool GraphExecutor::runNode(uint32_t node, uint32_t frames, const EventInput& ev
         }
         return ok;
     }
+}
+
+void GraphExecutor::markOutputSilent(uint32_t node) noexcept {
+    if (node >= blocks_.size() || blocks_[node].typed || !idleSkips()) return;
+    countIdleSkip(idleSkipCountsForTest.outputs);
+    std::fill_n(outputSilent_.begin() + outputBase_[node], outputCount_[node], uint8_t{1});
 }
 
 bool GraphExecutor::queueParameter(uint32_t node, uint32_t parameter, double value) noexcept {

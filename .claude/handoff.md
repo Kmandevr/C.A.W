@@ -1,27 +1,24 @@
 # Handoff
 
-Commit: 2781dba (Main = #358; 1.1.4-alpha.7 released 2026-12-09; Flutter /opt/fl/flutter/bin)
-Branch: ccr-bd7ac4df-86w0bh (the only branch to push, in both repositories; never force-push; recreate it with a normal push after a merge deletes it)
+Commit: e201a79 on ccr-bd7ac4df-86w0bh (PR #361 open; Main = f47d0e1, #359; Flutter /opt/fl/flutter/bin)
+Branch: ccr-bd7ac4df-86w0bh (the only branch to push, in both repositories; never force-push; recreate it from origin/Main after a merge)
 
 ## Goal
-C.A.W to 2.0 in the owner's order (AutoStacc-Hub docs/caw/roadmap.md; the night's order is in Hub docs/caw/decisions.md "2026-12-09: The night's order"). Now: finish 1.1.4 (live collaboration, the AI member), then 1.1.5 (plug-in hosting), then the UI rework. Deadline 2026-12-11: the AI collaborator on the S22+ over mobile data. Ask the owner only about UI looks.
+C.A.W to 2.0 in the owner's order (Hub docs/caw/roadmap.md; night's order in Hub docs/caw/decisions.md). Now: 1.1.4 (collab, AI member), 1.1.5 (plug-in hosting), then the UI rework. Owner's S22+ test 2026-12-11 needs #361 (Play together). Ask the owner only about UI looks.
 
 ## Done and verified
-- UI audit, Measure (#352); kit value field and one edit menu (#353; no screen uses them yet).
-- Session text chat, protocol 1.2, the AI's caw_chat_read/caw_chat_send (#354).
-- Scheduled play start, C API 56 `caw_engine_play_at_time` (#355).
-- G10 (#356): caw_bench mode 603; a project update marks only changed components. The swap callback went from 3-5x to about 1x a normal one, bit-identical, with 38/38 CI checks and local ctest 31/31 passing. CI's Android arm64 row: typical edit control 1.5-1.9 ms, so `caw_engine_set_layer` stays an unbuilt proposal (engine-performance.md A12).
-- Hub: collaboration design G1-G17 built (G4, G5 partly); chat and E1 now built.
+- #361: AI tools fixes, G4/G5 ops and undo, Play together; App CI green. Arm64 cost rows over ceilings fixed by per-CPU-model CI ceilings (owner approved 2026-12-10; `kRunnerCeilings`, `CAW_RUNNER_CPU`; #362), pushed as e201a79, CI running.
+- Local branch next-pr (worktree .claude/worktrees/next-pr, on 0ee1285; not pushed): idle CPU (silent work skipped bit for bit, idle threads sleep), little-core offload (A14), collab re-announce fix (#360), offload test fix, export gap fix (C API 58: renders borrow the live engine's loaded components; allow-list, withhold on Block, offline Isolated host cap 8; audio, security and code reviews passed, two rounds), plug-in hosting C2 (Isolated CLAP/VST3 in caw_plugin_host). Docs checks pass, flutter analyze clean; full engine ctest re-running in scratchpad/next-build.
 
 ## In progress
-- 1.1.5 plug-in hosting wiring (B4; split in Hub plugin-hosting-plan.md). A1+A2 merged (#358). B1 (plugin_loader, C API 57; worktree b4-loader) and B2 (Isolated loading; worktree b4-isolated) built, reviewed, their builders fixing the review findings. Then merge both, one PR, merge when green.
-- Recorded for stage C (before hosting ships): plug-in restart requests rebuild the chain; export engines see hosted plug-ins; play-ahead waits on the worker (C1); plug-ins inside the host (C2).
+- Merge #361 when green (squash), recreate the session branch from origin/Main, put next-pr's commits on it, open the next PR (Closes #360), subscribe.
+- Owner 2026-12-10: "if clap and VST support is built you should be able to use it": an agent turns CLAP/VST3 and Isolated hosting on in every build (worktree hosting-on, from next-pr); integrate after its report (licences checked, Android status reported).
 
 ## Next
-1. Play together's session side waits on the owner (does it stay in 1.1.4?).
-2. After B: stage C1/C2, then B5 (Android host), B6 (Windows sandbox); B10 screens need the owner's looks.
+1. Plug-in device page (look decided: plug-in UI plus C.A.W grouped-controls fallback, "Plug-in UI | C.A.W" toggle).
+2. Alpha release.
 
 ## Open
-- **Owner questions:** the 808 kick's attack; transient shaper peaks; AI notes sync; swing snap by ear; MIDI note effects; VCA fader trim; the small-clip edge gesture; the edit menu vs the ring setting; whether play together stays in 1.1.4; the scheduled start's device-latency limit (up to about 1.3 ms).
-- **Known:** collab_net_transport "never welcomed" is flaky on CI; the sample browser's search field can't take Space.
-- CI lessons 2026-12-09: the crow sleeps 2-5 am (goldens fix its clock); sanitizer play-ahead bounds are measured; Arm64 cost ceilings can read 5-20 % high; release notes ≤ 8000 characters; the handoff needs "Done and verified" and ≤ 40 lines; an automation table handed back unchanged must not count as a swap (caw_rt_tests' first-callback-after-Play check).
+- **Owner questions:** export voice cap (8 against playback's 32; left at 8); close the stopped output stream sooner than 30 s; the 808 kick's attack; transient shaper peaks; AI notes sync; swing snap by ear; MIDI note effects; VCA fader trim; the small-clip edge gesture; the edit menu vs the ring setting; C2: partial loads of a file's plug-ins, notes/MIDI to isolated instruments.
+- **Issues:** #362 (per-model ceilings; other runner models unknown), #363 (play-ahead clip edit test on Main), #360 (fix in next-pr).
+- CI lessons: release notes ≤ 8000 characters; the handoff needs "Done and verified" and ≤ 40 lines; timing tests must not depend on host scheduling (offload test fixed with a test-only timing scale).

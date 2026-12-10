@@ -43,7 +43,14 @@ extension AppStateEngineSync on AppState {
             if (!_disposed) thermalHeadroom.value = h is num ? h.toDouble() : null;
           }
           unawaited(readHeadroom());
-          _headroomTimer = Timer.periodic(const Duration(seconds: 10), (_) => unawaited(readHeadroom()));
+          // Shown on the Performance page only: not read while the app is behind (no platform call to wake for),
+          // and read again at once on coming back.
+          _headroomTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+            if (foreground.value) unawaited(readHeadroom());
+          });
+          foreground.addListener(() {
+            if (foreground.value && !_disposed) unawaited(readHeadroom());
+          });
         }
       } catch (_) {
         // The signals are optional: the policy stays conservative without them.
@@ -296,13 +303,21 @@ extension AppStateEngineSync on AppState {
     return (pattern: m.id, instrument: layer.instrument!, components: layer.components);
   }
 
-  /// [p]'s engine JSON as the project sync sends it, without the preview: a track render (freeze and bounce,
-  /// lib/model/freeze.dart) and an AI's render play a copy of the project through it. Nothing that only the live
-  /// playback has goes in: lanes being written ([suspendedLanes]) play from the project as saved, so a render while
-  /// the user plays sounds as one while stopped (AI tester, 2026-12-09).
-  String engineJsonOf(ProjectDoc p) => _engineJson(of: p, preview: false, live: false);
+  /// [p]'s engine JSON for an offline render, as the project sync sends it without the preview and with playback's
+  /// component filter (a component playback leaves out, Blocked or not trusted for its current sources, is never
+  /// handed to the render). Nothing that only the live playback has goes in: lanes being written ([suspendedLanes])
+  /// play from the project as saved, so a render while the user plays sounds as one while stopped (AI tester,
+  /// 2026-12-09). [voices] is the per-generator voice cap: null is playback's (32, 4 in light mode), which a track
+  /// render (freeze and bounce, lib/model/freeze.dart) and an AI's render use; exports (the Export page and sheet, the
+  /// music video) pass [exportVoices], as they always had. Whether exports should use playback's cap is the owner's
+  /// question (docs/decisions.md, 2026-12-09).
+  String engineJsonOf(ProjectDoc p, {int? voices}) => _engineJson(of: p, preview: false, live: false, voices: voices);
 
-  String _engineJson({Map<String, String>? sourceOverrides, ProjectDoc? of, bool preview = true, bool live = true}) {
+  /// The voice cap exports render with (toEngineJson's default): see [engineJsonOf].
+  static const exportVoices = 8;
+
+  String _engineJson(
+      {Map<String, String>? sourceOverrides, ProjectDoc? of, bool preview = true, bool live = true, int? voices}) {
     final pv = previewOnly && preview ? this.preview : null;
     final project = of ?? this.project;
     return project.toEngineJson(
@@ -310,20 +325,27 @@ extension AppStateEngineSync on AppState {
         auditionInstrument: pv?.instrument,
         auditionComponents: pv?.components ?? const [],
         auditionOnly: previewOnly && preview,
-        voices: settings.lightMode ? 4 : 32, // global cap; each generator chooses its own voice count
+        voices: voices ?? (settings.lightMode ? 4 : 32), // global cap; each generator chooses its own voice count
         swap: settings.swapTiming.name,
         suspendLanes: live ? suspendedLanes : const {},
-        // The engine's built-ins (org.caw.*) are always loaded, so they play beside the project's loaded ones.
-        playableComponents: nativeComponents == null ? null : {
-          ...nativeComponents!.loaded,
-          for (final c in [
-            ...project.masterComponents,
-            for (final l in project.layers) ...[...l.components, ?l.instrument],
-          ])
-            if (c.id.startsWith('org.caw.')) c.id,
-        },
+        playableComponents: _playableComponents(project),
         sourceOverrides: sourceOverrides);
   }
+
+  // The components playback plays of [project] (toEngineJson(playableComponents:); null: every one): the C++ ones
+  // the engine loaded, and the engine's built-ins (org.caw.*), which are always loaded.
+  Set<String>? _playableComponents(ProjectDoc project) => nativeComponents == null ? null : {
+        ...nativeComponents!.loaded,
+        for (final c in [
+          ...project.masterComponents,
+          for (final l in project.layers) ...[...l.components, ?l.instrument],
+        ])
+          if (c.id.startsWith('org.caw.')) c.id,
+      };
+
+  /// The C++ components the live engine may lend an export of [project] (API 58's allow-list): those loaded and
+  /// trusted for their current sources (NativeComponentManager.exportable); none without a manager.
+  Set<String> exportableComponents(ProjectDoc project) => nativeComponents?.exportable(project) ?? const {};
 
   /// Returns once the engine holds the project as it is now: an update still waiting on its timer is sent at once,
   /// and one being sent is awaited (an AI's render or analysis right after its edits, 2026-12-09).

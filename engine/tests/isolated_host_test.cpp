@@ -760,6 +760,91 @@ TEST(isolation_process_describe_pages_are_bounded) {
 }
 
 // The real host describes the component it loaded, as its descriptor says.
+// A plug-in file's listing (List) is bounded both ways: the encoder refuses what is over a limit, the decoder fails
+// closed on counts, empty or duplicate ids, NUL bytes, over-long strings and bytes left over.
+TEST(isolation_process_plugin_listing_is_bounded) {
+    const std::vector<ListedPlugin> two{{"org.example.a", "A"}, {"vst3.0123456789ABCDEF0123456789ABCDEF", "B"}};
+    ControlWriter w;
+    CHECK(encodeList(two, {"one skipped"}, &w));
+    {
+        ControlReader r(w.bytes().data(), w.bytes().size());
+        std::vector<ListedPlugin> plugins;
+        std::vector<std::string> skipped;
+        std::string error;
+        CHECK(decodeList(r, &plugins, &skipped, &error));
+        CHECK(plugins == two);
+        CHECK(skipped.size() == 1 && skipped[0] == "one skipped");
+    }
+    auto refused = [](const ControlWriter& raw) {
+        ControlReader r(raw.bytes().data(), raw.bytes().size());
+        std::vector<ListedPlugin> plugins;
+        std::vector<std::string> skipped;
+        std::string error;
+        const bool decoded = decodeList(r, &plugins, &skipped, &error);
+        return !decoded && !error.empty() && plugins.empty();
+    };
+    ControlWriter tooMany;
+    tooMany.u32(kMaxListedPlugins + 1);
+    CHECK(refused(tooMany));
+    ControlWriter emptyId;
+    emptyId.u32(1);
+    emptyId.str("", kMaxControlId);
+    emptyId.str("x", kMaxDescribedName);
+    emptyId.u32(0);
+    CHECK(refused(emptyId));
+    ControlWriter longName;
+    longName.u32(1);
+    longName.str("id", kMaxControlId);
+    longName.str(std::string(kMaxDescribedName + 1, 'n'), kMaxDescribedName + 1);
+    longName.u32(0);
+    CHECK(refused(longName));
+    ControlWriter tooManySkipped;
+    tooManySkipped.u32(0);
+    tooManySkipped.u32(kMaxListedSkipped + 1);
+    CHECK(refused(tooManySkipped));
+    ControlWriter leftOver = w;
+    leftOver.u32(7);
+    CHECK(refused(leftOver));
+    // A NUL byte anywhere (written raw, as a hostile host could) and an id listed twice fail the whole listing.
+    auto rawString = [](ControlWriter& out, const std::string& s) {
+        out.u16(static_cast<uint16_t>(s.size()));
+        out.raw(s.data(), s.size());
+    };
+    const std::string withNul("org.example\0x", 13);
+    ControlWriter nulId;
+    nulId.u32(1);
+    rawString(nulId, withNul);
+    nulId.str("x", kMaxDescribedName);
+    nulId.u32(0);
+    CHECK(refused(nulId));
+    ControlWriter nulName;
+    nulName.u32(1);
+    nulName.str("id", kMaxControlId);
+    rawString(nulName, withNul);
+    nulName.u32(0);
+    CHECK(refused(nulName));
+    ControlWriter nulSkipped;
+    nulSkipped.u32(0);
+    nulSkipped.u32(1);
+    rawString(nulSkipped, withNul);
+    CHECK(refused(nulSkipped));
+    ControlWriter twice;
+    twice.u32(2);
+    for (int i = 0; i < 2; ++i) {
+        twice.str("org.example.same", kMaxControlId);
+        twice.str("Same", kMaxDescribedName);
+    }
+    twice.u32(0);
+    CHECK(refused(twice));
+    // The encoder: no empty or over-long id, no more than the limits.
+    ControlWriter out;
+    CHECK(!encodeList({{"", "x"}}, {}, &out));
+    ControlWriter out2;
+    CHECK(!encodeList({{std::string(kMaxControlId + 1, 'i'), "x"}}, {}, &out2));
+    ControlWriter out3;
+    CHECK(!encodeList(std::vector<ListedPlugin>(kMaxListedPlugins + 1, ListedPlugin{"a", "b"}), {}, &out3));
+}
+
 TEST(isolation_process_describes_the_component) {
     IsolatedProcessor proc;
     std::string error;

@@ -279,3 +279,20 @@ TEST(plugin_c_api_answers_unavailable_without_hosting_and_checks_the_trust_first
     CHECK(both.find("CAW_SCAN_CLAP or CAW_SCAN_VST3") != std::string::npos);
     caw_engine_destroy(e);
 }
+
+// A hosted plug-in's foreign entry is never lent to a render (its loader's thread and latency updates belong to its
+// own engine), even when asked for by id, and a registry never borrows one.
+TEST(foreign_registration_is_never_lent_to_a_render) {
+    ModuleRegistry registry;
+    CHECK(registry.addForeign(kForeign, std::make_shared<Bundle>(), &createDouble).success);
+    CHECK(!registry.lend({kForeignId}));
+    CHECK(!registry.withhold(kForeignId));  // nor withheld: it is not a loaded library
+    ModuleRegistration forged;
+    forged.descriptor = &kForeign;
+    forged.foreignOwner = std::make_shared<Bundle>();
+    forged.foreignCreate = &createDouble;
+    forged.lent = true;
+    ModuleRegistry other;
+    other.borrow(std::make_shared<const std::vector<ModuleRegistration>>(std::vector<ModuleRegistration>{forged}));
+    CHECK(other.find(kForeignId) == nullptr);
+}

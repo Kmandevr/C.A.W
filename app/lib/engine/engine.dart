@@ -567,6 +567,29 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
   Future<ComponentScan> scanNativeComponent(String artifactPath, {String? expectedComponentId, String? legacyGraceSha256}) =>
       scanComponentFile(artifactPath, expectedComponentId: expectedComponentId, legacyGraceSha256: legacyGraceSha256);
 
+  /// The user withdrew loaded component [componentId] (Blocked or forgot it): the engine lends it to no render that
+  /// starts after this lands, including one submitted before but not started yet, and a render that borrowed it makes
+  /// no new instance of it (API 58, caw_engine_withhold_component). A render that started before it lands may still
+  /// use it. Playback keeps it until its project stops using it; a reload makes it lendable again. Queued with the
+  /// loads ([loadNativeComponent]), so a reload after it always wins. False when nothing loaded has that id.
+  Future<bool> withholdNativeComponent(String componentId) {
+    if (_disposed || Platform.isIOS) return Future.value(false);
+    _pendingNativeOps++;
+    final done = Completer<bool>();
+    final engineAddress = _handle.address;
+    _queue = _queue.then((_) async {
+      try {
+        done.complete(await _withholdComponentOffThread(engineAddress, componentId));
+      } catch (error, stack) {
+        done.completeError(error, stack);
+      } finally {
+        _pendingNativeOps--;
+        if (_destroyRequested && _pendingNativeOps == 0) _destroyNative();
+      }
+    });
+    return done.future;
+  }
+
   /// Returns false when the component is not loaded or a live processor still retains its library.
   Future<bool> unloadNativeComponent(String componentId) {
     if (_disposed) return Future.error(StateError('engine is disposed'));
@@ -1432,9 +1455,19 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
             'max_slices': maxSlices, 'min_gap_seconds': minGapSeconds,
           })));
 
+  /// Makes this the engine whose loaded C++ components every export, stem, freeze, bounce and AI render borrows (API
+  /// 58), under the trust the user gave each: those renders' own engines are made from the project JSON alone and
+  /// would otherwise miss them. [allowed] gives, at each submit, the ids the app counts as loaded and trusted for the
+  /// render's sources (NativeEngineWorkPool.lendingFor's, else null: the open project's; never a Blocked one); the engine lends only those, and only the ones the render's project names. The
+  /// app's live engine calls it once (AppState.engine); [dispose] ends it.
+  void lendComponentsToRenders({required Set<String> Function(Map<String, String>? sources) allowed}) {
+    if (!_disposed) NativeEngineWorkPool.lendFrom(_handle, allowed: allowed);
+  }
+
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    NativeEngineWorkPool.stopLending(_handle);
     stopAudio();
     _destroyRequested = true;
     if (_pendingNativeOps == 0) _destroyNative();
@@ -1592,6 +1625,17 @@ Future<String?> _startAudioOffThread(int engineAddress) => Isolate.run(() {
         return r == 0 ? null : err.toDartString();
       } finally {
         calloc.free(err);
+      }
+    });
+
+Future<bool> _withholdComponentOffThread(int engineAddress, String componentId) => Isolate.run(() {
+      final bindings = Bindings.instance;
+      final engine = Pointer<Void>.fromAddress(engineAddress);
+      final id = componentId.toNativeUtf8();
+      try {
+        return bindings.withholdComponent(engine, id) == 1;
+      } finally {
+        calloc.free(id);
       }
     });
 

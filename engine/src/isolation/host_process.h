@@ -46,6 +46,9 @@ public:
     // A whole frame: the header checked (decodeHeader), the payload read into `payload`.
     Io readFrame(ControlHeader* header, std::vector<unsigned char>* payload, int timeoutMs, std::string* error,
                  const std::atomic<bool>* cancel = nullptr);
+    // The host's wait for its next request: gives up (Timeout, nothing read) only while no byte of the frame has come
+    // within `firstByteMs`; once one has, the rest of the frame is waited for as readFrame(-1) would.
+    Io readFrameWithin(ControlHeader* header, std::vector<unsigned char>* payload, int firstByteMs, std::string* error);
 
 private:
     NativeHandle in_ = invalidHandle();

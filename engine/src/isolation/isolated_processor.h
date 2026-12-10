@@ -45,12 +45,16 @@ namespace caw::isolation {
 struct IsolatedConfig {
     std::string hostPath;     // caw_plugin_host
     std::string libraryPath;  // the component's file
-    std::string componentId;
+    std::string componentId;  // a plug-in's: its CLAP id, or "vst3." and its class id
+    LoadFormat format = LoadFormat::Component;  // what libraryPath is (Load, List)
     // The SHA-256 (64 lowercase hex digits) of the file the engine scanned: the host refuses to load a file whose own
     // scan gives another (Load). Empty: not checked (tests that start a host directly).
     std::string librarySha256;
     double sampleRate = 48000.0;
     uint32_t maxFrames = 512;      // the most frames a process() call carries (the ring's block size)
+    // The most frames the component is activated for (Load's latency probe and Prepare): the engine's block, as the
+    // in-process path activates with; 0: maxFrames.
+    uint32_t processFrames = 0;
     uint32_t channels = 2;         // in and out
     uint32_t latencyFrames = 0;    // 0: maxFrames (one block late)
     uint32_t ringSlots = 4;        // blocks each ring holds (a power of two, 2 to 16): blocks in flight within the latency
@@ -99,6 +103,11 @@ public:
     bool start(const IsolatedConfig& config, std::string* error);
     // Asks the host to shut down (killing it when it does not), then joins the supervisor. Not while process() runs.
     void stop();
+    // Off the audio thread, on a processor not started: a host lists the plug-ins of the plug-in file `config` names
+    // (List: libraryPath, librarySha256, format Clap or Vst3; loadTimeoutMs bounds it), then is shut down. The listing
+    // is checked (decodeList). False (lists empty) when the host could not start or refused the file.
+    bool list(const IsolatedConfig& config, std::vector<ListedPlugin>* plugins, std::vector<std::string>* skipped,
+              std::string* error);
 
     // The audio callback's step (AudioSide::process): never allocates, locks, waits, logs or does I/O. Parameter
     // events among `events` also set the values a restarted host is given. A parameter change that did not reach
@@ -134,6 +143,9 @@ public:
     // a refusal is a failed restart). False with no host to give it to (stopped, failed).
     bool loadState(const uint8_t* data, std::size_t size, uint32_t version, std::string* error,
                    bool* pending = nullptr);
+    // Off the audio thread, while the host runs: the component's latency now (Latency), within `timeoutMs`. A host
+    // whose channel went out of step is killed (and restarted as after a crash).
+    bool latency(uint32_t* frames, std::string* error, uint32_t timeoutMs);
     // The last parameter value process() sent for parameter `index` (the default before any), for tests and a UI.
     float parameterValue(uint32_t index) const noexcept {
         return index < paramCount_ ? paramValues_[index].load(std::memory_order_relaxed) : 0.0f;
@@ -149,7 +161,9 @@ public:
 
 private:
     void supervise();
-    bool launch(bool restart, std::string* error);  // the supervisor's: a new host, Hello, Load, Prepare
+    bool makeRegion(std::string* error);            // start's and list's: the region, the wake and the audio side
+    bool spawn(bool restart, std::string* error);   // a new host, and Hello
+    bool launch(bool restart, std::string* error);  // the supervisor's: spawn, then Load, Describe, Prepare
     void killHost();
     void crashed(const std::string& why);
     void failed(const std::string& why);  // gives up at once, not a crash
