@@ -25,6 +25,7 @@ import 'pointer_input.dart';
 import 'volume_fader.dart';
 import 'arrange/track_color.dart';
 import 'widgets.dart';
+import 'frame/tempo_panel.dart' show TempoSettingsRow;
 import 'glass.dart';
 import 'panel_motion.dart';
 
@@ -204,43 +205,15 @@ class _ProjectSettingsState extends State<_ProjectSettings> {
     super.dispose();
   }
 
-  void _tap() => widget.state.tapTempo();
-
   @override
   Widget build(BuildContext context) {
     final s = widget.state;
     final p = s.project;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(children: [
-        IconButton.outlined(
-            onPressed: () => s.editProject((p) => p.bpm = (p.bpm - 1).clamp(20, 400).roundToDouble()),
-            icon: const Icon(Icons.remove)),
-        Expanded(
-          child: Column(children: [
-            Text(_bpmText(p), style: Neon.code(size: 34, color: Neon.blue).copyWith(fontWeight: FontWeight.w700)),
-            const Text('BPM', style: TextStyle(color: Neon.dim, fontSize: 12)),
-          ]),
-        ),
-        IconButton.outlined(
-            onPressed: () => s.editProject((p) => p.bpm = (p.bpm + 1).clamp(20, 400).roundToDouble()),
-            icon: const Icon(Icons.add)),
-        const SizedBox(width: 8),
-        OutlinedButton(
-          style: OutlinedButton.styleFrom(foregroundColor: Neon.blue, minimumSize: const Size(88, 52)),
-          onPressed: _tap,
-          child: const Text('TAP TEMPO', style: TextStyle(fontWeight: FontWeight.w800)),
-        ),
-      ]),
+      // The tempo and signature are set in one place: Tempo and timing (frame/tempo_panel.dart).
+      TempoSettingsRow(state: s),
       const SizedBox(height: 10),
       Wrap(spacing: 10, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
-        _Labeled(
-          'Time',
-          DropdownButton<int>(
-            value: p.beatsPerBar,
-            items: [for (final b in {2, 3, 4, 5, 6, 7, p.beatsPerBar}.toList()..sort()) DropdownMenuItem(value: b, child: Text('$b/4'))],
-            onChanged: (v) => s.editProject((p) => p.beatsPerBar = v!),
-          ),
-        ),
         _Labeled(
           'Length',
           BarsField(value: p.loopBars, max: p.maxLoopBars, title: 'Shortest song length',

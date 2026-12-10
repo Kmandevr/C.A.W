@@ -421,8 +421,9 @@ void main() {
   });
 
   group('back to start', () {
+    // Wide enough for ⏮ in the bar (a phone's narrower bar has it on Stop instead).
     Future<void> pumpTransport(WidgetTester tester) => pumpApp(tester,
-        Align(alignment: Alignment.bottomCenter, child: BottomTransport(state: s)), size: const Size(412, 800));
+        Align(alignment: Alignment.bottomCenter, child: BottomTransport(state: s)), size: const Size(700, 800));
 
     keyTest('a tap goes to the loop start, a double tap on to the project start, and the views are asked',
         (tester) async {

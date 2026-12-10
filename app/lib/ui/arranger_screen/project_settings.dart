@@ -1,11 +1,11 @@
-// Arrange's project settings sheet: tempo and tap tempo, time signature, key, seed, swing, master level, loop
+// Arrange's project settings sheet: Tempo and timing (a row opening its panel), length, key, seed, master level, loop
 // crossfades and the AI note.
 import 'package:flutter/material.dart';
 
 import '../../model/app_state.dart';
 import '../../model/project.dart' show ProjectDoc;
 import '../theme.dart';
-import '../swing_control.dart';
+import '../frame/tempo_panel.dart' show TempoSettingsRow;
 import '../widgets.dart';
 import '../volume_fader.dart';
 
@@ -18,7 +18,6 @@ class ProjectSettingsSheet extends StatefulWidget {
 }
 
 class _ProjectSettingsState extends State<ProjectSettingsSheet> {
-  final List<DateTime> _taps = [];
   late final TextEditingController _seed;
   late int _syncedSeed;
 
@@ -51,18 +50,6 @@ class _ProjectSettingsState extends State<ProjectSettingsSheet> {
     super.dispose();
   }
 
-  void _tap() {
-    final now = DateTime.now();
-    if (_taps.isNotEmpty && now.difference(_taps.last).inMilliseconds > 2000) _taps.clear();
-    _taps.add(now);
-    if (_taps.length > 5) _taps.removeAt(0);
-    if (_taps.length >= 2) {
-      final ms = _taps.last.difference(_taps.first).inMicroseconds / 1000.0 / (_taps.length - 1);
-      final bpm = (60000 / ms).clamp(20.0, 400.0);
-      widget.state.editProject((p) => p.bpm = double.parse(bpm.toStringAsFixed(1)));
-    }
-  }
-
   /// The AI note, as text the user can read and change (an undoable project edit).
   Future<void> _editAiNote(BuildContext context) async {
     final s = widget.state;
@@ -75,42 +62,13 @@ class _ProjectSettingsState extends State<ProjectSettingsSheet> {
   Widget build(BuildContext context) {
     final s = widget.state;
     final p = s.project;
-    final bpmText = p.bpm == p.bpm.roundToDouble() ? p.bpm.toStringAsFixed(0) : p.bpm.toStringAsFixed(1);
     return NeonPanel(
       color: Neon.blue,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          IconButton.outlined(
-              tooltip: 'Slower: 1 BPM',
-              onPressed: () => s.editProject((p) => p.bpm = (p.bpm - 1).clamp(20, 400).roundToDouble()),
-              icon: const Icon(Icons.remove)),
-          Expanded(
-            child: Column(children: [
-              Text(bpmText, style: Neon.code(size: 34, color: Neon.blue).copyWith(fontWeight: FontWeight.w700)),
-              const Text('BPM', style: TextStyle(color: Neon.dim, fontSize: 12)),
-            ]),
-          ),
-          IconButton.outlined(
-              tooltip: 'Faster: 1 BPM',
-              onPressed: () => s.editProject((p) => p.bpm = (p.bpm + 1).clamp(20, 400).roundToDouble()),
-              icon: const Icon(Icons.add)),
-          const SizedBox(width: 8),
-          OutlinedButton(
-            style: OutlinedButton.styleFrom(foregroundColor: Neon.blue, minimumSize: const Size(72, 48)),
-            onPressed: _tap,
-            child: const Text('TAP', style: TextStyle(fontWeight: FontWeight.w800)),
-          ),
-        ]),
+        // The tempo, signature and swing are set in one place: Tempo and timing (frame/tempo_panel.dart).
+        TempoSettingsRow(state: s),
         const SizedBox(height: 10),
         Wrap(spacing: 10, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
-          _Labeled(
-            'Time',
-            DropdownButton<int>(
-              value: p.beatsPerBar,
-              items: [for (final b in {2, 3, 4, 5, 6, 7, p.beatsPerBar}.toList()..sort()) DropdownMenuItem(value: b, child: Text('$b/4'))],
-              onChanged: (v) => s.editProject((p) => p.beatsPerBar = v!),
-            ),
-          ),
           _Labeled(
             'Length',
             BarsField(value: p.loopBars, max: p.maxLoopBars, title: 'Shortest song length',
@@ -141,15 +99,6 @@ class _ProjectSettingsState extends State<ProjectSettingsSheet> {
           ),
           Text('${p.songSeconds.toStringAsFixed(2)} s song', style: const TextStyle(color: Neon.dim)),
         ]),
-        // The song's swing: every pattern clip plays with it unless its track, pattern or clip has its own.
-        SwingControl(
-          key: const ValueKey('project-swing'),
-          value: p.swing,
-          inherited: p.swing,
-          onChangeStart: s.endUndoStep,
-          onChangeEnd: s.endUndoStep,
-          onChanged: (v) => s.editProject((p) => p.swing = v),
-        ),
         Row(children: [
           const SizedBox(width: 56, child: Text('Master', style: TextStyle(color: Neon.dim))),
           Expanded(

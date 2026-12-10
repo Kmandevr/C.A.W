@@ -1,25 +1,26 @@
 # Handoff
 
-Commit: 6622490 (Main, #371) on ccr-bd7ac4df-86w0bh; Flutter in the scratchpad's fl/flutter/bin (needs GIT_CONFIG safe.directory=*)
+Commit: 9ac43f2 (Main, #377) on ccr-bd7ac4df-86w0bh; Flutter at /opt/fl/flutter/bin (needs GIT_CONFIG safe.directory=*)
 Branch: ccr-bd7ac4df-86w0bh (the only branch to push, in both repositories; never force-push; recreate it from origin/Main after a merge)
 
 ## Goal
-C.A.W to 2.0 in the owner's order (Hub docs/caw/roadmap.md; night's order in Hub docs/caw/decisions.md). Now: 1.1.5 (plug-in hosting, more formats), then the UI rework. Ask the owner only about UI looks.
+C.A.W to 2.0 in the owner's order (Hub docs/caw/roadmap.md). Now: the UI rework over every screen (owner, 2026-12-10: "I mean to look at everything"; Hub docs/caw/ui-audit.md), on the approved kit mockup (artifact "C.A.W control kit"). Ask the owner only about UI looks.
 
 ## Done and verified
-- #365 hosting everywhere, #367 effect browser (API 59), #368 offload late check, #369 exports (API 60), #370 plug-in restarts, #371 test fixes (#363).
-- Formats researched and recorded (docs/decisions.md 2026-12-10; Hub decisions: one entry per plug-in across formats).
-- #251: the Auto camera keeps a shot's keyframes (music_video_edit_test passes).
+- #375 startup test, #376 LV2 hosting + identity v2 + review fixes (API 61), #377 App settings on the kit (0 targets under 48 dp).
+- Owner answers: Arrange toolbar on a phone keeps tools, View, Mixer, ⋮ More (Hub decisions 2026-12-10).
 
-## In progress
-- LV2 hosting in worktree .claude/worktrees/lv2-hosting (builder agent): per-format loader interface first, serd-only TTL model under scan/, trust hash over binary + TTL, "lv2." ids ≤ 256 bytes, vendor in load results; app/lib/model/plugin_versions.dart groups formats (CLAP > VST3 > LV2, fallback when unstable). Then audio/security review, PR.
+## In progress (builder agents in worktrees; their committed tips are merged into the session branch as a backup, no PR yet)
+- ui-transport: phone bar back to Main's buttons and sizes but WITHOUT Automate (Record's hold menu, lit mark when armed); Tempo and timing panel (swing a slider, choices as drop-downs); shell.dart "App settings…". Boost/turntable need an engine call for a temporary rate (not built).
+- ui-addfx: effects first, instruments first on a track with no instrument, sort as a drop-down; bare-name titles, common names as tags; user tags on plug-ins; automatic tags (VST3 categories, LV2 classes, CLAP features once loaded).
+- ui-settings2 (from 9ac43f2): about 12 sections (look, feel and motion together), groups that fold (remembered), full search, phone opens search first; controls by meaning, no button rows for choices (drop-downs), live pictures, side-by-side pairs, lighter groups; write the kit rule into docs/ui.md; Send feedback moves here.
+- After transport merges: the project menu (Rename, Branches, Save a copy + Save as template; All projects, no recents; New project with templates; App settings; one Export…; Live session + AI in one entry). Owner's words: Hub docs/caw/decisions.md 2026-12-10.
 
 ## Next
-1. AAP (Android plug-ins) after LV2, its exchange off the audio thread like Isolated.
-2. Plug-in device page, version drop-down, unload, restart reasons (looks are the owner's).
-3. Alpha release.
+1. One PR per area after each builder reports (screenshots to the owner first).
+2. Then the Arrange toolbar, Files, menus (one edit menu), every other screen; MIDI effects screen; AAP; plug-in device page and version drop-down (looks are the owner's).
 
 ## Open
-- **Owner questions:** VST2 via the BSD-3 clean-room headers (nothing built); how a CLAP file gets into the app on Android; export voice cap (8); stopped-stream close at 30 s; the 808 kick's attack; transient shaper peaks; AI notes sync; swing snap; MIDI note effects; VCA trim; small-clip edge gesture; edit menu vs ring; C2 partial loads, notes/MIDI to isolated instruments.
-- **Issues:** #362 (other runner models unknown), #271, #322.
-- CI lessons: release notes ≤ 8000 characters; the handoff needs "Done and verified" and ≤ 40 lines; timing tests must not depend on host scheduling.
+- **Owner questions:** VST2 via BSD-3 headers; Isolated instruments; UI audit questions 2–6; export voice cap; 30 s stream close; 808 attack; swing snap; VCA trim; C2 partial loads.
+- The scratchpad's main-build/libcaw.so is API 59: use addfx-build/libcaw.so for engine tests.
+- CI lessons: timing tests must not depend on host scheduling (startup reveal, collab door, roll tap fixed today).
