@@ -101,7 +101,10 @@ public:
     static bool isolationAvailable() noexcept;  // built with CAW_ISOLATED_HOST as well (Isolated loads)
 
     // Control thread (any thread but the audio thread); serialised with unload and idle.
-    PluginLoadResult load(const std::string& path, PluginFormat format, NativeModuleTrust trust);
+    // `expectedSha256` (when given; any case): the binary's SHA-256 the user's choice was made for (its scan's); a
+    // file whose bytes hash otherwise is refused before anything of it runs, Trusted or Isolated.
+    PluginLoadResult load(const std::string& path, PluginFormat format, NativeModuleTrust trust,
+                          const std::string& expectedSha256 = {});
     // Removes every plug-in of the file loaded from `pathOrSha256` (the path as load was given it, or the binary's
     // SHA-256), all or none: refused while any instance of one of them lives. The file closes with the last
     // instance (here, when none lives).

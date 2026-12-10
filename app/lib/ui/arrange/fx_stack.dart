@@ -13,6 +13,7 @@ import '../../model/cpp_workbench.dart';
 import '../../model/cpp_component.dart';
 import '../../model/mixer_fx.dart';
 import '../../model/note_fx.dart';
+import '../../model/plugin_library.dart';
 import '../../model/project.dart';
 import '../../model/routing_edit.dart';
 import '../../model/device_target.dart';
@@ -27,6 +28,7 @@ import '../glass.dart';
 import '../keyboard/key_area.dart';
 import '../../actions/actions.dart';
 import '../motion.dart';
+import '../capability_text.dart';
 import '../native_trust_sheet.dart';
 import '../theme.dart';
 import '../volume_fader.dart';
@@ -610,7 +612,29 @@ class _NativeEffectCard extends StatelessWidget {
         ...buttons,
       ]),
     );
+    // A third-party plug-in this device knows (plugin_library.dart): its file's trust sheet stands in for the code's.
+    final plugin = cpp == null && state.plugins.problems.containsKey(use.id);
+    final pluginLoad = state.plugins.loaded[use.id];
     switch (status) {
+      case NativeEffectState.needsTrust when plugin:
+        return note(state.plugins.problems[use.id]?.$2 == PluginLibrary.fileChanged
+            ? 'Its file changed since you chose: choose how it runs'
+            : 'A plug-in on this device: choose how it runs', buttons: [
+          TextButton(onPressed: () => askProjectPluginTrust(context, state, use.id), child: const Text('Choose')),
+        ]);
+      case NativeEffectState.blocked when plugin:
+        return note('Blocked on this device; the rest of the song plays.', buttons: [
+          TextButton(onPressed: () => askProjectPluginTrust(context, state, use.id), child: const Text('Change')),
+        ]);
+      case NativeEffectState.loadFailed when plugin:
+        return note('Could not load: ${state.plugins.problems[use.id]?.$2 ?? ''}', color: Neon.pink);
+      case NativeEffectState.playing when pluginLoad == NativeComponentTrust.isolated &&
+          isolatedPlaysDry(state.audioPeriodFrames):
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          KeyedSubtree(key: const ValueKey('fx-isolated-dry'),
+              child: note(CapabilityText.isolatedDry, color: Neon.yellow)),
+          _knobs(context, use, info),
+        ]);
       case NativeEffectState.needsTrust:
         return note('Native code from ‘${state.project.name}’', buttons: [
           if (cpp != null) TextButton(onPressed: () => askNativeTrust(context, state, cpp), child: const Text('Trust')),
@@ -632,31 +656,39 @@ class _NativeEffectCard extends StatelessWidget {
       case NativeEffectState.waiting:
         return note(cpp == null ? 'Not part of this project or the engine' : 'Getting ready to play…');
       case NativeEffectState.playing:
-        if (info == null) {
-          return note(state.engine == null ? 'Knobs appear when the engine runs' : 'Loading knobs…');
-        }
-        if (info.parameters.isEmpty) return note('No knobs');
-        return ValueListenableBuilder<int>(
-          valueListenable: state.layerValueTick(layer.id),
-          builder: (context, _, _) => Wrap(spacing: 2, runSpacing: 4, children: [
-            for (final p in info.knobs)
-              if (p.isChoice)
-                _ChoiceParam(label: p.label, value: use.params[p.id] ?? p.defaultValue, choices: p.choices, min: p.min,
-                  onChanged: (v) { _param(p.id, v); state.commitNativeParams(layer); })
-              else
-                Knob(key: ValueKey('knob-${use.id}-${p.id}'), value: use.params[p.id] ?? p.defaultValue,
-                  min: p.min, max: p.max, step: p.step, defaultValue: p.defaultValue, label: p.label,
-                  exponential: p.exponential,
-                  enabled: !use.bypass,
-                  automation: ControlAutomation.of(
-                      DeviceTarget(state, layer.id, instrument ? DeviceTarget.instrumentSlot : index), p.id),
-                  color: isBuiltinComponent(use.id) ? Neon.blue : Neon.green,
-                  valueText: (v) => '${v.toStringAsFixed(p.max - p.min > 20 ? 0 : 2)}${p.unit.isEmpty ? '' : ' ${p.unit}'}',
-                  onChanged: (v) => _param(p.id, v),
-                  onChangeEnd: () => state.commitNativeParams(layer)),
-          ]),
-        );
+        return _knobs(context, use, info);
     }
+  }
+
+  Widget _knobs(BuildContext context, ComponentUseDoc use, NativeComponentInfo? info) {
+    Widget note(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(10, 2, 6, 0),
+      child: Text(text, style: const TextStyle(fontSize: 11, color: Neon.dim)),
+    );
+    if (info == null) {
+      return note(state.engine == null ? 'Knobs appear when the engine runs' : 'Loading knobs…');
+    }
+    if (info.parameters.isEmpty) return note('No knobs');
+    return ValueListenableBuilder<int>(
+      valueListenable: state.layerValueTick(layer.id),
+      builder: (context, _, _) => Wrap(spacing: 2, runSpacing: 4, children: [
+        for (final p in info.knobs)
+          if (p.isChoice)
+            _ChoiceParam(label: p.label, value: use.params[p.id] ?? p.defaultValue, choices: p.choices, min: p.min,
+              onChanged: (v) { _param(p.id, v); state.commitNativeParams(layer); })
+          else
+            Knob(key: ValueKey('knob-${use.id}-${p.id}'), value: use.params[p.id] ?? p.defaultValue,
+              min: p.min, max: p.max, step: p.step, defaultValue: p.defaultValue, label: p.label,
+              exponential: p.exponential,
+              enabled: !use.bypass,
+              automation: ControlAutomation.of(
+                  DeviceTarget(state, layer.id, instrument ? DeviceTarget.instrumentSlot : index), p.id),
+              color: isBuiltinComponent(use.id) ? Neon.blue : Neon.green,
+              valueText: (v) => '${v.toStringAsFixed(p.max - p.min > 20 ? 0 : 2)}${p.unit.isEmpty ? '' : ' ${p.unit}'}',
+              onChanged: (v) => _param(p.id, v),
+              onChangeEnd: () => state.commitNativeParams(layer)),
+      ]),
+    );
   }
 }
 

@@ -1,4 +1,5 @@
 // The plug-in loader (src/plugin_loader.h): trust and scan refusals, CLAP and VST3 plug-ins loaded Trusted and played, state, ids, unload, latency.
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -137,6 +138,32 @@ TEST(plugin_loader_loads_a_clap_file_trusted_and_lists_every_plugin) {
     // The same path again is refused; unload first.
     CHECK(loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted).error ==
           PluginLoadError::AlreadyLoaded);
+}
+
+// The SHA-256 the user's choice was made for (API 59): a file whose bytes hash otherwise is refused before it runs,
+// Trusted or Isolated; the right one (any case) loads.
+TEST(plugin_loader_refuses_a_file_that_is_not_the_one_the_choice_was_made_for) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    const std::string wrong(64, 'a');
+    const PluginLoadResult t = loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted, wrong);
+    CHECK(!t.ok);
+    CHECK(t.error == PluginLoadError::LoadFailed);
+    CHECK(t.message.find("SHA-256 differs") != std::string::npos);
+    CHECK(t.plugins.empty());
+    CHECK(e.nativeComponentsJson().find(kGain) == std::string::npos);
+    if (PluginLoader::isolationAvailable()) {
+        const PluginLoadResult i = loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Isolated, wrong);
+        CHECK(!i.ok);
+        CHECK(i.message.find("SHA-256 differs") != std::string::npos);
+        CHECK(e.nativeComponentsJson().find(kGain) == std::string::npos);
+    }
+    std::string upper = t.sha256;
+    for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    CHECK_EQ(upper.size(), size_t(64));
+    const PluginLoadResult r = loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Trusted, upper);
+    CHECK(r.ok);
+    CHECK_EQ(r.sha256, t.sha256);
 }
 
 TEST(plugin_loader_plays_a_plugin_in_a_project_with_its_parameters) {

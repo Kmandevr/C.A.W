@@ -55,6 +55,7 @@ import 'collab/project_ops.dart';
 import 'collab/agent_sink.dart' show AgentSessionSink;
 import 'collab/rights.dart' show SessionCopyGate, SessionCopyRefused;
 import 'play_ahead_intent.dart';
+import 'plugin_library.dart';
 
 part 'app_state/playback.dart';
 part 'app_state/engine_sync.dart';
@@ -410,6 +411,7 @@ class AppState extends ChangeNotifier implements StressHost {
   @override
   void dispose() {
     _disposed = true;
+    disposePlugins();
     settings.removeListener(_settingsChanged);
     outputWatch.dispose();
     final pressureSubscription = _resourcePressureSubscription;
@@ -966,6 +968,7 @@ class AppState extends ChangeNotifier implements StressHost {
     if (savedArrangeView case final view?) applyArrangeView?.call(view);
     await _syncNow();
     unawaited(prepareNativeComponents());
+    unawaited(loadProjectPlugins());  // the plug-ins it names, under the choices remembered for their files
     // Linked sample files first (their paths on this device), then what is still missing (sample_use.dart).
     unawaited(resolveLinkedSamples().catchError((_) {}).then((_) => checkMissingFiles()));
     unawaited(purgeFrozenAudio());

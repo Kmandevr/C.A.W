@@ -154,6 +154,8 @@ class CapabilityText {
   static const authorSays = 'Its author says:';
   static const graceLine = 'Built before 1.0.7: rebuild it with its needs declared';
   static const isolatedTip = 'Runs it in a separate process: a crash there can\'t take C.A.W down (not a sandbox)';
+  static const isolatedDry = 'Isolated plug-ins pass audio through unprocessed when the audio buffer is over 512 frames. '
+      'Lower the buffer size in Settings to hear them.';
   static const nothingFound = 'Nothing beyond sound, maths and memory.';
 
   /// Why a C.A.W component can't be added: the capabilities it uses without declaring them.

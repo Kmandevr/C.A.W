@@ -260,8 +260,11 @@ extern "C" {
    of component ids: the render borrows those of the engine's loaded components (Trusted and Isolated, under the trust
    the user chose; never reopened; hosted plug-ins left out) that the list and the project name; and
    caw_engine_withhold_component, which stops the engine lending a component the user withdrew. Nothing else
+   changes.
+   59 (2026-12-10): caw_engine_load_plugin_expect, caw_engine_load_plugin with the SHA-256 the user's choice was
+   made for: a plug-in file replaced between its scan and its load is refused before it runs. Nothing else
    changes. */
-#define CAW_API_VERSION 58
+#define CAW_API_VERSION 59
 /* The component index that names a layer's native instrument rather than one of its "components". */
 #define CAW_INSTRUMENT_INDEX 0xFFFFFFFFu
 /* A component index with this bit (API version 22) names component (index & ~CAW_NOTE_COMPONENT) of the layer's
@@ -445,6 +448,12 @@ enum {
     CAW_PLUGIN_ERROR_UNSAFE_DEPENDENCY = 17  /* a needed library is neither a system library nor one scanned in the bundle */
 };
 CAW_API char* caw_engine_load_plugin(CawEngine* e, const char* path, int32_t trust_level, uint32_t flags);
+/* caw_engine_load_plugin for the file the user's choice was made for (API 59): `expected_sha256` (hex, any case;
+   NULL or "" checks nothing) is the binary's SHA-256 from the caw_engine_scan_plugin the choice was made on. A file
+   whose bytes now hash otherwise (replaced since that scan) is refused, Trusted or Isolated, before anything of it
+   runs (CAW_PLUGIN_ERROR_LOAD_FAILED, "scan it again"). An app asking the user should use this one. */
+CAW_API char* caw_engine_load_plugin_expect(CawEngine* e, const char* path, int32_t trust_level, uint32_t flags,
+                                            const char* expected_sha256);
 /* Removes every plug-in of a loaded file (by the path load was given, or its binary's SHA-256), all or none:
    refused (CAW_PLUGIN_ERROR_IN_USE) while a project still plays one of them. JSON {"ok","error","errorCode",
    "removed":[ids]}; free with caw_free. caw_engine_unload_component never removes a plug-in. */

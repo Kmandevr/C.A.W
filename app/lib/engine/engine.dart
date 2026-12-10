@@ -682,14 +682,17 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
   /// (API 57; there is no default): Blocked reads nothing, Isolated runs its plug-ins in the separate
   /// caw_plugin_host process, Trusted in this one. Every plug-in in the file registers as a component a project names
   /// by [LoadedPlugin.id]. Off the UI isolate, in order with the component loads. While plug-ins are loaded, call
-  /// [pluginIdle] every 50-100 ms.
-  Future<PluginLoadResult> loadPlugin(String path, {required PluginFormat format, required NativeComponentTrust trust}) {
+  /// [pluginIdle] every 50-100 ms. [sha256]: the SHA-256 of the [scanPlugin] the user's choice was made on (API 59,
+  /// caw_engine_load_plugin_expect): a file whose bytes hash otherwise now is refused before anything of it runs.
+  /// Without it nothing is checked (caw_engine_load_plugin).
+  Future<PluginLoadResult> loadPlugin(String path,
+      {required PluginFormat format, required NativeComponentTrust trust, String? sha256}) {
     if (Platform.isIOS) {
       return Future.value(const PluginLoadResult(ok: false, error: 'Plug-ins are not supported on iOS.', errorCode: -1));
     }
     final flag = format.nativeFlag, level = trust.nativeValue;
     return _queuedNative((address) async =>
-        PluginLoadResult.fromJson(jsonDecode(await _loadPluginOffThread(address, path, level, flag)) as Map<String, dynamic>));
+        PluginLoadResult.fromJson(jsonDecode(await _loadPluginOffThread(address, path, level, flag, sha256)) as Map<String, dynamic>));
   }
 
   /// The static scan of a plug-in file (nothing of it runs), for the trust sheet. Off the UI isolate.
@@ -707,8 +710,11 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
 
   /// The plug-ins' control-thread pump (API 57): each live plug-in's idle work and, when one reported a new latency,
   /// the delay compensation again. How many plug-ins' latency changed; -1 in an engine without plug-in hosting.
-  Future<int> pluginIdle() =>
-      _queuedNative((address) => Isolate.run(() => Bindings.instance.pluginIdle(Pointer<Void>.fromAddress(address))));
+  /// It runs on one long-lived helper isolate (made on first use, ended with the engine), not the UI isolate: the call
+  /// waits for the plug-in thread and the loader's lock, which a load holds for as long as it takes, and an isolated
+  /// host's latency poll. Queued with the loads, unloads and listings.
+  Future<int> pluginIdle() => _queuedNative((address) => (_idlePump ??= _IdlePump()).call(address));
+  _IdlePump? _idlePump;
 
   /// The descriptors of the loaded native components (ports, parameters with choices and capability
   /// flags, UI controls). Runs off the UI isolate, in order with loads and unloads.
@@ -1575,6 +1581,8 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
   void _destroyNative() {
     if (_nativeDestroyed) return;
     _nativeDestroyed = true;
+    _idlePump?.close();  // no idle call is pending: it is one of the native ops this waited for
+    _idlePump = null;
     _b.destroy(_handle);
     calloc.free(_meters);
     calloc.free(_position);
@@ -1669,8 +1677,58 @@ Future<String> _loadComponentOffThread(
       }
     });
 
-Future<String> _loadPluginOffThread(int engineAddress, String path, int trust, int format) => Isolate.run(() =>
-    _pluginJson((b, p) => b.loadPlugin(Pointer<Void>.fromAddress(engineAddress), p, trust, format), path));
+Future<String> _loadPluginOffThread(int engineAddress, String path, int trust, int format, String? sha256) =>
+    Isolate.run(() => _pluginJson((b, p) {
+          final engine = Pointer<Void>.fromAddress(engineAddress);
+          if (sha256 == null || sha256.isEmpty) return b.loadPlugin(engine, p, trust, format);
+          return _withUtf8(sha256, (h) => b.loadPluginExpect(engine, p, trust, format, h));
+        }, path));
+
+/// One helper isolate that runs caw_engine_plugin_idle for [Engine.pluginIdle], so the pump spawns nothing per tick.
+/// Calls are one at a time (Engine's native queue), answered in order.
+class _IdlePump {
+  _IdlePump() {
+    _replies.listen((m) {
+      if (m is SendPort) {
+        _send.complete(m);
+      } else if (_waiting.isNotEmpty) {
+        _waiting.removeAt(0).complete(m is int ? m : -1);
+      }
+    });
+    _isolate = Isolate.spawn(_idleMain, _replies.sendPort);
+  }
+
+  final _replies = ReceivePort();
+  final _send = Completer<SendPort>();
+  final _waiting = <Completer<int>>[];
+  late final Future<Isolate> _isolate;
+
+  Future<int> call(int engineAddress) async {
+    final done = Completer<int>();
+    _waiting.add(done);
+    (await _send.future).send(engineAddress);
+    return done.future;
+  }
+
+  void close() {
+    _replies.close();
+    _isolate.then((i) => i.kill(priority: Isolate.immediate), onError: (Object _) {});
+  }
+}
+
+void _idleMain(SendPort replies) {
+  final inbox = ReceivePort();
+  replies.send(inbox.sendPort);
+  inbox.listen((address) {
+    int changed;
+    try {
+      changed = Bindings.instance.pluginIdle(Pointer<Void>.fromAddress(address as int));
+    } catch (_) {
+      changed = -1;
+    }
+    replies.send(changed);
+  });
+}
 
 // A plug-in call that takes a path and answers JSON (freed here).
 String _pluginJson(Pointer<Utf8> Function(Bindings b, Pointer<Utf8> path) call, String path) {
