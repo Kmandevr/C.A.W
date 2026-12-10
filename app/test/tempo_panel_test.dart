@@ -17,7 +17,7 @@ import 'package:caw/ui/arranger_screen/project_settings.dart';
 import 'package:caw/ui/frame/frame_widgets.dart';
 import 'package:caw/ui/frame/tempo_panel.dart';
 import 'package:caw/ui/kit/controls.dart';
-import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kDoubleTapTimeout, kMiddleMouseButton, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -378,6 +378,34 @@ void main() {
       expect(size.width, greaterThanOrEqualTo(kitTarget), reason: key);
       expect(size.height, greaterThanOrEqualTo(kitTarget), reason: key);
     }
+  });
+
+  testWidgets('wide Stop: a right or middle click does nothing; a drag from it leaves the keyboard\'s press working',
+      (tester) async {
+    final s = _state();
+    await _pump(tester, s, _desktop);
+    final stop = find.byKey(const ValueKey('transport-stop'));
+    s.seekTo(40);
+    for (final button in [kSecondaryMouseButton, kMiddleMouseButton]) {
+      final g = await tester.startGesture(tester.getCenter(stop), kind: PointerDeviceKind.mouse, buttons: button);
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(s.playheadStep, 40, reason: 'button $button');
+    }
+    // A drag that starts on Stop scrubs the bar, and Stop's own press never comes.
+    final g = await tester.startGesture(tester.getCenter(stop));
+    for (var i = 0; i < 6; i++) {
+      await g.moveBy(const Offset(-20, 0));
+      await tester.pump();
+    }
+    await g.up();
+    await tester.pumpAndSettle();
+    final after = s.playheadStep;
+    // The keyboard's press (Enter or Space on the focused button) still acts: back to the start.
+    s.seekTo(after == 40 ? 24 : 40);
+    tester.widget<IconButton>(stop).onPressed!();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(s.playheadStep, 0);
   });
 
   testWidgets('Arrange\'s project settings and the tempo lane\'s name open the same panel', (tester) async {
