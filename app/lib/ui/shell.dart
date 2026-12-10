@@ -559,6 +559,7 @@ class _ShellState extends State<Shell> {
                   compact: true,
                   inset: lefty ? EdgeInsets.only(left: pad.left, bottom: pad.bottom)
                       : EdgeInsets.only(right: pad.right, bottom: pad.bottom),
+                  extrasWidth: TransportTempo.width + 8 + _CpuReadout.width + 8,
                   extras: [
                     SessionPlayChip(state: s, flexible: true),
                     const AiActivityButton(),
@@ -652,11 +653,13 @@ class _CpuReadout extends StatelessWidget {
   const _CpuReadout({required this.state});
   final AppState state;
 
+  static const double width = 58;
+
   @override
   Widget build(BuildContext context) => PerformanceStatus(state: state, child: SizedBox(
         // A live island (widgets.dart) of a fixed size: read about 30 times a second while playing, it rebuilds, lays
         // out and repaints alone, not the bar around it.
-        width: 58,
+        width: width,
         height: 16,
         child: LiveIsland(
           child: ValueListenableBuilder<int>(

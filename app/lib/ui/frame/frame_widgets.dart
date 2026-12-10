@@ -224,19 +224,23 @@ class SectionRail extends StatelessWidget {
 /// so Play and Record sit under the left thumb.
 List<Widget> handed(bool leftHanded, List<Widget> children) => leftHanded ? children.reversed.toList() : children;
 
-/// Play, stop, record and undo within thumb reach (the control kit's transport, owner 2026-12-08: every target
-/// 48 dp). A sideways drag on it scrubs the playhead (one bar per 48 px). Narrower than [wideTransport] (a phone in
-/// portrait): undo, redo, the position, the keys, Stop, Play and Record; Stop when stopped goes back to the start (a
-/// double tap: the project start) and Automate is in Record's long-press menu. Wider (a phone in landscape): undo,
-/// redo, ⏮, Stop, Play, Record and Automate, the position and [extras], and the keys at the end.
+/// Play, stop, record and undo within thumb reach. A sideways drag on it scrubs the playhead (one bar per 48 px).
+/// Where the kit's bar doesn't fit (a phone in portrait, a small one in landscape): the phone's bar as it has always
+/// been (owner, 2026-12-10): undo, redo, the position, [extras], the keys, ⏮, Stop (disabled when stopped), Play and
+/// Record, with no Automate button (Record's long-press menu arms it, and Record shows a lit dot while it is armed).
+/// From [wideTransport] and once its content fits (the control kit's, every target 48 dp): undo, redo, ⏮, Stop (which
+/// also goes back to the start when stopped), Play, Record and Automate, the position, [extras] and the keys.
 class BottomTransport extends StatefulWidget {
   const BottomTransport({super.key, required this.state, this.midi, this.automation, this.compact = false,
-      this.extras = const [], this.inset = EdgeInsets.zero});
+      this.extras = const [], this.extrasWidth = 0, this.inset = EdgeInsets.zero});
   final AppState state;
   final bool compact;
 
   /// More readouts after the position (phone landscape: the tempo and CPU, which have no status row there).
   final List<Widget> extras;
+
+  /// About how wide [extras] are when shown, so the kit's bar is chosen only where it fits.
+  final double extrasWidth;
 
   /// The screen's edge insets under and beside the bar: its background reaches under them, its buttons stay clear.
   final EdgeInsets inset;
@@ -363,7 +367,11 @@ class _BottomTransportState extends State<BottomTransport> {
           child: child,
         );
     final bar = LayoutBuilder(builder: (context, box) {
-      final wide = box.maxWidth >= BottomTransport.wideTransport;
+      // The kit's bar needs its 48 dp buttons, two dividers, room for the position and the extras.
+      final content = box.maxWidth - widget.inset.left - widget.inset.right - 8;
+      final needs = 6 * _target.minWidth + (writer != null ? _target.minWidth : 0) + (midi != null ? _target.minWidth : 0) +
+          2 * 9 + 64 + widget.extrasWidth;
+      final wide = box.maxWidth >= BottomTransport.wideTransport && content >= needs;
       // A phone's bar keeps the layout the owner is used to (owner, 2026-12-10: "The existing one already works pretty
       // well"); the wider bars are the kit's, at 48 dp.
       if (!wide) return scrub(_phoneBar(midi, writer, play(40, 40)));
@@ -383,9 +391,8 @@ class _BottomTransportState extends State<BottomTransport> {
                 record,
                 if (writer != null) AutomateButton(writer: writer, state: s, size: 48),
                 divider(),
-                SizedBox(width: 96, height: 48, child: _position(midi)),
+                Expanded(child: SizedBox(height: 48, child: _position(midi))),
                 ...widget.extras,
-                const Spacer(),
                 ?keys,
               ])),
       ));
@@ -401,7 +408,7 @@ class _BottomTransportState extends State<BottomTransport> {
   }
 
   /// A phone's bar as it has been since before the kit (Main at 9ac43f2): 40 dp buttons on a 50 dp bar (40 in a
-  /// phone's landscape), Automate, keys, ⏮, Stop, Play and Record after the position.
+  /// phone's landscape); after the position, the extras, keys, ⏮, Stop, Play and Record. No Automate button.
   Widget _phoneBar(LiveMidi? midi, AutomationWriter? writer, Widget play) {
     final playing = s.transportOn;
     const small = BoxConstraints(minWidth: 40, minHeight: 40);

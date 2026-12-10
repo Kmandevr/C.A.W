@@ -194,6 +194,22 @@ void main() {
     s.dispose();
   }, skip: skip);
 
+  for (final size in const [Size(740, 360), Size(640, 360)]) {
+    testWidgets('a small phone in landscape (${size.width.toInt()}x${size.height.toInt()}): the transport fits', (tester) async {
+      final s = await startState(tester);
+      await pumpGolden(tester, Shell(state: s), size);
+      expect(tester.takeException(), isNull, reason: 'no overflow in the bar');
+      expect(find.byKey(const ValueKey('transport-bpm')), findsOneWidget, reason: 'the tempo moves into the transport');
+      for (final key in ['transport-undo', 'transport-redo', 'transport-start', 'transport-stop', 'transport-play',
+          'transport-record', 'transport-bpm', 'transport-signature']) {
+        final r = tester.getRect(find.byKey(ValueKey(key)));
+        expect(r.left, greaterThanOrEqualTo(0), reason: key);
+        expect(r.right, lessThanOrEqualTo(size.width), reason: key);
+      }
+      s.dispose();
+    }, skip: skip);
+  }
+
   testWidgets('Arrange\'s Files browser: an effect dragged from it lands on a track', (tester) async {
     final s = await startState(tester);
     await tester.runAsync(() async {

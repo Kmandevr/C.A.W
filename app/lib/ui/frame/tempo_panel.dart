@@ -500,6 +500,9 @@ class TransportTempo extends StatelessWidget {
   const TransportTempo({super.key, required this.state});
   final AppState state;
 
+  /// About how wide it is: the 132 dp field, a gap and the signature (a wide one such as 12/16).
+  static const double width = 200;
+
   @override
   Widget build(BuildContext context) {
     final sig = signatureHere(state);
