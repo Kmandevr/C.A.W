@@ -326,13 +326,13 @@ TEST(plugin_c_api_isolated_starts_the_host_for_a_real_file) {
 }
 #endif
 
-// A hosted plug-in's foreign entry is never lent to a render (its loader's thread and latency updates belong to its
-// own engine), even when asked for by id, and a registry never borrows one.
-TEST(foreign_registration_is_never_lent_to_a_render) {
+// A foreign entry registered without a lend hook is never lent to a render, even when asked for by id, nor withheld;
+// and a registry never borrows a registration lend() did not make (one without the shared withdrawn flag).
+TEST(foreign_registration_without_a_lend_hook_is_never_lent) {
     ModuleRegistry registry;
     CHECK(registry.addForeign(kForeign, std::make_shared<Bundle>(), &createDouble).success);
     CHECK(!registry.lend({kForeignId}));
-    CHECK(!registry.withhold(kForeignId));  // nor withheld: it is not a loaded library
+    CHECK(!registry.withhold(kForeignId));
     ModuleRegistration forged;
     forged.descriptor = &kForeign;
     forged.foreignOwner = std::make_shared<Bundle>();
@@ -341,4 +341,50 @@ TEST(foreign_registration_is_never_lent_to_a_render) {
     ModuleRegistry other;
     other.borrow(std::make_shared<const std::vector<ModuleRegistration>>(std::vector<ModuleRegistration>{forged}));
     CHECK(other.find(kForeignId) == nullptr);
+}
+
+namespace {
+int lendCalls = 0;
+// A Trusted plug-in's lend hook, as the loader's: the render shares the registry's owner.
+ForeignLoan lendShared(const std::shared_ptr<void>& owner) noexcept {
+    ++lendCalls;
+    return {owner, &kForeign, &createDouble};
+}
+ForeignLoan lendNothing(const std::shared_ptr<void>&) noexcept { return {}; }
+}  // namespace
+
+// API 60: a hosted plug-in's entry (with a lend hook) is lent as its hook says. Sharing the owner, the entry can't be
+// removed while the render holds the copy or an instance of it; withheld, it is not lent again and the copy makes no
+// new instance; removed, the same. A hook that answers nothing lends nothing.
+TEST(foreign_registration_with_a_lend_hook_is_lent_and_withheld) {
+    const int before = Bundle::alive;
+    ModuleRegistry registry;
+    CHECK(registry.addForeign(kForeign, std::make_shared<Bundle>(), &createDouble, &lendShared).success);
+    CHECK(!registry.lend({}));
+    lendCalls = 0;
+    LentComponents lent = registry.lend({kForeignId});
+    CHECK(lent && lent->size() == 1);
+    CHECK_EQ(lendCalls, 1);
+    CHECK(!registry.removeForeign(kForeignId));  // the render holds the entry's owner
+    {
+        ModuleRegistry render;
+        render.borrow(lent);
+        CHECK(render.find(kForeignId) != nullptr);
+        CHECK(render.isLoadedComponent(kForeignId));
+        std::unique_ptr<ModuleProcessor> instance = render.create(kForeignId);
+        CHECK(instance != nullptr);
+        lent.reset();
+        CHECK(!registry.removeForeign(kForeignId));  // the render's registry and instance still hold it
+        CHECK(registry.withhold(kForeignId));
+        CHECK(!registry.lend({kForeignId}));
+        CHECK(render.find(kForeignId) == nullptr);  // withheld since: a render's next build reads it as not loaded
+        CHECK(render.create(kForeignId) == nullptr);
+        CHECK_EQ(Bundle::alive, before + 1);
+    }
+    CHECK(registry.removeForeign(kForeignId));
+    CHECK_EQ(Bundle::alive, before);
+
+    ModuleRegistry silent;
+    CHECK(silent.addForeign(kForeign, std::make_shared<Bundle>(), &createDouble, &lendNothing).success);
+    CHECK(!silent.lend({kForeignId}));
 }

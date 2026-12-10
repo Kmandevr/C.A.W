@@ -13,10 +13,11 @@
 // Threads: the loader owns one plug-in main thread (made at the first load). Opening, creating, activating,
 // deactivating, state, idle work and destroying an instance, and closing the file, all run there; a caller on any
 // other thread waits for it. process() and reset() run on the caller's (audio) thread, unchanged. The plug-in
-// thread never takes the engine's control lock, so a control-thread caller holding it can wait for it. A plug-in's
-// main-thread requests (CLAP's request_callback, VST3's restarts) are served there every 50 ms; idle() is the
-// control thread's pump: the same idle work without the control lock, then, when a latency changed, the
-// descriptors and the delay compensation under it (Engine::idleForeignComponents).
+// thread never waits for the engine's control lock (it only tries it, in idle()), so a control-thread caller holding
+// it can wait for the plug-in thread. A live plug-in's main-thread requests (CLAP's request_callback, VST3's
+// restarts) are served there every 50 ms; idle() is the control thread's pump: the same idle work without the
+// control lock, then, when a latency changed, the descriptors and the delay compensation under it, taken on the
+// plug-in thread (Engine::idleForeignComponents).
 //
 // Loading from what was scanned: on Linux the binary and every scanned library something in the bundle needs are
 // opened as /proc/self/fd/N (glibc then matches the binary's needed libraries by soname to those already loaded);
@@ -33,6 +34,17 @@
 // stereo output and a stereo input or none, taking no notes or MIDI, run there: one that does not refuses the whole
 // file, naming it and the problem. The registered latency is the plug-in's plus the exchange's delay
 // (kIsolatedLatencyFrames); a latency the plug-in changes later is not followed (the host does not report it).
+//
+// Exports (API 60): each entry is registered with a lend hook (ModuleRegistry::addForeign), so an offline render's
+// engine borrows it as it borrows a loaded component (Engine::lendLoadedComponents). A Trusted plug-in's loan shares
+// the entry's owner: the file stays open while the render holds it (unload is refused meanwhile; the render survives
+// the loader and the live engine), and the render's instances are made, activated, given state and destroyed on this
+// loader's plug-in thread, processed on the render's thread, and read their latency at activate and after a state
+// load. Their idle work runs only after a state load, until the plug-in asks nothing more for 20 ms (at most 3 s;
+// kSettleQuiet), never on the 50 ms clock nor in the pump, so a render does not depend on wall-clock timing. A render
+// checks its loans between 512-frame chunks: one withdrawn meanwhile (the user Blocked it) fails it "not loaded"
+// (withdrawnLentId). An Isolated plug-in's loan is a description of its own (copyIsolatedComponent):
+// each render instance gets its own host, under the exports' cap.
 //
 // Only built with CMake CAW_PLUGIN_HOSTING (CAW_PLUGIN_LOADER is then defined for everything linking caw_core); the
 // VST3 half also needs CAW_VST3. Without it the C API answers CAW_PLUGIN_ERROR_UNAVAILABLE.
@@ -62,7 +74,7 @@ enum class PluginLoadError : uint8_t {
     ScanBlocked = 11,          // the pre-load scan's verdict blocks the file: it was never opened
     Unavailable = 12,          // this engine was built without plug-in hosting (or, for VST3, without CAW_VST3)
     ReservedId = 13,           // a CLAP plug-in's id is in C.A.W's own org.caw. namespace
-    InUse = 14,                // unload: an instance of one of its plug-ins still lives (in a project, or retiring)
+    InUse = 14,                // unload: an instance of one of its plug-ins still lives (a project, retiring, a render)
     NotLoaded = 15,            // unload: no file loaded by that path or SHA-256
     AlreadyLoaded = 16,        // load: that path is loaded already (unload it first)
     UnsafeDependency = 17,     // a library it needs, or a search path, would come from outside what was scanned
@@ -106,15 +118,21 @@ public:
     PluginLoadResult load(const std::string& path, PluginFormat format, NativeModuleTrust trust,
                           const std::string& expectedSha256 = {});
     // Removes every plug-in of the file loaded from `pathOrSha256` (the path as load was given it, or the binary's
-    // SHA-256), all or none: refused while any instance of one of them lives. The file closes with the last
-    // instance (here, when none lives).
+    // SHA-256), all or none: refused while any instance of one of them lives, or an offline render holds a Trusted one
+    // lent (API 60). The file closes with the last instance or loan (here, when none lives).
     PluginUnloadResult unload(const std::string& pathOrSha256);
-    // The control thread's pump: every live instance's idle work on the plug-in thread, under the engine's control
-    // lock, then the delay compensation again when a latency changed. Returns how many instances' latency changed.
+    // The control thread's pump: every live instance's idle work on the plug-in thread (without the engine's control
+    // lock), then, when a latency changed, the descriptors' latencies and the delay compensation under that lock,
+    // which the plug-in thread takes only if it is free within a few milliseconds (else the next pump does it): the
+    // pump never holds the lock while it waits for the plug-in thread. A render's (lent) instances are left out.
+    // Returns how many instances' latency changed.
     uint32_t idle();
 
-    // Tests: live instances of every file this loader opened (they may outlive the loader).
+    // Tests only: instances alive of every file this loader opened, a render's (lent) ones included (they may outlive
+    // the loader).
     std::size_t liveInstances() const;
+    // Tests only: the plug-in thread sleeps `ms` before running the task after the next `skipTasks` ones (any loader's).
+    static void stallPluginThreadForTest(int skipTasks, uint32_t ms) noexcept;
 
     struct Impl;
 

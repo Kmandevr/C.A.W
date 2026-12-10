@@ -61,12 +61,18 @@ typedef PluginScan = Future<ComponentScan> Function(String path, {required Plugi
 /// Blocked per file ([trust], keyed by its path and the SHA-256 of the engine's static scan, so a changed file asks
 /// again), what is loaded this session, and the idle pump.
 class PluginLibrary {
-  PluginLibrary({this.load, this.scan, this.idle, this.unload, required this.cache, this.trust, this.roots});
+  PluginLibrary({this.load, this.scan, this.idle, this.unload, this.withhold, required this.cache, this.trust, this.roots}) {
+    // A file the user withdraws (Blocked, or Isolated after Trusted, or forgotten) stops being lent to renders at
+    // once, even to one already submitted but not started (API 60), and leaves [exportable] until it loads again.
+    trust?.onRevoked = _revoked;
+  }
 
   final PluginLoad? load;
   final PluginScan? scan;
   final Future<int> Function()? idle;
   final Future<void> Function(String path)? unload;
+  /// Engine.withholdNativeComponent: stops the live engine lending a plug-in to renders; null in tests without one.
+  final Future<bool> Function(String id)? withhold;
   final PluginCache cache;
   final NativeTrustStore? trust;
 
@@ -77,6 +83,8 @@ class PluginLibrary {
   List<PluginFile> files = const [];
 
   final Map<String, (NativeComponentTrust, List<CachedPlugin>)> _loadedFiles = {};
+  final Map<String, String> _loadedSha = {};  // path -> the SHA-256 its choice was made for ('' when not known)
+  final Set<String> _withheld = {};            // paths withdrawn since they loaded: never lent until loaded again
   final Map<String, Future<PluginLoadResult>> _loading = {};
 
   /// Component id -> the trust its file was loaded under, for every plug-in loaded this session.
@@ -136,6 +144,37 @@ class PluginLibrary {
   }
 
   bool isLoaded(String path) => _loadedFiles.containsKey(path);
+
+  /// The loaded plug-ins an export may borrow from the live engine (API 60's part of the allow-list): those of each
+  /// file loaded this session whose remembered choice for the bytes it loaded is still the trust it loaded under
+  /// (Trusted or Isolated; never one Blocked, changed or forgotten since, which [withhold] withdrew in the engine).
+  /// The engine lends of these only what a render's project names.
+  Set<String> get exportable => {
+        for (final MapEntry(key: path, value: (choice, plugins)) in _loadedFiles.entries)
+          if (!_withheld.contains(path) && _stillChosen(path, choice))
+            for (final p in plugins) p.id,
+      };
+
+  bool _stillChosen(String path, NativeComponentTrust choice) {
+    if (choice == NativeComponentTrust.blocked) return false;
+    final t = trust;
+    if (t == null) return true;  // no store (tests): nothing can change the choice it loaded under
+    final sha = _loadedSha[path] ?? '';
+    return sha.isNotEmpty && t.decide(_trustId(path), sha) == choice;
+  }
+
+  // The trust store heard a withdrawn choice for a plug-in file ('plugin:<path>'): the engine stops lending its
+  // plug-ins.
+  void _revoked(String trustId) {
+    if (!trustId.startsWith('plugin:')) return;
+    final path = trustId.substring('plugin:'.length);
+    final had = _loadedFiles[path];
+    if (had == null) return;
+    _withheld.add(path);
+    for (final p in had.$2) {
+      unawaited(withhold?.call(p.id).catchError((Object _) => false));
+    }
+  }
 
   /// The plug-ins a file loaded this session held.
   List<CachedPlugin> loadedFrom(String path) => _loadedFiles[path]?.$2 ?? const [];
@@ -198,7 +237,7 @@ class PluginLibrary {
       // The engine has it already (loaded before this library knew): what the cache remembers of it stands.
       final known = cache.pluginsOf(file);
       if (known == null || known.isEmpty) return r;
-      _register(file, choice, known);
+      _register(file, choice, known, sha256);
       return _answer(known);
     }
     final changed = (!r.ok && r.error.contains('SHA-256 differs')) ||
@@ -221,14 +260,16 @@ class PluginLibrary {
           CachedPlugin(id: p.id, name: cleanPluginText(p.name), role: cleanPluginText(p.role, max: 32),
               instrument: p.role == 'instrument'),
     ];
-    _register(file, choice, plugins);
+    _register(file, choice, plugins, sha256.isNotEmpty ? sha256 : r.sha256);
     cache.remember(file, plugins);
     unawaited(cache.save().catchError((_) {}));
     return r;
   }
 
-  void _register(PluginFile file, NativeComponentTrust choice, List<CachedPlugin> plugins) {
+  void _register(PluginFile file, NativeComponentTrust choice, List<CachedPlugin> plugins, String sha256) {
     _loadedFiles[file.path] = (choice, plugins);
+    _loadedSha[file.path] = sha256;  // the key the choice was remembered under (the scan's, as given)
+    _withheld.remove(file.path);
     for (final p in plugins) {
       loaded[p.id] = choice;
       problems.remove(p.id);
@@ -411,6 +452,9 @@ extension PluginsOnState on AppState {
     }
   }
 
+  /// The loaded plug-ins an export may borrow ([PluginLibrary.exportable]); none before a library is made.
+  Set<String> get exportablePlugins => _libraries[this]?.exportable ?? const {};
+
   /// Stops the idle pump (the app closes).
   void disposePlugins() => _libraries[this]?.dispose();
 }
@@ -428,6 +472,7 @@ PluginLibrary _deviceLibrary(AppState state) {
     scan: e.scanPlugin,
     idle: e.pluginIdle,
     unload: (path) => e.unloadPlugin(path).then((_) {}, onError: (Object _) {}),
+    withhold: e.withholdNativeComponent,
     cache: cache,
     trust: _LazyTrust(dir),
     roots: () async {

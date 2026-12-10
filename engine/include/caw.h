@@ -263,8 +263,16 @@ extern "C" {
    changes.
    59 (2026-12-10): caw_engine_load_plugin_expect, caw_engine_load_plugin with the SHA-256 the user's choice was
    made for: a plug-in file replaced between its scan and its load is refused before it runs. Nothing else
-   changes. */
-#define CAW_API_VERSION 59
+   changes.
+   60 (2026-12-10): exports play hosted plug-ins (docs/engine.md "Exports and the live engine's components"). No
+   signature changes; what the API 58 calls lend now includes plug-ins loaded with caw_engine_load_plugin, Trusted
+   (the render's instances run in this process, on the loader's plug-in thread for their main-thread calls; the file
+   stays open until the render ends, and caw_engine_unload_plugin of it is refused meanwhile) and Isolated (each render
+   instance in a host of its own, under the exports' cap). caw_engine_withhold_component also takes a plug-in's id:
+   the host must call it when the user Blocks a plug-in file (or changes or forgets its trust), and the allow-list
+   names a plug-in's ids only while its file is trusted. A render playing a component or plug-in withheld meanwhile
+   fails "not loaded" at its next 512-frame chunk. Nothing else changes. */
+#define CAW_API_VERSION 60
 /* The component index that names a layer's native instrument rather than one of its "components". */
 #define CAW_INSTRUMENT_INDEX 0xFFFFFFFFu
 /* A component index with this bit (API version 22) names component (index & ~CAW_NOTE_COMPONENT) of the layer's
@@ -1200,8 +1208,10 @@ CAW_API CawJob* caw_worker_pool_submit_song(CawWorkerPool* pool, const char* pro
    opened again and no trust changes); any other component fails the render with "not loaded". The job never keeps
    the engine: caw_engine_destroy does not wait for it, and a job that starts after the engine's destruction began
    renders with built-ins only. Trusted libraries stay loaded until the render ends; meanwhile
-   caw_engine_unload_component of one of them returns 0, as while a project uses it. Hosted plug-ins
-   (caw_engine_load_plugin) are not lent. */
+   caw_engine_unload_component of one of them returns 0, as while a project uses it. Since API 60 hosted plug-ins
+   (caw_engine_load_plugin) are lent the same way: a Trusted plug-in's file stays open until the render ends
+   (caw_engine_unload_plugin of it is refused meanwhile, CAW_PLUGIN_ERROR_IN_USE), an Isolated one runs each render
+   instance in a host of its own. */
 CAW_API CawJob* caw_worker_pool_submit_render_with_engine(CawWorkerPool* pool, CawEngine* engine,
                                                           const char* const* component_ids, int32_t component_count,
                                                           const char* project_json, const CawRenderOptions* options,
@@ -1210,11 +1220,14 @@ CAW_API CawJob* caw_worker_pool_submit_song_with_engine(CawWorkerPool* pool, Caw
                                                         const char* const* component_ids, int32_t component_count,
                                                         const char* project_json, const char* request_json,
                                                         int32_t priority);
-/* API 58: the user withdrew loaded component component_id (Blocked it, or changed or forgot its trust). It is never
+/* API 58: the user withdrew loaded component component_id (Blocked it, or changed or forgot its trust; since API 60
+   also a hosted plug-in's id, for each plug-in of a file the user Blocked). It is never
    lent again (a job that starts later fails "not loaded" even if its allow-list names it), and a render that borrowed
-   it before makes no new instance of it (its next build fails "not loaded"). The live engine keeps it loaded for
+   it before makes no new instance of it (its next build fails "not loaded"); since API 60 a render already playing it
+   stops at its next 512-frame chunk and fails "not loaded" too. The live engine keeps it loaded for
    the instances its project plays; a load of it again (replace) makes it lendable. Unloading a component withdraws
-   it the same way. Returns 1 when a loaded component has that id, else 0. */
+   it the same way (and so does caw_engine_unload_plugin). Returns 1 when a loaded component or plug-in has that id,
+   else 0. */
 CAW_API int32_t caw_engine_withhold_component(CawEngine* e, const char* component_id);
 
 /* ---- API version 18 (WP-J; docs/engine.md "Audio assets", "Audio clips", "Sampler", "Audio input and recording").
