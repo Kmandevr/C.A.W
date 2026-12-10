@@ -56,8 +56,8 @@ class TrustRow {
 }
 
 /// Asks Isolated / Trusted / Blocked for [name]. Rows come from [scan] when there is a build, else from what its
-/// manifest [declared]. A blocked scan explains why and offers no Trusted. Isolated is shown but can't be chosen
-/// until a separate-process host exists. Null: closed without a choice.
+/// manifest [declared]. A blocked scan explains why and offers neither Trusted nor Isolated (the engine scans an
+/// Isolated load as it does a Trusted one). Null: closed without a choice.
 Future<NativeComponentTrust?> showNativeTrustSheet(BuildContext context,
         {required String name, ComponentScan? scan, List<CapabilityDeclaration> declared = const []}) =>
     showDialogOrSheet<NativeComponentTrust>(
@@ -84,8 +84,8 @@ Future<void> askNativeTrust(BuildContext context, AppState state, CppComponentDo
   if (!context.mounted) return;
   final name = component.name.isEmpty ? component.componentId : component.name;
   final choice = await showNativeTrustSheet(context, name: name, scan: scan, declared: declared);
-  if (choice == null || choice == NativeComponentTrust.isolated) return;
-  await state.decideNativeTrust(component, trust: choice == NativeComponentTrust.trusted);
+  if (choice == null) return;
+  await state.decideNativeTrust(component, trust: choice);
 }
 
 class NativeTrustSheet extends StatelessWidget {
@@ -142,8 +142,12 @@ class NativeTrustSheet extends StatelessWidget {
       ]),
       actions: [
         Tooltip(
-          message: CapabilityText.isolatedLater,
-          child: OutlinedButton(key: const ValueKey('trust-isolated'), onPressed: null, child: const Text('Isolated')),
+          message: CapabilityText.isolatedTip,
+          child: OutlinedButton(
+            key: const ValueKey('trust-isolated'),
+            onPressed: blocked ? null : () => choose(NativeComponentTrust.isolated),
+            child: const Text('Isolated'),
+          ),
         ),
         if (!blocked)
           FilledButton(

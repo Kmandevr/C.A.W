@@ -206,6 +206,7 @@ bool moduleIsFile(HMODULE module, HANDLE held) {
 // handle's final path on Windows (the handle denies writers, renames and deletes), the path elsewhere.
 std::string loadPathOf(const ComponentFile& file, const std::string& path) {
 #if defined(_WIN32)
+    (void)path;
     const std::wstring w = finalPath(file.handle);
     return w.empty() ? std::string() : utf8(w);
 #elif defined(__linux__) && !defined(__ANDROID__)

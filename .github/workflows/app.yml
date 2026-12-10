@@ -415,6 +415,10 @@ jobs:
             --dart-define=CAW_COLLAB=true --android-project-arg=hubCertSha256="$HUB_CERT_SHA256"
           ccache --show-stats || true
           mv build/app/outputs/flutter-apk/app-github-release.apk "$GITHUB_WORKSPACE/caw-android.apk"
+          # The isolated plug-in host (Isolated trust for components and plug-ins) must ship beside libcaw.so.
+          if ! unzip -l "$GITHUB_WORKSPACE/caw-android.apk" | grep -q 'lib/arm64-v8a/libcaw_plugin_host.so'; then
+            echo "::error::the isolated plug-in host is not in the APK (lib/arm64-v8a/libcaw_plugin_host.so): Isolated would fail"; exit 1
+          fi
           if [ -n "${CAW_TUNNEL_PACKAGE:-}" ] && ! unzip -l "$GITHUB_WORKSPACE/caw-android.apk" | grep -q 'lib/arm64-v8a/libcloudflared.so'; then
             echo "::error::cloudflared was built but is not in the APK (lib/arm64-v8a/libcloudflared.so)"; exit 1
           fi
@@ -552,6 +556,10 @@ jobs:
             --dart-define=CAW_RELAY_URL="$env:CAW_RELAY_URL" --dart-define=CAW_APP_KEY="$env:CAW_APP_KEY" `
             --dart-define=CAW_BUILD="$($env:GITHUB_SHA.Substring(0, 12))" `
             --dart-define=CAW_COLLAB=true
+          # The isolated plug-in host (Isolated trust for components and plug-ins) must ship beside caw.dll.
+          if (-not (Test-Path build/windows/x64/runner/Release/caw_plugin_host.exe)) {
+            throw "the isolated plug-in host is not in the Windows app (caw_plugin_host.exe beside caw.dll): Isolated would fail"
+          }
       # The official cloudflared build for the AI connector's public tunnel, beside caw.exe
       # (lib/platform/tunnel_binary.dart), checked by SHA-256 and cached by version.
       - name: Restore cloudflared for Windows

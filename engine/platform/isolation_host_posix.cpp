@@ -24,6 +24,9 @@
 #if defined(__linux__) || defined(__ANDROID__)
 #include <sys/prctl.h>
 #include <sys/syscall.h>
+#if defined(__ANDROID__)
+#include <android/api-level.h>
+#endif
 #endif
 
 namespace caw::isolation {
@@ -189,6 +192,29 @@ constexpr long kCloseRange = SYS_close_range;
 constexpr long kCloseRange = 436;
 #endif
 
+// Which of those system calls this process may make. On Android the app's seccomp filter kills the process
+// (SIGSYS) on a call it does not allow, and it allows these only from a release on: [Fact, AOSP bionic libc/
+// SECCOMP_*_COMMON.TXT and SYSCALLS.TXT on the android11..14-release branches, read 2026-12-10] pidfd_open from
+// Android 11 (API 30), pidfd_send_signal from 12 (31), close_range from 13 (33). Elsewhere a kernel without one
+// answers ENOSYS and the fallbacks (the /proc/self/fd listing, kill) run. Read once, before any fork: the child
+// calls only async-signal-safe functions.
+struct SyscallsAllowed {
+    bool pidfdOpen = true, pidfdSendSignal = true, closeRange = true;
+};
+const SyscallsAllowed& syscallsAllowed() {
+    static const SyscallsAllowed allowed = [] {
+        SyscallsAllowed a;
+#if defined(__ANDROID__)
+        const int level = android_get_device_api_level();  // -1 when unknown: none of them
+        a.pidfdOpen = level >= 30;
+        a.pidfdSendSignal = level >= 31;
+        a.closeRange = level >= 33;
+#endif
+        return a;
+    }();
+    return allowed;
+}
+
 // One getdents64 record (linux_dirent64), read field by field from the buffer.
 struct Dirent64Head {
     uint64_t ino;
@@ -265,6 +291,9 @@ bool HostProcess::start(const std::string& path, const std::vector<std::string>&
     if (::getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur != RLIM_INFINITY && lim.rlim_cur < 1048576)
         maxFd = static_cast<int>(lim.rlim_cur);
     const bool forceList = gForceFdList.load(std::memory_order_relaxed);
+#if defined(__linux__) || defined(__ANDROID__)
+    const bool closeRangeAllowed = syscallsAllowed().closeRange;
+#endif
     int dirFd = -1;
 #if defined(__linux__) || defined(__ANDROID__)
     dirFd = ::open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -294,7 +323,8 @@ bool HostProcess::start(const std::string& path, const std::vector<std::string>&
             if (::dup2(moved[i], 3 + i) < 0) ::_exit(126);  // dup2 clears close-on-exec on the new descriptor
         bool closed = false;
 #if defined(__linux__) || defined(__ANDROID__)
-        if (!forceList) closed = ::syscall(kCloseRange, static_cast<unsigned>(firstFree), ~0u, 0u) == 0;
+        if (!forceList && closeRangeAllowed)
+            closed = ::syscall(kCloseRange, static_cast<unsigned>(firstFree), ~0u, 0u) == 0;
         if (!closed) closed = closeListed(dirFd, firstFree);
 #else
         (void)forceList;
@@ -322,7 +352,7 @@ bool HostProcess::start(const std::string& path, const std::vector<std::string>&
     exitCode_ = -1;
 #if defined(__linux__) || defined(__ANDROID__)
     // Ours until reaped, so the id cannot be reused before this; the pidfd keeps naming this process after that too.
-    pidfd_ = static_cast<int>(::syscall(kPidfdOpen, pid, 0));
+    pidfd_ = syscallsAllowed().pidfdOpen ? static_cast<int>(::syscall(kPidfdOpen, pid, 0)) : -1;
     if (pidfd_ >= 0) ::fcntl(pidfd_, F_SETFD, FD_CLOEXEC);
 #endif
     return true;
@@ -353,7 +383,9 @@ bool HostProcess::running() noexcept {
 void HostProcess::kill() noexcept {
     if (!started_ || reaped_) return;
 #if defined(__linux__) || defined(__ANDROID__)
-    if (pidfd_ >= 0 && ::syscall(kPidfdSendSignal, pidfd_, SIGKILL, nullptr, 0u) == 0) return;
+    if (pidfd_ >= 0 && syscallsAllowed().pidfdSendSignal &&
+        ::syscall(kPidfdSendSignal, pidfd_, SIGKILL, nullptr, 0u) == 0)
+        return;
 #endif
     ::kill(static_cast<pid_t>(pid_), SIGKILL);
 }

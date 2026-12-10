@@ -158,7 +158,14 @@ ResolvedBinary resolvePluginBinary(const std::string& path, Kind kind, const Pla
     const std::string stem = name.substr(0, name.size() - 5);
     if (stem.empty()) return refuse("the bundle has no name before .vst3");
     const std::string arch = vst3ArchFolder(platform);
-    if (arch.empty()) return refuse("this build of C.A.W hosts no VST3 plug-ins on this platform");
+    if (arch.empty()) {
+#if defined(__ANDROID__)
+        return refuse("VST3 has no Android plug-in format (Steinberg's bundle layout names Windows, macOS and Linux "
+                      "folders only), so no VST3 plug-in can load on Android");
+#else
+        return refuse("this build of C.A.W hosts no VST3 plug-ins on this platform");
+#endif
+    }
     const fs::path contents = given / "Contents";
     const Entry ce = entryType(contents);
     if (ce == Entry::Link) return refuse("the bundle's Contents folder is a symbolic link");

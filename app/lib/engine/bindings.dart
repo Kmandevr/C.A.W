@@ -10,6 +10,11 @@ const int cawApiVersion = 58;  // must equal CAW_API_VERSION in engine/include/c
 const int cawLoadLegacyGrace = 1;
 const int cawScanPlugin = 2;
 
+/// The plug-in format flag of caw_engine_scan_plugin and caw_engine_load_plugin (API 57): CAW_SCAN_CLAP (the .clap
+/// file) or CAW_SCAN_VST3 (the .vst3 bundle folder).
+const int cawScanClap = 2;
+const int cawScanVst3 = 4;
+
 /// The load error code of a component the pre-load scan blocked (CAW_LOAD_ERROR_SCAN_BLOCKED).
 const int cawLoadErrorScanBlocked = 11;
 
@@ -343,6 +348,15 @@ class Bindings {
         unloadComponent = lib.lookupFunction<
             Int32 Function(Pointer<Void>, Pointer<Utf8>),
             int Function(Pointer<Void>, Pointer<Utf8>)>('caw_engine_unload_component'),
+        // API 57: third-party CLAP and VST3 plug-ins, under the user's explicit trust (caw.h).
+        scanPlugin = lib.lookupFunction<Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Uint32),
+            Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int)>('caw_engine_scan_plugin'),
+        loadPlugin = lib.lookupFunction<Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Int32, Uint32),
+            Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int, int)>('caw_engine_load_plugin'),
+        unloadPlugin = lib.lookupFunction<Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>),
+            Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>)>('caw_engine_unload_plugin'),
+        pluginIdle = lib.lookupFunction<Int32 Function(Pointer<Void>), int Function(Pointer<Void>)>(
+            'caw_engine_plugin_idle'),
         // API 58: the user withdrew a loaded component; the engine lends it to no render again.
         withholdComponent = lib.lookupFunction<
             Int32 Function(Pointer<Void>, Pointer<Utf8>),
@@ -701,6 +715,11 @@ class Bindings {
   final Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, int) scanComponent;
   final int Function(Pointer<Void>, Pointer<Utf8>) unloadComponent;
   final int Function(Pointer<Void>, Pointer<Utf8>) withholdComponent;
+  /// caw_engine_scan_plugin, caw_engine_load_plugin, caw_engine_unload_plugin and caw_engine_plugin_idle (API 57).
+  final Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int) scanPlugin;
+  final Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, int, int) loadPlugin;
+  final Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>) unloadPlugin;
+  final int Function(Pointer<Void>) pluginIdle;
   final Pointer<Utf8> Function(Pointer<Void>) components;
   final int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, double) setComponentParam;
   /// caw_engine_set_shedding (API 51).

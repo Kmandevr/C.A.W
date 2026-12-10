@@ -48,6 +48,10 @@ thread_local std::chrono::steady_clock::time_point tBudgetEnd;
 
 #ifdef _WIN32
 constexpr const char* kHostName = "caw_plugin_host.exe";
+#elif defined(__ANDROID__)
+// Android extracts only lib*.so files from the APK into the native library folder beside libcaw.so, and that folder is
+// the one an app targeting API 29+ may exec from (engine/CMakeLists.txt packs the host under this name).
+constexpr const char* kHostName = "libcaw_plugin_host.so";
 #else
 constexpr const char* kHostName = "caw_plugin_host";
 #endif
@@ -193,8 +197,8 @@ std::string usableHost(ModuleLoadError* code, std::string* error, const char* wh
     std::error_code ec;
     if (hostPath.empty() || !std::filesystem::is_regular_file(utf8Path(hostPath), ec)) {
         *code = ModuleLoadError::IsolationUnavailable;
-        *error = std::string("Isolated native execution is not available: the isolated host program (caw_plugin_host) "
-                             "is missing beside the engine; choose Trusted explicitly or keep the ") + what + " Blocked.";
+        *error = std::string("Isolated native execution is not available: the isolated host program (") + kHostName +
+                 ") is missing beside the engine; choose Trusted explicitly or keep the " + what + " Blocked.";
         return {};
     }
     std::string why;
@@ -550,10 +554,11 @@ bool IsolatedModuleProcessor::waitForHostsForTest(uint32_t timeoutMs) {
     for (IsolatedModuleProcessor* p : liveForTest()) {
         IsolatedProcessor* h = p->host_.get();
         if (!h) continue;
-        // Answered: the answer waits in ring 1, or the block's own process() already took it (a quick host).
+        // Answered: the last block's answer waits in ring 1, or its own process() already took it (a quick host).
+        // Not merely "an answer is waiting": a slow host (sanitizers, a busy machine) may have answered only older
+        // blocks, and the test's next callback would then miss the rest.
         const AudioSide& x = h->exchange();
-        while (h->state() == HostState::Running && x.lastBlockSent() && !x.answerReady() &&
-               x.answered() < x.stats().blocks.load(std::memory_order_relaxed)) {
+        while (h->state() == HostState::Running && x.lastBlockSent() && !x.lastBlockAnswered()) {
             if (std::chrono::steady_clock::now() > deadline) return false;
             std::this_thread::sleep_for(std::chrono::microseconds(20));
         }

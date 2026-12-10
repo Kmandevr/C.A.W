@@ -64,6 +64,54 @@ class NativeComponentLoadResult {
       );
 }
 
+/// A third-party plug-in file's format (API 57): a `.clap` file or a `.vst3` bundle folder.
+enum PluginFormat {
+  clap(cawScanClap),
+  vst3(cawScanVst3);
+
+  const PluginFormat(this.nativeFlag);
+  final int nativeFlag;
+}
+
+/// One plug-in a loaded file registered: its component id (a CLAP plug-in's own id, "vst3." and a VST3 class id),
+/// name, role ("instrument", "effect", "analyzer", "utility"), format and latency in frames.
+class LoadedPlugin {
+  const LoadedPlugin({required this.id, required this.name, required this.role, required this.format, this.latency = 0});
+  final String id, name, role, format;
+  final int latency;
+}
+
+/// caw_engine_load_plugin's answer (API 57): every plug-in of the file registered, or none and why.
+class PluginLoadResult {
+  const PluginLoadResult({required this.ok, this.error = '', this.errorCode = 0, this.sha256 = '', this.scanVerdict = '',
+      this.plugins = const [], this.skipped = const []});
+  final bool ok;
+  final String error;
+  final int errorCode;  // CAW_PLUGIN_ERROR_* (caw.h)
+  final String sha256, scanVerdict;
+  final List<LoadedPlugin> plugins;
+  final List<String> skipped;
+
+  static PluginLoadResult fromJson(Map<String, dynamic> j) => PluginLoadResult(
+        ok: j['ok'] == true,
+        error: j['error'] is String ? j['error'] as String : '',
+        errorCode: (j['errorCode'] as num?)?.toInt() ?? 0,
+        sha256: j['sha256'] is String ? j['sha256'] as String : '',
+        scanVerdict: j['scan_verdict'] is String ? j['scan_verdict'] as String : '',
+        plugins: [
+          for (final p in (j['plugins'] as List? ?? const []).whereType<Map<String, dynamic>>())
+            LoadedPlugin(
+              id: p['id'] is String ? p['id'] as String : '',
+              name: p['name'] is String ? p['name'] as String : '',
+              role: p['role'] is String ? p['role'] as String : '',
+              format: p['format'] is String ? p['format'] as String : '',
+              latency: (p['latency'] as num?)?.toInt() ?? 0,
+            ),
+        ],
+        skipped: (j['skipped'] as List? ?? const []).whereType<String>().toList(),
+      );
+}
+
 /// A layer's per-note FX slots (caw_engine_note_fx_stats, API 22).
 class NoteFxStats {
   const NoteFxStats({required this.voices, required this.budget, required this.active, required this.activeMask,
@@ -610,6 +658,57 @@ class Engine implements TempoEngine, MidiSenderHost, MidiClockEngine {
     });
     return done.future;
   }
+
+  /// Runs [work] (given the engine's address) in order with the native loads, unloads and listings.
+  Future<T> _queuedNative<T>(Future<T> Function(int engineAddress) work) {
+    if (_disposed) return Future.error(StateError('engine is disposed'));
+    _pendingNativeOps++;
+    final done = Completer<T>();
+    final engineAddress = _handle.address;
+    _queue = _queue.then((_) async {
+      try {
+        done.complete(await work(engineAddress));
+      } catch (error, stack) {
+        done.completeError(error, stack);
+      } finally {
+        _pendingNativeOps--;
+        if (_destroyRequested && _pendingNativeOps == 0) _destroyNative();
+      }
+    });
+    return done.future;
+  }
+
+  /// Loads a third-party CLAP (`.clap`) or VST3 (`.vst3` bundle) plug-in file under the user's explicit [trust]
+  /// (API 57; there is no default): Blocked reads nothing, Isolated runs its plug-ins in the separate
+  /// caw_plugin_host process, Trusted in this one. Every plug-in in the file registers as a component a project names
+  /// by [LoadedPlugin.id]. Off the UI isolate, in order with the component loads. While plug-ins are loaded, call
+  /// [pluginIdle] every 50-100 ms.
+  Future<PluginLoadResult> loadPlugin(String path, {required PluginFormat format, required NativeComponentTrust trust}) {
+    if (Platform.isIOS) {
+      return Future.value(const PluginLoadResult(ok: false, error: 'Plug-ins are not supported on iOS.', errorCode: -1));
+    }
+    final flag = format.nativeFlag, level = trust.nativeValue;
+    return _queuedNative((address) async =>
+        PluginLoadResult.fromJson(jsonDecode(await _loadPluginOffThread(address, path, level, flag)) as Map<String, dynamic>));
+  }
+
+  /// The static scan of a plug-in file (nothing of it runs), for the trust sheet. Off the UI isolate.
+  Future<ComponentScan> scanPlugin(String path, {required PluginFormat format}) {
+    final flag = format.nativeFlag;
+    return Isolate.run(() => _pluginJson((b, p) => b.scanPlugin(nullptr, p, flag), path))
+        .then(ComponentScan.fromJsonText);
+  }
+
+  /// Removes every plug-in of a loaded file (by the path it was loaded from, or its SHA-256): refused while a
+  /// project still plays one. JSON {"ok","error","errorCode","removed":[ids]}.
+  Future<Map<String, dynamic>> unloadPlugin(String pathOrSha256) =>
+      _queuedNative((address) => Isolate.run(() => jsonDecode(
+          _pluginJson((b, p) => b.unloadPlugin(Pointer<Void>.fromAddress(address), p), pathOrSha256)) as Map<String, dynamic>));
+
+  /// The plug-ins' control-thread pump (API 57): each live plug-in's idle work and, when one reported a new latency,
+  /// the delay compensation again. How many plug-ins' latency changed; -1 in an engine without plug-in hosting.
+  Future<int> pluginIdle() =>
+      _queuedNative((address) => Isolate.run(() => Bindings.instance.pluginIdle(Pointer<Void>.fromAddress(address))));
 
   /// The descriptors of the loaded native components (ports, parameters with choices and capability
   /// flags, UI controls). Runs off the UI isolate, in order with loads and unloads.
@@ -1569,6 +1668,21 @@ Future<String> _loadComponentOffThread(
         calloc.free(id);
       }
     });
+
+Future<String> _loadPluginOffThread(int engineAddress, String path, int trust, int format) => Isolate.run(() =>
+    _pluginJson((b, p) => b.loadPlugin(Pointer<Void>.fromAddress(engineAddress), p, trust, format), path));
+
+// A plug-in call that takes a path and answers JSON (freed here).
+String _pluginJson(Pointer<Utf8> Function(Bindings b, Pointer<Utf8> path) call, String path) {
+  final b = Bindings.instance;
+  final r = _withUtf8(path, (p) => call(b, p));
+  if (r == nullptr) throw StateError('the plug-in call returned no result');
+  try {
+    return r.toDartString();
+  } finally {
+    b.free(r);
+  }
+}
 
 // The one place that asks the engine for legacy grace. [sha256] is the file's hash as the user trusted it; the
 // engine checks the file itself, and (from its security fix) is to take this hash too and refuse grace on a

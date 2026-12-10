@@ -96,14 +96,19 @@ if(CAW_ENGINE_CLANG_CL)
     BUILD_ALWAYS ON  # its own build decides what changed in engine/
     INSTALL_COMMAND ""
     BUILD_BYPRODUCTS "${CAW_ENGINE_BUILD_DIR}/Release/caw.dll" "${CAW_ENGINE_BUILD_DIR}/Debug/caw.dll"
+      "${CAW_ENGINE_BUILD_DIR}/Release/caw_plugin_host.exe" "${CAW_ENGINE_BUILD_DIR}/Debug/caw_plugin_host.exe"
   )
   add_dependencies(${BINARY_NAME} caw_engine_clang_cl)
+  # caw_plugin_host.exe: the isolated host the engine starts for Isolated components and plug-ins, found beside
+  # caw.dll (engine/CMakeLists.txt builds it with caw_engine).
   install(FILES "${CAW_ENGINE_BUILD_DIR}/${CAW_ENGINE_CONFIG}/caw.dll"
+    "${CAW_ENGINE_BUILD_DIR}/${CAW_ENGINE_CONFIG}/caw_plugin_host.exe"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 else()
   set(CAW_TOOLS OFF CACHE BOOL "" FORCE)
   add_subdirectory("${CAW_ENGINE_DIR}" caw_engine)
   install(TARGETS caw_engine RUNTIME DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+  install(TARGETS caw_plugin_host RUNTIME DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 endif()
 
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"

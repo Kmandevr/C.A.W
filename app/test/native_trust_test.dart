@@ -33,6 +33,18 @@ void main() {
     expect(heard, ['org.x.a', 'org.x.a']);
     store.remember('org.x.a', 'fp', NativeComponentTrust.trusted);  // forgotten -> Trusted
     expect(heard, ['org.x.a', 'org.x.a']);
+    // Trusted -> Isolated takes in-process trust away; Isolated -> Trusted and a first Isolated don't.
+    store.remember('org.x.a', 'fp', NativeComponentTrust.isolated);
+    expect(heard, ['org.x.a', 'org.x.a', 'org.x.a']);
+    store.remember('org.x.a', 'fp', NativeComponentTrust.trusted);
+    store.remember('org.x.b', 'fp', NativeComponentTrust.isolated);
+    expect(heard, hasLength(3));
+    // A withdrawn choice asks again and is heard; withdrawing nothing is not.
+    store.withdraw('org.x.b', 'fp');
+    expect(store.decide('org.x.b', 'fp'), isNull);
+    expect(heard.last, 'org.x.b');
+    store.withdraw('org.x.b', 'fp');
+    expect(heard, hasLength(4));
   });
 
   test('own sources are trusted, others ask once per exact version, and choices survive a restart', () async {
@@ -59,6 +71,23 @@ void main() {
     expect(again.decide('org.alex.fuzz', NativeTrustStore.sourceFingerprint(shared)), isNull);
     again.forget('org.alex.fuzz');
     expect(again.decide('org.alex.fuzz', fingerprint), isNull);
+  });
+
+  test('an Isolated choice is remembered for its exact code and survives a restart', () async {
+    final dir = await Directory.systemTemp.createTemp('caw-trust');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = NativeTrustStore(File('${dir.path}/trust.json'));
+    await store.load();
+    final shared = CppComponentDoc(id: 'b', name: 'Fuzz', componentId: 'org.alex.fuzz', files: {'src/f.cpp': 'int y;'});
+    final fingerprint = NativeTrustStore.sourceFingerprint(shared);
+    var revoked = 0;
+    store.onRevoked = (_) => revoked++;
+    store.remember('org.alex.fuzz', fingerprint, NativeComponentTrust.isolated);
+    expect(revoked, 0, reason: 'Isolated takes no trust away');
+    await store.save();
+    final again = NativeTrustStore(File('${dir.path}/trust.json'));
+    await again.load();
+    expect(again.decide('org.alex.fuzz', fingerprint), NativeComponentTrust.isolated);
   });
 
   test('a store from before 1.0.7 (no "scan" marker) is migrated once; a new store never grants grace', () async {

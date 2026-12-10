@@ -367,8 +367,9 @@ CAW_API void caw_engine_destroy(CawEngine* e);
    entry per pattern module ({"ok", "kind":"pattern", "error", "line", "col", "notes", ...; docs/engine.md}). */
 CAW_API char* caw_engine_set_project(CawEngine* e, const char* project_json);
 /* Native component loading is never implied by a successful build. The caller must pass an explicit
-   per-component trust level (and per-file for plug-ins, caw_engine_load_plugin). Isolated is rejected until a
-   separate-process audio host exists. */
+   per-component trust level (and per-file for plug-ins, caw_engine_load_plugin). Isolated runs it in the separate
+   caw_plugin_host process beside the engine (a crash boundary, not a sandbox); it is refused with a message naming
+   why where that host cannot run. */
 enum { CAW_NATIVE_TRUST_BLOCKED = 0, CAW_NATIVE_TRUST_ISOLATED = 1, CAW_NATIVE_TRUST_TRUSTED = 2 };
 CAW_API char* caw_engine_load_component(CawEngine* e, const char* library_path,
                                         const char* expected_component_id, int32_t trust_level);
@@ -417,7 +418,8 @@ CAW_API int32_t caw_engine_unload_component(CawEngine* e, const char* component_
    ...). e may be NULL. */
 CAW_API char* caw_engine_scan_plugin(CawEngine* e, const char* path, uint32_t flags);
 /* Loads a plug-in file under the trust the user gave it (CAW_NATIVE_TRUST_*; there is no default): Blocked reads
-   nothing; Isolated is refused (CAW_PLUGIN_ERROR_ISOLATION_UNAVAILABLE) until the isolated host is wired; Trusted
+   nothing; Isolated runs every plug-in of the file in caw_plugin_host (CAW_PLUGIN_ERROR_ISOLATION_UNAVAILABLE,
+   with the reason, where that host cannot run); Trusted
    reads every file the plug-in loads through a handle kept open, scans those bytes with the third-party profile
    and refuses a blocking verdict before anything of the file runs, then opens it from the same handle and registers
    every plug-in in it under that trust, all or none. Ids: a CLAP plug-in's own id (refused in the org.caw.

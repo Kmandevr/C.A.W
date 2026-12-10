@@ -1,5 +1,6 @@
 // Foreign registrations (a hosted plug-in's processor, made by its loader): create, listing, unload, refusals, projects; the plug-in C API's answers.
 #include <cmath>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -246,7 +247,10 @@ TEST(foreign_registration_plays_in_a_project_naming_its_id) {
 }
 
 // API 57: the plug-in loader's C API. Without plug-in hosting (CAW_PLUGIN_HOSTING) every call answers that it is
-// unavailable; with it, the trust is checked before the file is read (the loader's own tests: plugin_loader_test.cpp).
+// unavailable; with it, the trust is checked before the file is read (the loader's own tests: plugin_loader_test.cpp),
+// and Isolated is unavailable only in a build without the isolated host (CAW_ISOLATED_HOST, on by default: then a
+// missing file fails as a file, never as "Isolated is not part of this build"). That proves the option is compiled
+// in, not that the host is found (the file is read first): isolated_module_test.cpp starts the real host.
 TEST(plugin_c_api_answers_unavailable_without_hosting_and_checks_the_trust_first) {
     CawEngine* e = caw_engine_create(48000);
     CHECK(e != nullptr);
@@ -262,7 +266,12 @@ TEST(plugin_c_api_answers_unavailable_without_hosting_and_checks_the_trust_first
     const std::string unload = take(caw_engine_unload_plugin(e, "/no/such.clap"));
 #if CAW_PLUGIN_LOADER
     CHECK(blocked.find("\"errorCode\":1") != std::string::npos);
+#if CAW_ISOLATED_HOST
+    CHECK(isolated.find("\"errorCode\":4,") != std::string::npos);  // LoadFailed: the file itself
+    CHECK(isolated.find("could not read the plug-in") != std::string::npos);
+#else
     CHECK(isolated.find("\"errorCode\":2") != std::string::npos);
+#endif
     CHECK(unload.find("\"errorCode\":15") != std::string::npos);
     CHECK_EQ(caw_engine_plugin_idle(e), 0);
 #else
@@ -279,6 +288,29 @@ TEST(plugin_c_api_answers_unavailable_without_hosting_and_checks_the_trust_first
     CHECK(both.find("CAW_SCAN_CLAP or CAW_SCAN_VST3") != std::string::npos);
     caw_engine_destroy(e);
 }
+
+#if CAW_PLUGIN_LOADER && CAW_ISOLATED_HOST && defined(CAW_LOADER_FIXTURE)
+// The same C API with a real .clap file (the loader's fixture) under Isolated: the host beside the engine starts and
+// lists the file's two plug-ins (which the missing-file check above cannot show: the file is read first); it unloads
+// by path.
+TEST(plugin_c_api_isolated_starts_the_host_for_a_real_file) {
+    CawEngine* e = caw_engine_create(48000);
+    CHECK(e != nullptr);
+    if (!e) return;
+    auto take = [](char* s) {
+        std::string out = s ? s : "";
+        caw_free(s);
+        return out;
+    };
+    const std::string loaded = take(caw_engine_load_plugin(e, CAW_LOADER_FIXTURE, CAW_NATIVE_TRUST_ISOLATED, CAW_SCAN_CLAP));
+    CHECK(loaded.find("\"ok\":true") != std::string::npos);
+    CHECK(loaded.find("org.example.caw-loader.gain") != std::string::npos);
+    CHECK(loaded.find("org.example.caw-loader.invert") != std::string::npos);
+    if (loaded.find("\"ok\":true") == std::string::npos) std::fprintf(stderr, "isolated C API load: %s\n", loaded.c_str());
+    CHECK(take(caw_engine_unload_plugin(e, CAW_LOADER_FIXTURE)).find("\"ok\":true") != std::string::npos);
+    caw_engine_destroy(e);
+}
+#endif
 
 // A hosted plug-in's foreign entry is never lent to a render (its loader's thread and latency updates belong to its
 // own engine), even when asked for by id, and a registry never borrows one.

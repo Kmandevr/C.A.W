@@ -1,7 +1,7 @@
 ---
 title: Task 1 UI implementation handoff
 summary: Current UI implementation pointer and verified outstanding workflow gaps; no stale branch or CI snapshot.
-updated: 2026-12-09
+updated: 2026-12-10
 covers: [app/lib/ui/, app/lib/model/cpp_component.dart, app/lib/model/project.dart, app/test/project_test.dart]
 ---
 
@@ -16,7 +16,7 @@ The Flutter app has three sections, Build, Files and Arrange (the mixer and auto
 The app reference [App](app.md) is the authoritative inventory of implemented screens and behavior. The [UI design](ui.md) describes the design direction and current editor state. The ordered work sequence is planned privately.
 
 Implemented UI/workflow foundations include:
-- Build: C++ effects and instruments in a code editor (checks, completion, the Library), patterns, a plug-in page per component (Write → Build → Test → Export: the test suite, CLAP/VST3 plug-in projects, sample packs; and its Needs, the capabilities it declares), the trust sheet with the pre-load scan's findings and the plug-in benchmark beside ▶ Build (checks, the code's own sections, curves; it needs the engine's C API 30 or later).
+- Build: C++ effects and instruments in a code editor (checks, completion, the Library), patterns, a plug-in page per component (Write → Build → Test → Export: the test suite, CLAP/VST3 plug-in projects, sample packs; and its Needs, the capabilities it declares), the trust sheet (Blocked, Isolated or Trusted) with the pre-load scan's findings and the plug-in benchmark beside ▶ Build (checks, the code's own sections, curves; it needs the engine's C API 30 or later).
 - Device pages for every 1.1.0 effect mode (the owner-approved device UI plan): Drive's Amp, Pedal and Bands, Bitwise, Tape, Reverse and Multi-tap delays, the new reverbs, Cab, the Compressor's Up and Bus, the Gate's Expand and Pedal gate, the Ducker's Level and Carve, Linear, Match and Wah, Meters, Lo-fi and Phase align; Pitch's Harmonizer and Octaver, Glint, Mimic, Preen and Hush have no page yet. Timber's page (2026-11-20) has the piano's Mode (Classic, Simulated), Quality and Noise in its existing choice and knob rows.
 - Rook (Drums) 1.1.3: the kit's kind up front (Synth, Produced and Acoustic cards over the pads), a Randomness knob, the kit tools in a KIT TOOLS card; the Acoustic pieces' settings have no screens of their own yet ([app](app.md)).
 - Piano roll and drum grid, including note stretching from either end, snapping of notes and every curve to a time and value grid, note-expression editing, lane curves, pattern generators, multi-selection and MIDI pattern file import/export.

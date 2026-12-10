@@ -196,6 +196,71 @@ void main() {
     expect(manager.exportable(project), {'org.me.delay'});
   });
 
+  test('an Isolated choice loads the component Isolated; changing it to Trusted loads it again', () async {
+    final trusts = <NativeComponentTrust>[];
+    final m = NativeComponentManager(trust: trust, cacheFile: manager.cacheFile, build: manager.build,
+        load: ({required artifactPath, required expectedComponentId, required trust, bool reload = false, String? legacyGraceSha256}) async {
+      trusts.add(trust);
+      return NativeComponentLoadResult(ok: true, componentId: expectedComponentId);
+    });
+    final theirs = component('fuzz', 'int b;');
+    final fp = NativeTrustStore.sourceFingerprint(theirs);
+    final project = ProjectDoc(id: 'p', name: 'P', bpm: 120, cppComponents: [theirs]);
+    trust.remember('org.me.fuzz', fp, NativeComponentTrust.isolated);
+    expect((await m.prepare(project)).loaded, ['org.me.fuzz']);
+    expect(trusts, [NativeComponentTrust.isolated]);
+    expect(m.exportable(project), {'org.me.fuzz'}, reason: 'the engine lends Isolated components to exports (API 58)');
+    await m.prepare(project);
+    expect(trusts, hasLength(1), reason: 'loaded under the trust it has: not again');
+    trust.remember('org.me.fuzz', fp, NativeComponentTrust.trusted);
+    expect(m.exportable(project), isEmpty, reason: 'loaded Isolated, now Trusted: not what the engine has');
+    await m.prepare(project);
+    expect(trusts, [NativeComponentTrust.isolated, NativeComponentTrust.trusted]);
+    expect(m.exportable(project), {'org.me.fuzz'});
+  });
+
+  test('Trusted to Isolated stops the in-process load at once; an Isolated load that fails is asked again', () async {
+    var isolatedFails = true;
+    final m = NativeComponentManager(trust: trust, cacheFile: manager.cacheFile, build: manager.build,
+        withhold: (id) async {
+          withheld.add(id);
+          return true;
+        },
+        load: ({required artifactPath, required expectedComponentId, required trust, bool reload = false, String? legacyGraceSha256}) async {
+      if (trust == NativeComponentTrust.isolated && isolatedFails) {
+        return NativeComponentLoadResult(ok: false, componentId: expectedComponentId, errorCode: 4,
+            error: 'Isolated runs components with a stereo output ..., and it is an instrument; choose Trusted to run this one.');
+      }
+      return NativeComponentLoadResult(ok: true, componentId: expectedComponentId);
+    });
+    final theirs = component('synth', 'int s;');
+    final fp = NativeTrustStore.sourceFingerprint(theirs);
+    final project = ProjectDoc(id: 'p', name: 'P', bpm: 120, cppComponents: [theirs]);
+    trust.remember('org.me.synth', fp, NativeComponentTrust.trusted);
+    expect((await m.prepare(project)).loaded, ['org.me.synth']);
+    expect(m.loaded, {'org.me.synth'});
+
+    // Isolated after Trusted: withheld and no longer playable before the Isolated load is even tried.
+    trust.remember('org.me.synth', fp, NativeComponentTrust.isolated);
+    expect(withheld, ['org.me.synth']);
+    expect(m.loaded, isEmpty);
+    expect(m.exportable(project), isEmpty);
+    // The Isolated load fails: the in-process build does not come back, the error is kept, and the choice is dropped.
+    final failed = await m.prepare(project);
+    expect(failed.loadFailed['org.me.synth'], contains('choose Trusted'));
+    expect(m.loaded, isEmpty);
+    expect(trust.decide('org.me.synth', fp), isNull);
+    final reloaded = NativeTrustStore(trust.file);
+    await reloaded.load();
+    expect(reloaded.decide('org.me.synth', fp), isNull, reason: 'the dropped choice is saved too');
+    expect((await m.prepare(project)).needsTrust.single.componentId, 'org.me.synth');
+    // An Isolated load that works is kept.
+    isolatedFails = false;
+    trust.remember('org.me.synth', fp, NativeComponentTrust.isolated);
+    expect((await m.prepare(project)).loaded, ['org.me.synth']);
+    expect(trust.decide('org.me.synth', fp), NativeComponentTrust.isolated);
+  });
+
   test('an unchanged component reuses its build; an edit rebuilds and reloads', () async {
     final mine = component('delay', 'int a;');
     trust.markAuthored(mine);

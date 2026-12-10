@@ -133,12 +133,23 @@ class NativeComponentManager {
       if (id.isEmpty) continue;
       final choice = trust.decide(id, fingerprint);
       if (choice == null || choice == NativeComponentTrust.blocked) continue;
-      if (_loadedFingerprint[id] != fingerprint || _loadedTrust[id] != choice) continue;
       final library = _loadedLibraryKey[id];
-      if (library != null && trust.decide(id, library) != NativeComponentTrust.trusted) continue;
+      final effective = _loadTrust(id, choice, library);
+      if (effective == null || _loadedFingerprint[id] != fingerprint || _loadedTrust[id] != effective) continue;
       out.add(id);
     }
     return out;
+  }
+
+  // The trust [id] loads under: the sources' [choice] (Isolated or Trusted) and, for a packaged build (its trust key
+  // [library]), that file's own choice too, Isolated when either is; null while the file is Blocked or undecided.
+  NativeComponentTrust? _loadTrust(String id, NativeComponentTrust choice, String? library) {
+    if (library == null) return choice;
+    final file = trust.decide(id, library);
+    if (file == null || file == NativeComponentTrust.blocked) return null;
+    return choice == NativeComponentTrust.isolated || file == NativeComponentTrust.isolated
+        ? NativeComponentTrust.isolated
+        : NativeComponentTrust.trusted;
   }
 
   // What the engine has of [id] is no longer playable or benchable here (blocked, or the choice forgotten).
@@ -173,15 +184,16 @@ class NativeComponentManager {
         status.blocked.add(id);
         continue;
       }
-      if (_loadedFingerprint[id] == fingerprint) {
+      // Loaded for these sources under the trust they have now (a change of Isolated and Trusted loads it again).
+      if (_loadedFingerprint[id] == fingerprint && _loadedTrust[id] == _loadTrust(id, choice, _loadedLibraryKey[id])) {
         status.loaded.add(id);
         continue;
       }
       var artifact = cache[id]?[fingerprint];
-      // A build that came in a project package loads only while the user's Trust for exactly that file stands.
+      // A build that came in a project package loads only while the user's Isolated or Trusted for exactly that file
+      // stands.
       if (artifact != null && isImportedBuild(artifact) && await File(artifact).exists() &&
-          trust.decide(id, importedLibraryKey(await NativeTrustStore.libraryFingerprint(artifact))) !=
-              NativeComponentTrust.trusted) {
+          _loadTrust(id, choice, importedLibraryKey(await NativeTrustStore.libraryFingerprint(artifact))) == null) {
         cache[id]!.remove(fingerprint);
         artifact = null;
       }
@@ -200,14 +212,16 @@ class NativeComponentManager {
       // Hashed only when it is needed: a packaged build's trust key, or a component with builds trusted before 1.0.7.
       final sha = isImportedBuild(artifact) || trust.hasLegacy(id) ? await NativeTrustStore.libraryFingerprint(artifact) : null;
       final libraryKey = isImportedBuild(artifact) ? importedLibraryKey(sha!) : null;
-      final loaded = await load(artifactPath: artifact, expectedComponentId: id, trust: choice, reload: reload,
+      final loadTrust = _loadTrust(id, choice, libraryKey);
+      if (loadTrust == null) continue;  // a packaged file Blocked or undecided (dropped above)
+      final loaded = await load(artifactPath: artifact, expectedComponentId: id, trust: loadTrust, reload: reload,
           legacyGraceSha256: sha == null ? null : trust.legacyTrusted(id, sha));
       if (loaded.ok) {
         if (loaded.graceApplied) status.graceApplied.add(id);
         _engineHas.add(id);
         _loadedFingerprint[id] = fingerprint;
         _loadedArtifact[id] = artifact;
-        _loadedTrust[id] = choice;
+        _loadedTrust[id] = loadTrust;
         if (libraryKey != null) {
           _loadedLibraryKey[id] = libraryKey;
         } else {
@@ -216,6 +230,16 @@ class NativeComponentManager {
         status.loaded.add(id);
       } else {
         status.loadFailed[id] = loaded.error;
+        // An Isolated choice that can't load (an instrument or a note effect, which the isolated host doesn't run
+        // yet, or no host here) is not kept: the next pass asks again instead of failing on every run. Its error
+        // says why and names Trusted.
+        if (loadTrust == NativeComponentTrust.isolated) {
+          if (choice == NativeComponentTrust.isolated) trust.withdraw(id, fingerprint);
+          if (libraryKey != null && trust.decide(id, libraryKey) == NativeComponentTrust.isolated) {
+            trust.withdraw(id, libraryKey);
+          }
+          await trust.save();
+        }
       }
     }
     if (done > 0) onProgress?.call(done);
@@ -267,10 +291,13 @@ class NativeComponentManager {
     return path != null && await File(path).exists() ? path : null;
   }
 
-  /// A packaged build of [componentId] (for sources with [sourceFingerprint]) the user chose to trust: the choice
-  /// is remembered for that file's fingerprint, and the build is used instead of building those sources here.
-  Future<void> adoptImportedBuild(String componentId, String sourceFingerprint, String path, String sha256) async {
-    trust.remember(componentId, importedLibraryKey(sha256), NativeComponentTrust.trusted);
+  /// A packaged build of [componentId] (for sources with [sourceFingerprint]) the user chose to run, Trusted or
+  /// Isolated ([choice]): the choice is remembered for that file's fingerprint, and the build is used instead of
+  /// building those sources here.
+  Future<void> adoptImportedBuild(String componentId, String sourceFingerprint, String path, String sha256,
+      {NativeComponentTrust choice = NativeComponentTrust.trusted}) async {
+    if (choice == NativeComponentTrust.blocked) throw ArgumentError('a Blocked build is not adopted');
+    trust.remember(componentId, importedLibraryKey(sha256), choice);
     await trust.save();
     final cache = await _readCache();
     (cache[componentId] ??= {})[sourceFingerprint] = path;

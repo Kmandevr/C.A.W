@@ -196,6 +196,8 @@ public:
     // Frees every block waiting (unread); returns how many. A counter out of range counts a fault and frees none.
     uint64_t skipAll() noexcept;
     bool ready() const noexcept;  // a block is waiting (a cheap check for waits and tests)
+    // The sequence number of the newest block waiting (false when none): for tests' waits, never the audio path.
+    bool newestSeq(uint64_t* seq) const noexcept;
     uint64_t faults() const noexcept { return faults_; }
     const RingLayout& layout() const noexcept { return ring_.layout; }
 
