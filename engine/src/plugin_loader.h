@@ -14,10 +14,10 @@
 // deactivating, state, idle work and destroying an instance, and closing the file, all run there; a caller on any
 // other thread waits for it. process() and reset() run on the caller's (audio) thread, unchanged. The plug-in
 // thread never waits for the engine's control lock (it only tries it, in idle()), so a control-thread caller holding
-// it can wait for the plug-in thread. A live plug-in's main-thread requests (CLAP's request_callback, VST3's
-// restarts) are served there every 50 ms; idle() is the control thread's pump: the same idle work without the
-// control lock, then, when a latency changed, the descriptors and the delay compensation under it, taken on the
-// plug-in thread (Engine::idleForeignComponents).
+// it can wait for the plug-in thread. A live plug-in's main-thread requests (CLAP's request_callback and
+// request_restart, VST3's restarts) are served there every 50 ms; idle() is the control thread's pump: the same idle
+// work without the control lock, then, when a latency changed, the descriptors and the delay compensation under it,
+// taken on the plug-in thread (Engine::idleForeignComponents).
 //
 // Loading from what was scanned: on Linux the binary and every scanned library something in the bundle needs are
 // opened as /proc/self/fd/N (glibc then matches the binary's needed libraries by soname to those already loaded);
@@ -127,6 +127,11 @@ public:
     // pump never holds the lock while it waits for the plug-in thread. A render's (lent) instances are left out.
     // Returns how many instances' latency changed.
     uint32_t idle();
+    // Why a restart a plug-in asked for (CLAP request_restart, VST3 kIoChanged or kReloadComponent), or an activation
+    // after one, left an instance out of the chain, each "id: reason", as idle() collected them since the last call
+    // (cleared). The restarts themselves are done on the plug-in thread (the adapters' serviceRestart, reached only from
+    // the instances' idle work), each in the 50 ms sweep or the pump.
+    std::vector<std::string> takeRestartProblems();
 
     // Tests only: instances alive of every file this loader opened, a render's (lent) ones included (they may outlive
     // the loader).
@@ -157,8 +162,11 @@ public:
 
     // An instance of the listed plug-in `id`; null with `error`.
     std::unique_ptr<ModuleProcessor> create(const std::string& id, std::string& error);
-    // Main thread: an instance's own idle work (CLAP's on_main_thread, VST3's restarts). True when its latency changed.
+    // Main thread: an instance's own idle work (CLAP's on_main_thread, a restart either format asks for). True when
+    // its latency changed.
     static bool idle(ModuleProcessor& instance) noexcept;
+    // Main thread: why the last restart left the instance out of the chain (cleared); empty when it did not.
+    static std::string takeRestartProblem(ModuleProcessor& instance);
 
     struct Impl;
 

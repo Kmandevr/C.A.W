@@ -190,6 +190,11 @@ public:
     // on_main_thread callback, a parameter flush while inactive, a rescan of parameter info, a latency re-read.
     ClapHostRequests takeRequests() noexcept;
     void idle();
+    // Main thread: whether the plug-in asked for a restart (clap_host.request_restart) since the last call (cleared;
+    // takeRequests() reports it too). The owner deactivates and activates the instance (ClapProcessor::serviceRestart).
+    bool takeRestartRequest() noexcept;
+    // Main thread, inactive: the audio ports read again (a restart may change them). Refuses as create() does.
+    ClapResult rescanAudioPorts();
 
     // Messages from the plug-in's log extension (called off the audio thread only; the sink must be thread-safe).
     void setLogSink(LogSink sink);

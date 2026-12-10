@@ -407,6 +407,7 @@ target_include_directories(caw_cli PRIVATE src)
   target_sources(caw_tests PRIVATE tests/engine_transport_test.cpp tests/engine_overload_test.cpp
     tests/engine_arrangement_test.cpp tests/engine_capacity_test.cpp)  # the mixer tests beside engine_test.cpp
   target_sources(caw_tests PRIVATE tests/play_at_time_test.cpp)  # a scheduled play start (API 56)
+  target_sources(caw_tests PRIVATE tests/process_gate_test.cpp)  # the plug-in restart gate (src/hosting/process_gate.h)
   target_sources(caw_tests PRIVATE tests/export_components_test.cpp)  # exports borrow the live engine's loaded components (API 58)
   target_sources(caw_tests PRIVATE tests/chain_values_test.cpp)  # a kept chain marks only the components a project update changes
   target_sources(caw_tests PRIVATE tests/swing_test.cpp)  # swing (swing.h)
@@ -943,6 +944,14 @@ if(CAW_PLUGIN_HOSTING)
       LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts")
     add_dependencies(caw_plugin_loader_tests caw_plugin_loader_delay)
     target_compile_definitions(caw_plugin_loader_tests PRIVATE "CAW_LOADER_DELAY=\"$<TARGET_FILE:caw_plugin_loader_delay>\"")
+    # The restart variant: one gain whose latency and ports change across a restart it asks for (request_restart).
+    add_library(caw_plugin_loader_restart MODULE tests/plugin_loader_fixture.cpp)
+    target_link_libraries(caw_plugin_loader_restart PRIVATE caw_clap_headers)
+    target_compile_definitions(caw_plugin_loader_restart PRIVATE CAW_LOADER_FIXTURE_RESTART=1)
+    set_target_properties(caw_plugin_loader_restart PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME caw-loader-restart
+      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts")
+    add_dependencies(caw_plugin_loader_tests caw_plugin_loader_restart)
+    target_compile_definitions(caw_plugin_loader_tests PRIVATE "CAW_LOADER_RESTART=\"$<TARGET_FILE:caw_plugin_loader_restart>\"")
     # Exports of a project playing hosted plug-ins through the C API (export_components_test.cpp, API 60).
     add_dependencies(caw_tests caw_plugin_loader_delay)
     target_compile_definitions(caw_tests PRIVATE "CAW_LOADER_DELAY=\"$<TARGET_FILE:caw_plugin_loader_delay>\"")

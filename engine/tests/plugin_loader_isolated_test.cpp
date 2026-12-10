@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -585,3 +586,69 @@ TEST(plugin_loader_isolated_offline_render_waits_and_repeats_exactly) {
     }
 }
 #endif
+
+#if defined(CAW_LOADER_RESTART)
+// A CLAP plug-in's request_restart in the isolated host: the host deactivates and activates it again on its main
+// thread, its audio thread kept out meanwhile (those blocks silent, never missed); the state and parameter values
+// stay and the pump compensates the latency the new activation reports.
+TEST(plugin_loader_isolated_host_acts_on_a_clap_restart) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    PluginLoader loader(e);
+    const PluginLoadResult loaded = loader.load(CAW_LOADER_RESTART, PluginFormat::Clap, NativeModuleTrust::Isolated);
+    if (!loaded.ok) std::fprintf(stderr, "isolated load: %s\n", loaded.message.c_str());
+    CHECK(loaded.ok);
+    if (!loaded.ok) return;
+    ComponentSpec c{"org.example.caw-loader.restart", {{"7", 2.0}}};
+    const double v[5] = {2.0, 0.0, 0.0, 42.0, 0.0};  // gain, next latency, no output, tag, activations (a load reads 5)
+    c.hasState = true;
+    c.stateVersion = 1;
+    c.state.assign(reinterpret_cast<const uint8_t*>(v), reinterpret_cast<const uint8_t*>(v) + sizeof(v));
+    CHECK(ok(e.setProject(twoTracks({c}))));
+    e.play();
+    std::vector<float> l, r;
+    run(e, 8, l, r);
+    CHECK_EQ(e.layerLatency("a"), int64_t(kIsolatedLatencyFrames));
+    auto values = [&] {
+        const std::vector<uint8_t> bytes = firstState(e.componentStatesJson("a"));
+        std::vector<double> out(bytes.size() / sizeof(double));
+        if (!out.empty()) std::memcpy(out.data(), bytes.data(), out.size() * sizeof(double));
+        return out;
+    };
+    const std::vector<double> before = values();
+    CHECK_EQ(before.size(), size_t(6));
+    CHECK(e.setComponentParam("a", 0, "11", 256.0));
+    bool compensated = false;
+    for (int tries = 0; tries < 400 && !compensated; ++tries) {
+        run(e, 1, l, r);
+        loader.idle();
+        compensated = e.layerLatency("a") == int64_t(256 + kIsolatedLatencyFrames);
+        if (!compensated) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(compensated);
+    CHECK_EQ(misses(lastLive()), 0u);
+    const std::vector<double> after = values();
+    CHECK_EQ(after.size(), size_t(6));
+    if (before.size() == 6 && after.size() == 6) {
+        CHECK_EQ(after[0], 2.0);
+        CHECK_EQ(after[1], 256.0);
+        CHECK_EQ(after[3], 42.0);             // the same instance
+        CHECK_EQ(after[4], before[4] + 1.0);  // activated once more
+        CHECK_EQ(after[5], 0.0);              // no block while it was inactive
+    }
+    // It plays on: the sine through gain 2, every sample finite.
+    l.clear();
+    r.clear();
+    run(e, 200, l, r);
+    float peak = 0.0f;
+    bool finite = true;
+    for (float x : l) {
+        finite = finite && std::isfinite(x);
+        peak = std::max(peak, std::fabs(x));
+    }
+    CHECK(finite);
+    CHECK(peak > 0.5f);
+    CHECK_EQ(misses(lastLive()), 0u);
+}
+#endif
+

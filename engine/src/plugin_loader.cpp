@@ -62,6 +62,7 @@ constexpr auto kSettleLimit = std::chrono::seconds(3);
 std::atomic<int> gStallSkip{-1};
 std::atomic<uint32_t> gStallMs{0};
 constexpr std::size_t kMaxFolderEntries = 4096;  // a folder listed for the change check, at most
+constexpr std::size_t kMaxRestartProblems = 64;   // restart problems kept until the pump takes them
 
 class HostedProcessor;
 
@@ -110,8 +111,10 @@ public:
         done_.wait(lock, [&] { return task.done; });
     }
 
-    // Plug-in thread only: the instances alive now (HostedProcessor adds and removes itself there).
+    // Plug-in thread only: the instances alive now (HostedProcessor adds and removes itself there), and why a
+    // restart left one out of the chain (the pump takes them; the oldest dropped past kMaxRestartProblems).
     std::vector<HostedProcessor*> live;
+    std::vector<std::string> restartProblems;
 
 private:
     struct Task {
@@ -416,24 +419,35 @@ public:
     const std::shared_ptr<void>& heldForeignOwner() const noexcept override { return owner_; }
     bool lent() const noexcept { return lent_; }
 
-    // Plug-in thread: the plug-in's own idle work (every 50 ms, and in the pump). True when the latency the
-    // adapter now holds differs from the descriptor's (refreshLatency will change it).
+    // Plug-in thread: the plug-in's own idle work (every 50 ms, and in the pump), a restart it asked for included
+    // (the adapter keeps the audio thread out meanwhile). True when the latency the adapter now holds differs from
+    // the descriptor's (refreshLatency will change it).
     bool pluginIdle() noexcept {
         try {
             if (clap_) {
                 clap_->plugin().idle();
+                clap_->serviceRestart();
+                noteRestartProblem(clap_->takeRestartProblem());  // a restart's, or an activation's that kept it out
                 return (clap_->plugin().active() ? clap_->plugin().latency() : 0) != clap_->descriptor().latencyFrames;
             }
 #if CAW_PLUGIN_HOSTING_VST3
             if (vst3_) {
                 auto* v = static_cast<hosting::Vst3Processor*>(vst3_);
                 v->plugin().idle();
+                v->serviceRestart();
+                noteRestartProblem(v->takeRestartProblem());
                 return (v->plugin().active() ? v->plugin().latency() : 0) != v->descriptor().latencyFrames;
             }
 #endif
         } catch (...) {
         }
         return false;
+    }
+    void noteRestartProblem(std::string problem) {
+        if (problem.empty()) return;
+        auto& kept = thread().restartProblems;
+        if (kept.size() >= kMaxRestartProblems) kept.erase(kept.begin());
+        kept.push_back(std::string(descriptor().id) + ": " + problem);
     }
     // Plug-in thread (the pump's under the engine's control lock): the descriptor's latency from the adapter's (no
     // plug-in code). True when it changed.
@@ -966,6 +980,14 @@ std::unique_ptr<ModuleProcessor> PluginFile::create(const std::string& id, std::
     return {};
 }
 
+std::string PluginFile::takeRestartProblem(ModuleProcessor& instance) {
+    if (auto* c = dynamic_cast<hosting::ClapProcessor*>(&instance)) return c->takeRestartProblem();
+#if CAW_PLUGIN_HOSTING_VST3
+    if (auto* v = dynamic_cast<hosting::Vst3Processor*>(&instance)) return v->takeRestartProblem();
+#endif
+    return {};
+}
+
 bool PluginFile::idle(ModuleProcessor& instance) noexcept {
     if (auto* c = dynamic_cast<hosting::ClapProcessor*>(&instance)) return c->idle();
 #if CAW_PLUGIN_HOSTING_VST3
@@ -979,6 +1001,7 @@ struct PluginLoader::Impl {
     Engine& engine;
     std::mutex m;  // load, unload and idle, one at a time
     std::shared_ptr<PluginThread> thread;
+    std::vector<std::string> restartProblems;  // taken from the plug-in thread by idle(), until takeRestartProblems()
     // One registered plug-in: its descriptor (the registry's copy is made from it), the registry's owner and maker
     // (a Trusted PluginEntry and createHosted, or an Isolated IsolatedComponent and createIsolatedModule).
     struct Registered {
@@ -1292,13 +1315,19 @@ uint32_t PluginLoader::idle() {
     std::lock_guard<std::mutex> lock(s.m);
     // The plug-ins' own idle work, without the engine's control lock (it may take as long as a plug-in takes).
     bool pending = false;
-    // A render's (lent) instances are left out: the plug-in thread's sweep does their idle work, and their latency is
-    // their render's, read at activate and state load, never this engine's compensation.
+    // A render's (lent) instances are left out: their idle work runs at their state load (settle), and their latency
+    // is their render's, never this engine's compensation.
+    std::vector<std::string> problems;
     if (s.thread)
         s.thread->run([&] {
             for (HostedProcessor* p : s.thread->live)
                 if (!p->lent() && p->pluginIdle()) pending = true;
+            problems.swap(s.thread->restartProblems);
         });
+    for (std::string& p : problems) {
+        if (s.restartProblems.size() >= kMaxRestartProblems) s.restartProblems.erase(s.restartProblems.begin());
+        s.restartProblems.push_back(std::move(p));
+    }
     // Isolated plug-ins: each running host's latency (its host does the idle work itself).
     std::vector<const void*> isolated;
     for (const Impl::Loaded& l : s.loaded)
@@ -1331,6 +1360,14 @@ uint32_t PluginLoader::idle() {
     if (s.thread) s.thread->run([&] { s.engine.idleForeignComponents(refresh, &context); });
     else s.engine.idleForeignComponents(refresh, &context);  // Isolated only: no plug-in thread to wait for
     return context.changed;
+}
+
+std::vector<std::string> PluginLoader::takeRestartProblems() {
+    Impl& s = *impl_;
+    std::lock_guard<std::mutex> lock(s.m);
+    std::vector<std::string> out;
+    out.swap(s.restartProblems);
+    return out;
 }
 
 void PluginLoader::stallPluginThreadForTest(int skipTasks, uint32_t ms) noexcept {

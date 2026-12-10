@@ -881,6 +881,26 @@ void ClapPlugin::idle() {
     }
 }
 
+bool ClapPlugin::takeRestartRequest() noexcept {
+    Impl& s = *impl_;
+    if (!s.onMain()) return false;
+    return (s.pending.fetch_and(~kRequestRestart, std::memory_order_acq_rel) & kRequestRestart) != 0;
+}
+
+ClapResult ClapPlugin::rescanAudioPorts() {
+    Impl& s = *impl_;
+    if (!s.onMain() || s.active) return fail(ClapError::WrongState, "audio ports are read on the main thread, inactive");
+    std::string error;
+    s.readPorts(true, s.inputs, error);
+    if (error.empty()) s.readPorts(false, s.outputs, error);
+    if (!error.empty()) {
+        s.inputs.clear();
+        s.outputs.clear();
+        return fail(ClapError::UnsupportedPorts, s.info.id + ": " + error);
+    }
+    return {};
+}
+
 void ClapPlugin::lockParameterInfo() noexcept { impl_->infoLocked = true; }
 bool ClapPlugin::parameterRescanNeeded() const noexcept { return impl_->rescanNeeded.load(std::memory_order_acquire); }
 uint32_t ClapPlugin::deliveredEvents() const noexcept { return impl_->delivered; }

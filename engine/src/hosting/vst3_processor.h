@@ -27,6 +27,20 @@
 // ivstmidicontrollers.h), at full MIDI 2.0 resolution; without an assignment, and for program change and anything
 // else, the event is dropped and counted (droppedNotes()), as are notes past the list's capacity.
 //
+// Restarts: idle() and serviceRestart() act on kIoChanged (needsReactivate: the instance deactivated and activated
+// again, which reads the buses again, the audio thread kept out by a ProcessGate meanwhile: a block that comes is
+// refused, which the engine plays dry) and kReloadComponent (needsRecreate: a new instance of the class is made, takes
+// the old one's state, component and controller, which carries the plug-in's own parameter values, and is activated
+// if the engine had the old one active, all while the old one keeps playing; the gate is shut only to swap them, and
+// the new one is sent every engine value in its first block; the descriptor stays as it was, so a parameter the new
+// instance lacks is dropped). The new latency is not written to the descriptor there: refreshLatency() takes it. At
+// most RestartBudget::kMaxRestarts restarts are done in a window. Out of the chain (inactive, every block refused, the
+// reason for takeRestartProblem()): buses it can't run (a main output of other than 1 or 2 channels, or an effect's
+// main input likewise), a refused activation, a new instance that can't be made, one restart too many, or a block
+// still running when the gate times out (then nothing is deactivated or swapped under it). The engine's next
+// activate() tries again; buses it can't run are checked again there and keep it out (activate() still succeeds: the
+// project plays it dry; a later restart the plug-in asks for may bring it back).
+//
 // State: version 1, the component's bytes and the controller's: a 4-byte little-endian length of the component's,
 // its bytes, then the controller's to the end.
 
@@ -39,6 +53,7 @@
 
 #include <caw/module.hpp>
 
+#include "process_gate.h"
 #include "vst3_plugin.h"
 
 namespace caw::hosting {
@@ -68,11 +83,19 @@ public:
     // Main thread: descriptor().latencyFrames set from the latency the adapter last read (no call into the
     // plug-in). True when it changed.
     bool refreshLatency() noexcept;
+    // Main thread: a restart the plug-in asked for, done (see the top of this file). True when one was.
+    bool serviceRestart() noexcept;
+    // Main thread: why the last restart left the instance out of the chain (cleared); empty when it did not.
+    std::string takeRestartProblem();
 
     Vst3Plugin& plugin() noexcept { return *plugin_; }
     uint64_t droppedNotes() const noexcept { return droppedNotes_.load(std::memory_order_relaxed); }
 
 private:
+    bool start(double sampleRate, uint32_t maxFrames) noexcept;  // activate() but the descriptor's latency
+    bool runnable(const Vst3Plugin& plugin, std::string& why) const;
+    void replace() noexcept;                        // kReloadComponent
+    void takeOut(const std::string& why) noexcept;  // out of the chain until the next activate(), with the reason
     bool run(const float* const* in, float* const* out, uint32_t frames, const ParameterValue* parameters,
              uint32_t parameterCount, const EventInput* notes, const Transport* transport) noexcept;
 
@@ -92,6 +115,16 @@ private:
     bool notes_ = false;
     bool active_ = false;
     uint32_t maxFrames_ = 0;
+    // Main thread: what the engine asked for last (activate's rate and block size until deactivate), a restart that
+    // failed (not tried again until the next activate) and its problem not yet taken.
+    bool wanted_ = false;
+    double sampleRate_ = 0.0;
+    uint32_t wantedFrames_ = 0;
+    bool restartFailed_ = false;
+    bool layoutRefused_ = false;  // a restart found buses it can't run: activate() checks them again
+    RestartBudget budget_;
+    std::string problem_;
+    ProcessGate gate_;
 };
 
 }  // namespace caw::hosting

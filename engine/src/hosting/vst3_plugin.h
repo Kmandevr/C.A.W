@@ -182,6 +182,8 @@ public:
     // parameter list read. Null with the reason in `result`.
     static std::unique_ptr<Vst3Plugin> create(std::shared_ptr<Vst3Module> module, const Vst3ClassId& cid,
                                               Vst3Result& result);
+    // Main thread: a new instance of the same class from the same module (a kReloadComponent restart asks for one).
+    std::unique_ptr<Vst3Plugin> createAnother(Vst3Result& result) const;
     ~Vst3Plugin();  // stops, deactivates, disconnects, terminates and releases (main thread)
     Vst3Plugin(const Vst3Plugin&) = delete;
     Vst3Plugin& operator=(const Vst3Plugin&) = delete;
