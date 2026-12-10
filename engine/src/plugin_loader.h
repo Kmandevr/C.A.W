@@ -1,7 +1,7 @@
 // Opens third-party CLAP and VST3 plug-ins under the user's trust and registers each with the engine (CMake CAW_PLUGIN_HOSTING).
 #pragma once
 
-// Plug-in hosting (docs/engine.md, "CLAP and VST3 plug-in hosting"). load() takes the trust the
+// Plug-in hosting (docs/engine.md, "CLAP, VST3 and LV2 plug-in hosting"). load() takes the trust the
 // user gave one file (there is no default: Blocked never opens it; Isolated runs it in caw_plugin_host, below), reads
 // every file the plug-in loads through a handle it keeps open (component_file.h), runs the pre-load
 // scan on those bytes with the third-party profile (scan::scanPlugin, policy.h Host::Plugin) and refuses a blocking
@@ -61,7 +61,7 @@ namespace caw {
 
 class Engine;
 
-enum class PluginFormat : uint8_t { Clap, Vst3 };
+enum class PluginFormat : uint8_t { Clap, Vst3, Lv2 };
 
 // The C API's errorCode values (caw.h CAW_PLUGIN_ERROR_*); the first ones are ModuleLoadError's numbers.
 enum class PluginLoadError : uint8_t {
@@ -72,7 +72,7 @@ enum class PluginLoadError : uint8_t {
     LoadFailed = 4,            // the file could not be read, resolved, opened, or no plug-in in it could be made
     DuplicateId = 10,          // a plug-in's id is already registered (another file, a component, a built-in)
     ScanBlocked = 11,          // the pre-load scan's verdict blocks the file: it was never opened
-    Unavailable = 12,          // this engine was built without plug-in hosting (or, for VST3, without CAW_VST3)
+    Unavailable = 12,          // this engine was built without plug-in hosting (or, for VST3 or LV2, without CAW_VST3 or CAW_LV2)
     ReservedId = 13,           // a CLAP plug-in's id is in C.A.W's own org.caw. namespace
     InUse = 14,                // unload: an instance of one of its plug-ins still lives (a project, retiring, a render)
     NotLoaded = 15,            // unload: no file loaded by that path or SHA-256
@@ -81,7 +81,9 @@ enum class PluginLoadError : uint8_t {
 };
 
 struct LoadedPlugin {
-    std::string id, name, role, format;  // role: "instrument", "effect", "analyzer", "utility"; format "clap", "vst3"
+    std::string id, name, role, format;  // role: "instrument", "effect", "analyzer", "utility"; format "clap", "vst3",
+                                         // "lv2"
+    std::string vendor;                  // as the plug-in names its maker; may be empty
     uint32_t latency = 0;                // frames, as the plug-in reported it once activated at the engine's rate
 };
 
@@ -110,15 +112,16 @@ public:
     PluginLoader& operator=(const PluginLoader&) = delete;
 
     static bool vst3Available() noexcept;  // built with CAW_VST3 as well
+    static bool lv2Available() noexcept;   // built with CAW_LV2 as well
     static bool isolationAvailable() noexcept;  // built with CAW_ISOLATED_HOST as well (Isolated loads)
 
     // Control thread (any thread but the audio thread); serialised with unload and idle.
-    // `expectedSha256` (when given; any case): the binary's SHA-256 the user's choice was made for (its scan's); a
-    // file whose bytes hash otherwise is refused before anything of it runs, Trusted or Isolated.
+    // `expectedSha256` (when given; any case): the identity the user's choice was made for (its scan's; the binary,
+    // its libraries and LV2 Turtle, scan/plugin_scan.h pluginIdentity); a plug-in whose files hash otherwise is
+    // refused before anything of it runs, Trusted or Isolated.
     PluginLoadResult load(const std::string& path, PluginFormat format, NativeModuleTrust trust,
                           const std::string& expectedSha256 = {});
-    // Removes every plug-in of the file loaded from `pathOrSha256` (the path as load was given it, or the binary's
-    // SHA-256), all or none: refused while any instance of one of them lives, or an offline render holds a Trusted one
+    // Removes every plug-in of the file loaded from `pathOrSha256` (the path as load was given it, or its identity), all or none: refused while any instance of one of them lives, or an offline render holds a Trusted one
     // lent (API 60). The file closes with the last instance or loan (here, when none lives).
     PluginUnloadResult unload(const std::string& pathOrSha256);
     // The control thread's pump: every live instance's idle work on the plug-in thread (without the engine's control
@@ -167,6 +170,9 @@ public:
     static bool idle(ModuleProcessor& instance) noexcept;
     // Main thread: why the last restart left the instance out of the chain (cleared); empty when it did not.
     static std::string takeRestartProblem(ModuleProcessor& instance);
+    // Main thread, before the first activate: an offline render's instance (the isolated host's, for an export), whose
+    // work a format would hand to another thread is done at once instead (HostedInstance::runOffline).
+    static void runOffline(ModuleProcessor& instance) noexcept;
 
     struct Impl;
 

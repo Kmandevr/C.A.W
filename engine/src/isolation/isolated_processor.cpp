@@ -113,7 +113,7 @@ bool IsolatedProcessor::list(const IsolatedConfig& config, std::vector<ListedPlu
     plugins->clear();
     skipped->clear();
     if (config_.hostPath.empty() || config_.libraryPath.empty() ||
-        (config_.format != LoadFormat::Clap && config_.format != LoadFormat::Vst3))
+        (config_.format != LoadFormat::Clap && config_.format != LoadFormat::Vst3 && config_.format != LoadFormat::Lv2))
         return fail(error, "isolated: no host or plug-in file to list");
     if (!makeRegion(error)) return false;
     cancel_.store(false, std::memory_order_release);
@@ -262,6 +262,7 @@ bool IsolatedProcessor::launch(bool restart, std::string* error) {
     load.u32(static_cast<uint32_t>(config_.format));
     load.f64(config_.sampleRate);
     load.u32(config_.processFrames ? config_.processFrames : config_.maxFrames);
+    load.u32(config_.offline ? kLoadOffline : 0u);
     if (!request(ControlType::Load, load, nullptr, error, config_.loadTimeoutMs, true)) return false;
     IsolatedDescriptor described;
     if (!describe(&described, error)) return false;

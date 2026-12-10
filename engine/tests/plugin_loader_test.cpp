@@ -14,12 +14,17 @@
 #if defined(__linux__)
 #include <link.h>
 #endif
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 
+#include "component_file.h"
 #include "engine.h"
 #include "json.h"
 #include "plugin_loader.h"
 #include "project.h"
 #include "scan/plugin_scan.h"
+#include "scan/sha256.h"
 #include "test.h"
 #include "test_signal.h"
 
@@ -450,6 +455,57 @@ TEST(plugin_loader_loads_a_vst3_bundle_trusted_and_plays_it) {
 }
 #endif
 
+#if !defined(_WIN32)
+// Review S3: a bundle file is opened part by part relative to its folder, never through a symbolic link, so a folder
+// swapped for a link after the scan's path checks (which checked the path, then opened it by path) leads nowhere.
+TEST(plugin_loader_opens_bundle_files_part_by_part_never_through_a_link) {
+    const fs::path dir = fs::temp_directory_path() / "caw-loader-open-inside";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "bundle" / "sub");
+    fs::create_directories(dir / "outside");
+    auto write = [](const fs::path& p) {
+        std::ofstream out(p, std::ios::binary);
+        out << "data";
+    };
+    write(dir / "bundle" / "sub" / "a.ttl");
+    write(dir / "outside" / "a.ttl");
+    const std::string root = (dir / "bundle").string();
+    std::string error;
+    {
+        ComponentFile f;
+        CHECK(f.openInside(root, "sub/a.ttl", error));
+        std::vector<uint8_t> bytes;
+        bool tooLarge = false;
+        CHECK(f.read(100, bytes, tooLarge, error) && bytes.size() == 4);
+    }
+    // The folder swapped for a link out of the bundle; the file itself a link; the root a link; a FIFO.
+    fs::rename(dir / "bundle" / "sub", dir / "bundle" / "real", ec);
+    fs::create_directory_symlink(dir / "outside", dir / "bundle" / "sub", ec);
+    CHECK(!ec);
+    ComponentFile a;
+    error.clear();
+    CHECK(!a.openInside(root, "sub/a.ttl", error));
+    CHECK(!error.empty());
+    fs::create_symlink(dir / "outside" / "a.ttl", dir / "bundle" / "real" / "b.ttl", ec);
+    ComponentFile b;
+    CHECK(!b.openInside(root, "real/b.ttl", error));
+    fs::create_directory_symlink(dir / "bundle", dir / "linked", ec);
+    ComponentFile c;
+    CHECK(!c.openInside((dir / "linked").string(), "real/a.ttl", error));
+    CHECK(mkfifo((dir / "bundle" / "real" / "fifo").c_str(), 0600) == 0);
+    ComponentFile d;
+    CHECK(!d.openInside(root, "real/fifo", error));  // refused at once, not waited on
+    for (const char* bad : {"", "real/../real/a.ttl", "./real/a.ttl", "real//a.ttl"}) {
+        ComponentFile e;
+        CHECK(!e.openInside(root, bad, error));
+    }
+    ComponentFile ok;
+    CHECK(ok.openInside(root, "real/a.ttl", error));
+    fs::remove_all(dir, ec);
+}
+#endif
+
 #if defined(CAW_SIBLING_BUNDLE) && CAW_PLUGIN_HOSTING_VST3 && defined(__linux__)
 namespace {
 int loadedFromBundle(dl_phdr_info* info, size_t, void* data) {
@@ -471,6 +527,43 @@ TEST(plugin_loader_loads_a_bundles_own_library_from_the_file_it_scanned) {
     dl_iterate_phdr(&loadedFromBundle, &byPath);
     CHECK_EQ(byPath, 0);
     CHECK(loader.unload(CAW_SIBLING_BUNDLE).ok);
+}
+
+// Review S2 (identity v2): the library preloaded beside the binary is part of what the user trusts. Its bytes
+// changed (here, appended to, so it still loads) make another identity, and a load with the old one is refused.
+TEST(plugin_loader_identity_covers_a_bundles_libraries_and_refuses_a_swapped_one) {
+    const fs::path dir = fs::temp_directory_path() / "caw-loader-identity-v2";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path bundle = dir / "caw-loader-sibling.vst3";
+    fs::copy(CAW_SIBLING_BUNDLE, bundle, fs::copy_options::recursive);
+    const scan::PluginScan before = scan::scanPlugin(bundle.string(), scan::Kind::Vst3);
+    CHECK(before.ok() && before.siblings.size() == 1);
+    if (!before.ok() || before.siblings.size() != 1) return;
+    // The documented formula (scan/plugin_scan.h pluginIdentity).
+    const std::string text = std::string(scan::kPluginIdentityTag) + "\nbinary " + before.scan.sha256 +
+                             "\nlibraries 1\n" + before.siblings[0].name + "\n" + before.siblings[0].scan.sha256 +
+                             "\ndata 0\n";
+    CHECK_EQ(before.identity, scan::sha256Hex(std::span<const uint8_t>(
+                                  reinterpret_cast<const uint8_t*>(text.data()), text.size())));
+    CHECK(before.identity != before.scan.sha256);
+    {
+        std::ofstream more(before.siblings[0].path, std::ios::binary | std::ios::app);
+        more << "swapped";
+    }
+    const scan::PluginScan after = scan::scanPlugin(bundle.string(), scan::Kind::Vst3);
+    CHECK(after.ok() && after.scan.sha256 == before.scan.sha256);  // the binary itself is unchanged
+    CHECK(after.identity != before.identity);
+    Engine e(48000);
+    PluginLoader loader(e);
+    const PluginLoadResult old = loader.load(bundle.string(), PluginFormat::Vst3, NativeModuleTrust::Trusted,
+                                             before.identity);
+    CHECK(!old.ok);
+    CHECK(old.message.find("SHA-256 differs") != std::string::npos);
+    CHECK(loader.load(bundle.string(), PluginFormat::Vst3, NativeModuleTrust::Trusted, after.identity).ok);
+    CHECK(loader.unload(bundle.string()).ok);
+    fs::remove_all(dir, ec);
 }
 #endif
 

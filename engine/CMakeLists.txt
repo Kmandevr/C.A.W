@@ -13,6 +13,14 @@ option(CAW_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer"
 option(CAW_TSAN "Build with ThreadSanitizer (Clang; the mix pool's stress test, engine.yml)" OFF)
 option(CAW_CLAP "Build the CLAP export tests: example plug-ins and a test host (fetches the CLAP headers)" OFF)
 option(CAW_PLUGIN_HOSTING "Build the host-side CLAP and VST3 adapters (src/hosting/) and the plug-in loader that wires them into caw_core and the C API (fetches the CLAP and VST3 interface headers, both MIT) and, with CAW_CLAP or CAW_VST3, their tests; on in the app (owner, 2026-12-10: what is built is usable)" ON)
+# LV2 (docs/engine.md, "CLAP, VST3 and LV2 plug-in hosting"): with CAW_PLUGIN_HOSTING; not on Android, where no LV2
+# plug-ins are installed (AAP is Android's format, docs/decisions.md 2026-12-10).
+if(ANDROID)
+  set(_caw_lv2_default OFF)
+else()
+  set(_caw_lv2_default ON)
+endif()
+option(CAW_LV2 "With CAW_PLUGIN_HOSTING, host LV2 plug-ins too (fetches the LV2 headers and serd, both ISC); off on Android" ${_caw_lv2_default})
 option(CAW_VST3 "Build the VST3 export tests: example plug-ins and a test host (fetches the VST3 interface headers)" OFF)
 option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host, beside libcaw) and the loader's Isolated trust level that runs C.A.W components in it, and with CAW_PLUGIN_HOSTING CLAP and VST3 plug-ins too; on in the app (owner, 2026-12-10)" ON)
 get_filename_component(CAW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
@@ -772,7 +780,7 @@ if(CAW_CLAP AND CAW_TOOLS)
   include(cmake/CAWClap.cmake)
   add_subdirectory(plugin/clap)
 endif()
-# CLAP plug-in hosting (docs/engine.md, "CLAP and VST3 plug-in hosting"; the plug-in loader below wires it in): a self-contained library that
+# CLAP plug-in hosting (docs/engine.md, "CLAP, VST3 and LV2 plug-in hosting"; the plug-in loader below wires it in): a self-contained library that
 # loads a .clap and runs one instance, with no dependency on caw_core, the registry or the isolation code, so the
 # isolated host process can link it alone. Its tests load the .clap files CAW_CLAP builds.
 if(CAW_PLUGIN_HOSTING)
@@ -810,7 +818,7 @@ if(CAW_PLUGIN_HOSTING)
   elseif(CAW_TOOLS)
     message(STATUS "CAW_PLUGIN_HOSTING without CAW_CLAP: the adapter builds, its tests need CAW_CLAP=ON")
   endif()
-  # The VST3 half (docs/engine.md, "CLAP and VST3 plug-in hosting"), always with the CLAP one: the VST3 interface
+  # The VST3 half (docs/engine.md, "CLAP, VST3 and LV2 plug-in hosting"), always with the CLAP one: the VST3 interface
   # headers (cmake/CAWVst3.cmake: pluginterfaces alone, MIT). Its tests load the .vst3 bundles CAW_VST3 builds.
   include(cmake/CAWVst3.cmake)
   caw_fetch_vst3()
@@ -851,6 +859,20 @@ if(CAW_PLUGIN_HOSTING)
       endforeach()
       set(CAW_VST3_HOSTING_TESTS ON)
   endif()
+  # The LV2 half (docs/engine.md, "CLAP, VST3 and LV2 plug-in hosting"): the LV2 headers and serd (cmake/CAWLv2.cmake,
+  # both ISC); the Turtle model (src/scan/lv2_ttl.cpp) is read by the scan as well as the loader.
+  if(CAW_LV2)
+    include(cmake/CAWLv2.cmake)
+    caw_fetch_lv2()
+    target_sources(caw_plugin_hosting PRIVATE src/hosting/lv2_plugin.cpp src/hosting/lv2_processor.cpp
+      src/scan/lv2_ttl.cpp)
+    target_include_directories(caw_plugin_hosting PRIVATE src)
+    target_link_libraries(caw_plugin_hosting PRIVATE caw_lv2_headers caw_serd)
+    if(UNIX)
+      target_link_libraries(caw_serd PRIVATE m)
+    endif()
+    target_compile_definitions(caw_plugin_hosting PUBLIC CAW_PLUGIN_HOSTING_LV2=1)
+  endif()
 endif()
 # VST3 export (docs/native-module-sdk.md): the same plug-ins as .vst3 bundles, and a host test.
 if(CAW_VST3 AND CAW_TOOLS)
@@ -879,11 +901,11 @@ if(CAW_VST3_HOSTING_TESTS)
   add_test(NAME caw_vst3_hosting_tests COMMAND caw_vst3_hosting_tests)
 endif()
 
-# The plug-in loader (docs/engine.md, "CLAP and VST3 plug-in hosting"): the Trusted path that scans, opens and registers
+# The plug-in loader (docs/engine.md, "CLAP, VST3 and LV2 plug-in hosting"): the Trusted path that scans, opens and registers
 # third-party plug-ins (src/plugin_loader.cpp), compiled into caw_core only here; caw_plugin_hosting stays free of
 # caw_core. CAW_PLUGIN_LOADER tells the C API (caw_engine_load_plugin, API 57) it is there.
 if(CAW_PLUGIN_HOSTING)
-  target_sources(caw_core PRIVATE src/plugin_loader.cpp)
+  target_sources(caw_core PRIVATE src/plugin_loader.cpp src/plugin_formats.cpp)
   target_link_libraries(caw_core PUBLIC caw_plugin_hosting)
   target_compile_definitions(caw_core PUBLIC CAW_PLUGIN_LOADER=1)
   if(CAW_CLAP AND CAW_TOOLS)
@@ -968,13 +990,38 @@ if(CAW_PLUGIN_HOSTING)
     endif()
     add_test(NAME caw_plugin_loader_tests COMMAND caw_plugin_loader_tests)
   endif()
+  if(CAW_LV2 AND CAW_TOOLS)
+    # A raw LV2 binary (a gain with a worker, state and latency, and a MIDI-atom instrument); the tests write each
+    # bundle's Turtle around a copy of it (lv2_host_test.cpp).
+    add_library(caw_lv2_hosting_fixture MODULE tests/lv2_hosting_fixture.cpp)
+    target_link_libraries(caw_lv2_hosting_fixture PRIVATE caw_lv2_headers)
+    target_compile_features(caw_lv2_hosting_fixture PRIVATE cxx_std_20)
+    set_target_properties(caw_lv2_hosting_fixture PROPERTIES PREFIX "" OUTPUT_NAME caw-lv2-fixture
+      CXX_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts"
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts")
+    add_executable(caw_lv2_hosting_tests tests/test_main.cpp tests/lv2_host_test.cpp)
+    if(NOT CAW_TSAN)
+      target_sources(caw_lv2_hosting_tests PRIVATE tests/alloc_counter.cpp)
+      target_compile_definitions(caw_lv2_hosting_tests PRIVATE CAW_HOSTING_COUNT_ALLOCATIONS=1)
+    endif()
+    target_compile_options(caw_lv2_hosting_tests PRIVATE ${CAW_FLAGS})
+    target_include_directories(caw_lv2_hosting_tests PRIVATE src src/hosting tests)
+    target_link_libraries(caw_lv2_hosting_tests PRIVATE caw_core ${CMAKE_DL_LIBS})
+    add_dependencies(caw_lv2_hosting_tests caw_lv2_hosting_fixture)
+    target_compile_definitions(caw_lv2_hosting_tests PRIVATE "CAW_LV2_FIXTURE=\"$<TARGET_FILE:caw_lv2_hosting_fixture>\"")
+    if(CAW_ISOLATED_HOST)
+      target_compile_definitions(caw_lv2_hosting_tests PRIVATE CAW_ISOLATED_HOST=1)
+      add_dependencies(caw_lv2_hosting_tests caw_plugin_host)
+    endif()
+    add_test(NAME caw_lv2_hosting_tests COMMAND caw_lv2_hosting_tests)
+  endif()
 endif()
 
 # The engine's own targets take CAW_FP_FLAGS (in CAW_FLAGS) instead of the SDK's strict floating-point flags: every
 # program that links caw_core, the CLAP and VST3 host tests included (set after their subdirectories define them), so
 # no program mixes strict and fast copies of one inline function. Components and plug-ins stay strict (CAW::SDK).
 foreach(_caw_target caw_core caw_engine caw_cli caw_tests caw_rt_tests caw_bench caw_patch_bench caw_clap_tests caw_vst3_tests caw_plugin_hosting
-    caw_clap_hosting_tests caw_vst3_hosting_tests caw_plugin_loader_tests)
+    caw_clap_hosting_tests caw_vst3_hosting_tests caw_plugin_loader_tests caw_lv2_hosting_tests)
   if(TARGET ${_caw_target})
     set_property(TARGET ${_caw_target} PROPERTY CAW_ENGINE_FP_FLAGS ON)
   endif()

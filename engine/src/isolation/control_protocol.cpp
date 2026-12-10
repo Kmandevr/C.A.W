@@ -331,6 +331,7 @@ bool encodeList(const std::vector<ListedPlugin>& plugins, const std::vector<std:
         if (p.id.empty() || p.id.size() > kMaxControlId || p.id.find('\0') != std::string::npos) return false;
         w->str(p.id, kMaxControlId);
         w->str(safeReplyText(p.name, kMaxDescribedName), kMaxDescribedName);
+        w->str(safeReplyText(p.vendor, kMaxDescribedName), kMaxDescribedName);
     }
     w->u32(static_cast<uint32_t>(skipped.size()));
     for (const std::string& why : skipped) w->str(safeReplyText(why), kMaxReplyText);
@@ -353,6 +354,7 @@ bool decodeList(ControlReader& r, std::vector<ListedPlugin>* plugins, std::vecto
         ListedPlugin p;
         p.id = r.str(kMaxControlId);
         p.name = safeReplyText(r.str(kMaxDescribedName), kMaxDescribedName);
+        p.vendor = safeReplyText(r.str(kMaxDescribedName), kMaxDescribedName);
         if (!r.ok()) return refuse("a malformed plug-in");
         if (p.id.empty()) return refuse("a plug-in with no id");
         for (const ListedPlugin& q : *plugins)
