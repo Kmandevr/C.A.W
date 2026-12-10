@@ -405,6 +405,19 @@ void main() {
       expect(row, findsNothing, reason: 'its hidden common name finds it no more');
     });
 
+    testWidgets('the editor says why a tag was refused', (tester) async {
+      s.pluginTags.user[tagKeyOfBuiltin('org.caw.compressor')] = [for (var i = 0; i < PluginTags.maxTags; i++) 't$i'];
+      await pump(tester, _phone);
+      await open(tester, '+ FX');
+      await search(tester, 'talon');
+      await editTags(tester, find.text('Talon'));
+      await addTag(tester, 't3');
+      expect(find.text('It has that tag already.'), findsOneWidget);
+      await addTag(tester, 'one more');
+      expect(find.text('At most ${PluginTags.maxTags} tags.'), findsOneWidget);
+      expect(find.text('It has that tag already.'), findsNothing);
+    });
+
     testWidgets('a VST3 plug-in is tagged from its sub categories; the tag can be hidden, not removed', (tester) async {
       lib.files = [
         PluginFile(path: '/vst3/Echo Pro.vst3', format: PluginFormat.vst3, size: 1, modified: 1,
