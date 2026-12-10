@@ -352,13 +352,20 @@ extension PluginsOnState on AppState {
     final lib = plugins;
     if (lib.load == null) return;  // no engine: nothing loads
     lib.problems.clear();  // the open project's only
+    final opened = project;
+    // Only a component that is neither built in, the project's C++ nor loaded can be a plug-in to load: a project
+    // without one reads no store (and opens no folder).
+    final candidates = [
+      for (final id in projectComponentUsers(opened).keys)
+        if (!isBuiltinComponent(id) && cppComponentFor(id) == null && !lib.loaded.containsKey(id)) id,
+    ];
+    if (candidates.isEmpty) return;
     await lib.ready();
     if (lib.disposed) return;
-    final opened = project;
     var any = false;
-    for (final id in projectComponentUsers(opened).keys) {
+    for (final id in candidates) {
       if (!identical(project, opened) || lib.disposed) break;
-      if (isBuiltinComponent(id) || cppComponentFor(id) != null || lib.loaded.containsKey(id)) continue;
+      if (lib.loaded.containsKey(id)) continue;
       final where = lib.cache.fileOf(id);
       if (where == null) continue;  // not a plug-in this device knows: the card says it is missing
       if (lib.isLoaded(where.$1)) {
@@ -411,8 +418,10 @@ extension PluginsOnState on AppState {
 PluginLibrary _deviceLibrary(AppState state) {
   final e = state.engine;
   if (e == null) return PluginLibrary(cache: PluginCache(null));
-  // The stores are app-private files, read on first use.
-  final dir = getApplicationSupportDirectory();
+  // The stores are app-private files, read on first use; the folder is asked for then too (a platform call that
+  // fails where there is no platform, as in tests: the stores then stay empty).
+  Future<Directory>? support;
+  Future<Directory> dir() => support ??= getApplicationSupportDirectory();
   final cache = _LazyCache(dir);
   return PluginLibrary(
     load: e.loadPlugin,
@@ -422,9 +431,11 @@ PluginLibrary _deviceLibrary(AppState state) {
     cache: cache,
     trust: _LazyTrust(dir),
     roots: () async {
-      final plugins = '${(await dir).path}${Platform.pathSeparator}plugins';
-      final os = Platform.operatingSystem;
-      return pluginSearchFolders(os: os, env: Platform.environment, appPlugins: plugins);
+      String? plugins;  // the app's own folder, when the platform has one
+      try {
+        plugins = '${(await dir()).path}${Platform.pathSeparator}plugins';
+      } catch (_) {}
+      return pluginSearchFolders(os: Platform.operatingSystem, env: Platform.environment, appPlugins: plugins);
     },
   );
 }
@@ -432,7 +443,7 @@ PluginLibrary _deviceLibrary(AppState state) {
 // The cache and trust store in the app's support folder, which is known only after a platform call.
 class _LazyCache extends PluginCache {
   _LazyCache(this._dir) : super(null);
-  final Future<Directory> _dir;
+  final Future<Directory> Function() _dir;
   File? _file;
 
   @override
@@ -440,14 +451,18 @@ class _LazyCache extends PluginCache {
 
   @override
   Future<void> load() async {
-    _file = File('${(await _dir).path}${Platform.pathSeparator}plugin-cache.json');
+    try {
+      _file = File('${(await _dir()).path}${Platform.pathSeparator}plugin-cache.json');
+    } catch (_) {
+      return;  // no support folder: nothing remembered
+    }
     await super.load();
   }
 }
 
 class _LazyTrust extends NativeTrustStore {
   _LazyTrust(this._dir) : super(File(''));
-  final Future<Directory> _dir;
+  final Future<Directory> Function() _dir;
   File? _file;
 
   @override
@@ -455,7 +470,11 @@ class _LazyTrust extends NativeTrustStore {
 
   @override
   Future<void> load() async {
-    _file = File('${(await _dir).path}${Platform.pathSeparator}plugin-trust.json');
+    try {
+      _file = File('${(await _dir()).path}${Platform.pathSeparator}plugin-trust.json');
+    } catch (_) {
+      return;  // no support folder: no choice remembered, so every plug-in asks
+    }
     await super.load();
   }
 }
