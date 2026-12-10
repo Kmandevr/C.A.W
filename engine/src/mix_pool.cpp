@@ -321,6 +321,12 @@ void MixPool::finish() noexcept {
                 moved = nowNs();
             }
         }
+        // The loop checks the budget only while it spins: a callback thread the system set aside past its budget
+        // while the workers finished is still late (a Windows CI run counted none, and the offload stayed on).
+        if (offload_ && cbStartNs_ != 0 && nowNs() - cbStartNs_ >= lateNs_) {
+            offload_ = false;
+            ++offLate_;
+        }
         const int64_t waited = nowNs() - t0;
         offWaitNs_ += waited;
         cbWaitNs_ += waited;
