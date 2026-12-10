@@ -510,9 +510,13 @@ void main() {
       gate = Completer();
       final first = r.render({'length_beats': 1});
       final second = await r.render({'length_beats': 1});
-      expect(second.reason, contains('one at a time'));
+      expect(second.reason, allOf(contains('one at a time'), contains('caw_render'), contains('s ago')));
+      expect(r.running?.$1, 'caw_render');
       gate!.complete();
-      expect((await first).available, true);
+      final done = await first;
+      expect(done.available, true);
+      expect(done.data['took_seconds'], isA<double>());
+      expect(r.running, isNull);
       host.renderBlocked = 'session only';
       expect((await r.render({'length_beats': 1})).reason, 'session only');
     });
@@ -529,6 +533,16 @@ void main() {
       final done = await tools.call('caw_analyse', {'length_beats': 1}, caller);  // it keeps nothing: a read
       expect(done.isError, false);
       expect(done.structured!['rmsDb'] as double, closeTo(-9.03, 0.02));
+      // A render running: caw_status says busy and names it (AI tester, 2026-12-10).
+      gate = Completer();
+      final running = tools.call('caw_analyse', {'length_beats': 1}, caller);
+      await Future<void>.delayed(Duration.zero);
+      final busy = (await tools.call('caw_status', const {}, caller)).structured!;
+      expect(busy['rendering'], 'busy');
+      expect((busy['renderRunning'] as Map)['tool'], 'caw_analyse');
+      gate!.complete();
+      await running;
+      expect((await tools.call('caw_status', const {}, caller)).structured!['rendering'], 'available');
     });
   });
 

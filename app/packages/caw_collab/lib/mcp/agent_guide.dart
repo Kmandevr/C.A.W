@@ -225,7 +225,8 @@ const Map<String, ToolHelp> cawToolHelp = {
       '{"target_lufs": -14, "true_peak_db": -1}', 'Level the tracks first (caw_level); the chain glues and lifts, it '
       'doesn\'t fix a mix. Re-running tunes the same devices.'),
   'caw_mix_check': ToolHelp('A read-only report: clipping, loudness, phone-speaker audibility, masking and stereo (the '
-      'mix\'s and each track\'s).',
+      'mix\'s and each track\'s). silent lists tracks with no sound in the span; tail_only (track: LUFS) those '
+      'with nothing of their own in it that still ring from before (a reverb or delay tail), not a level problem.',
       '{"start": {"bar": 9}, "end": {"bar": 17}}', 'Suggestions name the tool that fixes each problem.'),
   'caw_bounce': ToolHelp('Bounce to audio: a track, a folder (its bus) or the master, over its clips or a span, '
       'into an audio clip on a new track (result new_track) or in place of the source (replace mutes it, its notes '

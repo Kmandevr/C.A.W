@@ -459,7 +459,7 @@ class VideoEffect {
 class VideoCut {
   VideoCut({required this.id, required this.start, required this.length, VideoLayout? layout, List<VideoEffect>? effects,
       this.transition = VideoTransition.cut, this.transitionSteps = 0, this.animateLayout = false, this.zoom = 1,
-      this.reason = '', this.camera, List<VideoText>? texts, List<VideoImageLayer>? images})
+      this.reason = '', this.camera, this.cameraKept, List<VideoText>? texts, List<VideoImageLayer>? images})
       : layout = layout ?? VideoLayout.single(VideoShot.flythrough),
         effects = effects ?? [],
         texts = texts ?? [],
@@ -486,6 +486,22 @@ class VideoCut {
   /// The keyframed camera over the shot (owner, 2026-11-12), or null for the auto camera.
   VideoCameraMove? camera;
 
+  /// The keyframed camera set aside while the auto camera runs, so switching back to Keyframed restores it (#251).
+  VideoCameraMove? cameraKept;
+
+  /// Switches between the auto camera ([keyframed] false) and keyframes: keyframes made by hand are kept aside, never
+  /// dropped, and come back; a shot that never had any starts from the default move.
+  void setKeyframed(bool keyframed) {
+    if (keyframed == (camera != null)) return;
+    if (keyframed) {
+      camera = cameraKept ?? VideoCameraMove();
+      cameraKept = null;
+    } else {
+      cameraKept = camera;
+      camera = null;
+    }
+  }
+
   /// Text overlays and images shown through this shot.
   List<VideoText> texts;
   List<VideoImageLayer> images;
@@ -494,7 +510,7 @@ class VideoCut {
 
   VideoCut copy({String? id}) => VideoCut(id: id ?? this.id, start: start, length: length, layout: layout.copy(),
       effects: [for (final e in effects) e.copy()], transition: transition, transitionSteps: transitionSteps,
-      animateLayout: animateLayout, zoom: zoom, reason: reason, camera: camera?.copy(),
+      animateLayout: animateLayout, zoom: zoom, reason: reason, camera: camera?.copy(), cameraKept: cameraKept?.copy(),
       texts: [for (final x in texts) x.copy()], images: [for (final x in images) x.copy()]);
 
   Map<String, dynamic> toJson() => {
@@ -509,6 +525,7 @@ class VideoCut {
         if (zoom != 1) 'zoom': _r(zoom),
         if (reason.isNotEmpty) 'reason': reason,
         if (camera != null) 'camera': camera!.toJson(),
+        if (cameraKept != null) 'camera_kept': cameraKept!.toJson(),
         if (texts.isNotEmpty) 'texts': [for (final x in texts) x.toJson()],
         if (images.isNotEmpty) 'images': [for (final x in images) x.toJson()],
       };
@@ -530,6 +547,7 @@ class VideoCut {
       zoom: (_num(j['zoom']) ?? 1).clamp(0.25, 4.0).toDouble(),
       reason: _str(j['reason']) ?? '',
       camera: VideoCameraMove.fromJson(j['camera']),
+      cameraKept: VideoCameraMove.fromJson(j['camera_kept']),
       texts: _ids([for (final x in _list(j['texts']).take(kVideoMaxTexts)) ?VideoText.fromJson(x)], 't'),
       images: _ids([for (final x in _list(j['images']).take(kVideoMaxImages)) ?VideoImageLayer.fromJson(x)], 'i'),
     );

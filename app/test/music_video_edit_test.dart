@@ -8,6 +8,7 @@ import 'package:caw/model/music_video_autocut.dart';
 import 'package:caw/model/music_video_director.dart';
 import 'package:caw/model/music_video_edit.dart';
 import 'package:caw/model/music_video_meters.dart';
+import 'package:caw/model/music_video_overlay.dart';
 import 'package:caw/model/music_video_scene.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/ui/music_video/video_painter.dart';
@@ -472,6 +473,24 @@ void main() {
       final (wl, wr) = diff(none, whole);
       expect(wl, greaterThan(100));
       expect(wr, greaterThan(100));
+    });
+  });
+
+  group('#251 the Auto camera keeps keyframes', () {
+    test('Auto sets keyframes aside, Keyframed brings them back, and both save', () {
+      final cut = VideoCut(id: 'a', start: 0, length: 16);
+      cut.setKeyframed(true);
+      cut.camera!.to = const VideoFraming(zoom: 2.5, x: 0.2);
+      cut.setKeyframed(false);
+      expect(cut.camera, isNull);
+      expect(cut.copy().cameraKept!.to.zoom, 2.5);  // an undo snapshot keeps them too
+      final saved = VideoCut.fromJson(jsonDecode(jsonEncode(cut.toJson())), 64)!;
+      saved.setKeyframed(true);
+      expect(saved.camera!.to.zoom, 2.5);
+      expect(saved.camera!.to.x, closeTo(0.2, 1e-9));
+      expect(saved.cameraKept, isNull);
+      saved.setKeyframed(true);  // already keyframed: nothing changes
+      expect(saved.camera!.to.zoom, 2.5);
     });
   });
 
