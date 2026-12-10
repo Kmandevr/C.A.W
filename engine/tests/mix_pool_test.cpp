@@ -1592,7 +1592,8 @@ TEST(mix_pool_engine_offloads_one_heavy_track_from_a_little_core_with_the_same_b
 // workers the trial doesn't pay, and the engine goes back to one thread. A timing test: the slow case is checked only
 // with CAW_TIMING_TESTS=1, which ctest's RUN_SERIAL caw_offload_timing sets (beside the shards, a worker preempted by
 // the other shards' threads takes the offload's gain away: it failed so on a 4-core box), with three tries; the fast
-// case (never kept) is checked everywhere, as contention only makes the offload worse.
+// case too (with three tries): contention can also make the offload look better, a preempted serial callback raising
+// the serial time the trial is weighed against (kept once in the shards on CI's Linux x64, 2026-12-10).
 TEST(mix_pool_engine_offload_pays_on_a_slow_callback_and_backs_off_on_a_fast_one) {
     ProjectSpec p = oneHeavyTrack();
     for (int i = 0; i < 6; ++i) p.layers[0].components.push_back({"org.caw.saturator", {}});  // more work for the node
@@ -1653,9 +1654,13 @@ TEST(mix_pool_engine_offload_pays_on_a_slow_callback_and_backs_off_on_a_fast_one
     CHECK_EQ(slow.kept, 1u);  // three times slower: the worker's run pays
     CHECK(slow.state == OffloadRule::State::On);
     CHECK(slow.offloadUs > 0 && slow.offloadUs < 0.8 * slow.serialUs);
+    Outcome fast;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        fast = play(1.0);
+        if (fast.kept == 0 && fast.state == OffloadRule::State::Wait) break;
     }
-    const Outcome fast = play(1.0);
     CHECK(fast.trials >= 1u);
     CHECK_EQ(fast.kept, 0u);  // as fast as the worker: it doesn't pay, and the engine waits
     CHECK(fast.state == OffloadRule::State::Wait);
+    }
 }

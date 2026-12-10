@@ -615,7 +615,7 @@ target_include_directories(caw_cli PRIVATE src)
     COMMAND ${CMAKE_COMMAND} -DDIGEST_DIR=${CAW_DIGEST_DIR} -DSHARD_COUNT=${CAW_TEST_SHARDS} -DOTHER=ahead
       -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CompareDigests.cmake")
   set_tests_properties(caw_play_ahead_identity PROPERTIES FIXTURES_REQUIRED caw_render_digests)
-  # The little-core offload's measured trial (mix_pool_test.cpp): timing, so alone (the shards skip its slow case).
+  # The little-core offload's measured trial (mix_pool_test.cpp): timing, so alone (the shards skip its measured cases).
   add_test(NAME caw_offload_timing
     COMMAND ${CMAKE_COMMAND} -E env CAW_TIMING_TESTS=1 "$<TARGET_FILE:caw_tests>" mix_pool_engine_offload_pays)
   set_tests_properties(caw_offload_timing PROPERTIES RUN_SERIAL TRUE)
