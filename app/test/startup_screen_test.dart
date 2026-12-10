@@ -103,9 +103,16 @@ void main() {
     expect(_painter, findsOneWidget);
     expect(_revealPainter(tester).reveal.value, 0);
     await _startReveal(tester);
+    // The logo decodes for real (off the fake clock): wait for it here, or a slow runner finishes it after the last
+    // pump and its arrival schedules a frame the check below reads as the reveal not ending (Main's CI, 2026-12-10).
+    await tester.runAsync(() => precacheImage(const AssetImage('assets/logo/caw_mark.png'), tester.element(_painter)));
     await tester.pump(const Duration(milliseconds: 600));
     expect(tester.binding.hasScheduledFrame, isTrue); // still revealing, frame by frame
     await tester.pump(revealDuration);
+    await tester.pump();
+    // Real work (decoding, asset reads) runs off the fake clock and may land a frame after the reveal on a slow runner
+    // (Main's CI, twice on 2026-12-10): let it land and draw it. A reveal still running would ask for the next frame.
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
     await tester.pump();
     expect(tester.binding.hasScheduledFrame, isFalse); // done, and nothing waiting on loading: no frames
   });
