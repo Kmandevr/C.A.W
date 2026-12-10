@@ -206,12 +206,15 @@ class DeviceNames {
 
   /// How well [query] finds [id]: 0 an exact name or tag ("eq" → Plume), 1 a word of one starting with it, 2 one
   /// containing it; null when no word of the table's matches ([also]: more words to look at, such as a description;
-  /// [except]: words, lower case, not to look at, nor any word holding one, such as a common name the user hid and
-  /// "bus compressor" with it).
+  /// [except]: words or phrases, lower case, it is not found by, such as a common name the user hid: each is taken
+  /// out of every word where it stands whole ([withoutWords]), so "bus compressor" stays "bus" and "overdrive" stays).
   static int? rank(String id, String query, {Iterable<String> also = const [], Set<String> except = const {}}) {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return 0;
-    final words = [...?of(id)?.words, for (final w in also) w.toLowerCase()].where((w) => !except.any(w.contains));
+    final words = [
+      for (final w in [...?of(id)?.words, for (final w in also) w.toLowerCase()])
+        if (withoutWords(w, except) case final left when left.isNotEmpty) left,
+    ];
     int? best;
     for (final w in words) {
       final r = w == q ? 0 : (w.startsWith(q) || w.split(RegExp(r'[\s/·-]+')).any((p) => p.startsWith(q))) ? 1
@@ -221,4 +224,16 @@ class DeviceNames {
     }
     return best;
   }
+}
+
+/// [text] (lower case) with every whole-word occurrence of each of [phrases] taken out ("eq & filter" without "eq" is
+/// "& filter"; "overdrive" without "drive" stays), its spaces folded; [text] itself when [phrases] is empty.
+String withoutWords(String text, Set<String> phrases) {
+  if (phrases.isEmpty) return text;
+  var t = text;
+  for (final p in phrases) {
+    if (p.isEmpty) continue;
+    t = t.replaceAll(RegExp('(?<![a-z0-9])${RegExp.escape(p)}(?![a-z0-9])'), ' ');
+  }
+  return t.replaceAll(RegExp(r'\s+'), ' ').trim();
 }

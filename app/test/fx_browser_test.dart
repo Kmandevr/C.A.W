@@ -405,6 +405,28 @@ void main() {
       expect(row, findsNothing, reason: 'its hidden common name finds it no more');
     });
 
+    testWidgets('a hidden common name stops matching only itself', (tester) async {
+      s.pluginTags.hidden[tagKeyOfBuiltin('org.caw.eq')] = ['EQ'];
+      s.pluginTags.hidden[tagKeyOfBuiltin('org.caw.drive')] = ['Drive'];
+      s.pluginTags.hidden[tagKeyOfBuiltin('org.caw.compressor')] = ['Compressor'];
+      await pump(tester, _phone);
+      await open(tester, '+ FX');
+      Finder row(String group, String id) => find.byKey(ValueKey('fx-browser-$group-$id'));
+      // Plume: its tab is "EQ & Filter" and its tag "equalizer"; hiding "EQ" leaves both.
+      await search(tester, 'filter');
+      expect(row('EQ & Filter', 'org.caw.eq'), findsOneWidget);
+      await search(tester, 'equalizer');
+      expect(row('EQ & Filter', 'org.caw.eq'), findsOneWidget);
+      // Ember: "overdrive" is one of its own tags, a word that holds "drive" but is not it.
+      await search(tester, 'overdrive');
+      expect(row('Drive', 'org.caw.drive'), findsOneWidget);
+      // Talon: neither "Compressor" nor its "bus compressor" tag nor its id finds it for "compressor".
+      await search(tester, 'compressor');
+      expect(row('Dynamics', 'org.caw.compressor'), findsNothing);
+      await search(tester, 'bus');
+      expect(row('Dynamics', 'org.caw.compressor'), findsOneWidget, reason: 'what is left of "bus compressor"');
+    });
+
     testWidgets('the editor says why a tag was refused', (tester) async {
       s.pluginTags.user[tagKeyOfBuiltin('org.caw.compressor')] = [for (var i = 0; i < PluginTags.maxTags; i++) 't$i'];
       await pump(tester, _phone);
