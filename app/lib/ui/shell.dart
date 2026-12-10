@@ -1052,7 +1052,7 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
           ),
           ListTile(
             leading: const Icon(Icons.settings, color: Neon.dim),
-            title: const Text('Settings…'),
+            title: const Text('App settings…'),
             subtitle: const Text('Audio, MIDI, recording, editing, look, projects, export and more',
                 style: TextStyle(color: Neon.dim)),
             onTap: () async {
