@@ -10,6 +10,7 @@ import '../../model/device_names.dart';
 import '../../model/effect_recents.dart';
 import '../../model/files_catalog.dart';
 import '../../model/plugin_library.dart';
+import '../../model/plugin_tags.dart';
 import '../../model/racks.dart';
 import '../adaptive_sheet.dart' show sheetBelowWidth;
 import '../arrange/long_press_menu.dart' show MenuAction, MenuLayout, showLongPressMenu;
@@ -25,6 +26,7 @@ import '../panel_motion.dart';
 import '../theme.dart';
 import '../tokens.dart';
 import 'asset_views.dart' show assetColor;
+import 'tag_editor_sheet.dart';
 
 /// Opens the browser listing [kinds] of assets (instruments: built-in, the project's C++ ones and installed plug-ins;
 /// effects: built-in, the project's C++ ones and installed plug-ins) and returns the one picked, or null when closed.
@@ -205,6 +207,9 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
   int? _active;
   String? _loadingKey;
 
+  /// Where the last press on a row went down (a hold opens its menu there).
+  Offset? _down;
+
   AppState get state => widget.state;
 
   @override
@@ -221,6 +226,9 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
       if (mounted) setState(() {});
     });
     state.effectRecents.load().then((_) {
+      if (mounted) setState(() {});
+    });
+    state.pluginTags.load().then((_) {
       if (mounted) setState(() {});
     });
   }
@@ -244,8 +252,9 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
       final q = _q;
       if (q.isEmpty) return 0;
       final name = row.name.toLowerCase();
-      return name == q ? 0 : name.contains(q) ? 2 : row.description.toLowerCase().contains(q) ||
-          row.categories.any((c) => c.toLowerCase().contains(q)) ? 3 : null;
+      final tags = _tagsOf(row).map((t) => t.toLowerCase());
+      return name == q ? 0 : tags.contains(q) ? 1 : name.contains(q) ? 2 : row.description.toLowerCase().contains(q) ||
+          row.categories.any((c) => c.toLowerCase().contains(q)) || tags.any((t) => t.contains(q)) ? 3 : null;
     }
     final a = row as FileAsset;
     final p = _purpose;
@@ -256,7 +265,11 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
       // Its own name or common name exactly beats another device's tag ("reverb": Roost before the convolver).
       final n = DeviceNames.of(a.native!.id);
       if (n != null && (n.name.toLowerCase() == q || n.plain.toLowerCase() == q)) return -1;
-      return EffectCatalog.describe(a.native!).rank(q, a.name);
+      // The user's own tags find it too (an exact one as well as an exact built-in tag).
+      final mine = state.pluginTags.userOf(tagKeyOfBuiltin(a.native!.id)).map((t) => t.toLowerCase());
+      final own = mine.contains(q) ? 0 : mine.any((t) => t.contains(q)) ? 3 : null;
+      final found = EffectCatalog.describe(a.native!).rank(q, a.name);
+      return found == null ? own : own == null ? found : math.min(found, own);
     }
     return a.name.toLowerCase().contains(q) || a.type.label.toLowerCase().contains(q) ||
         (a.native?.id.toLowerCase().contains(q) ?? false) ? 3 : null;
@@ -430,21 +443,49 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
   }
 
   /// The sort (a kit button showing the one in force; its menu offers the three).
+  /// The sort, as a compact drop-down (owner, 2026-12-10: "drop downs are a bit better when it has stuff like two to
+  /// four choices"): what is in force and a caret; a tap opens the kit menu with the three.
   Widget _sortButton({bool expand = false}) => Builder(builder: (context) {
         final sort = _sort;
-        final button = KitButton(
-          key: const ValueKey('fx-browser-sort'),
-          icon: Icons.sort,
-          label: sort.short,
-          onPressed: () async {
-            final box = context.findRenderObject() as RenderBox?;
-            final at = box == null ? Offset.zero : box.localToGlobal(box.size.bottomLeft(Offset.zero));
-            final v = await showLongPressMenu<FxSort>(context, at: at, title: 'Sort', layout: MenuLayout.sheetOrPopover,
-                actions: [for (final s in FxSort.values) MenuAction(s, s.label, s.icon, checked: s == sort)]);
-            if (v != null && mounted) _setSort(v);
-          },
+        Future<void> open() async {
+          final box = context.findRenderObject() as RenderBox?;
+          final at = box == null ? Offset.zero : box.localToGlobal(box.size.bottomLeft(Offset.zero));
+          final v = await showLongPressMenu<FxSort>(context, at: at, title: 'Sort', layout: MenuLayout.sheetOrPopover,
+              actions: [for (final s in FxSort.values) MenuAction(s, s.label, s.icon, checked: s == sort)]);
+          if (v != null && mounted) _setSort(v);
+        }
+
+        final shape = Corners.shape(Radii.s, extent: kitTarget);
+        final field = Material(
+          type: MaterialType.transparency,
+          child: Ink(
+            decoration: ShapeDecoration(shape: shape, color: Neon.ink.withValues(alpha: 0.05)),
+            child: InkWell(
+              key: const ValueKey('fx-browser-sort'),
+              customBorder: shape,
+              onTap: open,
+              child: SizedBox(
+                height: kitTarget,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: Space.m),
+                  child: Row(mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min, children: [
+                    Icon(sort.icon, size: 18, color: Neon.dim),
+                    const SizedBox(width: 6),
+                    if (expand) const Text('Sort  ', style: TextStyle(fontSize: TypeScale.label, color: Neon.dim)),
+                    AnimatedSwitcher(
+                      duration: Motion.fade(Motion.small, Motion.usabilityOf(context)),
+                      child: Text(sort.short, key: ValueKey(sort),
+                          style: const TextStyle(fontSize: TypeScale.label, fontWeight: FontWeight.w600)),
+                    ),
+                    if (expand) const Spacer() else const SizedBox(width: 2),
+                    const Icon(Icons.expand_more, size: 18, color: Neon.dim),
+                  ]),
+                ),
+              ),
+            ),
+          ),
         );
-        return Semantics(label: 'Sort: ${sort.label}', child: expand ? SizedBox(width: double.infinity, child: button) : button);
+        return Semantics(button: true, label: 'Sort: ${sort.label}', child: Tooltip(message: 'Sort', child: field));
       });
 
   void _setFilter(_Filter f) {
@@ -836,8 +877,8 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
   /// One row, the same for every device (the kit's menu row with a picture): the [color]ed picture with [icon], the
   /// [name] (wrapping rather than cut) with [badge] beside it, the [line] under it saying what it is (none when the name says it), and [trailing].
   Widget _row({required Key key, required bool active, required VoidCallback onTap, required IconData icon,
-      required Color color, required String name, String? line, Color? lineColor, Widget? badge, String? tag,
-      bool outlined = false, Widget? trailing}) {
+      required Color color, required String name, String? line, Color? lineColor, Widget? badge,
+      List<String> tags = const [], bool outlined = false, Widget? trailing, ValueChanged<Offset>? onMenu}) {
     final level = Motion.usabilityOf(context);
     return AnimatedContainer(
       duration: Motion.fade(Motion.small, level),
@@ -850,6 +891,9 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
         key: key,
         customBorder: Corners.shape(Radii.s, extent: kitTarget),
         onTap: onTap,
+        onTapDown: onMenu == null ? null : (d) => _down = d.globalPosition,
+        onLongPress: onMenu == null ? null : () => onMenu(_down ?? Offset.zero),
+        onSecondaryTapUp: onMenu == null ? null : (d) => onMenu(d.globalPosition),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: kitTarget + 8),
           child: Row(children: [
@@ -870,7 +914,8 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
                 child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 6, children: [
                     Text(name, style: TextStyle(fontSize: widget.wide ? 13 : TypeScale.body, fontWeight: FontWeight.w600)),
-                    if (tag != null) _TagChip(tag),
+                    for (final t in tags.take(3)) _TagChip(t),
+                    if (tags.length > 3) _TagChip('+${tags.length - 3}'),
                     ?badge,
                   ]),
                   if (line != null) Text(line, style: TextStyle(fontSize: TypeScale.label, color: lineColor ?? Neon.dim)),
@@ -905,6 +950,35 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
         line: [for (final s in t.steps) DeviceNames.name(s.componentId, s.componentId)].join(' → '),
       );
 
+  /// The key [row]'s tags are kept under and the tags it comes with (a built-in's common name, a plug-in's format
+  /// tags); null for a row without tags (a project's C++ device).
+  (String, List<String>)? _tagSource(Object row) {
+    if (row is PluginEntry) return (tagKeyOfPlugin(row), pluginFormatTags(row));
+    final a = row as FileAsset;
+    if (!a.builtin || a.native == null) return null;
+    final (_, plain) = _title(a);
+    return (tagKeyOfBuiltin(a.native!.id), [?plain]);
+  }
+
+  /// The tags [row] shows: those it comes with that the user hasn't hidden, then the user's own.
+  List<String> _tagsOf(Object row) {
+    final s = _tagSource(row);
+    return s == null ? const [] : state.pluginTags.shown(s.$1, s.$2);
+  }
+
+  /// A row's hold or right-click menu: its star, and "Edit tags…".
+  Future<void> _rowMenu(Object row, String name, Offset at, {required bool fav, required ValueChanged<bool> setFav}) async {
+    final v = await showLongPressMenu<String>(context, at: at, title: name, layout: MenuLayout.sheetOrPopover, actions: [
+      MenuAction('fav', fav ? 'Remove from favourites' : 'Add to favourites', fav ? Icons.star : Icons.star_border),
+      const MenuAction('tags', 'Edit tags…', Icons.sell_outlined),
+    ]);
+    if (!mounted || v == null) return;
+    if (v == 'fav') return setFav(!fav);
+    final (key, own) = _tagSource(row)!;
+    await showTagEditor(context, tags: state.pluginTags, tagKey: key, name: name, own: own);
+    if (mounted) setState(() {});
+  }
+
   /// A built-in's own name ("Bittern") and its common name as a tag ("Pipe organ"; owner, 2026-12-10: "the actual
   /// title shouldn't say bittern- pipe organ, it should just say bittern"); search finds it by every tag.
   (String, String?) _title(FileAsset a) {
@@ -915,9 +989,14 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
 
   /// A built-in device or a project C++ one.
   Widget _assetRow(FileAsset a, String group, bool active) {
-    final (title, tag) = _title(a);
+    final (title, _) = _title(a);
     final fav = state.isFavourite(a);
-    final star = a.builtin ? _star(a.native!.id, fav, (on) => setState(() => state.setFavourite(a, on))) : null;
+    void setFav(bool on) => setState(() => state.setFavourite(a, on));
+    final star = a.builtin ? _star(a.native!.id, fav, setFav) : null;
+    final tags = _tagsOf(a);
+    final menu = a.builtin && a.native != null
+        ? (Offset at) => _rowMenu(a, title, at, fav: fav, setFav: setFav)
+        : null;
     if (a.builtin && a.native != null && !a.isInstrument) {
       final e = EffectCatalog.describe(a.native!);
       return _row(
@@ -927,7 +1006,8 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
         icon: e.icon,
         color: e.category.color,
         name: title,
-        tag: tag,
+        tags: tags,
+        onMenu: menu,
         line: e.description,
         badge: a.native!.isAutoStacc ? const AutoStaccBadge(small: true) : null,
         trailing: star,
@@ -943,7 +1023,8 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
       icon: a.isInstrument ? Icons.piano : Icons.memory,
       color: a.builtin ? Neon.blue : assetColor(a.type),
       name: title,
-      tag: tag,
+      tags: tags,
+      onMenu: menu,
       line: status == null ? what : '$what · $status',
       lineColor: status == null ? null : Roles.warning,
       trailing: star,
@@ -964,6 +1045,8 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
       icon: icon,
       color: color,
       name: p.name,
+      tags: _tagsOf(p),
+      onMenu: (at) => _rowMenu(p, p.name, at, fav: _pluginFavourite(p), setFav: (on) => _setPluginFavourite(p, on)),
       line: p.description,
       trailing: AnimatedSwitcher(
         duration: Motion.fade(Motion.small, Motion.usabilityOf(context)),
@@ -975,7 +1058,7 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
   }
 }
 
-/// A small tag on a row (the kit mockup's .chip-ro): a device's common name.
+/// A small tag on a row (the kit mockup's .chip-ro): a device's common name, a plug-in's format tag, the user's own.
 class _TagChip extends StatelessWidget {
   const _TagChip(this.text);
   final String text;
