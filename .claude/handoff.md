@@ -14,11 +14,11 @@ C.A.W to 2.0 in the owner's order (Hub docs/caw/roadmap.md; night's order in Hub
 - PR for plugin-list: watch CI, squash-merge when green.
 
 ## Next
-1. Android: a way to bring a `.clap` into the app's plug-ins folder (Files import; look is the owner's).
+1. Android: a way to bring a a CLAP file into the app's plug-ins folder (Files import; look is the owner's).
 2. Plug-in device page ("Plug-in UI | C.A.W" toggle, decided), unloading from the app, plug-ins in exports.
 3. Alpha release.
 
 ## Open
-- **Owner questions:** how a `.clap` gets into the app on Android; export voice cap (8, left); stopped-stream close at 30 s (left); the 808 kick's attack; transient shaper peaks; AI notes sync; swing snap; MIDI note effects; VCA trim; small-clip edge gesture; edit menu vs ring; C2 partial loads, notes/MIDI to isolated instruments.
+- **Owner questions:** how a a CLAP file gets into the app on Android; export voice cap (8, left); stopped-stream close at 30 s (left); the 808 kick's attack; transient shaper peaks; AI notes sync; swing snap; MIDI note effects; VCA trim; small-clip edge gesture; edit menu vs ring; C2 partial loads, notes/MIDI to isolated instruments.
 - **Issues:** #362 (other runner models unknown), #363 (play-ahead clip edit test on Main).
 - CI lessons: release notes ≤ 8000 characters; the handoff needs "Done and verified" and ≤ 40 lines; timing tests must not depend on host scheduling.
