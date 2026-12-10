@@ -1,24 +1,24 @@
 # Handoff
 
-Commit: 2e18f4b on ccr-bd7ac4df-86w0bh above Main 405ad5b (#365); plug-in listing PR; Flutter /opt/fl/flutter/bin
+Commit: plugin-restart PR on ccr-bd7ac4df-86w0bh above Main 213c006 (#369); Flutter in the scratchpad's fl/flutter/bin (needs GIT_CONFIG safe.directory=*)
 Branch: ccr-bd7ac4df-86w0bh (the only branch to push, in both repositories; never force-push; recreate it from origin/Main after a merge)
 
 ## Goal
-C.A.W to 2.0 in the owner's order (Hub docs/caw/roadmap.md; night's order in Hub docs/caw/decisions.md). Now: 1.1.5 (plug-in hosting), then the UI rework. Owner's S22+ test 2026-12-11 needs Play together (merged, #361). Ask the owner only about UI looks.
+C.A.W to 2.0 in the owner's order (Hub docs/caw/roadmap.md; night's order in Hub docs/caw/decisions.md). Now: 1.1.5 (plug-in hosting), then the UI rework. Ask the owner only about UI looks.
 
 ## Done and verified
-- #361, #364, #365 merged. #365 put plug-in hosting and the Isolated host in every build; Main's first APK and Windows app passed the host-packaging check (APK on its re-run after a Maven Central 429).
-- Branch plugin-list (on the session branch): installed CLAP/VST3 plug-ins in the effect browser like built-ins (owner 2026-12-10), trust sheet on first add, project reload, idle pump only while used and in the foreground, Isolated-over-512 warning, C API 59 `caw_engine_load_plugin_expect` (security review: the approved hash reaches the engine). Code review findings 1-9 fixed. Verified: full flutter test 4229 pass, analyze clean, engine ctest all pass but #366 (a timing control under load), docs-test --strict passes.
+- #365 hosting in every build, #367 plug-ins in the effect browser (C API 59), #368 isolation timing ctest + offload late check, #369 plug-ins in exports (C API 60; also the export-queue test race that turned Main's Dart 4/4 red).
+- plugin-restart: CLAP request_restart and VST3 kIoChanged/kReloadComponent acted on behind `ProcessGate`; audio review findings 1,3,5,6,7 fixed (2 is a known click, documented; 4 holds: restarts only from idle work, lent instances only at settle). Merged with #369 locally: loader 31/0, vst3 23/0, clap 17/0, caw_tests export/lent/withh/foreign/plugin/process_gate all pass (Release); ASan/UBSan and TSan passed before the merge.
 
 ## In progress
-- PR for plugin-list: watch CI, squash-merge when green.
+- PR for plugin-restart: watch CI, squash-merge when green.
 
 ## Next
-1. Android: a way to bring a a CLAP file into the app's plug-ins folder (Files import; look is the owner's).
-2. Plug-in device page ("Plug-in UI | C.A.W" toggle, decided), unloading from the app, plug-ins in exports.
+1. Android: a way to bring a CLAP file into the app's plug-ins folder (Files import; look is the owner's).
+2. Plug-in device page ("Plug-in UI | C.A.W" toggle, decided), unloading from the app, restart reasons shown in the app.
 3. Alpha release.
 
 ## Open
-- **Owner questions:** how a a CLAP file gets into the app on Android; export voice cap (8, left); stopped-stream close at 30 s (left); the 808 kick's attack; transient shaper peaks; AI notes sync; swing snap; MIDI note effects; VCA trim; small-clip edge gesture; edit menu vs ring; C2 partial loads, notes/MIDI to isolated instruments.
+- **Owner questions:** how a CLAP file gets into the app on Android; export voice cap (8, left); stopped-stream close at 30 s (left); the 808 kick's attack; transient shaper peaks; AI notes sync; swing snap; MIDI note effects; VCA trim; small-clip edge gesture; edit menu vs ring; C2 partial loads, notes/MIDI to isolated instruments.
 - **Issues:** #362 (other runner models unknown), #363 (play-ahead clip edit test on Main).
 - CI lessons: release notes ≤ 8000 characters; the handoff needs "Done and verified" and ≤ 40 lines; timing tests must not depend on host scheduling.
