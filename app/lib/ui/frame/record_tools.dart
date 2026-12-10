@@ -123,10 +123,13 @@ class KeysButton extends StatelessWidget {
       );
 }
 
-/// Record's long-press: the metronome, the count-in, the MIDI record mode, the keys and the latency sheet (its
-/// slider, used while the song plays; #236).
-Future<void> showRecordOptions(BuildContext context, AppState state, LiveMidi midi, Offset at) async {
+/// Record's long-press: the metronome, the count-in, the MIDI record mode, the keys, the latency sheet (its
+/// slider, used while the song plays; #236) and, with [automation] (a phone's transport, which has no room for the
+/// Automate button), Automate off or on in a mode.
+Future<void> showRecordOptions(BuildContext context, AppState state, LiveMidi midi, Offset at,
+    {AutomationWriter? automation}) async {
   final s = state.settings;
+  final w = automation;
   final v = await showLongPressMenu<String>(context, at: at, title: 'Recording', style: s.longPressMenu, actions: [
     MenuAction('m:off', 'Metronome off', Icons.timer_off_outlined, checked: s.metronome == Metronome.off),
     MenuAction('m:recording', 'Click while recording', Icons.timer_outlined, checked: s.metronome == Metronome.recording),
@@ -143,8 +146,19 @@ Future<void> showRecordOptions(BuildContext context, AppState state, LiveMidi mi
       }, checked: s.midiRecordMode == mode),
     MenuAction('keys', midi.keysOpen ? 'Hide the keys' : 'Show the keys and pads', Icons.piano),
     MenuAction('latency', 'Latency: ${state.latency.outputTotalMs.round()} ms…', Icons.linear_scale),
+    if (w != null) ...[
+      MenuAction('a:off', 'Automate off', Icons.show_chart, checked: !w.armed, section: 'Automate'),
+      for (final e in _modeNames.entries)
+        MenuAction('a:${e.key.name}', 'Automate: ${e.value.$1}', Icons.show_chart,
+            checked: w.armed && w.mode == e.key, hint: e.value.$3, section: 'Automate'),
+    ],
   ]);
   if (v == null) return;
+  if (w != null && v.startsWith('a:')) {
+    if (v == 'a:off') return w.setArmed(false);
+    w.setMode(AutomationMode.values.byName(v.substring(2)));
+    return w.setArmed(true);
+  }
   if (v == 'latency') {
     if (context.mounted) await openLatencySheet(context, state);
   } else if (v == 'keys') {

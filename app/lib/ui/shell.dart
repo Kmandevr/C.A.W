@@ -6,7 +6,6 @@ import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../actions/actions.dart';
 import '../model/ai/ai_app.dart';
@@ -15,7 +14,6 @@ import '../model/cpp_workbench.dart';
 import '../model/automation_writer.dart';
 import '../model/live_midi.dart';
 import '../model/app_state.dart';
-import '../model/arrange_tempo.dart';
 import '../model/project.dart';
 import '../model/settings.dart';
 import '../model/telemetry/telemetry.dart';
@@ -55,7 +53,8 @@ import 'frame/live_keys.dart';
 import 'frame/record_tools.dart';
 import 'frame/sections.dart';
 import 'frame/strain.dart';
-import 'adaptive_sheet.dart';
+import 'frame/tempo_panel.dart';
+import 'kit/kit_button.dart' show kitTarget;
 import 'collab/chat_card.dart' show ChatUnreadBadge;
 import 'collab/collab_scope.dart';
 import 'collab/play_together_card.dart' show PlayRequestBanner;
@@ -65,13 +64,11 @@ import 'back_dispatcher.dart';
 import 'app_prompts.dart';
 import 'arrange/templates_ui.dart';
 import '../model/templates.dart';
-import 'pointer_input.dart';
 import 'music_video/video_setup_sheet.dart';
 import 'privacy/feedback_sheet.dart';
 import 'startup_screen.dart';
 import 'music_video/video_render_chip.dart';
 import 'updates/update_progress.dart';
-import 'egg_layer.dart' show TempoLeet;
 
 /// The panel each view shortcut shows, by the index KeyRouter's `onView` passes.
 const _viewPanels = [Panels.builder, Panels.arrangement, Panels.files];
@@ -562,11 +559,12 @@ class _ShellState extends State<Shell> {
                   compact: true,
                   inset: lefty ? EdgeInsets.only(left: pad.left, bottom: pad.bottom)
                       : EdgeInsets.only(right: pad.right, bottom: pad.bottom),
+                  extrasWidth: TransportTempo.width + 8 + _CpuReadout.width + 8,
                   extras: [
                     SessionPlayChip(state: s, flexible: true),
                     const AiActivityButton(),
                     UpdateChip(state: s),
-                    _BpmButton(state: s),
+                    TransportTempo(state: s),
                     const SizedBox(width: 8),
                     _CpuReadout(state: s),
                     const SizedBox(width: 8),
@@ -641,8 +639,8 @@ class _StatusRow extends StatelessWidget {
         SessionStatusStrip(state: state),
         const AiActivityButton(), // the AI's activity panel, while an AI works (ai_activity_panel.dart)
         UpdateChip(state: state), // a running update, away from its card
-        _BpmButton(state: state),
-        const SizedBox(width: 8),
+        TempoChip(state: state), // opens Tempo and timing (tempo_panel.dart)
+        const SizedBox(width: 4),
         _CpuReadout(state: state),
         const SizedBox(width: 8),
       ]),
@@ -655,11 +653,13 @@ class _CpuReadout extends StatelessWidget {
   const _CpuReadout({required this.state});
   final AppState state;
 
+  static const double width = 58;
+
   @override
   Widget build(BuildContext context) => PerformanceStatus(state: state, child: SizedBox(
         // A live island (widgets.dart) of a fixed size: read about 30 times a second while playing, it rebuilds, lays
         // out and repaints alone, not the bar around it.
-        width: 58,
+        width: width,
         height: 16,
         child: LiveIsland(
           child: ValueListenableBuilder<int>(
@@ -748,7 +748,7 @@ class _TransportBar extends StatelessWidget {
       // Desktop on a phone (Settings › Appearance and feel › Layout and sizes) can make the bar narrow: the project name then keeps a modest width and
       // the readouts and buttons scroll sideways instead of overflowing.
       child: LayoutBuilder(builder: (context, box) {
-        final narrow = box.maxWidth < 720;
+        final narrow = box.maxWidth < 880; // the readouts and 48 dp buttons need about 760 dp beside a full name
         Widget name(Widget c) =>
             narrow ? ConstrainedBox(constraints: const BoxConstraints(maxWidth: 120), child: c) : Expanded(child: c);
         final tail = <Widget>[
@@ -756,7 +756,6 @@ class _TransportBar extends StatelessWidget {
           const AiActivityButton(),
           UpdateChip(state: state),
           Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
-            _BpmButton(state: state),
             // The position and CPU change about 30 times a second while playing: a live island (widgets.dart).
             // A tap on it opens the Performance page (performance_status.dart).
             PerformanceStatus(state: state, child: SizedBox(width: 170, height: 15, child: LiveIsland(child: ValueListenableBuilder<int>(
@@ -775,13 +774,15 @@ class _TransportBar extends StatelessWidget {
               },
             )))),
           ]),
+          const SizedBox(width: 8),
+          // BPM as a value field and the signature, which opens Tempo and timing (tempo_panel.dart).
+          TransportTempo(state: state),
           // Undo and redo of project edits (Ctrl+Z, Ctrl+Shift+Z); an editor with its own history keeps its keys.
           Pressable(child: IconButton(
             key: const ValueKey('transport-undo'),
             tooltip: 'Undo (Ctrl+Z)',
             color: Neon.text,
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
+            constraints: const BoxConstraints(minWidth: kitTarget, minHeight: kitTarget),
             icon: const Icon(Icons.undo),
             onPressed: state.canUndo ? state.undo : null,
           )),
@@ -789,30 +790,24 @@ class _TransportBar extends StatelessWidget {
             key: const ValueKey('transport-redo'),
             tooltip: 'Redo (Ctrl+Shift+Z)',
             color: Neon.text,
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
+            constraints: const BoxConstraints(minWidth: kitTarget, minHeight: kitTarget),
             icon: const Icon(Icons.redo),
             onPressed: state.canRedo ? state.redo : null,
           )),
           Pressable(child: IconButton(
             tooltip: 'Layout and panels',
+            constraints: const BoxConstraints(minWidth: kitTarget, minHeight: kitTarget),
             color: Neon.dim,
             icon: const Icon(Icons.dashboard_customize),
             onPressed: () => showLayoutMenu(context, dock),
           )),
-          if (AutomationWriter.current case final w?) AutomateButton(writer: w, state: state, size: 40),
-          if (LiveMidi.current case final m?) KeysButton(midi: m),
-          BackToStartButton(state: state),
+          if (AutomationWriter.current case final w?) AutomateButton(writer: w, state: state, size: kitTarget),
+          if (LiveMidi.current case final m?)
+            KeysButton(midi: m, constraints: const BoxConstraints(minWidth: kitTarget, minHeight: kitTarget)),
+          BackToStartButton(state: state, constraints: const BoxConstraints(minWidth: kitTarget, minHeight: kitTarget)),
           // Only while there is somewhere to stop from, so a phone's transport keeps room for the project name.
-          if (playing || state.paused) Pressable(child: IconButton(
-            key: const ValueKey('transport-stop'),
-            tooltip: 'Stop (Shift+Space)',
-            color: Neon.green,
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
-            icon: const Icon(Icons.stop),
-            onPressed: state.transportFollows ? null : state.stopPlayback, // following: the leader's
-          )),
+          if (playing || state.paused)
+            StopButton(state: state, constraints: const BoxConstraints(minWidth: kitTarget, minHeight: kitTarget)),
           Tooltip(
             message: playing ? 'Pause (Space)' : state.paused ? 'Resume (Space)' : 'Play (Space)',
             child: InkWell(
@@ -841,7 +836,8 @@ class _TransportBar extends StatelessWidget {
               ))),
             ),
           ),
-          RecordButton(midi: LiveMidi.current, state: state),
+          RecordButton(midi: LiveMidi.current, state: state,
+              constraints: const BoxConstraints(minWidth: kitTarget, minHeight: kitTarget)),
         ];
         // Left-handed (#244): mirrored, Play and Record on the left.
         final lefty = state.settings.leftHanded;
@@ -893,108 +889,6 @@ String transportPosition(num position, num loopLength, int loopSteps, int stepsP
 String transportBarBeat(ProjectDoc p, double step) {
   final last = math.max(0, p.engineLoopSteps - 1).toDouble();
   return p.bars.label(step.clamp(0.0, last).floorToDouble() / 4);
-}
-
-/// A typed tempo: a finite number, clamped to the engine's 20 to 400 BPM and rounded to 0.1; null if not.
-double? parseBpm(String text) {
-  final v = double.tryParse(text.trim().replaceAll(',', '.'));
-  if (v == null || !v.isFinite) return null;
-  return double.parse(v.clamp(20.0, 400.0).toStringAsFixed(1));
-}
-
-String _bpmText(double bpm) => bpm.toStringAsFixed(bpm == bpm.roundToDouble() ? 0 : 1);
-
-/// The transport's tempo (#19): tap to type it, long-press for a tap-tempo pad. The T key taps too; both use
-/// [AppState.tapTempo].
-class _BpmButton extends StatelessWidget {
-  const _BpmButton({required this.state});
-  final AppState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = state.project;
-    // With a tempo map (#207) it shows the tempo at the playhead, live while playing; typing sets the tempo of the
-    // change in effect there.
-    final mapped = p.tempoMap.length > 1;
-    double here() => mapped ? p.tempo.bpmAt(state.playheadStep / 4) : p.bpm;
-    final bpm = here();
-    void type() => typeValue(context,
-        title: 'Tempo (20 to 400 BPM)',
-        initial: _bpmText(double.parse(bpm.toStringAsFixed(1))),
-        parse: parseBpm,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        apply: (v) {
-          if (!mapped) return state.editProject((p) => p.bpm = v);
-          state.endUndoStep();
-          state.moveTempoPoint(p.tempo.indexAt(state.playheadStep / 4), bpm: v);
-          state.endUndoStep();
-        });
-    void pad() => showDialogOrSheet<void>(context: context, builder: (_) => _TapTempoPad(state: state));
-    Widget text(double v) => Text('${_bpmText(double.parse(v.toStringAsFixed(1)))} BPM',
-        key: const ValueKey('transport-bpm-text'), style: Neon.code(size: 14, color: Neon.blue));
-    // A screen reader gets both actions: double-tap types, a long-press opens the pad.
-    return Semantics(
-      button: true,
-      label: 'Tempo ${_bpmText(bpm)} BPM',
-      hint: 'Type the tempo',
-      onTap: type,
-      onLongPress: pad,
-      onLongPressHint: 'Tap tempo',
-      excludeSemantics: true,
-      child: Tooltip(
-        message: '${PointerInput.tapCap} to type the tempo, ${PointerInput.hold} to tap it (T)',
-        child: InkWell(
-          key: const ValueKey('transport-bpm'),
-          onTap: type,
-          onLongPress: pad,
-          onSecondaryTap: pad,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2),
-            // The tempo at the playhead moves while playing: a live island (widgets.dart).
-            child: mapped
-                ? LiveIsland(child: ValueListenableBuilder<int>(valueListenable: state.tick,
-                    builder: (context, _, _) => text(here())))
-                : TempoLeet(bpm: bpm, style: Neon.code(size: 14, color: Neon.blue), child: text(bpm)),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Tap in time on the big pad; the tempo follows. A pause of over two seconds starts a new measurement.
-class _TapTempoPad extends StatelessWidget {
-  const _TapTempoPad({required this.state});
-  final AppState state;
-
-  @override
-  Widget build(BuildContext context) => CallbackShortcuts(
-      // The dialog is outside the key router, so T taps here too (Space and Enter press the focused pad).
-      bindings: {const SingleActivator(LogicalKeyboardKey.keyT): state.tapTempo},
-      child: AlertDialog(
-        title: const Text('Tap tempo'),
-        content: ListenableBuilder(
-          listenable: state,
-          builder: (context, _) => Column(mainAxisSize: MainAxisSize.min, children: [
-            Text('${_bpmText(state.project.bpm)} BPM', style: Neon.code(size: 22, color: Neon.blue)),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: 200,
-              height: 120,
-              child: FilledButton(
-                key: const ValueKey('tap-pad'),
-                autofocus: true,
-                onPressed: () {
-                  Haptics.tap();
-                  state.tapTempo();
-                },
-                child: const Text('TAP', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900)),
-              ),
-            ),
-          ]),
-        ),
-        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Done'))],
-      ));
 }
 
 Future<void> showProjectMenu(BuildContext context, AppState s) async {
@@ -1161,7 +1055,7 @@ Future<void> showProjectMenu(BuildContext context, AppState s) async {
           ),
           ListTile(
             leading: const Icon(Icons.settings, color: Neon.dim),
-            title: const Text('Settings…'),
+            title: const Text('App settings…'),
             subtitle: const Text('Audio, MIDI, recording, editing, look, projects, export and more',
                 style: TextStyle(color: Neon.dim)),
             onTap: () async {
