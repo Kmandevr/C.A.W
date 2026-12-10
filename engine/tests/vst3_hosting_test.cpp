@@ -863,24 +863,75 @@ TEST(vst3_host_acts_on_restarts_and_forwards_reported_values_in_idle) {
     CHECK_NEAR(v, 0.6, 1e-6);
     CHECK(!p.outputValue(kGain, v));  // never reported
 
-    // Buses changed while active: re-read at the next activate.
+    // Buses changed while active: the processor's idle() deactivates and activates it again, which reads them. A main
+    // output of 64 channels is not one C.A.W runs: the instance is left out of the chain (every block refused),
+    // with the reason, until the engine activates it again.
     controls(7, 1);
     controls(5, kIoChanged);
+    CHECK(p.needsReactivate() == false);  // recorded only once the plug-in's idle work runs
     hosted.idle();
-    CHECK(p.needsReactivate() && !p.needsRecreate());
-    CHECK_EQ(p.audioOutputs().size(), size_t(1));
+    CHECK(!p.needsReactivate() && !p.needsRecreate());
+    CHECK_EQ(p.audioOutputs().size(), size_t(16));
+    CHECK(!p.active());
+    const std::string problem = hosted.takeRestartProblem();
+    CHECK(problem.find("64 channels") != std::string::npos);
+    CHECK(hosted.takeRestartProblem().empty());
+    CHECK(!runNotes(hosted, out, 64, nullptr, 0));
     hosted.deactivate();
-    CHECK(hosted.activate(kRate, 64));
+    CHECK(hosted.activate(kRate, 64));  // the engine's own activation takes it as it is, as before
     CHECK(!p.needsReactivate());
     CHECK_EQ(p.audioOutputs().size(), size_t(16));
-    // While inactive: re-read at once. A reload also asks for a new instance (its parameters).
+    // While inactive: re-read at once. A reload asks for a new instance (its parameters), made at once: the old
+    // one's reload is reported, the new one asks for nothing.
     hosted.deactivate();
     controls(7, 0);
     controls(5, kReloadComponent);
-    hosted.idle();
-    CHECK(!p.needsReactivate() && p.needsRecreate());
-    CHECK_EQ(p.audioOutputs().size(), size_t(1));
     CHECK(p.takeRequests().restartFlags & uint32_t(kReloadComponent));
+    const Vst3Plugin* before = &p;
+    hosted.idle();
+    CHECK(&hosted.plugin() != before);
+    CHECK(!hosted.plugin().needsReactivate() && !hosted.plugin().needsRecreate());
+    CHECK(!hosted.plugin().active());  // the engine had it inactive
+    CHECK_EQ(hosted.plugin().audioOutputs().size(), size_t(1));
+    CHECK(hosted.takeRestartProblem().empty());
+}
+
+// A kReloadComponent restart while active: a new instance takes the old one's state and parameter values, is
+// activated at the same rate and block size, and reports its own latency (for the owner to compensate).
+TEST(vst3_host_reload_component_makes_a_new_instance_with_the_old_state) {
+    FixtureControls controls(binaryOf(CAW_VST3_HOSTING_FIXTURE_BUNDLE));
+    auto module = openBundle(CAW_VST3_HOSTING_FIXTURE_BUNDLE);
+    if (!module) return;
+    auto plugin = make(module, "Fixture synth");
+    if (!plugin) return;
+    Vst3Processor hosted(std::move(plugin));
+    CHECK(hosted.activate(kRate, 64));
+    CHECK_EQ(hosted.descriptor().latencyFrames, 7u);
+    Stereo out(64);
+    const ParameterValue values[4] = {{nullptr, 0.5}, {nullptr, 0.3}, {nullptr, 0.5}, {nullptr, 0.0}};  // mod 0.3
+    CHECK(runNotes(hosted, out, 64, nullptr, 0, values, 4));
+    CHECK_NEAR(out.r[0], 0.3, 1e-6);
+    hosted.idle();  // the plug-in's reported values reach its controller
+    // A value only the plug-in holds (no engine value sends it again): set from the main thread.
+    CHECK(hosted.plugin().setParameter(kGain, 0.8).ok);
+    CHECK(runNotes(hosted, out, 64, nullptr, 0, values, 4));
+    const Vst3Plugin* before = &hosted.plugin();
+    controls(12, 20);
+    controls(5, kReloadComponent);
+    CHECK(hosted.idle());  // the new instance's latency reached the descriptor
+    controls(12, 7);
+    CHECK(&hosted.plugin() != before);
+    CHECK(hosted.plugin().active());
+    CHECK_EQ(hosted.descriptor().latencyFrames, 20u);
+    CHECK(hosted.takeRestartProblem().empty());
+    double v = 0.0;
+    CHECK(hosted.plugin().parameterValue(kMod, v));
+    CHECK_NEAR(v, 0.3, 1e-6);
+    CHECK(hosted.plugin().parameterValue(kGain, v));
+    CHECK_NEAR(v, 0.8, 1e-6);
+    // Every engine value is sent again in the new instance's first block, and it plays.
+    CHECK(runNotes(hosted, out, 64, nullptr, 0, values, 4));
+    CHECK_NEAR(out.r[0], 0.3, 1e-6);
 }
 
 TEST(vst3_host_resends_parameter_values_a_refused_block_did_not_take) {

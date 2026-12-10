@@ -943,6 +943,14 @@ if(CAW_PLUGIN_HOSTING)
       LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts")
     add_dependencies(caw_plugin_loader_tests caw_plugin_loader_delay)
     target_compile_definitions(caw_plugin_loader_tests PRIVATE "CAW_LOADER_DELAY=\"$<TARGET_FILE:caw_plugin_loader_delay>\"")
+    # The restart variant: one gain whose latency and ports change across a restart it asks for (request_restart).
+    add_library(caw_plugin_loader_restart MODULE tests/plugin_loader_fixture.cpp)
+    target_link_libraries(caw_plugin_loader_restart PRIVATE caw_clap_headers)
+    target_compile_definitions(caw_plugin_loader_restart PRIVATE CAW_LOADER_FIXTURE_RESTART=1)
+    set_target_properties(caw_plugin_loader_restart PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME caw-loader-restart
+      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts")
+    add_dependencies(caw_plugin_loader_tests caw_plugin_loader_restart)
+    target_compile_definitions(caw_plugin_loader_tests PRIVATE "CAW_LOADER_RESTART=\"$<TARGET_FILE:caw_plugin_loader_restart>\"")
     if(CAW_ISOLATED_HOST)  # the loader's Isolated path: the plug-ins in caw_plugin_host (built beside the tests)
       target_sources(caw_plugin_loader_tests PRIVATE tests/plugin_loader_isolated_test.cpp)
       target_compile_definitions(caw_plugin_loader_tests PRIVATE CAW_ISOLATED_HOST=1

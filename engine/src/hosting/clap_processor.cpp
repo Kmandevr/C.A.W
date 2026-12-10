@@ -58,8 +58,19 @@ ClapProcessor::ClapProcessor(std::unique_ptr<ClapPlugin> plugin) : plugin_(std::
 ClapProcessor::~ClapProcessor() = default;  // ClapPlugin's destructor stops, deactivates and destroys
 
 bool ClapProcessor::activate(double sampleRate, uint32_t maxFrames) noexcept {
+    wanted_ = true;
+    sampleRate_ = sampleRate;
+    wantedFrames_ = maxFrames;
+    problem_.clear();
+    start(sampleRate, maxFrames);
+    descriptor_.latencyFrames = active_ ? plugin_->latency() : 0;
+    return active_;
+}
+
+bool ClapProcessor::start(double sampleRate, uint32_t maxFrames) noexcept {
     try {
-        deactivate();
+        plugin_->deactivate();
+        active_ = false;
         // One value per parameter, then up to kClapEventCapacity notes: the plug-in's list holds as many.
         events_.assign(paramIds_.size() + kClapEventCapacity, ClapInputEvent{});
         resend_.store(false, std::memory_order_relaxed);
@@ -69,7 +80,6 @@ bool ClapProcessor::activate(double sampleRate, uint32_t maxFrames) noexcept {
         active_ = false;
     }
     maxFrames_ = active_ ? maxFrames : 0;
-    descriptor_.latencyFrames = active_ ? plugin_->latency() : 0;
     return active_;
 }
 
@@ -78,7 +88,54 @@ bool ClapProcessor::idle() noexcept {
         plugin_->idle();
     } catch (...) {  // the plug-in's on_main_thread is C; nothing of the adapter throws past here
     }
+    serviceRestart();
     return refreshLatency();
+}
+
+bool ClapProcessor::runnable(std::string& why) const {
+    const auto& outs = plugin_->audioOutputs();
+    if (outs.empty() || outs[0].channels < 1 || outs[0].channels > 2) {
+        why = "its main audio output is now " + (outs.empty() ? std::string("gone") : std::to_string(outs[0].channels) + " channels") +
+              " (C.A.W runs a stereo or mono one)";
+        return false;
+    }
+    const bool hasInput = std::any_of(ports_.begin(), ports_.end(), [](const PortDescriptor& p) {
+        return p.type == PortType::Audio && p.input;
+    });
+    const auto& ins = plugin_->audioInputs();
+    if (hasInput && (ins.empty() || ins[0].channels < 1 || ins[0].channels > 2)) {
+        why = "its main audio input is now " + (ins.empty() ? std::string("gone") : std::to_string(ins[0].channels) + " channels") +
+              " (C.A.W runs a stereo or mono one)";
+        return false;
+    }
+    return true;
+}
+
+bool ClapProcessor::serviceRestart() noexcept {
+    if (!plugin_->takeRestartRequest()) return false;
+    gate_.close();  // from here until open(), no block runs the instance
+    plugin_->deactivate();
+    active_ = false;
+    maxFrames_ = 0;
+    try {
+        std::string why;
+        if (const ClapResult r = plugin_->rescanAudioPorts(); !r.ok) why = r.message;
+        else if (!runnable(why)) {
+        } else if (wanted_ && !start(sampleRate_, wantedFrames_)) why = "it refused to activate again";
+        if (!why.empty()) problem_ = plugin_->info().name + " restarted and is out of the chain until it is made again: " + why;
+    } catch (...) {
+        active_ = false;
+        maxFrames_ = 0;
+        problem_ = plugin_->info().name + " failed while it restarted and is out of the chain";
+    }
+    gate_.open();
+    return true;
+}
+
+std::string ClapProcessor::takeRestartProblem() {
+    std::string p;
+    p.swap(problem_);
+    return p;
 }
 
 bool ClapProcessor::refreshLatency() noexcept {
@@ -89,12 +146,14 @@ bool ClapProcessor::refreshLatency() noexcept {
 }
 
 void ClapProcessor::deactivate() noexcept {
+    wanted_ = false;
     plugin_->deactivate();
     active_ = false;
 }
 
 void ClapProcessor::reset() noexcept {
-    if (active_) plugin_->reset();
+    const ProcessGate::Pass pass(gate_);
+    if (pass && active_) plugin_->reset();
 }
 
 namespace {
@@ -215,7 +274,8 @@ bool ClapProcessor::run(const float* const* in, float* const* out, uint32_t fram
 }
 
 bool ClapProcessor::process(const AudioProcessBlock& block) noexcept {
-    if (!active_ || notes_ || !audioProcessBlockValid(block) || block.frames > maxFrames_ || block.output.channelCount != 2 ||
+    const ProcessGate::Pass pass(gate_);
+    if (!pass || !active_ || notes_ || !audioProcessBlockValid(block) || block.frames > maxFrames_ || block.output.channelCount != 2 ||
         (block.input.channelCount != 0 && block.input.channelCount != 2))
         return false;
     return run(block.input.channelCount ? block.input.channels : nullptr, block.output.channels, block.frames,
@@ -223,7 +283,8 @@ bool ClapProcessor::process(const AudioProcessBlock& block) noexcept {
 }
 
 bool ClapProcessor::processPorts(const ProcessBlock& block) noexcept {
-    if (!active_ || block.frames == 0 || block.frames > maxFrames_ || block.audioOutCount != 1 || !block.audioOut ||
+    const ProcessGate::Pass pass(gate_);
+    if (!pass || !active_ || block.frames == 0 || block.frames > maxFrames_ || block.audioOutCount != 1 || !block.audioOut ||
         block.audioOut[0].channelCount != 2 || !block.audioOut[0].valid() || block.audioOut[0].frames < block.frames ||
         block.audioInCount > 1 || block.eventInCount > 1)
         return false;

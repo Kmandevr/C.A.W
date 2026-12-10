@@ -14,7 +14,7 @@
 // deactivating, state, idle work and destroying an instance, and closing the file, all run there; a caller on any
 // other thread waits for it. process() and reset() run on the caller's (audio) thread, unchanged. The plug-in
 // thread never takes the engine's control lock, so a control-thread caller holding it can wait for it. A plug-in's
-// main-thread requests (CLAP's request_callback, VST3's restarts) are served there every 50 ms; idle() is the
+// main-thread requests (CLAP's request_callback and request_restart, VST3's restarts) are served there every 50 ms; idle() is the
 // control thread's pump: the same idle work without the control lock, then, when a latency changed, the
 // descriptors and the delay compensation under it (Engine::idleForeignComponents).
 //
@@ -112,6 +112,10 @@ public:
     // The control thread's pump: every live instance's idle work on the plug-in thread, under the engine's control
     // lock, then the delay compensation again when a latency changed. Returns how many instances' latency changed.
     uint32_t idle();
+    // Why a restart a plug-in asked for (CLAP request_restart, VST3 kIoChanged or kReloadComponent) left an instance
+    // out of the chain, each "id: reason", as idle() collected them since the last call (cleared). The restarts
+    // themselves are done on the plug-in thread (the adapters' serviceRestart), each in the 50 ms sweep or the pump.
+    std::vector<std::string> takeRestartProblems();
 
     // Tests: live instances of every file this loader opened (they may outlive the loader).
     std::size_t liveInstances() const;
@@ -139,8 +143,11 @@ public:
 
     // An instance of the listed plug-in `id`; null with `error`.
     std::unique_ptr<ModuleProcessor> create(const std::string& id, std::string& error);
-    // Main thread: an instance's own idle work (CLAP's on_main_thread, VST3's restarts). True when its latency changed.
+    // Main thread: an instance's own idle work (CLAP's on_main_thread, a restart either format asks for). True when
+    // its latency changed.
     static bool idle(ModuleProcessor& instance) noexcept;
+    // Main thread: why the last restart left the instance out of the chain (cleared); empty when it did not.
+    static std::string takeRestartProblem(ModuleProcessor& instance);
 
     struct Impl;
 

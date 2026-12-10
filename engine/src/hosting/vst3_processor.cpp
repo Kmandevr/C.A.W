@@ -61,8 +61,20 @@ Vst3Processor::Vst3Processor(std::unique_ptr<Vst3Plugin> plugin) : plugin_(std::
 Vst3Processor::~Vst3Processor() = default;  // Vst3Plugin's destructor stops, deactivates and releases
 
 bool Vst3Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
+    wanted_ = true;
+    sampleRate_ = sampleRate;
+    wantedFrames_ = maxFrames;
+    restartFailed_ = false;
+    problem_.clear();
+    start(sampleRate, maxFrames);
+    descriptor_.latencyFrames = active_ ? plugin_->latency() : 0;
+    return active_;
+}
+
+bool Vst3Processor::start(double sampleRate, uint32_t maxFrames) noexcept {
     try {
-        deactivate();
+        plugin_->deactivate();
+        active_ = false;
         events_.assign(paramIds_.size() + kVst3EventCapacity, Vst3InputEvent{});
         accepted_.assign(events_.size(), 0);
         resend_.store(false, std::memory_order_relaxed);
@@ -76,13 +88,97 @@ bool Vst3Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
         active_ = false;
     }
     maxFrames_ = active_ ? maxFrames : 0;
-    descriptor_.latencyFrames = active_ ? plugin_->latency() : 0;
     return active_;
 }
 
 bool Vst3Processor::idle() noexcept {
     plugin_->idle();
+    serviceRestart();
     return refreshLatency();
+}
+
+bool Vst3Processor::runnable(std::string& why) const {
+    const auto& outs = plugin_->audioOutputs();
+    if (outs.empty() || outs[0].channels < 1 || outs[0].channels > 2) {
+        why = "its main audio output is now " +
+              (outs.empty() ? std::string("gone") : std::to_string(outs[0].channels) + " channels") +
+              " (C.A.W runs a stereo or mono one)";
+        return false;
+    }
+    const bool hasInput = std::any_of(ports_.begin(), ports_.end(),
+                                      [](const PortDescriptor& p) { return p.type == PortType::Audio && p.input; });
+    const auto& ins = plugin_->audioInputs();
+    if (hasInput && (ins.empty() || ins[0].channels < 1 || ins[0].channels > 2)) {
+        why = "its main audio input is now " +
+              (ins.empty() ? std::string("gone") : std::to_string(ins[0].channels) + " channels") +
+              " (C.A.W runs a stereo or mono one)";
+        return false;
+    }
+    return true;
+}
+
+// Main thread, the gate shut and the old instance inactive: a new instance with the old one's state (component and
+// controller: the plug-in's own parameter values with it). The controller's view is not copied value by value: it
+// may lag what the processor holds, which the component state has.
+bool Vst3Processor::recreate(std::string& why) {
+    std::vector<uint8_t> component, controller;
+    const bool saved = plugin_->saveState(component, controller).ok;
+    Vst3Result made;
+    std::unique_ptr<Vst3Plugin> fresh = plugin_->createAnother(made);
+    if (!fresh) {
+        why = "a new instance could not be made (" + made.message + ")";
+        return false;
+    }
+    if (saved) {
+        if (const Vst3Result r = fresh->loadState(component.data(), component.size(), controller.data(), controller.size());
+            !r.ok) {
+            why = "the new instance refused the old one's state (" + r.message + ")";
+            return false;
+        }
+    }
+    plugin_ = std::move(fresh);  // the old instance is destroyed here, on the main thread
+    return true;
+}
+
+bool Vst3Processor::serviceRestart() noexcept {
+    const bool recreating = plugin_->needsRecreate();
+    // Buses changed while inactive are read at the next activate; only an active instance needs one now.
+    if (restartFailed_ || !(recreating || (wanted_ && plugin_->needsReactivate()))) return false;
+    gate_.close();  // from here until open(), no block runs the instance
+    plugin_->deactivate();
+    active_ = false;
+    maxFrames_ = 0;
+    try {
+        std::string why;
+        if (recreating && !recreate(why)) {
+        } else if (wanted_ && !start(sampleRate_, wantedFrames_)) {
+            why = "it refused to activate again";
+        } else if (!runnable(why)) {
+            plugin_->deactivate();
+            active_ = false;
+            maxFrames_ = 0;
+        }
+        // A new instance gets every engine value again in its first block (one equal to its own is harmless).
+        if (why.empty() && recreating) resend_.store(true, std::memory_order_release);
+        if (!why.empty()) {
+            restartFailed_ = true;
+            problem_ = plugin_->info().name + " restarted and is out of the chain until it is made again: " + why;
+        }
+    } catch (...) {
+        plugin_->deactivate();
+        active_ = false;
+        maxFrames_ = 0;
+        restartFailed_ = true;
+        problem_ = plugin_->info().name + " failed while it restarted and is out of the chain";
+    }
+    gate_.open();
+    return true;
+}
+
+std::string Vst3Processor::takeRestartProblem() {
+    std::string p;
+    p.swap(problem_);
+    return p;
 }
 
 bool Vst3Processor::refreshLatency() noexcept {
@@ -93,12 +189,14 @@ bool Vst3Processor::refreshLatency() noexcept {
 }
 
 void Vst3Processor::deactivate() noexcept {
+    wanted_ = false;
     plugin_->deactivate();
     active_ = false;
 }
 
 void Vst3Processor::reset() noexcept {
-    if (active_) plugin_->reset();
+    const ProcessGate::Pass pass(gate_);
+    if (pass && active_) plugin_->reset();
 }
 
 namespace {
@@ -208,7 +306,8 @@ bool Vst3Processor::run(const float* const* in, float* const* out, uint32_t fram
 }
 
 bool Vst3Processor::process(const AudioProcessBlock& block) noexcept {
-    if (!active_ || notes_ || !audioProcessBlockValid(block) || block.frames > maxFrames_ ||
+    const ProcessGate::Pass pass(gate_);
+    if (!pass || !active_ || notes_ || !audioProcessBlockValid(block) || block.frames > maxFrames_ ||
         block.output.channelCount != 2 || (block.input.channelCount != 0 && block.input.channelCount != 2))
         return false;
     return run(block.input.channelCount ? block.input.channels : nullptr, block.output.channels, block.frames,
@@ -216,7 +315,8 @@ bool Vst3Processor::process(const AudioProcessBlock& block) noexcept {
 }
 
 bool Vst3Processor::processPorts(const ProcessBlock& block) noexcept {
-    if (!active_ || block.frames == 0 || block.frames > maxFrames_ || block.audioOutCount != 1 || !block.audioOut ||
+    const ProcessGate::Pass pass(gate_);
+    if (!pass || !active_ || block.frames == 0 || block.frames > maxFrames_ || block.audioOutCount != 1 || !block.audioOut ||
         block.audioOut[0].channelCount != 2 || !block.audioOut[0].valid() || block.audioOut[0].frames < block.frames ||
         block.audioInCount > 1 || block.eventInCount > 1)
         return false;

@@ -708,6 +708,10 @@ std::unique_ptr<Vst3Plugin> Vst3Plugin::create(std::shared_ptr<Vst3Module> modul
     return std::unique_ptr<Vst3Plugin>(new Vst3Plugin(std::move(impl)));
 }
 
+std::unique_ptr<Vst3Plugin> Vst3Plugin::createAnother(Vst3Result& result) const {
+    return create(impl_->module, impl_->info.cid, result);
+}
+
 const Vst3ClassInfo& Vst3Plugin::info() const noexcept { return impl_->info; }
 const std::vector<Vst3BusInfo>& Vst3Plugin::audioInputs() const noexcept { return impl_->inputs; }
 const std::vector<Vst3BusInfo>& Vst3Plugin::audioOutputs() const noexcept { return impl_->outputs; }

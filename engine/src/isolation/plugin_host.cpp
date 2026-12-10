@@ -379,7 +379,9 @@ bool PluginHost::idle() {
     // A plug-in's main-thread callbacks (CLAP's request_callback, VST3's restarts), then the latency it reports now:
     // the engine asks for it (Latency) and compensates a change.
     if (!isPlugin()) return false;
-    PluginFile::idle(*processor_);
+    PluginFile::idle(*processor_);  // a restart the plug-in asked for is done there, its audio thread kept out
+    if (const std::string problem = PluginFile::takeRestartProblem(*processor_); !problem.empty())
+        std::fprintf(stderr, "caw_plugin_host: %s\n", problem.c_str());
     const uint32_t now = processor_->descriptor().latencyFrames;
     if (now == latency_) return false;
     latency_ = now;

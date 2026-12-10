@@ -1,4 +1,4 @@
-// A raw CLAP test bundle for the plug-in loader, with ids outside org.caw.: a gain with parameters, state and a settable latency, and an inverter (or, built with CAW_LOADER_FIXTURE_DELAY, a stateful delay).
+// A raw CLAP test bundle for the plug-in loader, with ids outside org.caw.: a gain with parameters, state and a settable latency, and an inverter (or, built with CAW_LOADER_FIXTURE_DELAY, a stateful delay; with CAW_LOADER_FIXTURE_RESTART, a gain that asks for restarts).
 #include <clap/clap.h>
 
 #include <atomic>
@@ -294,6 +294,144 @@ const clap_plugin_t* CLAP_ABI factoryCreate(const clap_plugin_factory_t*, const 
     s->host = host;
     s->plugin = {&kDelay, s, delayInit, delayDestroy, activate, deactivate, start, stop, delayReset, delayProcess,
                  delayExtension, delayOnMainThread};
+    return &s->plugin;
+}
+#elif defined(CAW_LOADER_FIXTURE_RESTART)
+// The restart variant's one plug-in: a gain (parameter 7, 0..4) whose latency and ports change only across a restart.
+// Parameter 11 (0..4096 frames, stepped) is the latency it reports from its next activation; 12 (0 or 1, stepped)
+// drops its audio output from the next time the host reads its ports. A value of either that differs from what the
+// instance runs with makes it call request_restart (CLAP allows it from any thread). Its state: the gain, the two
+// values, a tag no parameter reaches, and (saved, not loaded) how many times it was activated, so a test sees the
+// instance was reactivated, not made again.
+const clap_plugin_descriptor_t kRestart = {CLAP_VERSION_INIT, "org.example.caw-loader.restart", "Loader restart",
+                                           "C.A.W tests", "", "", "", "1", "", kEffect};
+constexpr clap_id kRestartLatencyParam = 11;
+constexpr clap_id kNoOutputParam = 12;
+
+struct Restart {
+    clap_plugin_t plugin;
+    const clap_host_t* host;
+    std::atomic<double> gain{1.0}, wantedLatency{0.0}, noOutput{0.0}, tag{0.0};
+    std::atomic<uint32_t> latency{0};       // the latency taken at the last activation
+    std::atomic<bool> outputDropped{false};  // whether the ports, as last read, had no output
+    std::atomic<uint32_t> activations{0};
+};
+Restart* restartSelf(const clap_plugin_t* p) { return static_cast<Restart*>(p->plugin_data); }
+
+void restartApply(Restart* s, const clap_input_events_t* in) {
+    if (in) {
+        for (uint32_t i = 0; i < in->size(in); ++i) {
+            const clap_event_header_t* h = in->get(in, i);
+            if (!h || h->space_id != CLAP_CORE_EVENT_SPACE_ID || h->type != CLAP_EVENT_PARAM_VALUE) continue;
+            const auto* e = reinterpret_cast<const clap_event_param_value_t*>(h);
+            if (e->param_id == kGainParam) s->gain.store(e->value);
+            if (e->param_id == kRestartLatencyParam) s->wantedLatency.store(e->value);
+            if (e->param_id == kNoOutputParam) s->noOutput.store(e->value);
+        }
+    }
+    if (static_cast<uint32_t>(s->wantedLatency.load()) != s->latency.load() ||
+        (s->noOutput.load() >= 0.5) != s->outputDropped.load())
+        s->host->request_restart(s->host);
+}
+
+bool CLAP_ABI restartInit(const clap_plugin_t*) { return true; }
+void CLAP_ABI restartDestroy(const clap_plugin_t* p) { delete restartSelf(p); }
+bool CLAP_ABI restartActivate(const clap_plugin_t* p, double, uint32_t, uint32_t) {
+    Restart* s = restartSelf(p);
+    s->latency.store(static_cast<uint32_t>(s->wantedLatency.load()));
+    s->activations.fetch_add(1);
+    return true;
+}
+clap_process_status CLAP_ABI restartProcess(const clap_plugin_t* p, const clap_process_t* proc) {
+    Restart* s = restartSelf(p);
+    restartApply(s, proc->in_events);
+    if (proc->audio_outputs_count < 1 || proc->audio_outputs[0].channel_count < 2) return CLAP_PROCESS_ERROR;
+    const float g = static_cast<float>(s->gain.load());
+    for (uint32_t c = 0; c < 2; ++c) {
+        const float* in = proc->audio_inputs_count > 0 && proc->audio_inputs[0].channel_count > c
+                              ? proc->audio_inputs[0].data32[c]
+                              : nullptr;
+        float* out = proc->audio_outputs[0].data32[c];
+        for (uint32_t i = 0; i < proc->frames_count; ++i) out[i] = in ? g * in[i] : 0.0f;
+    }
+    return CLAP_PROCESS_CONTINUE;
+}
+void CLAP_ABI restartOnMainThread(const clap_plugin_t*) {}
+
+uint32_t CLAP_ABI restartPortsCount(const clap_plugin_t* p, bool input) {
+    Restart* s = restartSelf(p);
+    if (input) return 1;
+    s->outputDropped.store(s->noOutput.load() >= 0.5);
+    return s->outputDropped.load() ? 0 : 1;
+}
+const clap_plugin_audio_ports_t kRestartPorts = {restartPortsCount, portsGet};
+
+uint32_t CLAP_ABI restartParamsCount(const clap_plugin_t*) { return 3; }
+bool CLAP_ABI restartParamsInfo(const clap_plugin_t*, uint32_t index, clap_param_info_t* info) {
+    if (index > 2) return false;
+    std::memset(info, 0, sizeof(*info));
+    const clap_id ids[3] = {kGainParam, kRestartLatencyParam, kNoOutputParam};
+    const char* names[3] = {"Gain", "Restart latency", "No output"};
+    const double maxima[3] = {4.0, 4096.0, 1.0};
+    info->id = ids[index];
+    info->flags = CLAP_PARAM_IS_AUTOMATABLE | (index > 0 ? CLAP_PARAM_IS_STEPPED : 0u);
+    std::strcpy(info->name, names[index]);
+    info->max_value = maxima[index];
+    info->default_value = index == 0 ? 1.0 : 0.0;
+    return true;
+}
+bool CLAP_ABI restartParamsValue(const clap_plugin_t* p, clap_id id, double* value) {
+    Restart* s = restartSelf(p);
+    if (id == kGainParam) *value = s->gain.load();
+    else if (id == kRestartLatencyParam) *value = s->wantedLatency.load();
+    else if (id == kNoOutputParam) *value = s->noOutput.load();
+    else return false;
+    return true;
+}
+void CLAP_ABI restartParamsFlush(const clap_plugin_t* p, const clap_input_events_t* in, const clap_output_events_t*) {
+    restartApply(restartSelf(p), in);
+}
+const clap_plugin_params_t kRestartParams = {restartParamsCount, restartParamsInfo, restartParamsValue, paramsToText,
+                                             paramsFromText, restartParamsFlush};
+// State: gain, restart latency, no output, tag, activations (five doubles; a load takes the first four).
+bool CLAP_ABI restartStateSave(const clap_plugin_t* p, const clap_ostream_t* stream) {
+    Restart* s = restartSelf(p);
+    const double v[5] = {s->gain.load(), s->wantedLatency.load(), s->noOutput.load(), s->tag.load(),
+                         static_cast<double>(s->activations.load())};
+    return stream->write(stream, v, sizeof(v)) == static_cast<int64_t>(sizeof(v));
+}
+bool CLAP_ABI restartStateLoad(const clap_plugin_t* p, const clap_istream_t* stream) {
+    double v[5] = {};
+    if (stream->read(stream, v, sizeof(v)) != static_cast<int64_t>(sizeof(v))) return false;
+    if (!(v[0] >= 0.0 && v[0] <= 4.0) || !(v[1] >= 0.0 && v[1] <= 4096.0) || !(v[2] >= 0.0 && v[2] <= 1.0)) return false;
+    Restart* s = restartSelf(p);
+    s->gain.store(v[0]);
+    s->wantedLatency.store(v[1]);
+    s->noOutput.store(v[2]);
+    s->tag.store(v[3]);
+    return true;
+}
+const clap_plugin_state_t kRestartState = {restartStateSave, restartStateLoad};
+uint32_t CLAP_ABI restartLatencyGet(const clap_plugin_t* p) { return restartSelf(p)->latency.load(); }
+const clap_plugin_latency_t kRestartLatency = {restartLatencyGet};
+const void* CLAP_ABI restartExtension(const clap_plugin_t*, const char* id) {
+    if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &kRestartPorts;
+    if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) return &kRestartParams;
+    if (std::strcmp(id, CLAP_EXT_STATE) == 0) return &kRestartState;
+    if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) return &kRestartLatency;
+    return nullptr;
+}
+
+uint32_t CLAP_ABI factoryCount(const clap_plugin_factory_t*) { return 1; }
+const clap_plugin_descriptor_t* CLAP_ABI factoryDescriptor(const clap_plugin_factory_t*, uint32_t index) {
+    return index == 0 ? &kRestart : nullptr;
+}
+const clap_plugin_t* CLAP_ABI factoryCreate(const clap_plugin_factory_t*, const clap_host_t* host, const char* id) {
+    if (std::strcmp(id, kRestart.id) != 0) return nullptr;
+    Restart* s = new Restart{};
+    s->host = host;
+    s->plugin = {&kRestart, s, restartInit, restartDestroy, restartActivate, deactivate, start, stop, reset,
+                 restartProcess, restartExtension, restartOnMainThread};
     return &s->plugin;
 }
 #else

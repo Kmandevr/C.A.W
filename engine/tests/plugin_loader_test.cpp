@@ -1,9 +1,14 @@
 // The plug-in loader (src/plugin_loader.h): trust and scan refusals, CLAP and VST3 plug-ins loaded Trusted and played, state, ids, unload, latency.
+#include <atomic>
 #include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(__linux__)
@@ -466,5 +471,139 @@ TEST(plugin_loader_loads_a_bundles_own_library_from_the_file_it_scanned) {
     dl_iterate_phdr(&loadedFromBundle, &byPath);
     CHECK_EQ(byPath, 0);
     CHECK(loader.unload(CAW_SIBLING_BUNDLE).ok);
+}
+#endif
+
+#if defined(CAW_LOADER_RESTART)
+namespace {
+
+constexpr const char* kRestart = "org.example.caw-loader.restart";  // "7" a gain 0..4, "11" its next latency, "12" no output
+
+// The restart fixture's state: gain, next latency, no output, tag, activations.
+std::vector<double> restartValues(const std::vector<uint8_t>& bytes) {
+    std::vector<double> v(bytes.size() / sizeof(double));
+    if (!v.empty()) std::memcpy(v.data(), bytes.data(), v.size() * sizeof(double));
+    return v;
+}
+
+ComponentSpec restartWithTag(double gain, double tag) {
+    ComponentSpec c{kRestart, {{"7", gain}}};
+    const double v[5] = {gain, 0.0, 0.0, tag, 0.0};
+    c.hasState = true;
+    c.stateVersion = 1;
+    c.state.assign(reinterpret_cast<const uint8_t*>(v), reinterpret_cast<const uint8_t*>(v) + sizeof(v));
+    return c;
+}
+
+// Blocks on a thread of their own (the device's callback) until stopped: every sample finite and bounded.
+struct AudioThread {
+    Engine& e;
+    std::atomic<bool> stop{false}, bad{false};
+    std::atomic<uint64_t> blocks{0};
+    std::atomic<float> last{0.0f};
+    std::thread thread;
+    explicit AudioThread(Engine& engine) : e(engine), thread([this] {
+        std::vector<float> l(64), r(64);
+        while (!stop.load()) {
+            e.process(l.data(), r.data(), 64);
+            for (int i = 0; i < 64; ++i)
+                if (!std::isfinite(l[i]) || !std::isfinite(r[i]) || std::fabs(l[i]) > 4.0f || std::fabs(r[i]) > 4.0f)
+                    bad.store(true);
+            last.store(l.back());
+            blocks.fetch_add(1);
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    }) {}
+    ~AudioThread() {
+        stop.store(true);
+        thread.join();
+    }
+};
+
+// Pumps the loader (as the app's timer does) while the audio thread plays, until the track's latency is `want`.
+bool pumpWhilePlaying(Engine& e, PluginLoader& loader, int64_t want) {
+    for (int tries = 0; tries < 400; ++tries) {
+        loader.idle();
+        if (e.layerLatency("t") == want) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    std::fprintf(stderr, "latency %lld, wanted %lld\n", static_cast<long long>(e.layerLatency("t")),
+                 static_cast<long long>(want));
+    return false;
+}
+
+}  // namespace
+
+// A CLAP plug-in's request_restart while it plays in a project: the loader deactivates and activates it again on the
+// plug-in thread, the audio thread kept out meanwhile (its blocks play dry), its state and parameter values stay, the
+// latency it reports from the new activation is compensated, and the audio never stops or faults. Ports it can't run
+// after a restart take it out of the chain (dry), reported, without a crash.
+TEST(plugin_loader_acts_on_a_clap_restart_while_playing) {
+    Engine e(48000);
+    e.setMasterBypass(true);
+    PluginLoader loader(e);
+    const PluginLoadResult loaded = loader.load(CAW_LOADER_RESTART, PluginFormat::Clap, NativeModuleTrust::Trusted);
+    CHECK(loaded.ok);
+    if (!loaded.ok) return;
+    CHECK(ok(e.setProject(dcProject({restartWithTag(2.0, 42.0)}, true))));
+    e.play();
+    float l = 0, r = 0;
+    runLast(e, 2048, l, r);
+    CHECK_NEAR(l, 1.25 * kCentre, 1e-5);  // 0.5 times 2, and the plain track's 0.25
+    CHECK_EQ(e.layerLatency("t"), int64_t(0));
+    const std::vector<double> before = restartValues(firstState(e.componentStatesJson("t")));
+    CHECK_EQ(before.size(), size_t(5));
+    if (before.size() != 5) return;
+    {
+        AudioThread audio(e);
+        while (audio.blocks.load() < 20) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // The next latency: the plug-in asks for a restart from its next block.
+        CHECK(e.setComponentParam("t", 0, "11", 256.0));
+        CHECK(pumpWhilePlaying(e, loader, 256));
+        CHECK_EQ(e.midiOutDelayFrames(), int64_t(256));  // the plain track "u" is delayed to meet it
+        const uint64_t at = audio.blocks.load();
+        while (audio.blocks.load() < at + 200) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(!audio.bad.load());
+        CHECK_NEAR(audio.last.load(), 1.25 * kCentre, 1e-5);  // the gain stayed
+    }
+    CHECK(loader.takeRestartProblems().empty());
+    const std::vector<double> after = restartValues(firstState(e.componentStatesJson("t")));
+    CHECK_EQ(after.size(), size_t(5));
+    if (after.size() == 5) {
+        CHECK_EQ(after[0], 2.0);              // its gain
+        CHECK_EQ(after[1], 256.0);            // the latency it asked for
+        CHECK_EQ(after[3], 42.0);             // the tag only its state holds: the same instance
+        CHECK_EQ(after[4], before[4] + 1.0);  // activated once more
+    }
+    CHECK_EQ(loader.idle(), 0u);  // nothing new
+    runLast(e, 2048, l, r);
+    CHECK_NEAR(l, 1.25 * kCentre, 1e-5);
+
+    // Its output port gone from the restart on: out of the chain (the track plays dry), the latency back to 0, and
+    // the reason reported.
+    {
+        AudioThread audio(e);
+        while (audio.blocks.load() < 20) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(e.setComponentParam("t", 0, "12", 1.0));
+        CHECK(pumpWhilePlaying(e, loader, 0));
+        const uint64_t at = audio.blocks.load();
+        while (audio.blocks.load() < at + 200) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(!audio.bad.load());
+        CHECK_NEAR(audio.last.load(), 0.75 * kCentre, 1e-5);  // 0.5 dry and the plain track's 0.25
+    }
+    const std::vector<std::string> problems = loader.takeRestartProblems();
+    CHECK_EQ(problems.size(), size_t(1));
+    if (!problems.empty()) {
+        CHECK(problems[0].rfind(std::string(kRestart) + ": ", 0) == 0);
+        CHECK(problems[0].find("output") != std::string::npos);
+    }
+    CHECK(loader.takeRestartProblems().empty());
+    // Taken out of the project and put back, it is a new instance, which plays. (A project update that keeps the
+    // chain keeps the instance, out of the chain.)
+    CHECK(ok(e.setProject(dcProject({}, true))));
+    runLast(e, 256, l, r);
+    CHECK(ok(e.setProject(dcProject({restartWithTag(2.0, 42.0)}, true))));
+    runLast(e, 2048, l, r);
+    CHECK_NEAR(l, 1.25 * kCentre, 1e-5);
 }
 #endif
