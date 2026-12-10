@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "caw.h"  // CawRenderOptions (cawRenderLent), so the header stands alone (midi_out_android.cpp includes it first)
 #include "engine.h"
 
 // The Benchmark's live mode (capi_stress.cpp, API 27): what the device callback measured while a stress run listens.
