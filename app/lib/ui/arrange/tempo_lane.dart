@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart' show DragStartBehavior, PointerDeviceKind
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../frame/tempo_panel.dart' show showTempoPanel;
 import '../../model/app_state.dart';
 import '../../model/arrange_tempo.dart';
 import '../../model/project.dart';
@@ -291,14 +292,20 @@ class _TempoPainter extends CustomPainter {
       old.map != map || old.stepW != stepW || old.lo != lo || old.hi != hi || old.dragging != dragging;
 }
 
-/// The lane's name beside it, in the track headers' column.
+/// The lane's name beside it, in the track headers' column; a tap opens Tempo and timing, where the tempo is set.
 class TempoLaneHeader extends StatelessWidget {
   const TempoLaneHeader({super.key, required this.state});
   final AppState state;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(left: 10),
-    child: Align(alignment: Alignment.centerLeft, child: Text('TEMPO', key: const ValueKey('tempo-lane-header'),
-        style: TextStyle(color: Neon.green.withValues(alpha: 0.8), fontSize: 10, letterSpacing: 1.3))));
+  Widget build(BuildContext context) => Tooltip(
+    message: 'Tempo and timing',
+    child: InkWell(
+      onTap: () => showTempoPanel(context, state),
+      child: Padding(
+        padding: const EdgeInsets.only(left: 10),
+        child: Align(alignment: Alignment.centerLeft, child: Text('TEMPO', key: const ValueKey('tempo-lane-header'),
+            style: TextStyle(color: Neon.green.withValues(alpha: 0.8), fontSize: 10, letterSpacing: 1.3)))),
+    ),
+  );
 }

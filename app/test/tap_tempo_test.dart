@@ -1,5 +1,6 @@
 // Tests tap tempo's timing, reset and clamp, and the transport's typed tempo and bar.beat position.
 import 'package:caw/model/app_state.dart';
+import 'package:caw/ui/frame/tempo_panel.dart';
 import 'package:caw/ui/shell.dart';
 import 'package:flutter_test/flutter_test.dart';
 
