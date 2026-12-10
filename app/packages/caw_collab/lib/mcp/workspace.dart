@@ -726,6 +726,12 @@ abstract interface class AgentRenderer {
   Future<RenderOutcome> analyse(Map<String, Object?> request);
 }
 
+/// A renderer that runs one render at a time and can say which is running.
+abstract interface class AgentRenderBusy {
+  /// The tool whose render is running now and how many seconds ago it started, or null when none runs.
+  (String, int)? get running;
+}
+
 /// The renderer when there is no engine behind the connector.
 class UnavailableRenderer implements AgentRenderer {
   const UnavailableRenderer([this.reason = 'C.A.W has no renderer for AI clients yet: render in your own tools, or ask the user to play it']);

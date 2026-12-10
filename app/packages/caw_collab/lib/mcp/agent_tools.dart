@@ -1054,7 +1054,14 @@ class CawAgentTools implements McpToolHost {
       'projectOpen': workspace.projectId != null,
       if (workspace.editBlocked != null) 'editsBlocked': workspace.editBlocked,
       'waitingForUser': book.pending.where((r) => r.agent == agent).length,
-      'rendering': workspace.renderer is UnavailableRenderer ? 'unavailable' : 'available',
+      // A render already running is named (AI tester, 2026-12-10: "available" while one held the only slot).
+      'rendering': switch (workspace.renderer) {
+        UnavailableRenderer() => 'unavailable',
+        final AgentRenderBusy r when r.running != null => 'busy',
+        _ => 'available',
+      },
+      if (workspace.renderer case final AgentRenderBusy r when r.running != null)
+        'renderRunning': {'tool': r.running!.$1, 'seconds': r.running!.$2},
       if (reads) 'app': workspace.status(),
     };
   }
