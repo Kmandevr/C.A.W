@@ -1,4 +1,5 @@
 // Plug-in tags: the one table mapping VST3 sub categories, LV2 classes and CLAP features to tags, the key one plug-in's formats share, and the user's tags on disk.
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:caw/engine/engine.dart' show PluginFormat;
@@ -102,9 +103,10 @@ void main() {
       final file = File('${dir.path}/plugin-tags.json');
       final a = PluginTags(file);
       await a.load();
-      expect(a.add('k', '  warm  pad '), isTrue);
-      expect(a.add('k', 'WARM PAD'), isFalse, reason: 'there already');
-      expect(a.add('k', 'shimmer'), isTrue);
+      expect(a.add('k', '  warm  pad '), TagAdd.added);
+      expect(a.add('k', 'WARM PAD'), TagAdd.duplicate);
+      expect(a.add('k', '   '), TagAdd.empty);
+      expect(a.add('k', 'shimmer'), TagAdd.added);
       a.remove('k', 'shimmer');
       a.setHidden('k', 'Reverb', true);
       await a.saved;
@@ -119,30 +121,115 @@ void main() {
       await b.saved; // its write ends before the folder goes
     });
 
+    test('an edit made before the file is read is merged, not overwritten, and the file keeps its tags', () async {
+      final file = File('${dir.path}/plugin-tags.json');
+      file.writeAsStringSync('{"v": 1, "user": {"k": ["old"], "j": ["kept"]}, "hidden": {}}');
+      final t = PluginTags(file);
+      expect(t.add('k', 'early'), TagAdd.added, reason: 'before load() is even called');
+      await t.load();
+      expect(t.userOf('k'), ['old', 'early']);
+      expect(t.userOf('j'), ['kept']);
+      await t.saved;
+      final again = PluginTags(file);
+      await again.load();
+      expect(again.userOf('k'), ['old', 'early']);
+      expect(again.userOf('j'), ['kept'], reason: 'the early write did not drop the file\'s tags');
+    });
+
     test('a damaged or hostile file is read with limits', () async {
       final file = File('${dir.path}/plugin-tags.json');
-      file.writeAsStringSync('{"user": {"k": ["a\\u0000b", "", ${List.filled(40, '"x"').join(',')}, 5], '
-          '"${'k' * 500}": ["long key"]}, "hidden": "nope"}');
+      final many = [for (var i = 0; i < 40; i++) '"t$i"'].join(',');
+      file.writeAsStringSync('{"user": {"k": ["a\\u0000b", "", "AB", $many, 5], '
+          '"${'k' * (PluginTags.maxKeyLength + 1)}": ["long key"]}, "hidden": "nope"}');
       final t = PluginTags(file);
       await t.load();
-      expect(t.userOf('k'), ['ab', 'x']);
-      expect(t.user, hasLength(1));
+      expect(t.userOf('k'), hasLength(PluginTags.maxTags), reason: 'distinct tags, cut at the count');
+      expect(t.userOf('k').take(2), ['ab', 't0'], reason: 'control characters dropped, "AB" the same as "ab"');
+      expect(t.user, hasLength(1), reason: 'a key over the length is skipped');
       expect(t.hidden, isEmpty);
+
+      final keys = {for (var i = 0; i < PluginTags.maxKeys + 10; i++) '"k$i"': '["x"]'};
+      file.writeAsStringSync('{"user": {${keys.entries.map((e) => '${e.key}: ${e.value}').join(',')}}}');
+      final k = PluginTags(file);
+      await k.load();
+      expect(k.user, hasLength(PluginTags.maxKeys));
 
       file.writeAsStringSync('not json');
       final u = PluginTags(file);
       await u.load();
       expect(u.user, isEmpty);
+
+      file.writeAsStringSync('{"user": {"k": ["x"]}, "pad": "${'x' * (2 * PluginTags.maxFileBytes)}"}');
+      final big = PluginTags(file);
+      await big.load();
+      expect(big.user, isEmpty, reason: 'over the read cap');
     });
 
-    test('a tag is cut to its length; a device keeps at most its count', () {
+    test('a tag is cut by characters; a device keeps at most its count', () {
       final t = PluginTags(null);
       t.add('k', 'x' * 100);
       expect(t.userOf('k').single.length, PluginTags.maxLength);
+      final emoji = '\u{1F3B8}' * 40; // a guitar, two UTF-16 units each
+      t.add('e', emoji);
+      expect(t.userOf('e').single, '\u{1F3B8}' * PluginTags.maxLength, reason: 'never half a character');
       for (var i = 0; i < 40; i++) {
         t.add('k', 'tag $i');
       }
       expect(t.userOf('k'), hasLength(PluginTags.maxTags));
+      expect(t.add('k', 'one more'), TagAdd.full);
+    });
+
+    test('edits keep the read\'s limits: key length, key count and the file size', () {
+      final t = PluginTags(null);
+      expect(t.add('k' * (PluginTags.maxKeyLength + 1), 'x'), TagAdd.noRoom);
+      expect(t.setHidden('k' * (PluginTags.maxKeyLength + 1), 'Delay', true), isFalse);
+      for (var i = 0; i < PluginTags.maxKeys; i++) {
+        t.user['k$i'] = ['x'];
+      }
+      expect(t.add('one more', 'x'), TagAdd.noRoom, reason: 'at the key count');
+      expect(t.add('k0', 'y'), TagAdd.added, reason: 'a device already kept still takes one');
+
+      // Long keys with full tags reach the size cap before the counts.
+      final f = PluginTags(null);
+      final full = [for (var n = 0; n < PluginTags.maxTags; n++) '${'\u{1F3B8}' * 31}$n'];
+      for (var i = 0; i < 410; i++) {
+        f.user['${'k' * (PluginTags.maxKeyLength - 6)}$i'] = full; // about 2.7 KB each, about 1 MB in all
+      }
+      var refused = false;
+      for (var i = 0; i < 40 && !refused; i++) {
+        for (var n = 0; n < PluginTags.maxTags && !refused; n++) {
+          refused = f.add('last $i', '${'\u{1F3B8}' * 31}$n') == TagAdd.noRoom;
+        }
+      }
+      expect(f.user.length, lessThan(PluginTags.maxKeys));
+      expect(refused, isTrue, reason: 'the size cap, before the counts');
+      expect(utf8.encode(jsonEncode({'v': 1, 'user': f.user, 'hidden': f.hidden})).length,
+          lessThanOrEqualTo(PluginTags.maxFileBytes));
+    });
+
+    test('tags set on a file before it loads move to the plug-ins it holds', () {
+      final file = PluginFile(path: '/p/Verb.clap', format: PluginFormat.clap, size: 1, modified: 1);
+      final before = PluginEntry(name: 'Verb', file: file);
+      final t = PluginTags(null);
+      t.add(tagKeyOfPlugin(before), 'plate');
+      t.setHidden(tagKeyOfPlugin(before), 'Reverb', true);
+      final loaded = PluginEntry(name: 'Verb', file: file, componentId: 'com.acme.verb', instrument: false,
+          vendor: 'Acme');
+      t.adopt([loaded]);
+      expect(t.userOf(tagKeyOfPlugin(loaded)), ['plate']);
+      expect(t.hiddenOf(tagKeyOfPlugin(loaded)), ['Reverb']);
+      expect(t.userOf(tagKeyOfPlugin(before)), isEmpty, reason: 'moved, not copied');
+    });
+
+    test('a VST3 file not loaded is keyed by its moduleinfo.json vendor and name, as it will be once loaded', () {
+      final file = PluginFile(path: '/p/Echo.vst3', format: PluginFormat.vst3, size: 1, modified: 1,
+          classes: const [ModuleClass(name: 'Echo', vendor: 'Acme', subCategories: ['Fx', 'Delay'])]);
+      final loaded = PluginEntry(name: 'Echo', file: file, componentId: 'vst3.00', instrument: false, vendor: 'Acme');
+      expect(tagKeyOfFile(file), tagKeyOfPlugin(loaded));
+      final (_, classes) = parseModuleInfo('{"Name": "m", "Factory Info": {"Vendor": "Acme"}, "Classes": ['
+          '{"Category": "Audio Module Class", "Name": "Echo"}, '
+          '{"Category": "Audio Module Class", "Name": "Other", "Vendor": "Else"}]}');
+      expect([for (final c in classes) c.vendor], ['Acme', 'Else'], reason: 'the class\'s vendor, else the factory\'s');
     });
   });
 }

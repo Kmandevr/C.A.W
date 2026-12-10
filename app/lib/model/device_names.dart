@@ -206,11 +206,12 @@ class DeviceNames {
 
   /// How well [query] finds [id]: 0 an exact name or tag ("eq" → Plume), 1 a word of one starting with it, 2 one
   /// containing it; null when no word of the table's matches ([also]: more words to look at, such as a description;
-  /// [except]: words, lower case, not to look at, such as a common name the user hid).
+  /// [except]: words, lower case, not to look at, nor any word holding one, such as a common name the user hid and
+  /// "bus compressor" with it).
   static int? rank(String id, String query, {Iterable<String> also = const [], Set<String> except = const {}}) {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return 0;
-    final words = [...?of(id)?.words, for (final w in also) w.toLowerCase()].where((w) => !except.contains(w));
+    final words = [...?of(id)?.words, for (final w in also) w.toLowerCase()].where((w) => !except.any(w.contains));
     int? best;
     for (final w in words) {
       final r = w == q ? 0 : (w.startsWith(q) || w.split(RegExp(r'[\s/·-]+')).any((p) => p.startsWith(q))) ? 1

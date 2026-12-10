@@ -74,8 +74,8 @@ class EffectEntry {
     if (q.isEmpty) return 0;
     final byName = DeviceNames.rank(id, q, also: [name, ...keywords], except: except);
     if (byName != null) return byName;
-    return description.toLowerCase().contains(q) || id.toLowerCase().contains(q) ||
-        category.label.toLowerCase().contains(q) ? 3 : null;
+    bool has(String text) => text.toLowerCase().contains(q) && !except.any(text.toLowerCase().contains);
+    return has(description) || has(id) || has(category.label) ? 3 : null;
   }
 }
 

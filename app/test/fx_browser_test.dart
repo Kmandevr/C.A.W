@@ -401,6 +401,8 @@ void main() {
       expect(find.descendant(of: row, matching: find.text('vocal glue')), findsOneWidget);
       await search(tester, 'vocal glue');
       expect(row, findsOneWidget);
+      await search(tester, 'compressor');
+      expect(row, findsNothing, reason: 'its hidden common name finds it no more');
     });
 
     testWidgets('a VST3 plug-in is tagged from its sub categories; the tag can be hidden, not removed', (tester) async {
@@ -424,6 +426,40 @@ void main() {
       await closeSheet(tester);
       expect(find.text('Echo Pro'), findsNothing, reason: 'hidden, so "stereo" finds it no more');
       expect(find.byKey(const ValueKey('fx-browser-empty')), findsOneWidget);
+      // "Delay" is also its raw sub category: hidden, that finds it no more either.
+      await search(tester, 'delay');
+      await editTags(tester, find.text('Echo Pro'));
+      await tester.tap(find.byKey(const ValueKey('tag-hide-Delay')));
+      await tester.pumpAndSettle();
+      await closeSheet(tester);
+      expect(find.text('Echo Pro'), findsNothing, reason: 'search finds only the tags it shows');
+    });
+
+    testWidgets('a tag set on a file before it loads stays once it has loaded', (tester) async {
+      const verb = LoadedPlugin(id: 'com.fresh.verb', name: 'Fresh Verb', vendor: 'Fresh', role: 'effect', format: 'clap');
+      final fresh = PluginLibrary(cache: PluginCache(null),
+          load: (path, {required format, required trust, sha256}) async => _loaded(const [verb]));
+      addTearDown(fresh.dispose);
+      s.plugins = fresh;
+      fresh.files = [_fresh];
+      await pump(tester, _phone);
+      await open(tester, '+ FX');
+      await search(tester, 'fresh');
+      expect(find.text('CLAP plug-in'), findsOneWidget, reason: 'not loaded yet');
+      await editTags(tester, find.text('Fresh Verb'));
+      await addTag(tester, 'big hall');
+      await closeSheet(tester);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      await fresh.loadFile(_fresh, NativeComponentTrust.trusted);
+      await open(tester, '+ FX');
+      await search(tester, 'big hall');
+      expect(find.text('CLAP effect'), findsOneWidget, reason: 'loaded now');
+      expect(find.text('Fresh Verb'), findsOneWidget);
+      expect(find.descendant(of: find.byKey(ValueKey('fx-browser-Plug-ins-${fresh.entries.single.key}')),
+          matching: find.text('big hall')), findsOneWidget, reason: 'its chip');
+      expect(s.pluginTags.userOf(tagKeyOfPlugin(fresh.entries.single)), ['big hall']);
     });
 
     testWidgets('one plug-in in two formats shares its tags', (tester) async {
