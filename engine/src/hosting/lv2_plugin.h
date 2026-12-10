@@ -30,8 +30,8 @@ namespace caw::hosting {
 // plug-in may map from run(). Every URI the host itself uses is mapped before any plug-in is instantiated. A URI
 // longer than kUridMaxBytes, or one past the table's or arena's room, maps to 0 (the urid:map spec's failure); a full
 // arena leaves the table as it was (no slot is used up by a URI that did not fit). A slot another thread is writing
-// is waited for only a short spin, never a yield or sleep (the audio thread may be the one waiting); a slot not ready
-// by then maps to 0.
+// is waited for: on the audio thread (inside a RealTimeScope) only a short spin, never a yield or sleep, and a slot
+// not ready by then maps to 0; on any other thread until it is ready, yielding after a short spin.
 class UridMap {
 public:
     static constexpr uint32_t kUridSlots = 16384;
@@ -42,14 +42,30 @@ public:
     // Tests: a map of its own, `slots` (a power of two) entries and `arenaBytes` of URI text.
     static std::unique_ptr<UridMap> makeForTest(uint32_t slots, std::size_t arenaBytes);
     uint32_t map(std::string_view uri) noexcept;
+    // Marks this thread as the audio thread for a scope (a plug-in's run()): map() there never yields.
+    class RealTimeScope {
+    public:
+        RealTimeScope() noexcept;
+        ~RealTimeScope();
+        RealTimeScope(const RealTimeScope&) = delete;
+        RealTimeScope& operator=(const RealTimeScope&) = delete;
+
+    private:
+        bool was_;
+    };
     // The URI of `urid`, or null; valid for the process's life.
     const char* unmap(uint32_t urid) const noexcept;
     uint32_t size() const noexcept { return used_.load(std::memory_order_relaxed); }
     // Tests: the slots no URI holds or is being written into.
     uint32_t freeSlotsForTest() const noexcept;
+    // Tests: claims `uri`'s slot and writes it but leaves it being written (a writer preempted before publishing):
+    // the URID it will have, or 0. finishWriteForTest publishes it.
+    uint32_t startWriteForTest(std::string_view uri) noexcept;
+    void finishWriteForTest(uint32_t urid) noexcept;
 
 private:
     UridMap(uint32_t slots, std::size_t arenaBytes, bool hostUris);
+    uint32_t mapOrHold(std::string_view uri, bool publish) noexcept;
     struct Slot {
         std::atomic<uint32_t> state{0};  // 0 empty, 1 being written, 2 ready
         uint32_t hash = 0;
@@ -77,10 +93,11 @@ std::string lv2Unsupported(const lv2::Plugin& plugin);
 class Lv2Library {
 public:
     // `binary` is the scanned binary's path, `loadFrom` what the system loader opens instead (the plug-in loader's
-    // held file), `bundle` the bundle folder (passed to instantiate). Null with `error`.
+    // held file), `bundle` the bundle folder (passed to instantiate), `loadFd` the held file's descriptor (Android
+    // loads from it: dlopenHeld). Null with `error`.
     static std::shared_ptr<Lv2Library> open(const std::string& binary, const std::string& loadFrom,
                                             const std::string& bundle, std::shared_ptr<const lv2::Bundle> model,
-                                            std::string& error);
+                                            std::string& error, int loadFd = -1);
     ~Lv2Library();  // the lib descriptor's cleanup, then the library unloaded (main thread)
     Lv2Library(const Lv2Library&) = delete;
     Lv2Library& operator=(const Lv2Library&) = delete;

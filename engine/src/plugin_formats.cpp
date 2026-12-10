@@ -44,7 +44,7 @@ private:
 
 std::shared_ptr<OpenedBinary> openClap(const OpenRequest& request, std::string& error) {
     hosting::ClapResult r;
-    auto bundle = hosting::ClapBundle::open(request.binary, r, request.loadFrom);
+    auto bundle = hosting::ClapBundle::open(request.binary, r, request.loadFrom, request.loadFd);
     if (!bundle) {
         error = r.message;
         return {};
@@ -88,7 +88,7 @@ private:
 
 std::shared_ptr<OpenedBinary> openVst3(const OpenRequest& request, std::string& error) {
     hosting::Vst3Result r;
-    auto module = hosting::Vst3Module::open(request.binary, r, request.loadFrom);
+    auto module = hosting::Vst3Module::open(request.binary, r, request.loadFrom, request.loadFd);
     if (!module) {
         error = r.message;
         return {};
@@ -132,7 +132,7 @@ private:
 };
 
 std::shared_ptr<OpenedBinary> openLv2(const OpenRequest& request, std::string& error) {
-    auto library = hosting::Lv2Library::open(request.binary, request.loadFrom, request.root, request.lv2, error);
+    auto library = hosting::Lv2Library::open(request.binary, request.loadFrom, request.root, request.lv2, error, request.loadFd);
     if (!library) return {};
     return std::make_shared<Lv2Binary>(std::move(library));
 }

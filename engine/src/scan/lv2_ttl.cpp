@@ -236,8 +236,11 @@ SerdStatus onStatement(void* handle, SerdStatementFlags, const SerdNode*, const 
 // Nesting of [ ] and ( ) outside IRIs, strings and comments, before serd (whose reader recurses on it). It
 // must split the text exactly as serd does, so anything that could make the two disagree is refused: a `\`
 // outside a string or IRI (a Turtle local-name escape such as `ex:a\#` or `ex:a\'`, which would otherwise
-// hide the rest of the line as a comment or open a fake string; LV2 data has no use for them). Returns
-// empty, or why the text is refused.
+// hide the rest of the line as a comment or open a fake string; LV2 data has no use for them). A comment ends
+// at a line feed or a carriage return, as serd 0.32.10's read_comment ends it. Strings are read as serd reads
+// them (a long string ends at the first run of three quotes after an escape is skipped); where the two could
+// still differ (a line end in a short string, a character not allowed in an IRI), serd stops with an error
+// (strict mode) before reading further. Returns empty, or why the text is refused.
 std::string nestingProblem(const std::string& text, uint32_t limit) {
     uint32_t depth = 0;
     for (std::size_t i = 0; i < text.size(); ++i) {
@@ -245,7 +248,7 @@ std::string nestingProblem(const std::string& text, uint32_t limit) {
         if (ch == '\\') {
             return "uses a \\ escape outside a string or IRI";
         } else if (ch == '#') {
-            while (i < text.size() && text[i] != '\n') ++i;
+            while (i < text.size() && text[i] != '\n' && text[i] != '\r') ++i;  // serd's read_comment: either ends it
         } else if (ch == '<') {
             while (i < text.size() && text[i] != '>') ++i;
         } else if (ch == '"' || ch == '\'') {

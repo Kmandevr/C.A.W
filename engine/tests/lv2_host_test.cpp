@@ -1,5 +1,6 @@
 // LV2 hosting: the Turtle model's limits and refusals, an instance's audio, parameters, worker and state, and the loader's Trusted, Isolated and export paths.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -379,6 +380,29 @@ TEST(lv2_ttl_refuses_local_name_escapes_that_would_hide_deep_nesting) {
     CHECK(readMemory({{"manifest.ttl", "@prefix ex: <http://e/> .\nex:s ex:p \"a\\\\b\\\"c\" , '''d\\'e''' .\n"}},
                      model, error));
     CHECK(error.empty());
+}
+
+// Re-review S1: serd ends a comment at a carriage return too, so a comment the depth check read to the next line
+// feed must not hide the brackets after a lone `\r` (a deep file with no line feed overflowed serd's stack).
+TEST(lv2_ttl_a_comment_ends_at_a_carriage_return_as_serd_ends_it) {
+    std::string deep = "# c\r<s> <p> ";  // relative IRIs (the file's base): 5 bytes a level, under the file limit
+    constexpr int kDepth = 300000;
+    deep.reserve(deep.size() + kDepth * 5 + 8);
+    for (int i = 0; i < kDepth; ++i) deep += "[<p>";
+    deep += "1";
+    for (int i = 0; i < kDepth; ++i) deep += "]";
+    deep += " .";
+    lv2::Bundle model;
+    std::string error;
+    CHECK(!readMemory({{"manifest.ttl", deep}}, model, error));
+    CHECK(error.find("nests brackets deeper") != std::string::npos);
+    // Carriage-return line ends (alone or before a line feed) still read, a comment on each line.
+    for (const std::string end : {"\r", "\r\n"}) {
+        error.clear();
+        const std::string text = "@prefix ex: <http://e/> . # one" + end + "ex:s ex:p [ ex:q 1 ] . # two" + end;
+        CHECK(readMemory({{"manifest.ttl", text}}, model, error));
+        CHECK(error.empty());
+    }
 }
 
 // Review S4: Windows drops a trailing dot or space and opens a device for CON, NUL, COM1... with any extension.
@@ -822,6 +846,136 @@ TEST(lv2_host_a_rate_change_that_loses_the_state_keeps_it_and_says_so) {
     p->deactivate();
 }
 
+// Re-review 1: an instance made again while a state is kept (its restore failed, it plays defaults) carries the kept
+// state, not a save of the defaults (whose restore would then clear the kept state for good).
+TEST(lv2_host_a_kept_state_survives_a_second_rate_change) {
+    constexpr uint32_t kFrames = 64;
+    auto library = openLibrary(gainBundle("carry-twice"));
+    auto p = make(library, kGainUri);
+    if (!p) return;
+    p->runOffline();
+    CHECK(p->activate(kRate, kFrames));
+    Stereo in = ramp(kFrames, 0.25f), out(kFrames);
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 50));
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 50));
+    CHECK(scaled(in, out, 0.5f));
+    std::vector<uint8_t> before(4096), after(4096);
+    uint32_t beforeSize = 0, afterSize = 0;
+    CHECK(p->saveState(before.data(), static_cast<uint32_t>(before.size()), beforeSize));
+    // The request back to 0 (trim 1, the default), then the state loaded: trim 0.5 that no control re-creates.
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 0));
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 0));
+    CHECK(scaled(in, out, 1.0f));
+    CHECK(p->loadState(before.data(), beforeSize, 1));
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 0));
+    CHECK(scaled(in, out, 0.5f));
+    p->deactivate();
+    CHECK(p->activate(22050.0, kFrames));  // can't restore here: kept, defaults played
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 0));
+    CHECK(scaled(in, out, 1.0f));
+    CHECK(!p->takeRestartProblem().empty());
+    p->deactivate();
+    CHECK(p->activate(kRate, kFrames));  // made again: the kept state, restored
+    CHECK(p->takeRestartProblem().empty());
+    CHECK(p->saveState(after.data(), static_cast<uint32_t>(after.size()), afterSize));
+    CHECK(afterSize == beforeSize && std::equal(before.begin(), before.begin() + beforeSize, after.begin()));
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 0));
+    CHECK(scaled(in, out, 0.5f));  // and it plays it
+    p->deactivate();
+}
+
+// Re-review 5: while a kept state does not restore, every activate tries it again and says the edits made to the
+// defaults instance are not saved.
+TEST(lv2_host_a_kept_state_is_tried_again_on_each_activate_and_says_edits_are_not_saved) {
+    constexpr uint32_t kFrames = 64;
+    auto library = openLibrary(gainBundle("carry-retry"));
+    auto p = make(library, kGainUri);
+    if (!p) return;
+    p->runOffline();
+    CHECK(p->activate(kRate, kFrames));
+    Stereo in = ramp(kFrames, 0.25f), out(kFrames);
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 50));
+    p->deactivate();
+    CHECK(p->activate(22050.0, kFrames));
+    CHECK(!p->takeRestartProblem().empty());
+    for (int round = 0; round < 3; ++round) {
+        p->deactivate();
+        CHECK(p->activate(22050.0, kFrames));  // the same instance: the kept state tried again, and fails again
+        const std::string problem = p->takeRestartProblem();
+        CHECK(problem.find("not saved") != std::string::npos);
+    }
+    p->deactivate();
+}
+
+// Re-review 2: worker work from before a restore never lands after it (a sampler's "load sample X" on the preset just
+// loaded): a slow job in flight when a state is loaded is finished first, the loaded state wins.
+TEST(lv2_host_a_restore_is_never_overwritten_by_work_from_before_it) {
+    constexpr uint32_t kFrames = 64;
+    auto library = openLibrary(gainBundle("restore-order"));
+    auto p = make(library, kGainUri);
+    if (!p) return;
+    CHECK(p->activate(kRate, kFrames));
+    Stereo in = ramp(kFrames, 0.25f), out(kFrames);
+    CHECK(blocksUntilScaled(*p, in, out, kFrames, 1.0, 50, 0.5f, 400) >= 0);
+    std::vector<uint8_t> half(4096);
+    uint32_t halfSize = 0;
+    CHECK(p->saveState(half.data(), static_cast<uint32_t>(half.size()), halfSize));
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 1100));  // a 100 ms job, then trim 0.25
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));  // in work() now
+    CHECK(p->loadState(half.data(), halfSize, 1));  // trim 0.5
+    for (int b = 0; b < 200; ++b) {  // 200+ ms of blocks: long past the job
+        CHECK(runGain(*p, in, out, kFrames, 1.0, 1100));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(scaled(in, out, 0.5f));
+    p->deactivate();
+}
+
+// Re-review 4: a work() that does not return fails closed: deactivate waits only the limit, the instance is
+// abandoned (never called again, its problem named) and destroying it frees nothing the stuck thread touches.
+TEST(lv2_host_a_stuck_worker_is_abandoned_not_waited_for) {
+    constexpr uint32_t kFrames = 64;
+    auto library = openLibrary(gainBundle("stuck-worker"));
+    auto p = make(library, kGainUri);
+    if (!p) return;
+    p->setWorkerStopLimitForTest(std::chrono::milliseconds(50));
+    CHECK(p->activate(kRate, kFrames));
+    Stereo in = ramp(kFrames, 0.25f), out(kFrames);
+    CHECK(runGain(*p, in, out, kFrames, 1.0, 1700));  // a 700 ms job
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const auto start = std::chrono::steady_clock::now();
+    p->deactivate();
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(400));
+    CHECK(p->abandoned());
+    CHECK(p->takeRestartProblem().find("did not stop") != std::string::npos);
+    CHECK(!p->activate(kRate, kFrames));
+    CHECK(!runGain(*p, in, out, kFrames, 1.0, 1700));
+    std::vector<uint8_t> state(4096);
+    uint32_t size = 0;
+    CHECK(!p->saveState(state.data(), static_cast<uint32_t>(state.size()), size));
+    p.reset();  // the instance, its library and rings kept: the job ends later without touching freed memory
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+}
+
+// Re-review 3: off the audio thread, a URI whose slot another thread is still writing (a writer preempted) is waited
+// for and maps to its URID, never 0; on the audio thread the wait stays a short spin.
+TEST(lv2_urid_map_waits_for_a_preempted_writer_except_on_the_audio_thread) {
+    auto map = hosting::UridMap::makeForTest(64, 4096);
+    const uint32_t held = map->startWriteForTest("urn:held");
+    CHECK(held != 0);
+    {
+        const hosting::UridMap::RealTimeScope realTime;
+        CHECK_EQ(map->map("urn:held"), 0u);  // the audio thread does not wait
+    }
+    std::atomic<uint32_t> got{12345};
+    std::thread other([&] { got = map->map("urn:held"); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));  // the writer preempted meanwhile
+    map->finishWriteForTest(held);
+    other.join();
+    CHECK_EQ(got.load(), held);
+    CHECK_EQ(map->map("urn:held"), held);
+}
+
 #if CAW_HOSTING_COUNT_ALLOCATIONS  // not under ThreadSanitizer (CMakeLists.txt)
 TEST(lv2_host_process_never_allocates) {
     constexpr uint32_t kFrames = 256;
@@ -890,12 +1044,13 @@ TEST(lv2_loader_loads_a_bundle_trusted_and_plays_it_in_a_project) {
     CHECK_NEAR(l, 1.0 * kCentre, 1e-5);
     CHECK_NEAR(r2, 1.0 * kCentre, 1e-5);
     CHECK_EQ(e.layerLatency("t"), int64_t(16));  // the latency port's value, read at activate
-    // The worker through the plug-in thread's pump: request 50 halves it.
+    // The worker on its own thread: request 50 halves it once the thread has run (up to 2 s, under load).
     CHECK(e.setComponentParam("t", 0, "request", 50.0));
     runLast(e, 512, l, r2);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 2000 && std::fabs(l - 0.5 * kCentre) > 1e-5; ++i) {
         loader.idle();
         runLast(e, 512, l, r2);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     CHECK_NEAR(l, 0.5 * kCentre, 1e-5);
     CHECK(loader.load(bundle.string(), PluginFormat::Lv2, NativeModuleTrust::Trusted).error ==

@@ -26,6 +26,7 @@
 
 #include "component_file.h"
 #include "engine.h"
+#include "hosting/dlopen_held.h"
 #if CAW_ISOLATED_HOST
 #include "isolation/isolated_module.h"
 #endif
@@ -179,6 +180,8 @@ struct OwnedDescriptor {
 
 #if defined(_WIN32)
 // The final path of an open file (reparse points resolved), without the \\?\ prefix LoadLibraryExW may refuse.
+// Empty (the load refused) when a part of it ends in a dot or a space: without the prefix, LoadLibraryExW would
+// normalise it to another path (a folder "C." read as "C").
 std::wstring finalPath(HANDLE file) {
     DWORD n = GetFinalPathNameByHandleW(file, nullptr, 0, FILE_NAME_NORMALIZED);
     if (n == 0) return {};
@@ -186,9 +189,9 @@ std::wstring finalPath(HANDLE file) {
     n = GetFinalPathNameByHandleW(file, s.data(), n, FILE_NAME_NORMALIZED);
     if (n == 0 || n >= s.size()) return {};
     s.resize(n);
-    if (s.rfind(L"\\\\?\\UNC\\", 0) == 0) return L"\\\\" + s.substr(8);
-    if (s.rfind(L"\\\\?\\", 0) == 0) return s.substr(4);
-    return s;
+    if (s.rfind(L"\\\\?\\UNC\\", 0) == 0) s = L"\\\\" + s.substr(8);
+    else if (s.rfind(L"\\\\?\\", 0) == 0) s = s.substr(4);
+    return survivesWin32Normalisation(s) ? s : std::wstring();
 }
 std::string utf8(const std::wstring& w) {
     const std::u8string u = fs::path(w).u8string();
@@ -213,7 +216,8 @@ bool moduleIsFile(HMODULE module, HANDLE held) {
 #endif
 
 // What the system loader opens for a held file: /proc/self/fd/N on Linux (the inode that was scanned), the held
-// handle's final path on Windows (the handle denies writers, renames and deletes), the path elsewhere.
+// handle's final path on Windows (the handle denies writers, renames and deletes), the path elsewhere (on Android
+// only naming it: bionic maps the held descriptor, dlopenHeld).
 std::string loadPathOf(const ComponentFile& file, const std::string& path) {
 #if defined(_WIN32)
     (void)path;
@@ -783,7 +787,7 @@ bool openHeld(HeldScan& h, PluginFormat format, std::vector<Listed>& listed, std
                 if (!lib) lastError = "LoadLibrary failed with Windows error " + std::to_string(GetLastError());
 #else
                 dlerror();
-                void* lib = dlopen(from.c_str(), RTLD_NOW | RTLD_LOCAL);
+                void* lib = dlopenHeld(from.c_str(), file ? file->fd : -1, RTLD_NOW | RTLD_LOCAL);
                 if (!lib) {
                     const char* detail = dlerror();
                     lastError = detail ? detail : "dlopen failed";
@@ -803,7 +807,12 @@ bool openHeld(HeldScan& h, PluginFormat format, std::vector<Listed>& listed, std
             left = std::move(again);
         }
         bundle.loadedFrom.emplace_back(h.binaryFrom, h.binaryFile);
-        bundle.binary = formats::formatOf(format).open({h.binary, h.binaryFrom, h.root, h.lv2}, openError);
+#if defined(_WIN32)
+        const int loadFd = -1;
+#else
+        const int loadFd = h.binaryFile ? h.binaryFile->fd : -1;
+#endif
+        bundle.binary = formats::formatOf(format).open({h.binary, h.binaryFrom, h.root, h.lv2, loadFd}, openError);
         if (!bundle.binary) return false;
         void* native = bundle.binary->nativeHandle();
         for (const std::string& why : bundle.binary->skipped()) skipped.push_back(why);

@@ -1,6 +1,8 @@
 // Host-side LV2 (lv2_plugin.h): the opened binary, its descriptors matched to the bundle's Turtle, and the URID map.
 #include "lv2_plugin.h"
 
+#include "dlopen_held.h"
+
 #include <lv2/atom/atom.h>
 #include <lv2/buf-size/buf-size.h>
 #include <lv2/core/lv2.h>
@@ -40,7 +42,7 @@ uint32_t fnv1a(std::string_view s) noexcept {
     return h;
 }
 
-constexpr uint32_t kMaxSpins = 256;      // waiting for a slot another thread is writing: a short spin, no yield
+constexpr uint32_t kMaxSpins = 256;      // the audio thread waiting for a slot another thread is writing: no yield
 constexpr uint32_t kMaxDescriptors = 4096;  // descriptors read from one binary
 
 // Every URI the host maps itself, mapped when the map is made (so the host's own lookups find a ready slot).
@@ -55,7 +57,12 @@ const char* const kHostUris[] = {
     LV2_PARAMETERS__sampleRate, LV2_LOG__Entry, LV2_LOG__Error, LV2_LOG__Note, LV2_LOG__Trace, LV2_LOG__Warning,
 };
 
+thread_local bool tRealTime = false;  // in a UridMap::RealTimeScope (the audio thread, in a plug-in's run())
+
 }  // namespace
+
+UridMap::RealTimeScope::RealTimeScope() noexcept : was_(tRealTime) { tRealTime = true; }
+UridMap::RealTimeScope::~RealTimeScope() { tRealTime = was_; }
 
 UridMap::UridMap(uint32_t slots, std::size_t arenaBytes, bool hostUris)
     : slotCount_(slots), arenaBytes_(arenaBytes), slots_(new Slot[slots]), arena_(new char[arenaBytes]) {
@@ -72,7 +79,17 @@ std::unique_ptr<UridMap> UridMap::makeForTest(uint32_t slots, std::size_t arenaB
     return std::unique_ptr<UridMap>(new UridMap(slots, arenaBytes, false));
 }
 
-uint32_t UridMap::map(std::string_view uri) noexcept {
+uint32_t UridMap::map(std::string_view uri) noexcept { return mapOrHold(uri, true); }
+
+uint32_t UridMap::startWriteForTest(std::string_view uri) noexcept { return mapOrHold(uri, false); }
+
+void UridMap::finishWriteForTest(uint32_t urid) noexcept {
+    if (urid == 0 || urid > slotCount_) return;
+    slots_[urid - 1].state.store(2, std::memory_order_release);
+    used_.fetch_add(1, std::memory_order_relaxed);
+}
+
+uint32_t UridMap::mapOrHold(std::string_view uri, bool publish) noexcept {
     if (uri.empty() || uri.size() > kUridMaxBytes) return 0;
     const uint32_t hash = fnv1a(uri);
     const std::size_t need = uri.size() + 1;
@@ -98,14 +115,22 @@ uint32_t UridMap::map(std::string_view uri) noexcept {
                 slot.hash = hash;
                 slot.length = static_cast<uint32_t>(uri.size());
                 slot.text = text;
+                if (!publish) return index + 1;  // tests: left being written, as a writer preempted here
                 slot.state.store(2, std::memory_order_release);
                 used_.fetch_add(1, std::memory_order_relaxed);
                 return index + 1;
             }
             state = expected;
         }
+        // Being written by another thread. The audio thread spins a little, never yielding, and gives up (0); any
+        // other thread waits for it, yielding (a writer preempted mid-copy finishes once it runs again), so a valid
+        // URI never maps to 0 there.
         for (uint32_t spins = 0; state == 1; ++spins) {
-            if (spins >= kMaxSpins) return 0;  // still being written: not waited for any longer
+            if (tRealTime) {
+                if (spins >= kMaxSpins) return 0;
+            } else if (spins >= kMaxSpins) {
+                std::this_thread::yield();
+            }
             state = slot.state.load(std::memory_order_acquire);
         }
         if (state == 0) {  // given back (the arena filled): this URI can't be added either
@@ -167,7 +192,7 @@ Lv2Library::~Lv2Library() {
 
 std::shared_ptr<Lv2Library> Lv2Library::open(const std::string& binary, const std::string& loadFrom,
                                               const std::string& bundle, std::shared_ptr<const lv2::Bundle> model,
-                                              std::string& error) {
+                                              std::string& error, int loadFd) {
     if (binary.empty() || bundle.empty() || !model) {
         error = "no binary, bundle or bundle data";
         return {};
@@ -213,7 +238,8 @@ std::shared_ptr<Lv2Library> Lv2Library::open(const std::string& binary, const st
     dlerror();
     const std::u8string absoluteText = absolute.u8string();
     const std::string path(reinterpret_cast<const char*>(absoluteText.data()), absoluteText.size());
-    void* handle = dlopen(loadFrom.empty() ? path.c_str() : loadFrom.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* handle = dlopenHeld(loadFrom.empty() ? path.c_str() : loadFrom.c_str(), loadFrom.empty() ? -1 : loadFd,
+                              RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
         const char* detail = dlerror();
         error = std::string("dlopen failed: ") + (detail ? detail : "unknown error");
