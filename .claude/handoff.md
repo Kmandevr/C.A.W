@@ -1,6 +1,6 @@
 # Handoff
 
-Commit: plugin-restart PR on ccr-bd7ac4df-86w0bh above Main 213c006 (#369); Flutter in the scratchpad's fl/flutter/bin (needs GIT_CONFIG safe.directory=*)
+Commit: 054b2f8 (plugin-restart PR) on ccr-bd7ac4df-86w0bh above Main 213c006 (#369); Flutter in the scratchpad's fl/flutter/bin (needs GIT_CONFIG safe.directory=*)
 Branch: ccr-bd7ac4df-86w0bh (the only branch to push, in both repositories; never force-push; recreate it from origin/Main after a merge)
 
 ## Goal
