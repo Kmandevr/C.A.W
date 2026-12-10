@@ -244,6 +244,14 @@ void main() {
       expect(top(tester, 'INSTRUMENTS'), lessThan(top(tester, 'DYNAMICS')));
     });
 
+    testWidgets('"+ FX" on a track that sends MIDI out lists the effects first', (tester) async {
+      layer().midiOut = MidiOutDoc(channel: 2);
+      await pump(tester, _phone);
+      await open(tester, '+ FX');
+      expect(find.text('DYNAMICS'), findsOneWidget);
+      expect(find.text('INSTRUMENTS'), findsNothing, reason: 'an outside synth plays it: effects first');
+    });
+
     testWidgets('the master lists effects only', (tester) async {
       await pumpGolden(tester, Scaffold(body: Builder(builder: (context) => TextButton(
           onPressed: () => addEffectTo(context, s, masterLayerOf(s.project)), child: const Text('+ FX')))), _phone);
