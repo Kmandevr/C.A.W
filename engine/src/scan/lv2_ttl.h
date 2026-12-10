@@ -10,7 +10,9 @@
 //
 // What is read: manifest.ttl, then every rdfs:seeAlso of a subject the manifest types lv2:Plugin (each file once).
 // A seeAlso or lv2:binary must name a file inside the bundle by a relative path: an absolute URI, a file:// outside the
-// bundle or a path with "..", "\", ":" or an empty part refuses the bundle. ui:binary libraries (a UI's) are listed in
+// bundle or a path safeRelativePath refuses (with "..", "\", ":", an empty part, a Windows device name) refuses the
+// bundle. A `\` outside a string or IRI (a Turtle local-name escape) refuses the file: the bracket-depth check before
+// serd must split the text as serd does. ui:binary libraries (a UI's) are listed in
 // uiBinaries and never loaded or scanned; nothing is read for a UI. Data about any other subject is ignored: only
 // plug-ins the manifest types and gives a binary are listed (one typed in the bundle without a binary is skipped).
 //
@@ -85,7 +87,8 @@ using DataReader = std::function<bool(const std::string& relative, std::vector<u
 bool readBundle(const DataReader& read, Bundle& out, std::string& error, const TtlLimits& limits = {});
 
 // Whether `relative` is a path readBundle would read or name: non-empty parts separated by '/', none "." or "..",
-// no '\', ':' or control byte, at most 1024 bytes.
+// no '\', ':' or control byte, none ending in '.' or ' ' and none a Windows device name (CON, PRN, AUX, NUL, COM1-9,
+// LPT1-9, with any extension; refused on every platform), at most 1024 bytes.
 bool safeRelativePath(const std::string& relative) noexcept;
 
 // The C.A.W id of an LV2 plug-in: "lv2." and its URI. Empty `why` when the URI may be one: at most 252 bytes (an id

@@ -5,9 +5,11 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <set>
 #include <string_view>
@@ -231,12 +233,18 @@ SerdStatus onStatement(void* handle, SerdStatementFlags, const SerdNode*, const 
     return SERD_SUCCESS;
 }
 
-// Nesting of [ ] and ( ) outside IRIs, strings and comments, before serd (whose reader recurses on it).
-bool nestingWithin(const std::string& text, uint32_t limit) {
+// Nesting of [ ] and ( ) outside IRIs, strings and comments, before serd (whose reader recurses on it). It
+// must split the text exactly as serd does, so anything that could make the two disagree is refused: a `\`
+// outside a string or IRI (a Turtle local-name escape such as `ex:a\#` or `ex:a\'`, which would otherwise
+// hide the rest of the line as a comment or open a fake string; LV2 data has no use for them). Returns
+// empty, or why the text is refused.
+std::string nestingProblem(const std::string& text, uint32_t limit) {
     uint32_t depth = 0;
     for (std::size_t i = 0; i < text.size(); ++i) {
         const char ch = text[i];
-        if (ch == '#') {
+        if (ch == '\\') {
+            return "uses a \\ escape outside a string or IRI";
+        } else if (ch == '#') {
             while (i < text.size() && text[i] != '\n') ++i;
         } else if (ch == '<') {
             while (i < text.size() && text[i] != '>') ++i;
@@ -256,12 +264,12 @@ bool nestingWithin(const std::string& text, uint32_t limit) {
                 }
             }
         } else if (ch == '[' || ch == '(') {
-            if (++depth > limit) return false;
+            if (++depth > limit) return "nests brackets deeper than " + std::to_string(limit);
         } else if ((ch == ']' || ch == ')') && depth > 0) {
             --depth;
         }
     }
-    return true;
+    return {};
 }
 
 bool parseFile(const std::string& relative, const std::vector<uint8_t>& bytes, uint32_t fileIndex, Store& store,
@@ -271,8 +279,8 @@ bool parseFile(const std::string& relative, const std::vector<uint8_t>& bytes, u
         error = relative + " holds a NUL byte";
         return false;
     }
-    if (!nestingWithin(text, limits.maxNesting)) {
-        error = relative + " nests brackets deeper than " + std::to_string(limits.maxNesting);
+    if (const std::string problem = nestingProblem(text, limits.maxNesting); !problem.empty()) {
+        error = relative + " " + problem;
         return false;
     }
     const std::string base = std::string(kBase) + percentEncode(relative);
@@ -488,6 +496,35 @@ bool buildPlugin(const Store& s, uint32_t subject, const TtlLimits& limits, Plug
 
 }  // namespace
 
+namespace {
+
+// A Windows device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9), in any case, with or without an extension: Windows
+// opens the device for "nul.ttl", so a bundle naming one is refused on every platform.
+bool deviceName(std::string_view part) noexcept {
+    std::string_view stem = part.substr(0, part.find('.'));
+    while (!stem.empty() && stem.back() == ' ') stem.remove_suffix(1);
+    auto is = [&](const char* name) {
+        const std::size_t n = std::strlen(name);
+        if (stem.size() != n) return false;
+        for (std::size_t i = 0; i < n; ++i)
+            if (std::tolower(static_cast<unsigned char>(stem[i])) != name[i]) return false;
+        return true;
+    };
+    if (is("con") || is("prn") || is("aux") || is("nul")) return true;
+    if (stem.size() == 4 && stem[3] >= '1' && stem[3] <= '9') {
+        const std::string_view head = stem.substr(0, 3);
+        auto headIs = [&](const char* name) {
+            for (std::size_t i = 0; i < 3; ++i)
+                if (std::tolower(static_cast<unsigned char>(head[i])) != name[i]) return false;
+            return true;
+        };
+        return headIs("com") || headIs("lpt");
+    }
+    return false;
+}
+
+}  // namespace
+
 bool safeRelativePath(const std::string& relative) noexcept {
     if (relative.empty() || relative.size() > 1024) return false;
     std::size_t start = 0;
@@ -496,6 +533,8 @@ bool safeRelativePath(const std::string& relative) noexcept {
         const std::string_view part(relative.data() + start,
                                     (end == std::string::npos ? relative.size() : end) - start);
         if (part.empty() || part == "." || part == "..") return false;
+        // Windows drops a trailing dot or space, so "a.ttl." would open "a.ttl": refused everywhere.
+        if (part.back() == '.' || part.back() == ' ' || deviceName(part)) return false;
         for (char c : part)
             if (c == '\\' || c == ':' || static_cast<unsigned char>(c) < 0x20 || c == 0x7F) return false;
         if (end == std::string::npos) return true;

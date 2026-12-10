@@ -274,10 +274,13 @@ extern "C" {
    fails "not loaded" at its next 512-frame chunk. Nothing else changes.
    61 (2026-12-10): LV2 plug-ins (docs/engine.md "CLAP, VST3 and LV2 plug-in hosting"). New flag CAW_SCAN_LV2 for
    caw_engine_scan_plugin, caw_engine_scan_component, caw_engine_load_plugin and caw_engine_load_plugin_expect:
-   the path is the plug-in's .lv2 bundle folder, its id "lv2." and the plug-in's URI, and its "sha256" (scan and
-   load) the bundle's identity: the binary's and every Turtle file's SHA-256 together, so an edited .ttl file asks
-   again. The load JSON's plug-ins gain "vendor" (every format; "" when the plug-in names none). An engine built
-   without LV2 answers CAW_PLUGIN_ERROR_UNAVAILABLE. Nothing else changes. */
+   the path is the plug-in's .lv2 bundle folder, its id "lv2." and the plug-in's URI. A plug-in's "sha256" (scan,
+   load, the expected SHA-256 of caw_engine_load_plugin_expect, unload by SHA-256), every format, is now its
+   identity (version 2): SHA-256 over the binary's, every library scanned with it and, for LV2, every Turtle file's
+   SHA-256 (docs/engine.md), so a changed library or .ttl file asks again; a choice recorded for an API 57-60
+   "sha256" (the binary's alone) no longer matches and is asked once more. The load JSON's plug-ins gain "vendor"
+   (every format; "" when the plug-in names none). An engine built without LV2 answers CAW_PLUGIN_ERROR_UNAVAILABLE.
+   Nothing else changes. */
 #define CAW_API_VERSION 61
 /* The component index that names a layer's native instrument rather than one of its "components". */
 #define CAW_INSTRUMENT_INDEX 0xFFFFFFFFu
@@ -409,12 +412,13 @@ CAW_API char* caw_engine_load_component_ex(CawEngine* e, const char* library_pat
    (a preview: the grace as if the hash matched; compare "sha256" with the recorded one); or, for a third-party
    plug-in, CAW_SCAN_CLAP (library_path is its .clap file), CAW_SCAN_VST3 (its .vst3 bundle folder, or the
    legacy single .vst3 file on Windows) or CAW_SCAN_LV2 (its .lv2 bundle folder: the Turtle files are read with
-   limits, the binary its manifest names is the one scanned, and "sha256" is the bundle's identity: SHA-256 over the
-   binary's and every Turtle file's SHA-256, docs/engine.md), with no component id and no grace: the binary the bundle holds for
+   limits and the binary its manifest names is the one scanned), with no component id and no grace: the binary the bundle holds for
    this platform is found (Contents/<arch>/, never through a symbolic link), scanned with the bundle's other
    libraries there and weighed by the third-party profile, where only a malformed file, another format or
    platform, invalid declarations, writable and executable code, an executable stack or a library loaded from
-   the plug-in's own folder that was not scanned block, and every other finding warns at most.
+   the plug-in's own folder that was not scanned block, and every other finding warns at most. A plug-in's "sha256"
+   is its identity (API 61): SHA-256 over the binary's, every library scanned with it and every LV2 Turtle file's
+   SHA-256 (docs/engine.md), what the user's choice is recorded for; "files" gives each file's own.
    CAW_SCAN_PLUGIN is CAW_SCAN_CLAP's old name. Returns JSON (free with caw_free; always valid UTF-8):
    {"ok","sha256","size","format" ("elf64","pe32+","unknown"),"arch","host" ("component","plugin"),
    "kind" ("component","clap","vst3","lv2"),"binary" (plug-ins only: the file scanned),"files" (plug-ins only: every
@@ -467,12 +471,12 @@ enum {
 };
 CAW_API char* caw_engine_load_plugin(CawEngine* e, const char* path, int32_t trust_level, uint32_t flags);
 /* caw_engine_load_plugin for the file the user's choice was made for (API 59): `expected_sha256` (hex, any case;
-   NULL or "" checks nothing) is the binary's SHA-256 from the caw_engine_scan_plugin the choice was made on. A file
-   whose bytes now hash otherwise (replaced since that scan) is refused, Trusted or Isolated, before anything of it
+   NULL or "" checks nothing) is the "sha256" (the identity, API 61) of the caw_engine_scan_plugin the choice was
+   made on. A plug-in whose binary, libraries or Turtle now hash otherwise (replaced since that scan) is refused, Trusted or Isolated, before anything of it
    runs (CAW_PLUGIN_ERROR_LOAD_FAILED, "scan it again"). An app asking the user should use this one. */
 CAW_API char* caw_engine_load_plugin_expect(CawEngine* e, const char* path, int32_t trust_level, uint32_t flags,
                                             const char* expected_sha256);
-/* Removes every plug-in of a loaded file (by the path load was given, or its binary's SHA-256), all or none:
+/* Removes every plug-in of a loaded file (by the path load was given, or its "sha256"), all or none:
    refused (CAW_PLUGIN_ERROR_IN_USE) while a project still plays one of them. JSON {"ok","error","errorCode",
    "removed":[ids]}; free with caw_free. caw_engine_unload_component never removes a plug-in. */
 CAW_API char* caw_engine_unload_plugin(CawEngine* e, const char* path_or_sha256);

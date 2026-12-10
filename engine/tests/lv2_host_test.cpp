@@ -328,6 +328,131 @@ TEST(lv2_ttl_refuses_malformed_oversized_and_escaping_bundles_naming_the_problem
     CHECK(!readModel(withNul, model, error));
 }
 
+// readBundle over files held in memory (no disk), as the fuzz and escape tests feed it.
+bool readMemory(const std::vector<std::pair<std::string, std::string>>& files, lv2::Bundle& out, std::string& error,
+                const lv2::TtlLimits& limits = {}) {
+    const lv2::DataReader reader = [&](const std::string& relative, std::vector<uint8_t>& bytes, std::string& why) {
+        for (const auto& [name, text] : files)
+            if (name == relative) {
+                bytes.assign(text.begin(), text.end());
+                return true;
+            }
+        why = "missing";
+        return false;
+    };
+    return lv2::readBundle(reader, out, error, limits);
+}
+
+// Review S1: a Turtle local-name escape (`ex:a\#`, `ex:a\'`) must not hide brackets from the depth check before
+// serd, whose reader recurses on them (a deep file overflowed the stack, before any trust choice).
+TEST(lv2_ttl_refuses_local_name_escapes_that_would_hide_deep_nesting) {
+    for (const std::string escape : {"ex:a\\#", "ex:a\\'", "ex:a\\\""}) {
+        std::string deep = "@prefix ex: <http://e/> .\nex:s ex:p " + escape + ", [ ex:p ";
+        constexpr int kDepth = 300000;
+        deep.reserve(deep.size() + kDepth * 10);
+        for (int i = 0; i < kDepth; ++i) deep += "[ ex:p ";
+        deep += "1";
+        for (int i = 0; i < kDepth; ++i) deep += " ]";
+        deep += " ] .\n";
+        lv2::Bundle model;
+        std::string error;
+        CHECK(!readMemory({{"manifest.ttl", deep}}, model, error));
+        CHECK(error.find("manifest.ttl") != std::string::npos);
+        CHECK(error.find("escape") != std::string::npos);
+    }
+    // A shallow escape is refused too (LV2 data has no use for one); a backslash inside a string or IRI is not.
+    lv2::Bundle model;
+    std::string error;
+    CHECK(!readMemory({{"manifest.ttl", "@prefix ex: <http://e/> .\nex:s ex:p ex:a\\# .\n"}}, model, error));
+    error.clear();
+    CHECK(readMemory({{"manifest.ttl", "@prefix ex: <http://e/> .\nex:s ex:p \"a\\\\b\\\"c\" , '''d\\'e''' .\n"}},
+                     model, error));
+    CHECK(error.empty());
+}
+
+// Review S4: Windows drops a trailing dot or space and opens a device for CON, NUL, COM1... with any extension.
+TEST(lv2_ttl_refuses_windows_device_names_and_trailing_dots_or_spaces) {
+    for (const char* bad : {"a.ttl.", "a.ttl ", "sub./a.ttl", "sub /a.ttl", "CON", "con.ttl", "Nul.so", "aux",
+                            "prn.ttl", "sub/COM1.ttl", "lpt9", "LPT1.dll", "com3.x.y", "nul .ttl"})
+        CHECK(!lv2::safeRelativePath(bad));
+    for (const char* good : {"a.ttl", "console.ttl", "com.ttl", "com0.ttl", "comx.ttl", "lpt10.ttl", "nully/a.ttl",
+                             "sub/a b.ttl", ".hidden.ttl"})
+        CHECK(lv2::safeRelativePath(good));
+    lv2::Bundle model;
+    std::string error;
+    CHECK(!readMemory({{"manifest.ttl", std::string(kPrefixes) + manifestEntry(kGainUri, "nul.ttl")},
+                       {"nul.ttl", gainTtl()}},
+                      model, error));
+    error.clear();
+    CHECK(!readMemory({{"manifest.ttl", std::string(kPrefixes) + manifestEntry(kGainUri, "gain.ttl", "CON.so")},
+                       {"gain.ttl", gainTtl()}},
+                      model, error));
+}
+
+// Random and mutated Turtle through readBundle under the limits: never a crash, a hang or an unbounded result
+// (run under ASan/UBSan as well). Deterministic (a fixed seed) so a failure reproduces.
+TEST(lv2_ttl_fuzzed_bundles_fail_closed_or_stay_within_limits) {
+    uint64_t state = 0x9E3779B97F4A7C15ull;
+    auto next = [&]() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return state;
+    };
+    const std::string manifest = std::string(kPrefixes) + manifestEntry(kGainUri, "gain.ttl") +
+                                 manifestEntry(kSynthUri, "synth.ttl");
+    const std::vector<std::string> seeds = {manifest, gainTtl(), synthTtl()};
+    const char* tokens[] = {"[", "]", "(", ")", "\\", "#", "'", "\"", "'''", "\"\"\"", "<", ">", ".", ";", ",",
+                            "@prefix", "lv2:", "a", "_:b", "^^", "@en", "\n", "1e999", "-0", "%00", "\\u0000",
+                            "\xff", "\xc3", "ex:a\\#", "ex:a\\'"};
+    lv2::TtlLimits limits;
+    limits.maxNesting = 16;
+    limits.maxTriples = 2000;
+    limits.maxFileBytes = 64 << 10;
+    uint32_t accepted = 0;
+    for (int round = 0; round < 3000; ++round) {
+        std::vector<std::pair<std::string, std::string>> files;
+        for (std::size_t f = 0; f < seeds.size(); ++f) {
+            std::string text = seeds[f];
+            const uint64_t mode = next() % 4;
+            if (mode == 0 && round % 10 == 0) {  // pure noise
+                text.resize(next() % 512);
+                for (char& c : text) c = static_cast<char>(next());
+            } else if (mode != 3 || f == 0) {  // a few mutations: flip, delete, insert a token, duplicate a span
+                const int edits = 1 + static_cast<int>(next() % 8);
+                for (int e = 0; e < edits && !text.empty(); ++e) {
+                    const std::size_t at = next() % text.size();
+                    switch (next() % 4) {
+                        case 0: text[at] = static_cast<char>(next()); break;
+                        case 1: text.erase(at, 1 + next() % 16); break;
+                        case 2: text.insert(at, tokens[next() % (sizeof tokens / sizeof *tokens)]); break;
+                        default: {
+                            const std::size_t len = std::min<std::size_t>(1 + next() % 200, text.size() - at);
+                            const std::string span = text.substr(at, len);
+                            text.insert(next() % text.size(), span);
+                        }
+                    }
+                }
+            }
+            files.emplace_back(f == 0 ? "manifest.ttl" : f == 1 ? "gain.ttl" : "synth.ttl", std::move(text));
+        }
+        lv2::Bundle model;
+        std::string error;
+        if (readMemory(files, model, error, limits)) {
+            ++accepted;
+            CHECK(model.plugins.size() <= limits.maxPlugins);
+            for (const auto& p : model.plugins) {
+                CHECK(lv2::safeRelativePath(p.binary));
+                CHECK(p.ports.size() <= limits.maxPorts);
+                for (std::size_t i = 0; i < p.ports.size(); ++i) CHECK(p.ports[i].index == i);
+            }
+        } else {
+            CHECK(!error.empty());
+        }
+    }
+    CHECK(accepted > 0);  // some mutated bundles stay readable, so the accepting path is fuzzed too
+}
+
 TEST(lv2_ids_are_the_uri_bounded_and_printable) {
     std::string why;
     CHECK(lv2::idAllowed(kGainId, why));
@@ -615,6 +740,29 @@ TEST(lv2_loader_identity_covers_the_turtle_and_refuses_an_edited_bundle) {
     const PluginLoadResult again = loader.load(bundle.string(), PluginFormat::Lv2, NativeModuleTrust::Trusted, r.sha256);
     CHECK(again.ok);
     CHECK(again.sha256 != identity);
+}
+
+// Review S2 (identity v2): a library beside the LV2 binary (one it could load) is in the identity, with the Turtle.
+TEST(lv2_loader_identity_covers_a_library_beside_the_binary) {
+    Engine e(48000);
+    PluginLoader loader(e);
+    const fs::path bundle = gainBundle("identity-library");
+    fs::copy_file(CAW_LV2_FIXTURE, bundle / "libhelper.so");  // an ELF library: a sibling, scanned with the binary
+    const scan::PluginScan before = scan::scanPlugin(bundle.string(), scan::Kind::Lv2);
+    CHECK(before.ok());
+    CHECK_EQ(before.siblings.size(), size_t(1));
+    CHECK(before.identity == scan::pluginIdentity(before));
+    {
+        std::ofstream more(bundle / "libhelper.so", std::ios::binary | std::ios::app);
+        more << "swapped";
+    }
+    const scan::PluginScan after = scan::scanPlugin(bundle.string(), scan::Kind::Lv2);
+    CHECK(after.ok() && after.scan.sha256 == before.scan.sha256);  // the binary and Turtle are unchanged
+    CHECK(after.identity != before.identity);
+    const PluginLoadResult r = loader.load(bundle.string(), PluginFormat::Lv2, NativeModuleTrust::Trusted, before.identity);
+    CHECK(!r.ok);
+    CHECK(r.message.find("SHA-256 differs") != std::string::npos);
+    CHECK(loader.load(bundle.string(), PluginFormat::Lv2, NativeModuleTrust::Trusted, after.identity).ok);
 }
 
 TEST(lv2_loader_refuses_an_id_too_long_and_a_bundle_that_is_not_one) {

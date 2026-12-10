@@ -652,8 +652,8 @@ struct HeldScan {
 };
 
 // The scan and every check before anything of the file runs: the scan (third-party profile) of every file the plug-in
-// loads, read through a handle kept open (an LV2 bundle's Turtle too); an identity (PluginScan::identity: the binary's
-// SHA-256, or LV2's over the binary and its Turtle) other than `expectedSha256` (when given; any case) refused; a
+// loads, read through a handle kept open (an LV2 bundle's Turtle too); an identity (PluginScan::identity: over the
+// binary, its libraries and LV2 Turtle) other than `expectedSha256` (when given; any case) refused; a
 // blocking verdict refused; every library it needs from the system or what was scanned; the binary's folder unchanged
 // since it was listed. False with the result's error and message set (its sha256 and scanVerdict once known).
 bool scanHeld(const std::string& path, PluginFormat format, const std::string& expectedSha256, HeldScan& out,
@@ -669,6 +669,20 @@ bool scanHeld(const std::string& path, PluginFormat format, const std::string& e
     std::map<std::string, ComponentFile*> held;
     fs::path folder;
     std::vector<std::string> listedBefore;
+    // Every file opened relative to the bundle folder (a single-file plug-in: its own folder), never through a link
+    // at any part (ComponentFile::openInside): a folder swapped for a link after the scan's path checks leads nowhere.
+    const fs::path given = utf8Path(path);
+    auto openHeldFile = [&](ComponentFile& f, const std::string& file, std::string& error) {
+        const fs::path at = utf8Path(file);
+        fs::path root = given;
+        fs::path relative = at.lexically_relative(given);
+        if (relative.empty() || relative == "." || *relative.begin() == "..") {
+            root = at.parent_path();
+            relative = at.filename();
+        }
+        const std::u8string parts = relative.generic_u8string();  // '/'-separated on every system
+        return f.openInside(pathText(root), std::string(parts.begin(), parts.end()), error);
+    };
     const scan::PluginFileReader reader = [&](const std::string& file) {
         scan::FileScan f;
         if (folder.empty()) {  // the binary (read before its siblings): its folder is listed again before loading
@@ -678,7 +692,8 @@ bool scanHeld(const std::string& path, PluginFormat format, const std::string& e
         auto handle = std::make_unique<ComponentFile>();
         std::vector<uint8_t> bytes;
         bool tooLarge = false;
-        if (!handle->open(file, f.error) || !handle->read(scan::Limits{}.maxFileBytes, bytes, tooLarge, f.error))
+        if (!openHeldFile(*handle, file, f.error) ||
+            !handle->read(scan::Limits{}.maxFileBytes, bytes, tooLarge, f.error))
             return f;
         f = scan::scanBytes(file, std::move(bytes), tooLarge);
         held[file] = handle.get();
@@ -690,7 +705,8 @@ bool scanHeld(const std::string& path, PluginFormat format, const std::string& e
                                                   std::string& error) {
         auto handle = std::make_unique<ComponentFile>();
         bool tooLarge = false;
-        if (!handle->open(file, error) || !handle->read(lv2::TtlLimits{}.maxFileBytes, bytes, tooLarge, error))
+        if (!openHeldFile(*handle, file, error) ||
+            !handle->read(lv2::TtlLimits{}.maxFileBytes, bytes, tooLarge, error))
             return false;
         if (tooLarge) {
             error = "it is larger than " + std::to_string(lv2::TtlLimits{}.maxFileBytes >> 20) + " MiB";

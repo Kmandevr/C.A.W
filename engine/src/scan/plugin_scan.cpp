@@ -9,6 +9,7 @@
 #include <system_error>
 #include <vector>
 
+#include "component_file.h"
 #include "json.h"
 #include "sha256.h"
 #include "utf8_path.h"
@@ -381,23 +382,17 @@ fs::path insideBundle(const fs::path& root, const std::string& relative, std::st
     }
 }
 
-bool readWhole(const fs::path& p, uint64_t limit, std::vector<uint8_t>& bytes, std::string& why) {
-    std::ifstream f(p, std::ios::binary);
-    if (!f) {
-        why = "it could not be opened";
-        return false;
-    }
+// Reads a bundle file opened part by part from `root`, never through a link (ComponentFile::openInside), so a folder
+// swapped for a link after insideBundle's checks leads nowhere.
+bool readWhole(const fs::path& root, const std::string& relative, uint64_t limit, std::vector<uint8_t>& bytes,
+               std::string& why) {
+    ComponentFile file;
+    bool tooLarge = false;
     bytes.clear();
-    char buffer[65536];
-    while (f) {
-        f.read(buffer, sizeof buffer);
-        const std::streamsize n = f.gcount();
-        if (n <= 0) break;
-        if (bytes.size() + static_cast<uint64_t>(n) > limit) {
-            why = "it is larger than " + std::to_string(limit >> 20) + " MiB";
-            return false;
-        }
-        bytes.insert(bytes.end(), buffer, buffer + n);
+    if (!file.openInside(pathText(root), relative, why) || !file.read(limit, bytes, tooLarge, why)) return false;
+    if (tooLarge) {
+        why = "it is larger than " + std::to_string(limit >> 20) + " MiB";
+        return false;
     }
     return true;
 }
@@ -416,7 +411,8 @@ bool lv2Binary(PluginScan& s, const BundleLimits& limits, const PluginDataReader
     const lv2::DataReader reader = [&](const std::string& relative, std::vector<uint8_t>& bytes, std::string& why) {
         const fs::path at = insideBundle(root, relative, why);
         if (at.empty()) return false;
-        if (readData ? !readData(pathText(at), bytes, why) : !readWhole(at, ttl.maxFileBytes, bytes, why)) return false;
+        if (readData ? !readData(pathText(at), bytes, why) : !readWhole(root, relative, ttl.maxFileBytes, bytes, why))
+            return false;
         s.data.push_back({relative, sha256Hex(bytes), bytes.size()});
         return true;
     };
@@ -484,18 +480,47 @@ bool lv2Binary(PluginScan& s, const BundleLimits& limits, const PluginDataReader
     return true;
 }
 
-std::string lv2Identity(const PluginScan& s) {
-    if (s.scan.sha256.empty()) return {};
-    std::vector<const ScannedData*> files;
-    for (const ScannedData& d : s.data) files.push_back(&d);
-    std::sort(files.begin(), files.end(), [](const ScannedData* a, const ScannedData* b) { return a->name < b->name; });
-    std::string text = "caw-lv2-identity-v1\nbinary " + s.scan.sha256 + "\n";
-    for (const ScannedData* d : files) text += d->name + "\n" + d->sha256 + "\n";
-    return sha256Hex(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
+}  // namespace
+#endif
+
+namespace {
+
+// A name in the identity text: '%', control bytes and DEL percent-encoded, so a name can't forge a line.
+std::string identityName(const std::string& name) {
+    std::string out;
+    for (const char c : name) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (c == '%' || u < 0x20 || u == 0x7F) {
+            static const char* hex = "0123456789abcdef";
+            out += '%';
+            out += hex[u >> 4];
+            out += hex[u & 15];
+        } else {
+            out += c;
+        }
+    }
+    return out;
 }
 
 }  // namespace
-#endif
+
+std::string pluginIdentity(const PluginScan& s) {
+    if (!s.scan.ok || s.scan.sha256.empty()) return {};
+    std::vector<std::pair<std::string, std::string>> libraries, data;
+    for (const ScannedFile& f : s.siblings) {
+        if (!f.scan.ok || f.scan.sha256.empty()) return {};  // a library not hashed: nothing to trust
+        libraries.emplace_back(identityName(f.name), f.scan.sha256);
+    }
+    for (const ScannedData& d : s.data) data.emplace_back(identityName(d.name), d.sha256);
+    std::sort(libraries.begin(), libraries.end());
+    std::sort(data.begin(), data.end());
+    std::string text = std::string(kPluginIdentityTag) + "\nbinary " + s.scan.sha256 + "\nlibraries " +
+                       std::to_string(libraries.size()) + "\n";
+    for (const auto& [name, sha] : libraries) text += name + "\n" + sha + "\n";
+    text += "data " + std::to_string(data.size()) + "\n";
+    for (const auto& [name, sha] : data) text += name + "\n" + sha + "\n";
+    return sha256Hex(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
+}
 
 PluginScan scanPlugin(const std::string& path, Kind kind, const BundleLimits& limits, const PluginFileReader& read,
                       const PluginDataReader& readData) {
@@ -511,10 +536,6 @@ PluginScan scanPlugin(const std::string& path, Kind kind, const BundleLimits& li
 #endif
     s.scan = scanOne(s.resolved.binary);
     if (!s.scan.ok || !s.scan.report) return s;
-    s.identity = s.scan.sha256;
-#if CAW_PLUGIN_HOSTING_LV2
-    if (kind == Kind::Lv2) s.identity = lv2Identity(s);
-#endif
     std::set<fs::path> scanned;
     scanned.insert(resolvedPath(utf8Path(s.resolved.binary)));
     merge(s.decision, decide(*s.scan.report, s.input), s.resolved.name);
@@ -532,6 +553,7 @@ PluginScan scanPlugin(const std::string& path, Kind kind, const BundleLimits& li
         }
         s.siblings.push_back(std::move(f));
     }
+    s.identity = pluginIdentity(s);  // the binary, every library scanned with it and (LV2) the Turtle read
     DependencyCheck check{utf8Path(s.resolved.root), scanned, limits.maxDependencyChecks};
     checkBundledDependencies(s.resolved.binary, s.resolved.name, *s.scan.report, check, s.decision);
     for (const ScannedFile& f : s.siblings)

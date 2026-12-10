@@ -79,11 +79,8 @@ struct PluginScan {
     // bundled_dependency_unscanned finding (blocking) for each library a scanned file needs that lies in the
     // plug-in's own folder or bundle (beside it, or on an $ORIGIN or in-bundle search path) and was not scanned.
     Decision decision;
-    // What the user's trust is given for (the "sha256" of the scan's JSON, the load's expected SHA-256): the binary's
-    // SHA-256 for CLAP and VST3. For LV2 the SHA-256 of the UTF-8 text "caw-lv2-identity-v1\n", "binary <the binary's
-    // SHA-256>\n", then for each Turtle file read, sorted by name (bytewise), "<bundle-relative name>\n<its
-    // SHA-256>\n" (hex digits lowercase): a change to the binary or to any Turtle file read is another plug-in.
-    // Empty when the binary had no SHA-256 (past the size cap).
+    // What the user's trust is given for (the "sha256" of the scan's JSON, the load's expected SHA-256, the isolated
+    // host's check, the app's trust key): pluginIdentity(*this), for every format.
     std::string identity;
     std::vector<ScannedData> data;              // LV2: every Turtle file read, in the order read
     std::shared_ptr<const lv2::Bundle> lv2;     // LV2: the bundle's model (the plug-ins of `resolved.binary` only)
@@ -104,6 +101,19 @@ using PluginFileReader = std::function<FileScan(const std::string& path)>;
 using PluginDataReader = std::function<bool(const std::string& path, std::vector<uint8_t>& bytes, std::string& error)>;
 PluginScan scanPlugin(const std::string& path, Kind kind, const BundleLimits& limits = {},
                       const PluginFileReader& read = {}, const PluginDataReader& readData = {});
+
+// The identity tag, version 2 (2026-12-10; version 1 was the binary's SHA-256 alone for CLAP and VST3, and the binary
+// and Turtle for LV2, so a library preloaded beside the binary ran under a trust that did not cover it).
+inline constexpr const char* kPluginIdentityTag = "caw-plugin-identity-v2";
+
+// A plug-in's identity: the SHA-256 (hex, lowercase) of the UTF-8 text
+//   "caw-plugin-identity-v2\nbinary <the binary's SHA-256>\nlibraries <count>\n"
+//   then for each library scanned with it (s.siblings), sorted by name bytewise: "<bundle-relative name>\n<SHA-256>\n"
+//   "data <count>\n" then for each LV2 Turtle file read (s.data), sorted the same way: "<name>\n<SHA-256>\n"
+// with '%', control bytes and DEL in a name percent-encoded (%xx, lowercase). Any change to the binary, a library
+// the bundle may load or the Turtle is another plug-in. Empty when the binary or a library has no SHA-256 (unread,
+// or past the size cap): such a plug-in is Blocked anyway.
+std::string pluginIdentity(const PluginScan& s);
 
 // scanJson with "binary" (the resolved file) and "files" (every file scanned: {"file","sha256","size","format",
 // "arch"}; an LV2 Turtle file's format "turtle", arch "none") added, each finding with its "file", "sha256" the
