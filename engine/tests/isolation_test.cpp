@@ -434,8 +434,6 @@ TEST(isolation_stress_random_block_sizes) {
 // most a quarter, isolated_module_test's bound for the real host; with its sleeps ending on 15.625 ms ticks
 // (setSleepTickForTest: Windows' sleep_for) it misses about a third on any system.
 TEST(isolation_poll_host_keeps_up_with_paced_callbacks) {
-    const char* timing = std::getenv("CAW_TIMING_TESTS");
-    const bool timingRun = timing && std::strcmp(timing, "1") == 0;
     uint64_t napMissed = 0;
     for (const uint32_t tick : {0u, 15625u}) {
         const RingParams p{2, 512, 0, 16};  // as IsolatedModuleProcessor makes it: blocks of up to 512 frames
@@ -498,12 +496,10 @@ TEST(isolation_poll_host_keeps_up_with_paced_callbacks) {
         if (!tick) {
             napMissed = missed;
             CHECK(missed * 4 <= blocks);
-        } else if (napMissed == 0 && timingRun) {
+        } else if (napMissed == 0) {
             // Measured idle: about 232 of 748 (a block waits up to a tick, 15.6 ms, for a deadline 10.7 ms away). On a
             // busy machine the 64 yields keep the host awake longer and the count varies (12 to 217 with every core
-            // busy; 28 with the nap run clean beside ctest -j3, #366), so a clean nap run does not show an idle
-            // machine: it is checked only alone (CAW_TIMING_TESTS=1: ctest's RUN_SERIAL caw_isolation_timing), when
-            // the run with naps was clean, and against an eighth.
+            // busy), so it is checked only when the run with naps was clean, and against an eighth.
             CHECK(missed * 8 > blocks);
         }
     }
