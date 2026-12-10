@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "module_registry.h"
 #include "project.h"
 
 namespace caw {
@@ -46,6 +47,9 @@ struct SongRenderRequest {
     // layer's own latency so frame 0 is the range's first frame. A pre-fader render's silent tail is judged on its
     // stems alone (the mix, when it isn't written, never keeps it going).
     bool stemsPreFader = false;
+    // Not in the JSON: the live engine's loaded components (Engine::lendLoadedComponents; API 58), borrowed by the
+    // render's Engine so a project using them renders as it plays. Null: built-ins only.
+    LentComponents components;
 };
 
 struct RenderedFile {

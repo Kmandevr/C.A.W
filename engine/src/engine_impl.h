@@ -165,6 +165,7 @@ struct Engine::Slot {
     std::atomic<bool> overloadFlag{false};
     std::atomic<float> scope[kScopeSize];
     std::atomic<int> scopePos{0};
+    int scopeZeros = 0;  // audio thread: +0 written in a row into scope (from kScopeSize on, it holds only +0)
 
     bool ctlBusy = false;  // control thread only: a layer holds this slot, or it is still fading out
     // Offline renders only (setOutputTap): where this slot's output is also copied, at the frame it plays in the
@@ -251,6 +252,10 @@ constexpr double kRebindGlideSeconds = 0.005;
 struct Engine::DelayLine {
     std::vector<float> l, r;
     size_t pos = 0;
+    // +0 frames (every bit clear) in a row last put in, counted per run (idle tracks, 2026-12-09): from l.size() on
+    // the ring holds only +0, so a run of +0 in gives +0 out and leaves it so, wherever pos is (silent()).
+    size_t zeros = 0;
+    bool silent() const noexcept { return zeros >= l.size(); }
     // Play-ahead: a copy of the same length a group's producer runs for a member feeding another (its fader's or a
     // route's latency compensation, aheadShadow), made with it on the control thread. It takes the line's state when
     // the group forms (copyFrom: no allocation).
@@ -261,12 +266,14 @@ struct Engine::DelayLine {
         } else {
             std::copy(o.l.begin(), o.l.end(), l.begin());
             std::copy(o.r.begin(), o.r.end(), r.begin());
+            zeros = o.zeros;
         }
         pos = clean ? 0 : o.pos;
     }
     void clear() noexcept {
         std::fill(l.begin(), l.end(), 0.0f);
         std::fill(r.begin(), r.end(), 0.0f);
+        zeros = l.size();
     }
     // Takes over `from`'s recent input, so a changed delay continues the signal instead of a gap of silence.
     void takeHistory(const DelayLine* from) noexcept {
@@ -283,11 +290,19 @@ struct Engine::DelayLine {
             }
         }
         pos = 0;
+        zeros = 0;  // (whether it took only +0 isn't worked out: the next runs count again)
     }
     // Each frame swaps with the ring's oldest (the frame `n` back comes out, this one goes in): in runs up to the
     // ring's end, as two plain swaps of arrays (no wrap test per frame).
-    void run(float* outL, float* outR, int m) noexcept {
+    // `zero`: the caller knows outL/outR hold only +0 (no scan for it). True when +0 came in and +0 went out.
+    bool run(float* outL, float* outR, int m, bool zero = false) noexcept {
         const size_t n = l.size();
+        const bool zeroIn = zero || (allPositiveZero(outL, m) && allPositiveZero(outR, m));
+        if (zeroIn && silent() && idleSkips()) {
+            countIdleSkip(idleSkipCountsForTest.lines);
+            return true;
+        }  // +0 in, +0 out: what the swaps would give, the ring unchanged but for pos
+        zeros = zeroIn ? zeros + static_cast<size_t>(m) : 0;
         for (size_t i = 0, frames = static_cast<size_t>(m); i < frames && n > 0;) {
             const size_t k = std::min(frames - i, n - pos);
             std::swap_ranges(outL + i, outL + i + k, l.data() + pos);
@@ -295,6 +310,7 @@ struct Engine::DelayLine {
             i += k;
             pos = pos + k == n ? 0 : pos + k;
         }
+        return zeroIn && n == 0;
     }
 };
 

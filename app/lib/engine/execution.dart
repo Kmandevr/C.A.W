@@ -158,6 +158,59 @@ class NativeEngineWorkPool {
   final Bindings _bindings;
   final Pointer<Void> _handle;
   bool _disposed = false;
+
+  /// The live engine whose loaded C++ components every render borrows (API 58; nullptr: built-ins only), and the ids
+  /// it may lend (asked at each submit: what the app counts as loaded and trusted for the project). Without it a
+  /// render's engine, made from the project JSON alone, would miss them and fail "not loaded" ([Engine] sets it).
+  static Pointer<Void> _lender = nullptr;
+  static Set<String> Function(Map<String, String>? sources)? _allowed;
+  static Map<String, String>? _sources;
+  static void lendFrom(Pointer<Void> engine, {required Set<String> Function(Map<String, String>? sources) allowed}) {
+    _lender = engine;
+    _allowed = allowed;
+  }
+  static void stopLending(Pointer<Void> engine) {
+    if (_lender != engine) return;
+    _lender = nullptr;
+    _allowed = null;
+  }
+  static Pointer<Void> get lender => _lender;
+  /// The ids a render submitted now may borrow (empty without a lender): for the sources [lendingFor] names, else the
+  /// open project's.
+  static Set<String> get lendable => _lender == nullptr ? const {} : (_allowed?.call(_sources) ?? const {});
+
+  /// Runs [submit] (which submits a render synchronously) with the allow-list decided for [sources] ({component id:
+  /// source fingerprint}, NativeComponentManager.sourcesOf) instead of the open project's: a queued export submitted
+  /// after the user switched projects is checked against its own project's code.
+  static T lendingFor<T>(Map<String, String> sources, T Function() submit) {
+    final before = _sources;
+    _sources = sources;
+    try {
+      return submit();
+    } finally {
+      _sources = before;
+    }
+  }
+
+  // The allow-list as C strings (count, array); [_freeAllowList] frees it.
+  static (int, Pointer<Pointer<Utf8>>) _allowList() {
+    final ids = lendable.toList();
+    if (ids.isEmpty) return (0, nullptr);
+    final array = calloc<Pointer<Utf8>>(ids.length);
+    for (var i = 0; i < ids.length; i++) {
+      array[i] = ids[i].toNativeUtf8();
+    }
+    return (ids.length, array);
+  }
+
+  static void _freeAllowList((int, Pointer<Pointer<Utf8>>) list) {
+    final (count, array) = list;
+    if (array == nullptr) return;
+    for (var i = 0; i < count; i++) {
+      calloc.free(array[i]);
+    }
+    calloc.free(array);
+  }
   int _previewJobs = 0;
   int _renderJobs = 0;
 
@@ -267,9 +320,15 @@ class NativeEngineWorkPool {
       try {
         _beginWorkload(workload);
         began = true;
-        final handle = _bindings.workerPoolSubmitRender(
-          _handle, json, options, path, NativeJobPriority.offline.index,
-        );
+        final allowed = _allowList();
+        final Pointer<Void> handle;
+        try {
+          handle = _bindings.workerPoolSubmitRender(
+            _handle, _lender, allowed.$2, allowed.$1, json, options, path, NativeJobPriority.offline.index,
+          );
+        } finally {
+          _freeAllowList(allowed);  // the job copied it
+        }
         if (handle == nullptr) throw StateError('native render queue is full or has no available capacity');
         final job = NativeEngineJob._(_bindings, handle, includeResult: false);
         _trackJob(job, workload);
@@ -301,7 +360,14 @@ class NativeEngineWorkPool {
       try {
         _beginWorkload(workload);
         began = true;
-        final handle = _bindings.workerPoolSubmitSong(_handle, json, request, NativeJobPriority.offline.index);
+        final allowed = _allowList();
+        final Pointer<Void> handle;
+        try {
+          handle = _bindings.workerPoolSubmitSong(
+              _handle, _lender, allowed.$2, allowed.$1, json, request, NativeJobPriority.offline.index);
+        } finally {
+          _freeAllowList(allowed);  // the job copied it
+        }
         if (handle == nullptr) throw StateError('native render queue is full or has no available capacity');
         final job = NativeEngineJob._(_bindings, handle, includeResult: true);
         _trackJob(job, workload);

@@ -63,4 +63,16 @@ void main() {
     expect(GlassStrainWatcher.strainedNow(
         lastOverrun: now.subtract(const Duration(seconds: 30)), now: now, pressure: EnginePressure.normal), isFalse);
   });
+
+  testWidgets('the glass strain check stops while the app is behind and runs again in front', (tester) async {
+    final s = AppState();
+    await tester.pumpWidget(MaterialApp(home: GlassStrainWatcher(state: s, child: const SizedBox())));
+    bool checking() => (tester.state(find.byType(GlassStrainWatcher)) as dynamic).checking as bool;
+    expect(checking(), isTrue);
+    s.foreground.value = false;
+    expect(checking(), isFalse); // behind the app: no timer wakes it
+    s.foreground.value = true;
+    expect(checking(), isTrue); // and checked at once (no throw outside a build)
+    await tester.pumpWidget(const SizedBox());
+  });
 }

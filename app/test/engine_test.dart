@@ -1,11 +1,15 @@
 // Engine integration over dart:ffi: needs CAW_LIB pointing at a desktop build of the engine library (CI sets it).
+import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:caw/engine/engine.dart';
+import 'package:caw/engine/execution.dart';
 import 'package:caw/model/pattern_templates.dart';
 import 'package:caw/model/project.dart';
+import 'package:caw/model/song_export.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -212,5 +216,66 @@ void main() {
     expect(e.playAtTimeLate, -1);
     expect(e.playAtTime(4.5, 0), isTrue, reason: 'a past time is accepted (it starts at once, late)');
     e.dispose();
+  }, skip: skip);
+  // The export gap (API 58): a render's engine is made from the project JSON alone, so it borrows the live engine's
+  // loaded components. CAW_TEST_COMPONENT_PATH, else caw_test_component beside CAW_LIB (a CMake build dir).
+  test('exports play a C++ component the live engine loaded, under its trust, until the engine goes', () async {
+    final component = Platform.environment['CAW_TEST_COMPONENT_PATH'] ??
+        '${File(lib!).parent.path}/caw_test_component${Platform.isWindows ? '.dll' : '.so'}';
+    if (!File(component).existsSync()) {
+      markTestSkipped('no test component at $component');
+      return;
+    }
+    const gain = 'org.caw.tests.native-loader.gain';
+    final e = Engine.create();
+    addTearDown(e.dispose);  // ends the lending even when an expect fails (dispose runs once)
+    var allowed = {gain};  // what the app counts as loaded and trusted (NativeComponentManager.exportable)
+    e.lendComponentsToRenders(allowed: (_) => allowed);
+    final loaded = await e.loadNativeComponent(
+        artifactPath: component, expectedComponentId: gain, trust: NativeComponentTrust.trusted);
+    expect(loaded.ok, isTrue, reason: loaded.error);
+    final p = ProjectDoc(id: 'p', name: 'T', modules: [
+      ModuleDoc(id: 'n', name: 'Hold', source: '---\nkind: pattern\nname: Hold\nlength: 16\n---\n0 C4 16 1\n'),
+    ], layers: [
+      LayerDoc(id: 'l', name: 'Synth', color: 0, patternId: 'n', components: [ComponentUseDoc(gain)])
+        ..setInstrument('org.caw.synth.flagship'),
+    ]);
+    final json = p.toEngineJson();
+    expect((await e.setProject(json))['n']!.ok, isTrue);
+    final dir = await Directory.systemTemp.createTemp('caw');
+    String request(String name) => '{"out_dir":"${dir.path.replaceAll('\\', '/')}","project":"$name","bit_depth":32}';
+
+    // The Export sheet's, freeze's and the AI's path.
+    final song = jsonDecode((await startNativeSongRender(json, request('Song')).result)!) as Map<String, dynamic>;
+    expect(song['ok'], isTrue, reason: '${song['error']}');
+    // The Export page's (loops, one-shots).
+    final loop = RenderJob.start(RenderRequest(projectJson: json, kind: ExportKind.loop, outPath: '${dir.path}/loop.wav'));
+    expect(await loop.result, isNull);
+
+    // Blocked since it loaded: still in the live engine, but off the allow-list, so no render gets it.
+    allowed = {};
+    final blocked = await startNativeSongRender(json, request('Blocked')).result;
+    expect(blocked, contains('is not loaded'));
+    allowed = {gain};
+    // Withheld (what a Block does): not lent even while the allow-list still names it.
+    expect(await e.withholdNativeComponent(gain), isTrue);
+    final withheld = await startNativeSongRender(json, request('Withheld')).result;
+    expect(withheld, contains('is not loaded'));
+    // Ordering: a withhold and then a reload (forget, then trust again) go through the same queue, so the reload's
+    // fresh entry is never withdrawn by a withhold that lands late.
+    final late = e.withholdNativeComponent(gain);
+    final reloaded = e.loadNativeComponent(
+        artifactPath: component, expectedComponentId: gain, trust: NativeComponentTrust.trusted, reload: true);
+    expect(await late, isTrue);
+    expect((await reloaded).ok, isTrue);
+    final again = jsonDecode((await startNativeSongRender(json, request('Again')).result)!) as Map<String, dynamic>;
+    expect(again['ok'], isTrue, reason: '${again['error']}');
+
+    // Once the live engine goes, nothing is lent: the render says the component is not loaded.
+    e.dispose();
+    expect(NativeEngineWorkPool.lender, nullptr);
+    final after = await startNativeSongRender(json, request('After')).result;
+    expect(after, contains('is not loaded'));
+    await dir.delete(recursive: true);
   }, skip: skip);
 }

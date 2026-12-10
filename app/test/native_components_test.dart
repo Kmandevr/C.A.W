@@ -20,6 +20,7 @@ void main() {
   late List<String> builds;
   late List<({String path, String id, bool reload})> loads;
   late List<String?> graces;
+  late List<String> withheld;
   late NativeComponentManager manager;
 
   setUp(() async {
@@ -28,6 +29,7 @@ void main() {
     builds = [];
     loads = [];
     graces = [];
+    withheld = [];
     var n = 0;
     manager = NativeComponentManager(
       trust: trust,
@@ -45,6 +47,10 @@ void main() {
         loads.add((path: artifactPath, id: expectedComponentId, reload: reload));
         graces.add(legacyGraceSha256);
         return NativeComponentLoadResult(ok: true, componentId: expectedComponentId, graceApplied: legacyGraceSha256 != null);
+      },
+      withhold: (id) async {
+        withheld.add(id);
+        return true;
       },
     );
   });
@@ -138,6 +144,56 @@ void main() {
     trust.remember('org.me.fuzz', fp, NativeComponentTrust.trusted);
     await manager.prepare(project);
     expect(loads.last.reload, isTrue);
+  });
+
+  // The export gap's allow-list (API 58): an export borrows from the live engine only what the user's trust allows for
+  // the project's current sources, so a component Blocked since it loaded (still in the engine) is never lent, and
+  // the export JSON leaves it out as playback does.
+  test('exports may borrow only components loaded and trusted for their current sources', () async {
+    final theirs = component('fuzz', 'int b;'), mine = component('delay', 'int a;');
+    final fp = NativeTrustStore.sourceFingerprint(theirs);
+    trust.remember('org.me.fuzz', fp, NativeComponentTrust.trusted);
+    trust.markAuthored(mine);
+    final project = ProjectDoc(id: 'p', name: 'P', bpm: 120, cppComponents: [theirs, mine], layers: [
+      LayerDoc(id: 'l', name: 'L', color: 0, components: [ComponentUseDoc('org.me.fuzz'), ComponentUseDoc('org.me.delay')]),
+    ]);
+    expect(manager.exportable(project), isEmpty, reason: 'nothing loaded yet');
+    await manager.prepare(project);
+    expect(manager.exportable(project), {'org.me.fuzz', 'org.me.delay'});
+    final state = AppState(settings: Settings());
+    addTearDown(state.dispose);
+    state.project = project;
+    state.nativeComponents = manager;
+    expect(state.exportableComponents(project), {'org.me.fuzz', 'org.me.delay'});
+    expect(state.engineJsonOf(project, voices: AppStateEngineSync.exportVoices), contains('org.me.fuzz'));
+
+    // Blocked: at once off the allow-list, before any pass unloads it, and the engine is told to lend it no more
+    // (a render already submitted but not started fails "not loaded").
+    expect(withheld, isEmpty);
+    trust.remember('org.me.fuzz', fp, NativeComponentTrust.blocked);
+    expect(withheld, ['org.me.fuzz']);
+    expect(manager.exportable(project), {'org.me.delay'});
+    await manager.prepare(project);
+    expect(manager.exportable(project), {'org.me.delay'});
+    expect(state.engineJsonOf(project, voices: AppStateEngineSync.exportVoices), isNot(contains('org.me.fuzz')), reason: "playback's filter");
+    // Its sources edited since the load: not the code the user trusted.
+    final edited = component('delay', 'int a2;');
+    expect(manager.exportable(ProjectDoc(id: 'p', name: 'P', bpm: 120, cppComponents: [edited])), isEmpty);
+    // A queued export is checked against its own project's code: another project open now, with a different build
+    // of the same id, never lends this one's (and the reverse).
+    final otherDelay = component('delay', 'int other;');
+    final queued = NativeComponentManager.sourcesOf(project);
+    expect(manager.exportableFor(queued), {'org.me.delay'});
+    expect(manager.exportableFor(NativeComponentManager.sourcesOf(
+        ProjectDoc(id: 'q', name: 'Q', bpm: 120, cppComponents: [otherDelay]))), isEmpty);
+    // Forgotten: withheld too; trusted again, the next pass reloads it (the engine's entry is lendable again).
+    trust.forget('org.me.delay');
+    expect(withheld, ['org.me.fuzz', 'org.me.delay']);
+    expect(manager.exportable(project), isEmpty);
+    trust.markAuthored(mine);
+    await manager.prepare(project);
+    expect(loads.last, (path: loads.last.path, id: 'org.me.delay', reload: true));
+    expect(manager.exportable(project), {'org.me.delay'});
   });
 
   test('an unchanged component reuses its build; an edit rebuilds and reloads', () async {

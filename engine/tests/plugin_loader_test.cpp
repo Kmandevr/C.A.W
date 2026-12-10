@@ -72,10 +72,14 @@ TEST(plugin_loader_refuses_blocked_and_isolated_before_reading_anything) {
     const PluginLoadResult blocked = loader.load("/no/such/plug-in.clap", PluginFormat::Clap, NativeModuleTrust::Blocked);
     CHECK(!blocked.ok && blocked.error == PluginLoadError::Blocked);
     CHECK(blocked.sha256.empty() && blocked.scanVerdict.empty());
-    const PluginLoadResult isolated =
-        loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Isolated);
-    CHECK(!isolated.ok && isolated.error == PluginLoadError::IsolationUnavailable);
-    CHECK(isolated.sha256.empty());
+    // Isolated, in a build without the isolated host (CAW_ISOLATED_HOST), is refused before the file is read
+    // (plugin_loader_isolated_test.cpp covers the build with it).
+    if (!PluginLoader::isolationAvailable()) {
+        const PluginLoadResult isolated =
+            loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, NativeModuleTrust::Isolated);
+        CHECK(!isolated.ok && isolated.error == PluginLoadError::IsolationUnavailable);
+        CHECK(isolated.sha256.empty());
+    }
     CHECK(e.nativeComponentsJson().find(kGain) == std::string::npos);
     const PluginLoadResult unknown =
         loader.load(CAW_LOADER_FIXTURE, PluginFormat::Clap, static_cast<NativeModuleTrust>(7));

@@ -1,4 +1,4 @@
-// The Trusted plug-in loader: scan from a held handle, open on the plug-in main thread, register each plug-in with the engine.
+// The plug-in loader: scan from a held handle, open on the plug-in main thread (Trusted) or in the isolated host, register each plug-in with the engine.
 #include "plugin_loader.h"
 
 #include <algorithm>
@@ -28,6 +28,9 @@
 #include "clap_processor.h"
 #include "component_file.h"
 #include "engine.h"
+#if CAW_ISOLATED_HOST
+#include "isolation/isolated_module.h"
+#endif
 #include "json.h"
 #include "scan/scan.h"
 #include "utf8_path.h"
@@ -43,6 +46,9 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr uint32_t kProbeFrames = 1024;  // the block size a plug-in is activated with once, to read its latency
+// Isolated: the most plug-ins of one file probed, and the time all the probes of a file get together.
+constexpr std::size_t kMaxIsolatedProbes = 64;
+constexpr uint32_t kIsolatedProbeBudgetMs = 60000;
 constexpr auto kIdleEvery = std::chrono::milliseconds(50);
 constexpr std::size_t kMaxFolderEntries = 4096;  // a folder listed for the change check, at most
 
@@ -580,48 +586,28 @@ bool pluginDependenciesLoadable(const scan::PluginScan& s, std::string& why, std
     return true;
 }
 
-struct PluginLoader::Impl {
-    explicit Impl(Engine& e) : engine(e) {}
-    Engine& engine;
-    std::mutex m;  // load, unload and idle, one at a time
-    std::shared_ptr<PluginThread> thread;
-    struct Loaded {
-        std::string path, sha256;
-        std::vector<std::shared_ptr<PluginEntry>> entries;
-    };
-    std::vector<Loaded> loaded;
+namespace {
+
+// A plug-in file scanned through handles it keeps open (bundle->files), checked, and ready to open (openHeld).
+struct HeldScan {
+    std::shared_ptr<OpenBundle> bundle;
+    std::string binary;      // the binary's path as the scan resolved it
+    std::string binaryFrom;  // what the system loader opens for it (loadPathOf)
+    ComponentFile* binaryFile = nullptr;
+    std::vector<std::pair<std::string, ComponentFile*>> libraries;  // the bundle's libraries the binary needs, in order
 };
 
-PluginLoader::PluginLoader(Engine& engine) : impl_(std::make_unique<Impl>(engine)) {}
-PluginLoader::~PluginLoader() = default;
-
-bool PluginLoader::vst3Available() noexcept {
-#if CAW_PLUGIN_HOSTING_VST3
-    return true;
-#else
-    return false;
-#endif
-}
-
-PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format, NativeModuleTrust trust) try {
-    // The trust first: Blocked reads nothing, Isolated is not wired; nothing else is a choice.
-    if (trust == NativeModuleTrust::Blocked)
-        return fail(PluginLoadError::Blocked, "The plug-in is blocked by the user's trust setting; it was not read.");
-    if (trust == NativeModuleTrust::Isolated)
-        return fail(PluginLoadError::IsolationUnavailable,
-                    "Isolated plug-in hosting is not available yet; choose Trusted explicitly or keep the plug-in Blocked.");
-    if (trust != NativeModuleTrust::Trusted)
-        return fail(PluginLoadError::InvalidArgument, "Unknown plug-in trust level.");
-    if (path.empty()) return fail(PluginLoadError::InvalidArgument, "A plug-in path is required.");
-    if (format == PluginFormat::Vst3 && !vst3Available())
-        return fail(PluginLoadError::Unavailable, "VST3 hosting is not part of this build.");
-
-    Impl& s = *impl_;
-    std::lock_guard<std::mutex> lock(s.m);
-    for (const Impl::Loaded& l : s.loaded)
-        if (l.path == path) return fail(PluginLoadError::AlreadyLoaded, "This plug-in file is loaded already.");
-
-    // The scan reads every file through a handle that stays open; the binary's folder is listed when it is read.
+// The scan and every check before anything of the file runs: the scan (third-party profile) of every file the plug-in
+// loads, read through a handle kept open; a SHA-256 other than `expectedSha256` (when given; any case) refused; a
+// blocking verdict refused; every library it needs from the system or what was scanned; the binary's folder unchanged
+// since it was listed. False with the result's error and message set (its sha256 and scanVerdict once known).
+bool scanHeld(const std::string& path, PluginFormat format, const std::string& expectedSha256, HeldScan& out,
+              PluginLoadResult& result) {
+    auto refuse = [&](PluginLoadError error, std::string message) {
+        result.error = error;
+        result.message = std::move(message);
+        return false;
+    };
     auto bundle = std::make_shared<OpenBundle>();
     bundle->format = format;
     bundle->path = path;
@@ -646,142 +632,338 @@ PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format
     };
     const scan::PluginScan scanned =
         scan::scanPlugin(path, format == PluginFormat::Clap ? scan::Kind::Clap : scan::Kind::Vst3, {}, reader);
-    if (!scanned.ok()) {
-        PluginLoadResult r = fail(PluginLoadError::LoadFailed, "The pre-load scan could not read the plug-in: " +
-                                                                   (scanned.error().empty() ? "no scan" : scanned.error()));
-        r.sha256 = scanned.scan.sha256;
-        return r;
-    }
-    PluginLoadResult result;
     result.sha256 = scanned.scan.sha256;
+    if (!scanned.ok())
+        return refuse(PluginLoadError::LoadFailed, "The pre-load scan could not read the plug-in: " +
+                                                       (scanned.error().empty() ? "no scan" : scanned.error()));
+    if (!expectedSha256.empty() && lower(expectedSha256) != scanned.scan.sha256)
+        return refuse(PluginLoadError::LoadFailed,
+                      "The plug-in file is not the one that was scanned (its SHA-256 differs); scan it again.");
     result.scanVerdict = scan::verdictId(scanned.decision.verdict);
-    if (scanned.decision.verdict == scan::Verdict::Blocked) {
-        result.error = PluginLoadError::ScanBlocked;
-        result.message = scanned.decision.reason;
-        return result;
-    }
+    if (scanned.decision.verdict == scan::Verdict::Blocked)
+        return refuse(PluginLoadError::ScanBlocked, scanned.decision.reason);
     // Every library the plug-in needs comes from the system or from what was scanned.
     std::vector<std::size_t> preload;
     std::string why;
-    if (!pluginDependenciesLoadable(scanned, why, preload)) {
-        result.error = PluginLoadError::UnsafeDependency;
-        result.message = "The plug-in can't be loaded from what was scanned: " + why + ".";
-        return result;
-    }
+    if (!pluginDependenciesLoadable(scanned, why, preload))
+        return refuse(PluginLoadError::UnsafeDependency, "The plug-in can't be loaded from what was scanned: " + why + ".");
     bundle->sha256 = scanned.scan.sha256;
-    const std::string& binary = scanned.resolved.binary;
     // What the system loader opens: the held files (binary, then the libraries it needs).
     auto heldFile = [&](const std::string& file) -> ComponentFile* {
         auto it = held.find(file);
         return it == held.end() ? nullptr : it->second;
     };
-    ComponentFile* binaryFile = heldFile(binary);
-    const std::string binaryFrom = binaryFile ? loadPathOf(*binaryFile, binary) : std::string();
-    if (binaryFrom.empty()) return fail(PluginLoadError::LoadFailed, "The scanned plug-in binary is not held open.");
-    std::vector<std::pair<std::string, ComponentFile*>> libraries;
+    out.binary = scanned.resolved.binary;
+    out.binaryFile = heldFile(out.binary);
+    out.binaryFrom = out.binaryFile ? loadPathOf(*out.binaryFile, out.binary) : std::string();
+    if (out.binaryFrom.empty()) return refuse(PluginLoadError::LoadFailed, "The scanned plug-in binary is not held open.");
+    out.libraries.clear();
     for (std::size_t i : preload) {
         ComponentFile* f = heldFile(scanned.siblings[i].path);
         const std::string from = f ? loadPathOf(*f, scanned.siblings[i].path) : std::string();
-        if (from.empty()) return fail(PluginLoadError::LoadFailed, "A scanned library of the plug-in is not held open.");
-        libraries.emplace_back(from, f);
+        if (from.empty()) return refuse(PluginLoadError::LoadFailed, "A scanned library of the plug-in is not held open.");
+        out.libraries.emplace_back(from, f);
     }
     // A file added beside the binary since the scan (a DLL the search could pick up) refuses the load.
-    if (listFolder(folder) != listedBefore) {
-        result.error = PluginLoadError::LoadFailed;
-        result.message = "The plug-in's folder changed after it was scanned; scan it again.";
-        return result;
+    if (listFolder(folder) != listedBefore)
+        return refuse(PluginLoadError::LoadFailed, "The plug-in's folder changed after it was scanned; scan it again.");
+    out.bundle = std::move(bundle);
+    return true;
+}
+
+struct Listed {
+    std::string id;  // a CLAP id, or a VST3 class's "vst3." id
+    std::string name;
+};
+
+// On the thread the bundle belongs to (the plug-in thread, or the isolated host's main thread): the needed
+// libraries, then the binary, from the held files; the plug-ins listed. False with `openError`.
+bool openHeld(HeldScan& h, PluginFormat format, std::vector<Listed>& listed, std::vector<std::string>& skipped,
+              std::string& openError) {
+    OpenBundle& bundle = *h.bundle;
+    try {
+        // Libraries that need each other: each round opens what it can, until none is left or none opens.
+        std::vector<std::pair<std::string, ComponentFile*>> left = h.libraries;
+        std::string lastError;
+        while (!left.empty()) {
+            std::vector<std::pair<std::string, ComponentFile*>> again;
+            for (const auto& [from, file] : left) {
+#if defined(_WIN32)
+                HMODULE m = LoadLibraryExW(utf8Path(from).c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                if (m && !moduleIsFile(m, file->handle)) {
+                    FreeLibrary(m);
+                    openError = "a library of the plug-in was not loaded from the file that was scanned";
+                    return false;
+                }
+                void* lib = m;
+                if (!lib) lastError = "LoadLibrary failed with Windows error " + std::to_string(GetLastError());
+#else
+                dlerror();
+                void* lib = dlopen(from.c_str(), RTLD_NOW | RTLD_LOCAL);
+                if (!lib) {
+                    const char* detail = dlerror();
+                    lastError = detail ? detail : "dlopen failed";
+                }
+#endif
+                if (lib) {
+                    bundle.preloaded.push_back(lib);
+                    bundle.loadedFrom.emplace_back(from, file);
+                } else {
+                    again.emplace_back(from, file);
+                }
+            }
+            if (again.size() == left.size()) {
+                openError = "a library of the plug-in could not be loaded: " + lastError;
+                return false;
+            }
+            left = std::move(again);
+        }
+        bundle.loadedFrom.emplace_back(h.binaryFrom, h.binaryFile);
+        void* native = nullptr;
+        if (format == PluginFormat::Clap) {
+            hosting::ClapResult r;
+            bundle.clap = hosting::ClapBundle::open(h.binary, r, h.binaryFrom);
+            if (!bundle.clap) {
+                openError = r.message;
+                return false;
+            }
+            native = bundle.clap->nativeHandle();
+            for (const std::string& why : bundle.clap->skipped()) skipped.push_back(why);
+            for (const hosting::ClapPluginInfo& info : bundle.clap->plugins()) listed.push_back({info.id, info.name});
+        }
+#if CAW_PLUGIN_HOSTING_VST3
+        else {
+            hosting::Vst3Result r;
+            bundle.vst3 = hosting::Vst3Module::open(h.binary, r, h.binaryFrom);
+            if (!bundle.vst3) {
+                openError = r.message;
+                return false;
+            }
+            native = bundle.vst3->nativeHandle();
+            for (const std::string& why : bundle.vst3->skipped()) skipped.push_back(why);
+            for (const hosting::Vst3ClassInfo& info : bundle.vst3->classes())
+                listed.push_back({"vst3." + info.idText(), info.name});
+        }
+#endif
+#if defined(_WIN32)
+        if (!moduleIsFile(static_cast<HMODULE>(native), h.binaryFile->handle)) {
+            openError = "the plug-in was not loaded from the file that was scanned";
+            return false;
+        }
+#else
+        (void)native;
+#endif
+        return true;
+    } catch (const std::bad_alloc&) {
+        openError = "out of memory";
+    } catch (...) {
+        openError = "the plug-in failed while it was listed";
     }
+    return false;
+}
+
+// The ids of a file's plug-ins, before any is registered: none in C.A.W's org.caw. namespace (in any case), none
+// registered already, none twice in the file; a VST3 id is "vst3." and 32 upper-case hex digits. Empty when they
+// pass, else the refusal (its message names the id).
+std::pair<PluginLoadError, std::string> checkIds(Engine& engine, const std::vector<Listed>& listed, PluginFormat format) {
+    for (std::size_t i = 0; i < listed.size(); ++i) {
+        const std::string& id = listed[i].id;
+        if (lower(id).rfind("org.caw.", 0) == 0)
+            return {PluginLoadError::ReservedId,
+                    "The plug-in id " + id + " is in C.A.W's own org.caw. namespace; the file was not loaded."};
+        if (format == PluginFormat::Vst3) {
+            bool hex = id.size() == 5 + 32 && id.rfind("vst3.", 0) == 0;
+            for (std::size_t k = 5; hex && k < id.size(); ++k)
+                hex = (id[k] >= '0' && id[k] <= '9') || (id[k] >= 'A' && id[k] <= 'F');
+            if (!hex) return {PluginLoadError::LoadFailed, "The plug-in file lists a malformed VST3 id; it was not loaded."};
+        }
+        if (engine.componentRegistered(id))
+            return {PluginLoadError::DuplicateId,
+                    "A component with the id " + id + " is already registered; the file was not loaded."};
+        for (std::size_t j = 0; j < i; ++j)
+            if (listed[j].id == id)
+                return {PluginLoadError::DuplicateId, "The file lists the id " + id + " twice; it was not loaded."};
+    }
+    return {PluginLoadError::None, {}};
+}
+
+}  // namespace
+
+// The isolated host's handle on one plug-in file: the bundle opened on its thread, and its plug-ins.
+struct PluginFile::Impl {
+    std::shared_ptr<OpenBundle> bundle;  // no plug-in thread: it closes on the thread that drops it
+    PluginFormat format = PluginFormat::Clap;
+    std::vector<Listed> listed;
+};
+
+PluginFile::PluginFile() : impl_(std::make_unique<Impl>()) {}
+PluginFile::~PluginFile() = default;
+
+std::unique_ptr<PluginFile> PluginFile::open(const std::string& path, PluginFormat format,
+                                             const std::string& expectedSha256, PluginLoadResult& result) try {
+    result = PluginLoadResult{};
+    if (path.empty()) {
+        result.error = PluginLoadError::InvalidArgument;
+        result.message = "A plug-in path is required.";
+        return {};
+    }
+    if (format == PluginFormat::Vst3 && !PluginLoader::vst3Available()) {
+        result.error = PluginLoadError::Unavailable;
+        result.message = "VST3 hosting is not part of this build.";
+        return {};
+    }
+    HeldScan h;
+    if (!scanHeld(path, format, expectedSha256, h, result)) return {};
+    std::unique_ptr<PluginFile> file(new PluginFile());
+    file->impl_->format = format;
+    std::string openError;
+    if (!openHeld(h, format, file->impl_->listed, result.skipped, openError)) {
+        result.error = PluginLoadError::LoadFailed;
+        result.message = "The plug-in could not be opened: " + openError;
+        return {};
+    }
+    file->impl_->bundle = std::move(h.bundle);
+    for (const Listed& l : file->impl_->listed) {
+        LoadedPlugin p;
+        p.id = l.id;
+        p.name = l.name;
+        p.format = format == PluginFormat::Clap ? "clap" : "vst3";
+        result.plugins.push_back(std::move(p));
+    }
+    result.ok = true;
+    return file;
+} catch (const std::bad_alloc&) {
+    result.ok = false;
+    result.error = PluginLoadError::LoadFailed;
+    result.message = "Out of memory while opening the plug-in.";
+    return {};
+}
+
+std::unique_ptr<ModuleProcessor> PluginFile::create(const std::string& id, std::string& error) try {
+    PluginEntry entry;
+    entry.bundle = impl_->bundle;
+    const auto it = std::find_if(impl_->listed.begin(), impl_->listed.end(), [&](const Listed& l) { return l.id == id; });
+    if (it == impl_->listed.end()) {
+        error = "the file lists no plug-in " + id;
+        return {};
+    }
+    if (impl_->format == PluginFormat::Clap) entry.clapId = id;
+#if CAW_PLUGIN_HOSTING_VST3
+    else entry.cid = impl_->bundle->vst3->classes()[static_cast<std::size_t>(it - impl_->listed.begin())].cid;
+#endif
+    hosting::ClapProcessor* clap = nullptr;
+    void* vst3 = nullptr;
+    auto p = makeInner(entry, clap, vst3, error);
+    if (p && std::string_view(p->descriptor().id) != id) {
+        error = "its instance names another id";
+        return {};
+    }
+    return p;
+} catch (...) {
+    error = "the plug-in failed while it was made";
+    return {};
+}
+
+bool PluginFile::idle(ModuleProcessor& instance) noexcept {
+    if (auto* c = dynamic_cast<hosting::ClapProcessor*>(&instance)) return c->idle();
+#if CAW_PLUGIN_HOSTING_VST3
+    if (auto* v = dynamic_cast<hosting::Vst3Processor*>(&instance)) return v->idle();
+#endif
+    return false;
+}
+
+struct PluginLoader::Impl {
+    explicit Impl(Engine& e) : engine(e) {}
+    Engine& engine;
+    std::mutex m;  // load, unload and idle, one at a time
+    std::shared_ptr<PluginThread> thread;
+    // One registered plug-in: its descriptor (the registry's copy is made from it), the registry's owner and maker
+    // (a Trusted PluginEntry and createHosted, or an Isolated IsolatedComponent and createIsolatedModule).
+    struct Registered {
+        const ModuleDescriptor* descriptor = nullptr;
+        std::shared_ptr<void> owner;
+        ForeignCreate create = nullptr;
+    };
+    struct Loaded {
+        std::string path, sha256;
+        std::vector<Registered> entries;
+        bool isolated = false;  // entries owned by IsolatedComponents
+    };
+    std::vector<Loaded> loaded;
+
+    // Registers every one, or none: the refusal's error and message, or None.
+    std::pair<PluginLoadError, std::string> registerAll(const std::vector<Registered>& entries) {
+        std::vector<std::string> registered;
+        for (const Registered& entry : entries) {
+            const ModuleLoadResult r = engine.registerForeignComponent(*entry.descriptor, entry.owner, entry.create);
+            if (!r.success) {
+                for (const std::string& id : registered) engine.unregisterForeignComponent(id);
+                return {r.error == ModuleLoadError::DuplicateId ? PluginLoadError::DuplicateId : PluginLoadError::LoadFailed,
+                        "The plug-in " + r.componentId + " could not be registered: " + r.message};
+            }
+            registered.push_back(r.componentId);
+        }
+        return {PluginLoadError::None, {}};
+    }
+
+    PluginLoadResult loadIsolated(const std::string& path, PluginFormat format);
+};
+
+PluginLoader::PluginLoader(Engine& engine) : impl_(std::make_unique<Impl>(engine)) {}
+PluginLoader::~PluginLoader() = default;
+
+bool PluginLoader::vst3Available() noexcept {
+#if CAW_PLUGIN_HOSTING_VST3
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool PluginLoader::isolationAvailable() noexcept {
+#if CAW_ISOLATED_HOST
+    return true;
+#else
+    return false;
+#endif
+}
+
+PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format, NativeModuleTrust trust) try {
+    // The trust first: Blocked reads nothing; nothing but Trusted and Isolated is a choice.
+    if (trust == NativeModuleTrust::Blocked)
+        return fail(PluginLoadError::Blocked, "The plug-in is blocked by the user's trust setting; it was not read.");
+    if (trust == NativeModuleTrust::Isolated && !isolationAvailable())
+        return fail(PluginLoadError::IsolationUnavailable,
+                    "Isolated plug-in hosting is not part of this build; choose Trusted explicitly or keep the plug-in "
+                    "Blocked.");
+    if (trust != NativeModuleTrust::Trusted && trust != NativeModuleTrust::Isolated)
+        return fail(PluginLoadError::InvalidArgument, "Unknown plug-in trust level.");
+    if (path.empty()) return fail(PluginLoadError::InvalidArgument, "A plug-in path is required.");
+    if (format == PluginFormat::Vst3 && !vst3Available())
+        return fail(PluginLoadError::Unavailable, "VST3 hosting is not part of this build.");
+
+    Impl& s = *impl_;
+    std::lock_guard<std::mutex> lock(s.m);
+    for (const Impl::Loaded& l : s.loaded)
+        if (l.path == path) return fail(PluginLoadError::AlreadyLoaded, "This plug-in file is loaded already.");
+    if (trust == NativeModuleTrust::Isolated) return s.loadIsolated(path, format);
+
+    PluginLoadResult result;
+    HeldScan held;
+    if (!scanHeld(path, format, {}, held, result)) return result;
+    std::shared_ptr<OpenBundle> bundle = held.bundle;
 
     if (!s.thread) s.thread = std::make_shared<PluginThread>();
     bundle->thread = s.thread;
 
     // 1. On the plug-in thread: the needed libraries, then the binary, from the held files; the plug-ins listed.
-    struct Listed {
-        std::string id;  // a CLAP id, or a VST3 class's "vst3." id
-        std::string name;
-    };
     std::vector<Listed> listed;
     std::vector<std::shared_ptr<PluginEntry>> entries;
     std::string openError;
     s.thread->run([&] {
-        try {
-            // Libraries that need each other: each round opens what it can, until none is left or none opens.
-            std::vector<std::pair<std::string, ComponentFile*>> left = libraries;
-            std::string lastError;
-            while (!left.empty()) {
-                std::vector<std::pair<std::string, ComponentFile*>> again;
-                for (const auto& [from, file] : left) {
-#if defined(_WIN32)
-                    HMODULE m = LoadLibraryExW(utf8Path(from).c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-                    if (m && !moduleIsFile(m, file->handle)) {
-                        FreeLibrary(m);
-                        openError = "a library of the plug-in was not loaded from the file that was scanned";
-                        return;
-                    }
-                    void* h = m;
-                    if (!h) lastError = "LoadLibrary failed with Windows error " + std::to_string(GetLastError());
-#else
-                    dlerror();
-                    void* h = dlopen(from.c_str(), RTLD_NOW | RTLD_LOCAL);
-                    if (!h) {
-                        const char* detail = dlerror();
-                        lastError = detail ? detail : "dlopen failed";
-                    }
-#endif
-                    if (h) {
-                        bundle->preloaded.push_back(h);
-                        bundle->loadedFrom.emplace_back(from, file);
-                    } else {
-                        again.emplace_back(from, file);
-                    }
-                }
-                if (again.size() == left.size()) {
-                    openError = "a library of the plug-in could not be loaded: " + lastError;
-                    return;
-                }
-                left = std::move(again);
-            }
-            bundle->loadedFrom.emplace_back(binaryFrom, binaryFile);
-            void* native = nullptr;
-            if (format == PluginFormat::Clap) {
-                hosting::ClapResult r;
-                bundle->clap = hosting::ClapBundle::open(binary, r, binaryFrom);
-                if (!bundle->clap) {
-                    openError = r.message;
-                    return;
-                }
-                native = bundle->clap->nativeHandle();
-                for (const std::string& why2 : bundle->clap->skipped()) result.skipped.push_back(why2);
-                for (const hosting::ClapPluginInfo& info : bundle->clap->plugins()) listed.push_back({info.id, info.name});
-            }
-#if CAW_PLUGIN_HOSTING_VST3
-            else {
-                hosting::Vst3Result r;
-                bundle->vst3 = hosting::Vst3Module::open(binary, r, binaryFrom);
-                if (!bundle->vst3) {
-                    openError = r.message;
-                    return;
-                }
-                native = bundle->vst3->nativeHandle();
-                for (const std::string& why2 : bundle->vst3->skipped()) result.skipped.push_back(why2);
-                for (const hosting::Vst3ClassInfo& info : bundle->vst3->classes())
-                    listed.push_back({"vst3." + info.idText(), info.name});
-            }
-#endif
-#if defined(_WIN32)
-            if (!moduleIsFile(static_cast<HMODULE>(native), binaryFile->handle)) {
-                openError = "the plug-in was not loaded from the file that was scanned";
-                return;
-            }
-#else
-            (void)native;
-#endif
-        } catch (const std::bad_alloc&) {
-            openError = "out of memory";
-        } catch (...) {
-            openError = "the plug-in failed while it was listed";
-        }
+        if (!openHeld(held, format, listed, result.skipped, openError) && openError.empty()) openError = "unknown";
     });
+    held.bundle.reset();
     auto refuse = [&](PluginLoadError error, std::string message) {
         entries.clear();
         bundle.reset();  // closes on the plug-in thread (~OpenBundle)
@@ -792,20 +974,9 @@ PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format
     };
     if (!openError.empty()) return refuse(PluginLoadError::LoadFailed, "The plug-in could not be opened: " + openError);
 
-    // 2. The ids, before any instance is made: none in C.A.W's org.caw. namespace (in any case), none registered
-    // already, none twice in the file.
-    for (std::size_t i = 0; i < listed.size(); ++i) {
-        const std::string& id = listed[i].id;
-        if (lower(id).rfind("org.caw.", 0) == 0)
-            return refuse(PluginLoadError::ReservedId,
-                          "The plug-in id " + id + " is in C.A.W's own org.caw. namespace; the file was not loaded.");
-        if (s.engine.componentRegistered(id))
-            return refuse(PluginLoadError::DuplicateId,
-                          "A component with the id " + id + " is already registered; the file was not loaded.");
-        for (std::size_t j = 0; j < i; ++j)
-            if (listed[j].id == id)
-                return refuse(PluginLoadError::DuplicateId, "The file lists the id " + id + " twice; it was not loaded.");
-    }
+    // 2. The ids, before any instance is made.
+    if (auto [error, message] = checkIds(s.engine, listed, format); error != PluginLoadError::None)
+        return refuse(error, std::move(message));
 
     // 3. On the plug-in thread: one instance of each, its descriptor copied, activated once for its latency.
     const double rate = s.engine.sampleRate();
@@ -854,22 +1025,92 @@ PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format
     if (entries.empty()) return refuse(PluginLoadError::LoadFailed, "No plug-in in the file could be made.");
 
     // 4. Register every one, or none.
-    std::vector<std::string> registered;
-    for (const auto& entry : entries) {
-        const ModuleLoadResult r =
-            s.engine.registerForeignComponent(entry->descriptor.d, std::shared_ptr<void>(entry), &createHosted);
-        if (!r.success) {
-            for (const std::string& id : registered) s.engine.unregisterForeignComponent(id);
-            return refuse(r.error == ModuleLoadError::DuplicateId ? PluginLoadError::DuplicateId : PluginLoadError::LoadFailed,
-                          "The plug-in " + r.componentId + " could not be registered: " + r.message);
-        }
-        registered.push_back(r.componentId);
-    }
-    s.loaded.push_back({path, bundle->sha256, std::move(entries)});
+    // 4. Register every one, or none.
+    std::vector<Impl::Registered> registrations;
+    for (const auto& entry : entries) registrations.push_back({&entry->descriptor.d, entry, &createHosted});
+    if (auto [error, message] = s.registerAll(registrations); error != PluginLoadError::None)
+        return refuse(error, std::move(message));
+    s.loaded.push_back({path, bundle->sha256, std::move(registrations)});
     result.ok = true;
     return result;
 } catch (const std::bad_alloc&) {
     return fail(PluginLoadError::LoadFailed, "Out of memory while loading the plug-in.");
+}
+
+// The Isolated path: scanned here as Trusted is (nothing of the file runs in this process), listed and described by
+// caw_plugin_host, each plug-in registered as an isolated component whose instances run in their own host.
+PluginLoadResult PluginLoader::Impl::loadIsolated(const std::string& path, PluginFormat format) {
+#if CAW_ISOLATED_HOST
+    PluginLoadResult result;
+    {
+        // The scan, its verdict and the dependency checks, from held handles that close again here: the host opens
+        // the file itself and refuses one whose SHA-256 is not this scan's.
+        HeldScan held;
+        if (!scanHeld(path, format, {}, held, result)) return result;
+    }
+    auto refuse = [&](PluginLoadError error, std::string message) {
+        result.plugins.clear();
+        result.error = error;
+        result.message = std::move(message);
+        return result;
+    };
+    const isolation::LoadFormat kind = format == PluginFormat::Clap ? isolation::LoadFormat::Clap : isolation::LoadFormat::Vst3;
+    auto codeOf = [](ModuleLoadError code) {
+        return code == ModuleLoadError::IsolationUnavailable ? PluginLoadError::IsolationUnavailable : PluginLoadError::LoadFailed;
+    };
+    // 1. The host lists the file's plug-ins (the listing checked: decodeList).
+    std::vector<isolation::ListedPlugin> fromHost;
+    ModuleLoadError code = ModuleLoadError::None;
+    std::string why;
+    if (!isolation::listIsolatedPlugins(path, kind, result.sha256, &fromHost, &result.skipped, &code, &why))
+        return refuse(codeOf(code), why);
+    std::vector<Listed> listed;
+    for (const isolation::ListedPlugin& p : fromHost) listed.push_back({p.id, p.name});
+    // 2. The ids, before any instance is made.
+    if (auto [error, message] = checkIds(engine, listed, format); error != PluginLoadError::None)
+        return refuse(error, std::move(message));
+    // 3. Each plug-in in a probe host of its own: described at the engine's rate, its ports within what the host runs.
+    // One that can't run isolated refuses the whole file.
+    // The probes share one deadline, and a file has at most kMaxIsolatedProbes plug-ins: a shell of many classes
+    // can't hold the loader for minutes.
+    if (listed.size() > kMaxIsolatedProbes)
+        return refuse(PluginLoadError::LoadFailed, "The file lists " + std::to_string(listed.size()) +
+                                                       " plug-ins; Isolated runs files of at most " +
+                                                       std::to_string(kMaxIsolatedProbes) + ".");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kIsolatedProbeBudgetMs);
+    std::vector<std::shared_ptr<isolation::IsolatedComponent>> components;
+    for (const Listed& l : listed) {
+        const auto left =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0)
+            return refuse(PluginLoadError::LoadFailed, "The file's plug-ins were not all described within " +
+                                                           std::to_string(kIsolatedProbeBudgetMs / 1000) + " s.");
+        auto c = isolation::describeIsolatedComponent(path, l.id, result.sha256, &code, &why, kind, engine.sampleRate(),
+                                                      static_cast<uint32_t>(left));
+        if (!c) return refuse(codeOf(code), "The plug-in " + l.id + " can't run Isolated: " + why);
+        LoadedPlugin p;
+        p.id = l.id;
+        p.name = c->described.name;
+        p.role = roleName(c->descriptor.role);
+        p.format = format == PluginFormat::Clap ? "clap" : "vst3";
+        p.latency = c->described.latencyFrames;  // the plug-in's own; its descriptor adds the exchange's delay
+        result.plugins.push_back(std::move(p));
+        components.push_back(std::move(c));
+    }
+    if (components.empty()) return refuse(PluginLoadError::LoadFailed, "No plug-in in the file could be made.");
+    // 4. Register every one, or none.
+    std::vector<Registered> registrations;
+    for (const auto& c : components) registrations.push_back({&c->descriptor, c, &isolation::createIsolatedModule});
+    if (auto [error, message] = registerAll(registrations); error != PluginLoadError::None)
+        return refuse(error, std::move(message));
+    loaded.push_back({path, result.sha256, std::move(registrations), true});
+    result.ok = true;
+    return result;
+#else
+    (void)path;
+    (void)format;
+    return fail(PluginLoadError::IsolationUnavailable, "Isolated plug-in hosting is not part of this build.");
+#endif
 }
 
 PluginUnloadResult PluginLoader::unload(const std::string& pathOrSha256) try {
@@ -886,9 +1127,9 @@ PluginUnloadResult PluginLoader::unload(const std::string& pathOrSha256) try {
         return result;
     }
     // All or none: an entry refused (an instance lives) puts back the ones already removed.
-    std::vector<std::shared_ptr<PluginEntry>> removed;
+    std::vector<Impl::Registered> removed;
     for (const auto& entry : it->entries) {
-        const std::string id(entry->descriptor.d.id);
+        const std::string id(entry.descriptor->id);
         if (s.engine.unregisterForeignComponent(id)) {
             removed.push_back(entry);
             continue;
@@ -899,15 +1140,14 @@ PluginUnloadResult PluginLoader::unload(const std::string& pathOrSha256) try {
         // removed: the loader's record then lists only what is registered, and the message names it.
         std::vector<std::string> lost;
         for (const auto& back : removed) {
-            const ModuleLoadResult r =
-                s.engine.registerForeignComponent(back->descriptor.d, std::shared_ptr<void>(back), &createHosted);
-            if (!r.success) lost.emplace_back(back->descriptor.d.id);
+            const ModuleLoadResult r = s.engine.registerForeignComponent(*back.descriptor, back.owner, back.create);
+            if (!r.success) lost.emplace_back(back.descriptor->id);
         }
         if (!lost.empty()) {
             auto& entries = it->entries;
             entries.erase(std::remove_if(entries.begin(), entries.end(),
-                                         [&](const std::shared_ptr<PluginEntry>& e) {
-                                             return std::find(lost.begin(), lost.end(), std::string(e->descriptor.d.id)) !=
+                                         [&](const Impl::Registered& e) {
+                                             return std::find(lost.begin(), lost.end(), std::string(e.descriptor->id)) !=
                                                     lost.end();
                                          }),
                           entries.end());
@@ -918,7 +1158,7 @@ PluginUnloadResult PluginLoader::unload(const std::string& pathOrSha256) try {
         }
         return result;
     }
-    for (const auto& entry : removed) result.removed.emplace_back(entry->descriptor.d.id);
+    for (const auto& entry : removed) result.removed.emplace_back(entry.descriptor->id);
     s.loaded.erase(it);  // the last references: the file closes on the plug-in thread
     result.ok = true;
     return result;
@@ -932,26 +1172,39 @@ PluginUnloadResult PluginLoader::unload(const std::string& pathOrSha256) try {
 uint32_t PluginLoader::idle() {
     Impl& s = *impl_;
     std::lock_guard<std::mutex> lock(s.m);
-    if (!s.thread) return 0;
     // The plug-ins' own idle work, without the engine's control lock (it may take as long as a plug-in takes).
     bool pending = false;
-    s.thread->run([&] {
-        for (HostedProcessor* p : s.thread->live)
-            if (p->pluginIdle()) pending = true;
-    });
+    if (s.thread)
+        s.thread->run([&] {
+            for (HostedProcessor* p : s.thread->live)
+                if (p->pluginIdle()) pending = true;
+        });
+    // Isolated plug-ins: each running host's latency (its host does the idle work itself).
+    std::vector<const void*> isolated;
+    for (const Impl::Loaded& l : s.loaded)
+        if (l.isolated)
+            for (const Impl::Registered& r : l.entries) isolated.push_back(r.owner.get());
+#if CAW_ISOLATED_HOST
+    if (!isolated.empty() && isolation::IsolatedModuleProcessor::pollLatencies(isolated)) pending = true;
+#endif
     if (!pending) return 0;
     // A latency changed: the descriptors take it, and the compensation follows, under the control lock.
     struct Context {
         PluginThread* thread;
+        const std::vector<const void*>* isolated;
         uint32_t changed = 0;
-    } context{s.thread.get()};
+    } context{s.thread.get(), &isolated};
     s.engine.idleForeignComponents(
         [](void* c) {
             auto& ctx = *static_cast<Context*>(c);
-            ctx.thread->run([&] {
-                for (HostedProcessor* p : ctx.thread->live)
-                    if (p->refreshLatency()) ++ctx.changed;
-            });
+            if (ctx.thread)
+                ctx.thread->run([&] {
+                    for (HostedProcessor* p : ctx.thread->live)
+                        if (p->refreshLatency()) ++ctx.changed;
+                });
+#if CAW_ISOLATED_HOST
+            if (!ctx.isolated->empty()) ctx.changed += isolation::IsolatedModuleProcessor::refreshLatencies(*ctx.isolated);
+#endif
             return ctx.changed > 0;
         },
         &context);

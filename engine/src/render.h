@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "module_registry.h"
 #include "project.h"
 
 namespace caw {
@@ -20,7 +21,21 @@ struct ExportOptions {
     int frames = 64;       // Wavetable frame count
     // OneShot of a C++ instrument layer with no notes of its own (no pattern, clips or length): the note it plays.
     double note = 60, velocity = 1.0, noteSeconds = 0.5;  // MIDI pitch, 0..1, seconds held
+    // The live engine's loaded components (Engine::lendLoadedComponents; API 58), borrowed by the render's Engine so a
+    // project using them exports as it plays. Null: built-ins only.
+    LentComponents components;
 };
+
+// Of what the live engine lent, only the components `project` names (a layer's components, instrument, note and MIDI
+// components; the master's; the audition's; a modulator's): a render never gets one its project does not use. Null when
+// none is left.
+LentComponents lentNamedBy(const ProjectSpec& project, const LentComponents& lent);
+
+// Around an offline render's project build (setProjectOffline), on its thread: begin clears this thread's record of an
+// Isolated host refused for the offline renders' cap (isolation::kMaxOfflineIsolatedHosts); explain appends to a failed
+// build's error that the export hit that cap. No-ops without the isolated host.
+void beginOfflineBuild() noexcept;
+void explainOfflineBuildFailure(std::string& error);
 
 // The most frames a WAV file holds at the widest format (stereo 32-bit float), whose sizes are 32-bit.
 constexpr int64_t kMaxWavFrames = (0xFFFFFFFFll - 1024) / 8;

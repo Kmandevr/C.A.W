@@ -1,11 +1,38 @@
 // Float routing arithmetic shared by the mixer and graph summing inputs: saturating, never inf or NaN.
 #pragma once
 
+#include <atomic>
 #include <bit>
 #include <cfloat>
 #include <cstdint>
 
 namespace caw {
+
+// Tests: the idle skips off (sleeping chains, silent nodes and routes, the chorus's and latency lines' silent runs;
+// 2026-12-09), so a render can be compared with the full work's, bit for bit (engine_test.cpp).
+inline std::atomic<bool> idleSkipsOffForTest{false};
+inline bool idleSkips() noexcept { return !idleSkipsOffForTest.load(std::memory_order_relaxed); }
+// Tests: how often each idle skip was taken, counted only while a test asks (idleSkipsCountingForTest). No
+// thread-local storage (Android below API 29 emulates it, with a call on every access) and no shared write on the
+// audio thread or the mix pool's workers otherwise: one relaxed load per skip.
+struct IdleSkipCounts {
+    std::atomic<uint64_t> chains{0};   // chains that slept through a block (ComponentChain::sleepsThrough)
+    std::atomic<uint64_t> outputs{0};  // node outputs known +0 (GraphExecutor::markOutputSilent)
+    std::atomic<uint64_t> chorus{0};   // chorus blocks that only stepped their sweep
+    std::atomic<uint64_t> lines{0};    // latency lines' runs skipped (Engine::DelayLine::run)
+    std::atomic<uint64_t> routes{0};   // latency-compensated routes skipped (Engine::runRoutes)
+    uint64_t total() const noexcept {
+        return chains.load() + outputs.load() + chorus.load() + lines.load() + routes.load();
+    }
+    void clear() noexcept {
+        chains.store(0), outputs.store(0), chorus.store(0), lines.store(0), routes.store(0);
+    }
+};
+inline std::atomic<bool> idleSkipsCountingForTest{false};
+inline IdleSkipCounts idleSkipCountsForTest;
+inline void countIdleSkip(std::atomic<uint64_t>& counter) noexcept {
+    if (idleSkipsCountingForTest.load(std::memory_order_relaxed)) counter.fetch_add(1, std::memory_order_relaxed);
+}
 
 // One sample entering a float route: NaN becomes 0 and anything beyond float range saturates at
 // +/-FLT_MAX, so a runaway source can't turn into inf (or NaN after a zero gain) and make the master

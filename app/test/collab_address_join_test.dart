@@ -83,10 +83,11 @@ Future<String> _rawStatus(int port) async {
   return text.future.timeout(const Duration(seconds: 5));
 }
 
-Future<void> until(bool Function() f, {Duration within = const Duration(seconds: 20), String what = 'condition'}) async {
+Future<void> until(bool Function() f,
+    {Duration within = const Duration(seconds: 20), String what = 'condition', String Function()? state}) async {
   final end = DateTime.now().add(within);
   while (!f()) {
-    if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
+    if (DateTime.now().isAfter(end)) fail('timed out waiting for $what${state == null ? '' : ' (${state()})'}');
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
 }
@@ -333,7 +334,10 @@ void main() {
       // The host's addresses change: the member hears it over its live link (10.9.9.9 is on kim's network).
       addresses = [InternetAddress('10.9.9.9'), InternetAddress('192.168.50.5')];
       await host.networkChanged();
-      await until(() => kim.hostCandidates.any((c) => c.host == '10.9.9.9'), what: 'the announcement at the member');
+      await until(() => kim.hostCandidates.any((c) => c.host == '10.9.9.9'),
+          what: 'the announcement at the member',
+          state: () => 'member ${kim.phase.name} via ${kim.currentPath?.encode()}, knows ${kim.hostCandidates.map((c) => c.encode())}; '
+              'host offers ${host.hosting.candidates.map((c) => c.encode())}');  // #360
       expect(kim.hostCandidates.any((c) => c.host == '192.168.50.5'), isFalse, reason: 'not on kim\'s network');
       await kim.leave();
 

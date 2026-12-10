@@ -2,8 +2,10 @@
 // restart), the sheet's controls on a phone, and (with CAW_LIB) a real render of the mix and stems.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Pointer, Void;
 import 'dart:io';
 
+import 'package:caw/engine/execution.dart';
 import 'package:caw/model/app_state.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/settings.dart';
@@ -212,6 +214,37 @@ void main() {
     }
     await tester.pump();
     expect(find.text('Cancelled'), findsOneWidget);
+  });
+
+  // The export gap's allow-list (API 58) for a queued job is decided at its submit against its own project's code
+  // (the sources kept with it, saved in queue.json), not whichever project is open by then.
+  test('a queued export lends for its own project\'s sources, also after a restart', () async {
+    final live = Pointer<Void>.fromAddress(0x3000);
+    final asked = <Map<String, String>?>[];
+    NativeEngineWorkPool.lendFrom(live, allowed: (sources) {
+      asked.add(sources);
+      return sources?.keys.toSet() ?? {'org.open.project'};
+    });
+    addTearDown(() => NativeEngineWorkPool.stopLending(live));
+    final lent = <Set<String>>[];
+    final started = <_FakeRender>[];
+    ExportQueue queue() => ExportQueue(tmp, starter: (p, r) {
+          lent.add(NativeEngineWorkPool.lendable);  // what the submit would pass
+          final f = _FakeRender(p, jsonDecode(r) as Map<String, dynamic>);
+          started.add(f);
+          return f;
+        });
+    final q = queue();
+    await q.load();
+    expect(q.add(title: 'A', projectJson: '{}', request: {'project': 'A'}, sources: {'org.me.a': 'fp-a'}), isTrue);
+    await _until(() => started.isNotEmpty);
+    expect(lent.single, {'org.me.a'});
+    expect(asked.last, {'org.me.a': 'fp-a'});
+    expect(NativeEngineWorkPool.lendable, {'org.open.project'}, reason: 'only around that submit');
+    // Saved with the job: after a restart the re-run is checked against the same code.
+    final again = queue();
+    await again.load();
+    expect(again.jobs.single.sources, {'org.me.a': 'fp-a'});
   });
 
   test('with the engine: the queue renders the mix and stems to aligned WAV files (needs CAW_LIB)', () async {

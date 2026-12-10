@@ -16,6 +16,19 @@ ControlChannel::Io ControlChannel::readFrame(ControlHeader* header, std::vector<
     return io;
 }
 
+ControlChannel::Io ControlChannel::readFrameWithin(ControlHeader* header, std::vector<unsigned char>* payload,
+                                                   int firstByteMs, std::string* error) {
+    unsigned char raw[kControlHeaderBytes];
+    Io io = readExact(raw, 1, firstByteMs);
+    if (io != Io::Ok) return io;  // a timeout here read nothing: the channel is still in step
+    io = readExact(raw + 1, sizeof raw - 1, -1);
+    if (io != Io::Ok) return io;
+    if (!decodeHeader(raw, header, error)) return Io::Error;
+    payload->assign(header->payloadBytes, 0);
+    if (header->payloadBytes) io = readExact(payload->data(), payload->size(), -1);
+    return io;
+}
+
 std::string HostProcess::handleArg(std::size_t index) { return "\x01handle:" + std::to_string(index); }
 
 }  // namespace caw::isolation

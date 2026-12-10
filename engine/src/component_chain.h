@@ -105,6 +105,7 @@ struct ChainTime {
     int64_t wrapAt = 0, landsAt = 0;
     bool ahead = false;
     int swingAmount = 0, swingGrid = 16;  // the swing the track's notes play with (its pattern's; Transport)
+    bool inputSilent = false;  // the caller knows the block's input is all zero (a sleeping chain needn't scan it)
     double stepAt(int64_t frame) const noexcept {
         return song && !song->tempo.constant() ? song->tempo.stepAt(static_cast<double>(frame))
                                                : static_cast<double>(frame) / stepLength;
@@ -232,11 +233,17 @@ public:
         Event events[kMaxKeyEvents] = {};
         uint32_t count = 0;
         int64_t chunk = -1;
-        void begin(int64_t now) noexcept {
-            if (chunk == now) return;
+        // A host that keeps `heard` (sets `tracked` after begin(), and `heard` when it adds audio) tells a sleeping
+        // chain that l and r still hold begin()'s +0, so it needn't scan them; any other writer leaves tracked false.
+        bool tracked = false, heard = false;
+        // Starts the key for chunk `now` (+0, no notes) unless it already is; true when it started it.
+        bool begin(int64_t now) noexcept {
+            if (chunk == now) return false;
             for (uint32_t i = 0; i < kMaxFrames; ++i) l[i] = r[i] = 0.0f;
             count = 0;
             chunk = now;
+            tracked = heard = false;
+            return true;
         }
     };
     // Component `index`'s key, or null when it has no sidechain input. Audio thread (written by the sources).
@@ -378,6 +385,9 @@ public:
                       std::size_t last) noexcept;
     // The entries process() runs (an instrument's MIDI effects run before them, runMidiEffects).
     std::size_t audioEntries() const noexcept { return entries_.size() - midiCount_; }
+    // Audio thread: the last process() ran nothing (every component asleep: sleepsThrough), so its output is its input
+    // (an instrument's: +0).
+    bool sleptLastBlock() const noexcept { return slept_; }
     // Audio thread: clears every component's running state (tails, delay lines), as after activate; a no-op when
     // nothing has run since the last reset (an instrument is reset once when built, A3).
     void reset() noexcept;
@@ -446,6 +456,30 @@ private:
     int parameterIndex(const Entry& e, std::string_view id) const noexcept;
     // Audio thread: entry `index`'s parameters for this block (lanes, ramps, touches), into e.values.
     void resolveEntry(Entry& e, std::size_t index, uint32_t m, const ChainTime* time, bool playing, bool newPlay) noexcept;
+    // The wake-up and standing-value tests the loop (processRange, resolveEntry) and sleepsThrough share, so the
+    // whole-chain sleep can never skip a block the loop would have run.
+    // Its values stand as last resolved: no ramp, no lane swap since (a new value or touch is the generation's, or
+    // for sleepsThrough changes_').
+    bool valuesStand(const Entry& e) const noexcept;
+    // Events this block wake it: notes for the chain, its key's notes, per-note events.
+    bool eventsWake(const Entry& e, const KeyInput* key) const noexcept;
+    // Its key sounds this block (a ducker follows its key through a gap in its input).
+    static bool keySounds(const KeyInput* key, uint32_t m) noexcept;
+    // Input that is not silent wakes an effect chain's entries (an instrument's ignore it); either sign of zero
+    // passes on as it is.
+    bool inputWakes(const float* left, const float* right, uint32_t m) const noexcept;
+    // Its key this block (written by its sources this chunk), else null.
+    static const KeyInput* keyThisChunk(const Entry& e, const ChainTime* time) noexcept;
+    // Audio thread: whether processRange's loop over [first, last) would change nothing this block: every entry
+    // asleep (or bypassed and faded out), its values standing (no new value, touch, lane, ramp, Play or play-state
+    // change), no auto gain matching, and nothing that wakes one (no note or per-note event, no key that sounds or
+    // brings notes, an effect chain's input all zero). The loop would then only resolve unchanged values, skip each
+    // entry and meter silence, so the whole chain sleeps through the block (idle tracks, 2026-12-09). The entries'
+    // part is worked out once, after a run (sleep_), and holds while changes_ and the transport stand.
+    bool sleepsThrough(const float* left, const float* right, uint32_t m, const ChainTime* time, bool playing,
+                       std::size_t first, std::size_t last) const noexcept;
+    bool sleepsThroughCheck(const float* left, const float* right, uint32_t m, const ChainTime* time, bool playing,
+                            std::size_t first, std::size_t last) const noexcept;  // (sleepsThrough's checks)
     // Audio thread: e.values with project modulation applied (time->modulation), or e.values itself.
     const ParameterValue* modulated(const Entry& e, std::size_t index, uint32_t m, const ChainTime* time) noexcept;
 
@@ -485,6 +519,17 @@ private:
     double cpuWatchLeft_ = 0;    // audio thread: frames still to time
     uint32_t cpuPhase_ = 0;      // audio thread: which blocks are timed (one in four)
     std::atomic<uint64_t> cpuFrames_{0};
+    // Bumped (release) by the control thread after any value, touch, bypass or auto gain it stores, so a sleeping
+    // chain sees in one load that nothing of its entries moved (sleepsThrough).
+    std::atomic<uint32_t> changes_{0};
+    struct Sleep {
+        bool valid = false;    // the last run covered the whole chain and left every entry asleep, values standing
+        bool keys = false;     // some entry has a key (checked each block)
+        bool playing = false;  // ... with these: the play state, its Play, the lanes and changes_ it saw
+        uint64_t playEpoch = 0, lanes = 0;
+        uint32_t changes = 0;
+    } sleep_;                  // audio thread
+    bool slept_ = false;       // audio thread: the last process() slept through (sleptLastBlock)
     std::array<float, kMaxFrames> stageL_{}, stageR_{};
     std::array<double, kMaxFrames> lane_{};
 };

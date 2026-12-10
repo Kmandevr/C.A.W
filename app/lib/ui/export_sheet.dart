@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../model/app_state.dart';
 import '../model/easter_eggs.dart' show isCageSilence;
+import '../model/native_components.dart';
 import '../model/project.dart';
 import '../model/settings.dart';
 import '../model/song_export.dart';
@@ -173,7 +174,11 @@ class _SongExportPanelState extends State<SongExportPanel> {
     final title = '${p.name.isEmpty ? 'Song' : p.name} · ${o.source.label}'
         '${o.hasStems ? ' (${o.stems.label.toLowerCase()})' : ''} · ${_range.label} · '
         '${o.bitDepth == 32 ? '32-bit float' : '${o.bitDepth}-bit'} · ${o.sampleRate ~/ 1000 == o.sampleRate / 1000 ? o.sampleRate ~/ 1000 : (o.sampleRate / 1000).toStringAsFixed(1)} kHz';
-    final added = widget.queue.add(title: title, projectJson: p.toEngineJson(), request: request);
+    final added = widget.queue.add(
+        title: title,
+        projectJson: s.engineJsonOf(p, voices: AppStateEngineSync.exportVoices),
+        request: request,
+        sources: NativeComponentManager.sourcesOf(p));
     if (added) {
       final projectId = p.id;
       widget.queue.jobs.last.whenDone = (_) => s.noteExported(projectId);

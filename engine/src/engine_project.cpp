@@ -181,6 +181,9 @@ void Engine::applyOffline() {
 }
 
 bool Engine::send(const Cmd& c) {
+    // Play-ahead's producers in their cold sleep wake first, before the command can reach the callback, so a Play's
+    // tracks find them awake (PlayAhead::rouse; no lock or system call while none sleeps).
+    if (ahead_) ahead_->rouse();
     // Reclaim completed objects before publishing more work. This also makes room
     // for the audio thread to transfer any pending retirements into the SPSC queue.
     drainRetired();
@@ -365,6 +368,21 @@ bool Engine::unloadNativeComponent(const std::string& id) {
     std::lock_guard<std::mutex> lock(ctl_);
     drainRetired();
     return nativeModules_.unload(id);
+}
+
+LentComponents Engine::lendLoadedComponents(const std::vector<std::string>& ids) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    return nativeModules_.lend(ids);
+}
+
+bool Engine::withholdNativeComponent(const std::string& id) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    return nativeModules_.withhold(id);
+}
+
+void Engine::borrowComponents(const LentComponents& lent) {
+    std::lock_guard<std::mutex> lock(ctl_);
+    nativeModules_.borrow(lent);
 }
 
 ModuleLoadResult Engine::registerForeignComponent(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner,

@@ -48,6 +48,7 @@ int timberCost(double seconds);  // bench/instrument_cost.cpp: the modelled inst
 int rookCost(double seconds);  // bench/rook_cost.cpp: the drums' 1.1.0 additions (Rook) against their ceilings
 int flockCost(double seconds);  // bench/flock_cost.cpp: Flock (org.caw.flock) against its ceilings
 int setProjectCost(double seconds, int argc, char** argv);  // bench/set_project_cost.cpp: applying a whole project, cold and per edit
+int idleCost(double seconds, int argc, char** argv);  // bench/idle_cost.cpp: many tracks playing nothing
 
 namespace {
 
@@ -620,7 +621,10 @@ void graphPlanarBench(double secs) {
 // reported through Engine::reportLoad so Auto decides when to use it; the default, always, is the above),
 // --json PATH and --md PATH (machine-readable results and a markdown table), --play-ahead on (Engine::setPlayAhead:
 // 4 s untimed after Play so untouched tracks go ahead, then each scenario's ahead_tracks, ahead_underruns and
-// ahead_load on stderr). Each run plays every scenario in turn
+// ahead_load on stderr), --little F (with --threads N: the callback taken for one on a little core F times slower than
+// the workers' (MixPool's test hooks: it spins F - 1 times its own time at each callback's end), so the little-core
+// offload can engage on a machine without one; each scenario's offload_pct and state on stderr; 2026-12-09, docs/engine-performance.md A14).
+// Each run plays every scenario in turn
 // (a fresh Engine each: set up, 0.25 s stopped to apply the project, then Play); a scenario's result is the median
 // of its runs' means and p99s and the largest worst case of any run. docs/engine-performance.md has the numbers.
 // The scenarios themselves are in engine/src/stress_scenarios.cpp, shared with the app's Benchmark.
@@ -659,6 +663,7 @@ const char* targetName() {
 int runSuite(double secs, int argc, char** argv) {
     int frames = 256, runs = 3, threads = 0;
     bool autoMode = false, playAhead = false;
+    double little = 0;
     std::string only, label = targetName(), jsonPath, mdPath;
     for (int a = 3; a < argc; ++a) {
         const std::string k = argv[a];
@@ -673,6 +678,7 @@ int runSuite(double secs, int argc, char** argv) {
         else if (k == "--json") jsonPath = v;
         else if (k == "--md") mdPath = v;
         else if (k == "--play-ahead") playAhead = std::string(v) == "on";
+        else if (k == "--little") little = std::atof(v);
         else { std::fprintf(stderr, "unknown option %s\n", k.c_str()); return 2; }
         ++a;
     }
@@ -708,6 +714,10 @@ int runSuite(double secs, int argc, char** argv) {
                     return 3;
                 }
                 e.setMixParallel(autoMode ? Engine::MixParallel::Auto : Engine::MixParallel::Always);
+                if (little > 0) {
+                    e.mixPoolForTest()->setCallbackKindForTest(tuning::CoreKind::Little);
+                    e.mixPoolForTest()->setCallbackSlowForTest(little);
+                }
             } else {
                 e.setMixParallel(Engine::MixParallel::Never);
             }
@@ -735,6 +745,7 @@ int runSuite(double secs, int argc, char** argv) {
                     e.process(l.data(), r.data(), frames);
                 }
             const Engine::AheadStats aheadFrom = e.aheadStats();
+            const uint64_t offloadFrom = e.mixOffloadCallbacks();
             const int calls = static_cast<int>((sc.tail ? kTailSeconds : secs) * kRate / frames);
             std::vector<double> us(static_cast<size_t>(calls));
             std::vector<float> peak(static_cast<size_t>(calls));
@@ -758,6 +769,14 @@ int runSuite(double secs, int argc, char** argv) {
                 for (const auto& [layer, why] : e.aheadReasons())
                     if (why != "ahead") live += " " + layer + "=" + why;
                 if (!live.empty()) std::fprintf(stderr, "%s: live:%s\n", sc.id, live.c_str());
+            }
+            if (little > 0) {  // the little-core offload over the timed span
+                const OffloadRule::Report& o = e.mixOffloadRule().report();
+                std::fprintf(stderr, "%s: offload_pct %.1f state %s trials %u kept %u stops %u gain %.2f steals %llu\n",
+                             sc.id, 100.0 * static_cast<double>(e.mixOffloadCallbacks() - offloadFrom) / std::max(1, calls),
+                             OffloadRule::stateName(static_cast<OffloadRule::State>(o.state.load())), o.trials.load(),
+                             o.kept.load(), o.stops.load(), o.gain.load(),
+                             static_cast<unsigned long long>(o.steals.load()));
             }
             if (autoMode && e.mixTailFallbacks() > 0)  // the pool's late callbacks outnumbered serial's
                 std::fprintf(stderr, "%s: Auto's tail guard went serial %u times\n", sc.id, e.mixTailFallbacks());
@@ -1212,6 +1231,7 @@ int main(int argc, char** argv) {
     if (only == bench::mode("drift")) return runDrift(secs, argc, argv);  // `caw_bench SECONDS 601 [options]`: per-track drift (runDrift)
     if (only == bench::mode("spikes")) return runSpikes(secs, argc, argv);  // `caw_bench SECONDS 602 [options]`: the one-off slow callbacks (runSpikes)
     if (only == bench::mode("set_project")) return setProjectCost(secs, argc, argv);  // `caw_bench SECONDS 603 [options]`: applying a whole project (set_project_cost.cpp)
+    if (only == bench::mode("idle_tracks")) return idleCost(secs, argc, argv);  // `caw_bench SECONDS 604 [TRACKS] [PHASE]`: many tracks playing nothing (idle_cost.cpp)
     std::printf("callback %d frames at %d Hz (budget %.0f us); %.0f s per scenario\n", kCallback, kRate,
                 1e6 * kCallback / kRate, secs);
     {

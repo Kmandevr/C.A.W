@@ -321,3 +321,52 @@ bool checkDescribed(const IsolatedDescriptor& d, std::string* error) {
 }
 
 }  // namespace caw::isolation
+
+namespace caw::isolation {
+
+bool encodeList(const std::vector<ListedPlugin>& plugins, const std::vector<std::string>& skipped, ControlWriter* w) {
+    if (plugins.size() > kMaxListedPlugins || skipped.size() > kMaxListedSkipped) return false;
+    w->u32(static_cast<uint32_t>(plugins.size()));
+    for (const ListedPlugin& p : plugins) {
+        if (p.id.empty() || p.id.size() > kMaxControlId || p.id.find('\0') != std::string::npos) return false;
+        w->str(p.id, kMaxControlId);
+        w->str(safeReplyText(p.name, kMaxDescribedName), kMaxDescribedName);
+    }
+    w->u32(static_cast<uint32_t>(skipped.size()));
+    for (const std::string& why : skipped) w->str(safeReplyText(why), kMaxReplyText);
+    return w->ok() && w->bytes().size() <= kMaxReplyBody;
+}
+
+bool decodeList(ControlReader& r, std::vector<ListedPlugin>* plugins, std::vector<std::string>* skipped,
+                std::string* error) {
+    auto refuse = [&](const char* what) {
+        plugins->clear();
+        skipped->clear();
+        if (error) *error = std::string("list: ") + what;
+        return false;
+    };
+    plugins->clear();
+    skipped->clear();
+    const uint32_t count = r.u32();
+    if (!r.ok() || count > kMaxListedPlugins) return refuse("a plug-in count over the limit");
+    for (uint32_t i = 0; i < count; ++i) {
+        ListedPlugin p;
+        p.id = r.str(kMaxControlId);
+        p.name = safeReplyText(r.str(kMaxDescribedName), kMaxDescribedName);
+        if (!r.ok()) return refuse("a malformed plug-in");
+        if (p.id.empty()) return refuse("a plug-in with no id");
+        for (const ListedPlugin& q : *plugins)
+            if (q.id == p.id) return refuse("a plug-in id listed twice");
+        plugins->push_back(std::move(p));
+    }
+    const uint32_t skips = r.u32();
+    if (!r.ok() || skips > kMaxListedSkipped) return refuse("a skipped count over the limit");
+    for (uint32_t i = 0; i < skips; ++i) {
+        skipped->push_back(safeReplyText(r.str(kMaxReplyText)));
+        if (!r.ok()) return refuse("a malformed skipped reason");
+    }
+    if (!r.done()) return refuse("bytes left over");
+    return true;
+}
+
+}  // namespace caw::isolation

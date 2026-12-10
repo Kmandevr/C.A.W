@@ -23,6 +23,7 @@ extern bool updateGolden;  // --update-references: re-record the reference rende
 // Set by the binary that links the engine (mix_pool_test.cpp); null in the others, which then refuse the flag.
 extern void (*mixThreadsHook)(int workers);
 extern void (*playAheadHook)(int extraFrames);  // --play-ahead N (play-ahead tests)
+extern void (*mixOffloadHook)(int on);       // --mix-offload 1 (every pool offloads every other callback)
 
 struct Reg {
     Reg(const char* n, std::function<void()> f) { cases().push_back({n, std::move(f)}); }

@@ -252,8 +252,16 @@ extern "C" {
    caw_engine_scan_plugin (the static scan, never opens), caw_engine_load_plugin (a .clap file or .vst3 bundle under
    the user's trust: scanned, opened and every plug-in in it registered), caw_engine_unload_plugin and
    caw_engine_plugin_idle (the plug-in thread's control-thread pump). In an engine built without plug-in hosting
-   they answer CAW_PLUGIN_ERROR_UNAVAILABLE. Nothing else changes. */
-#define CAW_API_VERSION 57
+   they answer CAW_PLUGIN_ERROR_UNAVAILABLE. Nothing else changes.
+   58 (2026-12-09): the export gap (docs/engine.md "Exports and the live engine's components"). An offline render's
+   engine is made from the project JSON alone, so a native component loaded into the live engine was missing and the
+   export failed ("not loaded"). New: caw_worker_pool_submit_render_with_engine and
+   caw_worker_pool_submit_song_with_engine, as the calls without "_with_engine" plus the live engine and an allow-list
+   of component ids: the render borrows those of the engine's loaded components (Trusted and Isolated, under the trust
+   the user chose; never reopened; hosted plug-ins left out) that the list and the project name; and
+   caw_engine_withhold_component, which stops the engine lending a component the user withdrew. Nothing else
+   changes. */
+#define CAW_API_VERSION 58
 /* The component index that names a layer's native instrument rather than one of its "components". */
 #define CAW_INSTRUMENT_INDEX 0xFFFFFFFFu
 /* A component index with this bit (API version 22) names component (index & ~CAW_NOTE_COMPONENT) of the layer's
@@ -976,12 +984,15 @@ CAW_API char* caw_audio_status(CawEngine* e);
    per-device offset on top. Takes the device lock: call it off the audio thread. Free with caw_free. */
 CAW_API char* caw_audio_latency(CawEngine* e);
 /* The audio thread and the mix pool (API 24; free with caw_free), JSON: "callback_cpu" (the core the callback ran on,
-   sampled every 32 callbacks; -1 unknown or no device), "core_kind" ("big", "little", "other" when every core is one
+   sampled every 8 callbacks since 2026-12-09, every 32 before; -1 unknown or no device), "core_kind" ("big", "little", "other" when every core is one
    kind, "unknown"), "clock_khz" and "max_khz" (that core's clock now and its top, -1 where unreadable),
    "hint" (an Android performance hint session covers the callback and the workers), "mmcss" (the callback is in
    MMCSS "Pro Audio", Windows), "callback_tuning" and "worker_tuning" (what the platform granted: "priority",
    "realtime", "fast_cores", "mmcss", "no_power_throttling"), "workers", "active_workers" (those Auto lets take
-   work), "wait_share" (the callback's averaged wait for workers, as a share of its budget), "cores", "fast_cores",
+   work), "wait_share" (the callback's averaged wait for workers, as a share of its budget), "offload" (2026-12-09,
+   additive: the little-core offload, docs/engine.md "Audio threads": "state" "off", "trial", "on" or "wait",
+   "callbacks", "trials", "kept", "stops", "steals", "late", "gain", "little_share", "worker_fast_share", "serial_load"),
+   "cores", "fast_cores",
    "hybrid" and "core_source" ("cpu_capacity", "cpuinfo_max_freq", "EfficiencyClass", "none"), and "ahead" (play-ahead's
    thread: "mode" "throughput", "callback" or "fast", "running", then "policy", "priority", "nice", "tuning", "cpu",
    "core_kind", "clock_khz", "max_khz", "batches", "fast_share"). Reads the clock from
@@ -1169,6 +1180,31 @@ CAW_API int64_t caw_midi_out_dropped(void);
 CAW_API char* caw_render_song(const char* project_json, const char* request_json, int32_t* progress, int32_t* cancel);
 CAW_API CawJob* caw_worker_pool_submit_song(CawWorkerPool* pool, const char* project_json, const char* request_json,
                                             int32_t priority);
+/* API 58: caw_worker_pool_submit_render and caw_worker_pool_submit_song with the live engine (NULL: the plain calls)
+   and an allow-list: component_ids, component_count (0..1024 ids, each 1..256 bytes; NULL with 0; otherwise the call
+   returns NULL) names the components the host counts as loaded and trusted for this project (C.A.W: those its trust
+   store allows for their current sources; never a Blocked one). When the job starts it takes, of the engine's loaded
+   native components, those the list names and the project uses, as they are then (Trusted ones in this process,
+   Isolated ones each instance in its own host, as in playback, counted against an export cap of their own; nothing is
+   opened again and no trust changes); any other component fails the render with "not loaded". The job never keeps
+   the engine: caw_engine_destroy does not wait for it, and a job that starts after the engine's destruction began
+   renders with built-ins only. Trusted libraries stay loaded until the render ends; meanwhile
+   caw_engine_unload_component of one of them returns 0, as while a project uses it. Hosted plug-ins
+   (caw_engine_load_plugin) are not lent. */
+CAW_API CawJob* caw_worker_pool_submit_render_with_engine(CawWorkerPool* pool, CawEngine* engine,
+                                                          const char* const* component_ids, int32_t component_count,
+                                                          const char* project_json, const CawRenderOptions* options,
+                                                          const char* out_path, int32_t priority);
+CAW_API CawJob* caw_worker_pool_submit_song_with_engine(CawWorkerPool* pool, CawEngine* engine,
+                                                        const char* const* component_ids, int32_t component_count,
+                                                        const char* project_json, const char* request_json,
+                                                        int32_t priority);
+/* API 58: the user withdrew loaded component component_id (Blocked it, or changed or forgot its trust). It is never
+   lent again (a job that starts later fails "not loaded" even if its allow-list names it), and a render that borrowed
+   it before makes no new instance of it (its next build fails "not loaded"). The live engine keeps it loaded for
+   the instances its project plays; a load of it again (replace) makes it lendable. Unloading a component withdraws
+   it the same way. Returns 1 when a loaded component has that id, else 0. */
+CAW_API int32_t caw_engine_withhold_component(CawEngine* e, const char* component_id);
 
 /* ---- API version 18 (WP-J; docs/engine.md "Audio assets", "Audio clips", "Sampler", "Audio input and recording").
    Audio assets: files decoded (WAV, FLAC, MP3: miniaudio's dr_wav, dr_flac, dr_mp3) and resampled to the engine's
@@ -1362,8 +1398,11 @@ typedef struct CawStressRequest {
    (tracks taken off their rings until the next event), "staged" (edits a track ahead with stages took at the device), "causes" {only those seen}, "leads", "hand_backs", "underruns", "discarded_frames", "tracks_before",
    "tracks_after", "worst_us", "worst_pct", "worst_after_ms" (the worst callback in the second after it), "live_after" {why: tracks}
    (additive, 2026-12-02: the tracks live at the window's end by their aheadReasons word)}],
-   "mix_pooled_pct" (the timed callbacks that
-   ran a mix level on the pool, %), "warmup_xruns",
+   "mix_pooled_pct" (the timed engine
+   callbacks that ran a mix level on the pool, %; live, since 2026-12-09 per engine process() call, as a device
+   callback over 512 frames makes several: before, per device callback, it read up to 200 %), "offload_pct"
+   (2026-12-09, additive: of the same, those whose levels the little-core offload handed to the workers, %),
+   "warmup_xruns",
    "device_sizes", "budget_basis", "costs": [{"id", "ns", "pct", "ran_pct", "instances", "modulator"}]}. After Play an untimed
    warm-up (0.5 s; 1.7 s with the mix pool, Auto's decision and settle) comes before the timed span; "worst_at_s"
    counts from Play. A cancelled job's error is "cancelled".

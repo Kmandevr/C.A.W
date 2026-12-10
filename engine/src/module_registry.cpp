@@ -766,16 +766,80 @@ bool ModuleRegistry::unload(std::string_view id) {
         if (!it->descriptor || it->descriptor->id != id || !(it->component || it->isolated)) continue;
         // The registration's own reference is the only one: no instance still uses the component.
         if ((it->component ? it->component.use_count() : it->foreignOwner.use_count()) != 1) return false;
+        if (it->withdrawn) it->withdrawn->store(true, std::memory_order_release);  // renders that borrowed it refuse it
         registrations_.erase(it);
         return true;
     }
     return false;
 }
 
+bool ModuleRegistry::withhold(std::string_view id) {
+    for (ModuleRegistration& r : registrations_) {
+        if (!r.descriptor || r.descriptor->id != id || !(r.component || r.isolated)) continue;
+        if (!r.withdrawn) r.withdrawn = std::make_shared<std::atomic<bool>>(false);
+        r.withdrawn->store(true, std::memory_order_release);
+        return true;
+    }
+    return false;
+}
+
+LentComponents ModuleRegistry::lend(const std::vector<std::string>& ids) const {
+    std::vector<ModuleRegistration> out;
+    for (const ModuleRegistration& r : registrations_) {
+        if (!r.descriptor) continue;
+        // Only loaded libraries (Trusted) and Isolated entries: never a hosted plug-in's foreign entry, nor a
+        // built-in.
+        const bool loadedLibrary = r.component && !r.foreignCreate && !r.isolated;
+        const bool isolatedEntry = r.isolated && r.foreignCreate && !r.component;
+        if (!loadedLibrary && !isolatedEntry) continue;
+        bool asked = false;
+        for (const std::string& id : ids) asked = asked || r.descriptor->id == id;
+        if (!asked) continue;
+        if (!r.withdrawn) r.withdrawn = std::make_shared<std::atomic<bool>>(false);
+        if (r.withdrawn->load(std::memory_order_acquire)) continue;  // withheld: Blocked since it loaded
+        if (loadedLibrary) {
+            ModuleRegistration copy = r;  // a Trusted library: shared by reference, kept loaded until the render ends
+            copy.lent = true;
+            out.push_back(std::move(copy));
+            continue;
+        }
+#if CAW_ISOLATED_HOST
+        // An Isolated entry: a description of the render's own (its own load timeout; each instance still gets its own
+        // host), so the render never holds, or releases on its thread, the live entry's owner.
+        auto copy = isolation::copyIsolatedComponent(*static_cast<const isolation::IsolatedComponent*>(r.foreignOwner.get()));
+        if (!copy) continue;
+        ModuleRegistration lent;
+        lent.descriptor = &copy->descriptor;
+        auto holder = std::make_shared<std::shared_ptr<void>>(std::move(copy));
+        lent.foreignOwner = std::shared_ptr<void>(holder, holder->get());
+        lent.foreignCreate = &isolation::createIsolatedModule;
+        lent.isolated = true;
+        lent.withdrawn = r.withdrawn;
+        lent.lent = true;
+        out.push_back(std::move(lent));
+#endif
+    }
+    if (out.empty()) return {};
+    return std::make_shared<const std::vector<ModuleRegistration>>(std::move(out));
+}
+
+void ModuleRegistry::borrow(const LentComponents& lent) {
+    if (!lent) return;
+    for (const ModuleRegistration& r : *lent) {
+        // What lend() makes only: a lent Trusted library or Isolated copy, never a hosted plug-in's entry.
+        if (!r.descriptor || !r.lent || !(r.component || r.isolated) || (r.foreignCreate && !r.isolated)) continue;
+        if (!find(r.descriptor->id)) registrations_.push_back(r);
+    }
+}
+
 const ModuleDescriptor* ModuleRegistry::find(std::string_view id) const noexcept {
     for (const ModuleRegistration& registration : registrations_)
         if (registration.descriptor && registration.descriptor->id == id)
-            return registration.descriptor;
+            // A lent copy withdrawn since (Blocked, unloaded) reads as not loaded: a render's build fails "not loaded".
+            return registration.lent && registration.withdrawn &&
+                           registration.withdrawn->load(std::memory_order_acquire)
+                       ? nullptr
+                       : registration.descriptor;
     return nullptr;
 }
 
@@ -956,6 +1020,9 @@ std::string moduleDescriptorJson(const ModuleDescriptor& d) {
 std::unique_ptr<ModuleProcessor> ModuleRegistry::create(std::string_view id) const noexcept {
     for (const ModuleRegistration& registration : registrations_) {
         if (!registration.descriptor || registration.descriptor->id != id) continue;
+        // A lent copy whose live entry was withheld (Blocked) or unloaded since: no new instance of it.
+        if (registration.lent && registration.withdrawn && registration.withdrawn->load(std::memory_order_acquire))
+            return {};
         if (registration.component) {
             const LoadedComponent& c = *registration.component;
             void* instance = c.table->create(&c.host);
@@ -969,12 +1036,20 @@ std::unique_ptr<ModuleProcessor> ModuleRegistry::create(std::string_view id) con
         }
         if (registration.foreignCreate) {
             // The instance must hold a copy of foreignOwner, so the entry can't be removed under it: one that took
-            // none is refused (control thread, under the registry's lock, so nothing else adds a reference meanwhile).
+            // none is refused. An instance that shows its copy (HeldForeignOwner: an Isolated one) is checked directly
+            // (the same control block); any other by use_count() before and after (control thread, under the
+            // registry's lock; such an owner, a hosted plug-in's, is never lent, so no other thread copies it).
             const long before = registration.foreignOwner.use_count();
             std::unique_ptr<ModuleProcessor> processor = registration.foreignCreate(registration.foreignOwner);
-            if (!processor || registration.foreignOwner.use_count() <= before ||
-                !moduleDescriptorsMatch(processor->descriptor(), *registration.descriptor))
-                return {};
+            if (!processor) return {};
+            bool holds = false;
+            if (const auto* held = dynamic_cast<const HeldForeignOwner*>(processor.get())) {
+                const std::shared_ptr<void>& o = held->heldForeignOwner();
+                holds = o && !o.owner_before(registration.foreignOwner) && !registration.foreignOwner.owner_before(o);
+            } else {
+                holds = registration.foreignOwner.use_count() > before;
+            }
+            if (!holds || !moduleDescriptorsMatch(processor->descriptor(), *registration.descriptor)) return {};
             return processor;
         }
         if (!registration.factory) continue;

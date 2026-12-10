@@ -236,6 +236,34 @@ void main() {
       key = await DeviceKey.generate();
     });
 
+    test('a member welcomed after an announcement hears the last one, even before it listens', () async {
+      final net = NetHost(certificate: cert, settings: _fast, admission: NetAdmission.lan, classify: (_) => NetAddressClass.loopback);
+      final cfg = SessionConfig(sessionId: 'sess1', owner: key.memberId, hostApp: appVersion, fileVersion: 7, lobby: Lobby.public);
+      final host = HostCore.create(
+          config: cfg, schema: hostSchema, storage: MemoryHostStorage(), outbox: net.outboxFor('sess1'), ownerToken: ownerToken,
+          passwordCheck: inlineCheck);
+      net.attach('sess1', host);
+      await net.start();
+      addTearDown(net.shutdown);
+      final v4 = InviteCandidate(InviteCandidateKind.lan, '127.0.0.1', net.port);
+      final moved = InviteCandidate(InviteCandidateKind.lan, '10.9.9.9', net.port);
+      // Announced while nobody is in: no one hears it now ...
+      expect(net.announceCandidates('sess1', [moved, v4]), 0);
+
+      final client = SyncClient.create(
+          schema: hostSchema, member: key.memberId, store: MemoryClientStore(), version: goodVersion(), token: ownerToken);
+      final link = await NetClientLink.connect(
+          candidates: [v4], sessionId: 'sess1', fingerprint: cert.fingerprint, key: key, client: client, settings: _fast);
+      addTearDown(link.close);
+      await until(() => client.joined, what: 'joined');
+      // ... and a member welcomed later (a reconnect, or one joining after a network change) gets it right after
+      // its welcome, held by the link until it listens.
+      final heard = <List<InviteCandidate>>[];
+      link.onCandidates = heard.add;
+      await until(() => heard.isNotEmpty, what: 'the announcement after the welcome');
+      expect(heard.single, [moved, v4]);
+    });
+
     test('mid-stream from 127.0.0.1 to another loopback address: every edit lands once, the old connection closes after the welcome', () async {
       final other = await _secondLoopback();
       if (other == null) {

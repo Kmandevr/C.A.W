@@ -225,9 +225,15 @@ class ExportedFile {
 /// One render in the queue: a snapshot of the project as it was queued and the request.
 class ExportJob {
   ExportJob({required this.id, required this.title, required this.projectJson, required this.request,
-      required this.createdMs, this.state = ExportJobState.queued, this.error, List<ExportedFile>? files})
+      required this.createdMs, this.state = ExportJobState.queued, this.error, List<ExportedFile>? files,
+      this.sources = const {}})
       : files = files ?? [];
   final String id, title, projectJson;
+
+  /// The exported project's C++ components as {component id: source fingerprint} when it was queued
+  /// (NativeComponentManager.sourcesOf): the live engine lends only those, still trusted and loaded for exactly that
+  /// code at submit. Empty (a job saved without it): nothing is lent.
+  final Map<String, String> sources;
   final Map<String, dynamic> request;
   final int createdMs;
   ExportJobState state;
@@ -255,6 +261,7 @@ class ExportJob {
   Map<String, dynamic> toJson() => {
         'id': id, 'title': title, 'project': projectJson, 'request': request, 'created_ms': createdMs,
         'state': state.name, if (error != null) 'error': error, 'files': [for (final f in files) f.toJson()],
+        if (sources.isNotEmpty) 'sources': sources,
       };
 
   static ExportJob? fromJson(Object? raw) {
@@ -271,6 +278,11 @@ class ExportJob {
       state: state,
       error: raw['error'] as String?,
       files: [for (final f in (raw['files'] is List ? raw['files'] as List : const [])) ?ExportedFile.fromJson(f)],
+      sources: {
+        if (raw['sources'] case final Map m)
+          for (final MapEntry(:key, :value) in m.entries)
+            if (key is String && value is String) key: value,
+      },
     );
   }
 }
@@ -370,11 +382,12 @@ class ExportQueue extends ChangeNotifier {
   }
 
   /// Queues a render (and starts it when nothing else runs); false when the queue is full.
-  bool add({required String title, required String projectJson, required Map<String, dynamic> request}) {
+  bool add({required String title, required String projectJson, required Map<String, dynamic> request,
+      Map<String, String> sources = const {}}) {
     if (jobs.where((j) => !j.finished).length >= maxJobs) return false;
     final id = '${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}${(_counter++).toRadixString(36)}';
     jobs.add(ExportJob(id: id, title: title, projectJson: projectJson, request: request,
-        createdMs: DateTime.now().millisecondsSinceEpoch));
+        createdMs: DateTime.now().millisecondsSinceEpoch, sources: sources));
     notifyListeners();
     _save();
     _next();
@@ -456,7 +469,8 @@ class ExportQueue extends ChangeNotifier {
       if (await dir.exists()) await dir.delete(recursive: true);
       await dir.create(recursive: true);
       final request = {...job.request, 'out_dir': dir.path};
-      final handle = _start(job.projectJson, jsonEncode(request));
+      // The allow-list for the job's own project, whichever project is open now.
+      final handle = NativeEngineWorkPool.lendingFor(job.sources, () => _start(job.projectJson, jsonEncode(request)));
       _running = handle;
       _poll = Timer.periodic(const Duration(milliseconds: 100), (_) {
         job.progress = handle.progress;

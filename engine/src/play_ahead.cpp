@@ -12,6 +12,7 @@
 namespace caw {
 
 std::atomic<uint64_t> PlayAhead::loopsForTest{0};
+std::atomic<bool> PlayAhead::coldOffForTest{false};
 
 namespace {
 thread_local int tProducer = 0;  // PlayAhead::run's id on a producer thread
@@ -121,8 +122,48 @@ bool PlayAhead::ringsSettledForTest() const noexcept {
 
 PlayAhead::~PlayAhead() {
     quit_.store(true, std::memory_order_release);
+    rouse();
     for (std::thread& x : extra_) x.join();
     if (thread_.joinable()) thread_.join();
+}
+
+void PlayAhead::rouse() noexcept {
+    roused_.fetch_add(1, std::memory_order_seq_cst);
+    // Nobody asleep or going to sleep: no lock, no system call. One that is going to sleep sees the count moved
+    // (seq_cst both ways with coldSleep), or is seen here.
+    if (cold_.load(std::memory_order_seq_cst) == 0) return;
+    { std::lock_guard<std::mutex> g(coldMu_); }  // it is waiting (it held the lock until then)
+    coldCv_.notify_all();
+}
+
+// A producer with nothing to do for kColdAfterMs: one sleep of up to kColdSleepMs (or until rouse() or the end),
+// unless the callback wants it meanwhile (hot). False when it did not sleep. idleSinceNs: when it last had work or was
+// wanted (0: it is busy now).
+bool PlayAhead::coldSleep(int64_t& idleSinceNs, uint32_t& seen) noexcept {
+    using namespace std::chrono;
+    const int64_t now = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+    if (const uint32_t r = roused_.load(std::memory_order_relaxed); r != seen) {  // a command came: awake a while
+        seen = r;
+        idleSinceNs = 0;
+    }
+    if (idleSinceNs == 0) idleSinceNs = now;
+    if (coldOffForTest.load(std::memory_order_relaxed)) return false;
+    if (now - idleSinceNs < int64_t{kColdAfterMs} * 1000000) return false;
+    std::unique_lock<std::mutex> lock(coldMu_);
+    cold_.fetch_add(1, std::memory_order_seq_cst);
+    // After cold_ is up: the callback either sees it (and hands nothing over) or set hot before, seen here; rouse()
+    // likewise, with roused_.
+    const auto wanted = [&] {
+        return hot.load(std::memory_order_seq_cst) || soon.load(std::memory_order_seq_cst) ||
+               roused_.load(std::memory_order_seq_cst) != seen || quit_.load(std::memory_order_acquire);
+    };
+    if (!wanted()) coldCv_.wait_for(lock, milliseconds(kColdSleepMs), wanted);
+    const uint32_t r = roused_.load(std::memory_order_relaxed);
+    if (r != seen || hot.load(std::memory_order_relaxed) || soon.load(std::memory_order_relaxed))
+        idleSinceNs = 0;  // nap as before for a while
+    seen = r;
+    cold_.fetch_sub(1, std::memory_order_seq_cst);
+    return true;
 }
 
 void PlayAhead::noteCallback(int32_t tid, int policy, int priority, int nice) noexcept {
@@ -228,6 +269,8 @@ void PlayAhead::run(int id) noexcept {
     if (id == 0) prefaultAll();
     while (id != 0 && !ready_.load(std::memory_order_acquire) && !quit_.load(std::memory_order_acquire))
         tuning::nap(napper, 1000000LL);
+    int64_t idleSince = 0;  // coldSleep
+    uint32_t seenRouse = roused_.load(std::memory_order_relaxed);
     while (!quit_.load(std::memory_order_acquire)) {
         {  // a turn of every producer (loopsForTest); one starting a turn meanwhile is left for the next
             const uint32_t all = (1u << producers_.load(std::memory_order_acquire)) - 1, bit = 1u << id;
@@ -316,7 +359,9 @@ void PlayAhead::run(int id) noexcept {
         // Nothing to do: a short sleep. The callback never wakes this thread (no system call on the audio thread);
         // a ring has at least its lead (up to 85 ms) and a 300 ms depth, so 1 ms is far inside it.
         // (tuning::nap: on time on Windows too, where a 1 ms sleep_for lasts the system timer's ~15.6 ms.)
-        if (!did) tuning::nap(napper, (active > 0 || hot.load(std::memory_order_relaxed) ? 1 : 5) * 1000000LL);
+        if (did || active > 0 || hot.load(std::memory_order_relaxed) || soon.load(std::memory_order_relaxed)) idleSince = 0;
+        if (!did && !(active == 0 && coldSleep(idleSince, seenRouse)))
+            tuning::nap(napper, (active > 0 || hot.load(std::memory_order_relaxed) ? 1 : 5) * 1000000LL);
     }
     tNapper = nullptr;
     tuning::napClose(napper);

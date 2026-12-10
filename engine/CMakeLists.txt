@@ -14,7 +14,7 @@ option(CAW_TSAN "Build with ThreadSanitizer (Clang; the mix pool's stress test, 
 option(CAW_CLAP "Build the CLAP export tests: example plug-ins and a test host (fetches the CLAP headers)" OFF)
 option(CAW_PLUGIN_HOSTING "Build the host-side CLAP and VST3 adapters (src/hosting/) and the plug-in loader that wires them into caw_core and the C API (fetches the CLAP headers; the VST3 half needs CAW_VST3) and, with CAW_CLAP or CAW_VST3, their tests" OFF)
 option(CAW_VST3 "Build the VST3 export tests: example plug-ins and a test host (fetches the VST3 interface headers)" OFF)
-option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host) and the loader's Isolated trust level that runs C.A.W components in it (off in release builds)" OFF)
+option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host) and the loader's Isolated trust level that runs C.A.W components in it, and with CAW_PLUGIN_HOSTING CLAP and VST3 plug-ins too (off in release builds)" OFF)
 get_filename_component(CAW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
 # Public source-level C++ SDK. Internal engine headers stay private to engine targets.
@@ -384,6 +384,7 @@ target_include_directories(caw_cli PRIVATE src)
   target_sources(caw_tests PRIVATE tests/engine_transport_test.cpp tests/engine_overload_test.cpp
     tests/engine_arrangement_test.cpp tests/engine_capacity_test.cpp)  # the mixer tests beside engine_test.cpp
   target_sources(caw_tests PRIVATE tests/play_at_time_test.cpp)  # a scheduled play start (API 56)
+  target_sources(caw_tests PRIVATE tests/export_components_test.cpp)  # exports borrow the live engine's loaded components (API 58)
   target_sources(caw_tests PRIVATE tests/chain_values_test.cpp)  # a kept chain marks only the components a project update changes
   target_sources(caw_tests PRIVATE tests/swing_test.cpp)  # swing (swing.h)
   target_sources(caw_tests PRIVATE tests/vca_test.cpp)  # VCA groups (vca.h)
@@ -566,7 +567,8 @@ target_include_directories(caw_cli PRIVATE src)
   endif()
   math(EXPR CAW_TEST_LAST_SHARD "${CAW_TEST_SHARDS} - 1")
   # Each shard runs the mix graph on one thread and writes every reference render's raw-bit digest; the parallel
-  # shards run the same tests with every Engine's mix graph on 3 workers (speed phase 5c), and
+  # shards run the same tests with every Engine's mix graph on 3 workers (speed phase 5c), every other callback
+  # offloaded to them even for one node (--mix-offload 1: the little-core offload, mix_pool.h), and
   # caw_parallel_identity checks that every render has the same bits both ways.
   set(CAW_DIGEST_DIR "${CMAKE_CURRENT_BINARY_DIR}/render_digests")
   foreach(shard RANGE 0 ${CAW_TEST_LAST_SHARD})
@@ -577,7 +579,7 @@ target_include_directories(caw_cli PRIVATE src)
     add_test(NAME caw_tests_parallel_shard_${shard}
       COMMAND ${CMAKE_COMMAND} -E env "CAW_TEST_COMPONENT_PATH=$<TARGET_FILE:caw_test_component>"
         "CAW_RENDER_DIGEST=${CAW_DIGEST_DIR}/parallel_${shard}.txt"
-        "$<TARGET_FILE:caw_tests>" --shard-index ${shard} --shard-count ${CAW_TEST_SHARDS} --mix-threads 3)
+        "$<TARGET_FILE:caw_tests>" --shard-index ${shard} --shard-count ${CAW_TEST_SHARDS} --mix-threads 3 --mix-offload 1)
     # Play-ahead: every untouched track rendered ahead, its ring filled on the callback (caw_play_ahead_identity).
     add_test(NAME caw_tests_ahead_shard_${shard}
       COMMAND ${CMAKE_COMMAND} -E env "CAW_TEST_COMPONENT_PATH=$<TARGET_FILE:caw_test_component>"
@@ -590,6 +592,10 @@ target_include_directories(caw_cli PRIVATE src)
     COMMAND ${CMAKE_COMMAND} -DDIGEST_DIR=${CAW_DIGEST_DIR} -DSHARD_COUNT=${CAW_TEST_SHARDS} -DOTHER=ahead
       -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CompareDigests.cmake")
   set_tests_properties(caw_play_ahead_identity PROPERTIES FIXTURES_REQUIRED caw_render_digests)
+  # The little-core offload's measured trial (mix_pool_test.cpp): timing, so alone (the shards skip its slow case).
+  add_test(NAME caw_offload_timing
+    COMMAND ${CMAKE_COMMAND} -E env CAW_TIMING_TESTS=1 "$<TARGET_FILE:caw_tests>" mix_pool_engine_offload_pays)
+  set_tests_properties(caw_offload_timing PROPERTIES RUN_SERIAL TRUE)
   add_test(NAME caw_parallel_identity
     COMMAND ${CMAKE_COMMAND} -DDIGEST_DIR=${CAW_DIGEST_DIR} -DSHARD_COUNT=${CAW_TEST_SHARDS}
       -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CompareDigests.cmake")
@@ -675,6 +681,7 @@ add_executable(caw_bench bench/caw_bench.cpp bench/tools_cost.cpp bench/dynsplit
   target_sources(caw_bench PRIVATE bench/sampler_cost.cpp)  # 1.1.0: the sampler's plain and stretched zones
   target_sources(caw_bench PRIVATE bench/flock_cost.cpp)  # 1.1.0: Flock's cost ceilings
   target_sources(caw_bench PRIVATE bench/set_project_cost.cpp)  # caw_bench 603: applying a whole project (live collaboration's edits)
+  target_sources(caw_bench PRIVATE bench/idle_cost.cpp)  # caw_bench 604: many tracks playing nothing (stopped, empty, after tails)
   target_sources(caw_bench PRIVATE bench/instrument_cost.cpp)  # the modelled instruments' cost ceilings (Starling, Nightingale, Curlew, Bittern, Woodpecker)
   target_compile_options(caw_bench PRIVATE ${CAW_FLAGS})
   target_include_directories(caw_bench PRIVATE src)
@@ -898,6 +905,25 @@ if(CAW_PLUGIN_HOSTING)
         add_dependencies(caw_plugin_loader_tests caw_loader_sibling_vst3)
         target_compile_definitions(caw_plugin_loader_tests PRIVATE
           "CAW_SIBLING_BUNDLE=\"${CMAKE_BINARY_DIR}/artifacts/caw-loader-sibling.vst3\"")
+      endif()
+    endif()
+    # The delay variant: one stateful plug-in whose state sets its delay and reported latency.
+    add_library(caw_plugin_loader_delay MODULE tests/plugin_loader_fixture.cpp)
+    target_link_libraries(caw_plugin_loader_delay PRIVATE caw_clap_headers)
+    target_compile_definitions(caw_plugin_loader_delay PRIVATE CAW_LOADER_FIXTURE_DELAY=1)
+    set_target_properties(caw_plugin_loader_delay PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME caw-loader-delay
+      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts")
+    add_dependencies(caw_plugin_loader_tests caw_plugin_loader_delay)
+    target_compile_definitions(caw_plugin_loader_tests PRIVATE "CAW_LOADER_DELAY=\"$<TARGET_FILE:caw_plugin_loader_delay>\"")
+    if(CAW_ISOLATED_HOST)  # the loader's Isolated path: the plug-ins in caw_plugin_host (built beside the tests)
+      target_sources(caw_plugin_loader_tests PRIVATE tests/plugin_loader_isolated_test.cpp)
+      target_compile_definitions(caw_plugin_loader_tests PRIVATE CAW_ISOLATED_HOST=1
+        "CAW_PLUGIN_HOST_PATH=\"$<TARGET_FILE:caw_plugin_host>\"")
+      add_dependencies(caw_plugin_loader_tests caw_plugin_host)
+      if(CAW_VST3_HOSTING_TESTS)  # the minimal example's .vst3 bundle: a stereo pass-through
+        add_dependencies(caw_plugin_loader_tests caw_vst3_minimal)
+        get_target_property(_caw_loader_vst3_minimal caw_vst3_minimal CAW_VST3_BUNDLE)
+        target_compile_definitions(caw_plugin_loader_tests PRIVATE "CAW_VST3_MINIMAL_BUNDLE=\"${_caw_loader_vst3_minimal}\"")
       endif()
     endif()
     add_test(NAME caw_plugin_loader_tests COMMAND caw_plugin_loader_tests)

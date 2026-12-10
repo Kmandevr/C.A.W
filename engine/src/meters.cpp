@@ -68,7 +68,11 @@ void CorrelationMeter::process(const float* left, const float* right, int frames
         rr += r * r;
         lr += l * r;
     }
-    // One decay a block (block-sized steps of the window: a meter's reading, not audio).
+    add(frames, ll, rr, lr);
+}
+
+// One decay a block (block-sized steps of the window: a meter's reading, not audio), the block's sums added.
+void CorrelationMeter::add(int frames, double ll, double rr, double lr) noexcept {
     if (frames != keepFrames_) keepFrames_ = frames, keep_ = std::exp(perFrame_ * frames);  // the usual 64: once
     const double keep = keep_;
     ll_ = finite(ll_ * keep + ll);
@@ -77,6 +81,17 @@ void CorrelationMeter::process(const float* left, const float* right, int frames
     const double norm = ll_ * rr_;
     const double c = ll_ < kSilentEnergy || rr_ < kSilentEnergy ? 0.0 : lr_ / std::sqrt(norm);
     value_.store(static_cast<float>(std::clamp(finite(c), -1.0, 1.0)), std::memory_order_relaxed);
+}
+
+void CorrelationMeter::processSilence(int frames) noexcept {
+    if (frames <= 0) return;
+    // Decayed to 0 (the window's sums are exactly 0, the reading 0): a block of zeros keeps it so. The cached decay
+    // is keyed by its block size, so leaving it for another size changes nothing.
+    // (+0 exactly: a -0 left by a flushed decay becomes +0 in process(), so that block still runs.)
+    const auto plusZero = [](double x) noexcept { return std::bit_cast<uint64_t>(x) == 0; };
+    if (plusZero(ll_) && plusZero(rr_) && plusZero(lr_) && std::bit_cast<uint32_t>(value_.load(std::memory_order_relaxed)) == 0)
+        return;
+    add(frames, 0.0, 0.0, 0.0);  // process()'s sums for a block of zeros
 }
 
 // ---------------------------------------------------------------- loudness
