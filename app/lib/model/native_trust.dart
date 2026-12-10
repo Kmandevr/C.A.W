@@ -115,13 +115,14 @@ class NativeTrustStore {
   /// user's own (markAuthored), so they don't ask again.
   void remember(String componentId, String fingerprint, NativeComponentTrust trust) {
     if (trust == NativeComponentTrust.isolated) throw ArgumentError('Isolated is not available yet');
-    final before = _choices[componentId]?[fingerprint];
     _choices.putIfAbsent(componentId, () => {})[fingerprint] = trust;
-    if (trust == NativeComponentTrust.blocked || (before != null && before != trust)) onRevoked?.call(componentId);
+    // Only a choice that takes trust away: a Block. Trusting (again) never withholds, or a withhold landing after the
+    // reload it triggers would mark the fresh entry withdrawn.
+    if (trust == NativeComponentTrust.blocked) onRevoked?.call(componentId);
   }
 
-  /// Hears a component the user withdrew: Blocked, its choice changed, or forgotten (NativeComponentManager stops the
-  /// engine lending it to renders at once, and reloads it if it is trusted again).
+  /// Hears a component the user withdrew: Blocked or forgotten (NativeComponentManager stops the engine lending it to
+  /// renders, and reloads it if it is trusted again).
   void Function(String componentId)? onRevoked;
 
   /// "Change in its settings": forgets every choice for the component, so it asks again (and its grace: a build

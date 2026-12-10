@@ -16,9 +16,20 @@ void main() {
     expect(NativeEngineWorkPool.lender, nullptr);
     expect(NativeEngineWorkPool.lendable, isEmpty);
     var allowed = {'a.b.c'};
-    NativeEngineWorkPool.lendFrom(live, allowed: () => allowed);
+    final asked = <Map<String, String>?>[];
+    NativeEngineWorkPool.lendFrom(live, allowed: (sources) {
+      asked.add(sources);
+      return allowed;
+    });
+    addTearDown(() => NativeEngineWorkPool.stopLending(live));  // never left pointing at a fake engine
     expect(NativeEngineWorkPool.lender, live);
     expect(NativeEngineWorkPool.lendable, {'a.b.c'});
+    expect(asked.last, isNull, reason: 'the open project');
+    // A queued export's own sources, for the submit it wraps only.
+    expect(NativeEngineWorkPool.lendingFor({'a.b.c': 'fp-a'}, () => NativeEngineWorkPool.lendable), {'a.b.c'});
+    expect(asked.last, {'a.b.c': 'fp-a'});
+    NativeEngineWorkPool.lendable;
+    expect(asked.last, isNull);
     allowed = {};  // blocked since: asked again at each submit
     expect(NativeEngineWorkPool.lendable, isEmpty);
     NativeEngineWorkPool.stopLending(other);  // another engine going away (a test's, the Benchmark's) changes nothing

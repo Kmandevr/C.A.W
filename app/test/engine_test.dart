@@ -228,8 +228,9 @@ void main() {
     }
     const gain = 'org.caw.tests.native-loader.gain';
     final e = Engine.create();
+    addTearDown(e.dispose);  // ends the lending even when an expect fails (dispose runs once)
     var allowed = {gain};  // what the app counts as loaded and trusted (NativeComponentManager.exportable)
-    e.lendComponentsToRenders(allowed: () => allowed);
+    e.lendComponentsToRenders(allowed: (_) => allowed);
     final loaded = await e.loadNativeComponent(
         artifactPath: component, expectedComponentId: gain, trust: NativeComponentTrust.trusted);
     expect(loaded.ok, isTrue, reason: loaded.error);
@@ -256,10 +257,19 @@ void main() {
     final blocked = await startNativeSongRender(json, request('Blocked')).result;
     expect(blocked, contains('is not loaded'));
     allowed = {gain};
-    // Withheld (what a Block does at once): not lent even while the allow-list still names it.
+    // Withheld (what a Block does): not lent even while the allow-list still names it.
     expect(await e.withholdNativeComponent(gain), isTrue);
     final withheld = await startNativeSongRender(json, request('Withheld')).result;
     expect(withheld, contains('is not loaded'));
+    // Ordering: a withhold and then a reload (forget, then trust again) go through the same queue, so the reload's
+    // fresh entry is never withdrawn by a withhold that lands late.
+    final late = e.withholdNativeComponent(gain);
+    final reloaded = e.loadNativeComponent(
+        artifactPath: component, expectedComponentId: gain, trust: NativeComponentTrust.trusted, reload: true);
+    expect(await late, isTrue);
+    expect((await reloaded).ok, isTrue);
+    final again = jsonDecode((await startNativeSongRender(json, request('Again')).result)!) as Map<String, dynamic>;
+    expect(again['ok'], isTrue, reason: '${again['error']}');
 
     // Once the live engine goes, nothing is lent: the render says the component is not loaded.
     e.dispose();

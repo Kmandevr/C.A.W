@@ -165,7 +165,7 @@ void main() {
     state.project = project;
     state.nativeComponents = manager;
     expect(state.exportableComponents(project), {'org.me.fuzz', 'org.me.delay'});
-    expect(state.exportJsonOf(project), contains('org.me.fuzz'));
+    expect(state.engineJsonOf(project, voices: AppStateEngineSync.exportVoices), contains('org.me.fuzz'));
 
     // Blocked: at once off the allow-list, before any pass unloads it, and the engine is told to lend it no more
     // (a render already submitted but not started fails "not loaded").
@@ -175,10 +175,17 @@ void main() {
     expect(manager.exportable(project), {'org.me.delay'});
     await manager.prepare(project);
     expect(manager.exportable(project), {'org.me.delay'});
-    expect(state.exportJsonOf(project), isNot(contains('org.me.fuzz')), reason: "playback's filter");
+    expect(state.engineJsonOf(project, voices: AppStateEngineSync.exportVoices), isNot(contains('org.me.fuzz')), reason: "playback's filter");
     // Its sources edited since the load: not the code the user trusted.
     final edited = component('delay', 'int a2;');
     expect(manager.exportable(ProjectDoc(id: 'p', name: 'P', bpm: 120, cppComponents: [edited])), isEmpty);
+    // A queued export is checked against its own project's code: another project open now, with a different build
+    // of the same id, never lends this one's (and the reverse).
+    final otherDelay = component('delay', 'int other;');
+    final queued = NativeComponentManager.sourcesOf(project);
+    expect(manager.exportableFor(queued), {'org.me.delay'});
+    expect(manager.exportableFor(NativeComponentManager.sourcesOf(
+        ProjectDoc(id: 'q', name: 'Q', bpm: 120, cppComponents: [otherDelay]))), isEmpty);
     // Forgotten: withheld too; trusted again, the next pass reloads it (the engine's entry is lendable again).
     trust.forget('org.me.delay');
     expect(withheld, ['org.me.fuzz', 'org.me.delay']);

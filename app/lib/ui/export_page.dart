@@ -8,8 +8,10 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../engine/engine.dart';
+import '../engine/execution.dart';
 import '../model/app_state.dart';
 import '../model/midi_clips.dart';
+import '../model/native_components.dart';
 import '../model/pattern_doc.dart';
 import '../model/project.dart';
 import '../platform/save_copy.dart';
@@ -39,9 +41,11 @@ class _QueuedExport {
     required this.patternSource,
     required this.bpm,
     required this.beatsPerBar,
+    required this.sources,
   });
 
   final String fileName, projectJson, target, param, patternSource;
+  final Map<String, String> sources;  // NativeComponentManager.sourcesOf the exported project, for the allow-list
   final ExportKind kind;
   final int sampleRate, frames, beatsPerBar;
   final bool float32;
@@ -257,7 +261,8 @@ class _ExportPageState extends State<ExportPage> {
     }
     final item = _QueuedExport(
       fileName: _fileName(),
-      projectJson: s.exportJsonOf(s.project),
+      projectJson: s.engineJsonOf(s.project, voices: AppStateEngineSync.exportVoices),
+      sources: NativeComponentManager.sourcesOf(s.project),
       kind: _kind,
       sampleRate: _rate,
       float32: _float,
@@ -301,7 +306,7 @@ class _ExportPageState extends State<ExportPage> {
         await outputFile.writeAsBytes(bytes, flush: true);
         if (_cancelQueueRequested) return false;
       } else {
-        final job = RenderJob.start(RenderRequest(
+        final job = NativeEngineWorkPool.lendingFor(item.sources, () => RenderJob.start(RenderRequest(
           projectJson: item.projectJson,
           kind: item.kind,
           outPath: path,
@@ -311,7 +316,7 @@ class _ExportPageState extends State<ExportPage> {
           target: item.target,
           param: item.param,
           frames: item.frames,
-        ));
+        )));
         if (!mounted) {
           job.cancel();
           return false;
@@ -470,7 +475,7 @@ class _ExportPageState extends State<ExportPage> {
       final outputFile = File(path);
       file = outputFile;
       final startedJob = RenderJob.start(RenderRequest(
-        projectJson: s.exportJsonOf(p),
+        projectJson: s.engineJsonOf(p, voices: AppStateEngineSync.exportVoices),
         kind: _kind,
         outPath: path,
         sampleRate: _rate,

@@ -64,8 +64,9 @@ class NativeComponentsStatus {
 class NativeComponentManager {
   NativeComponentManager(
       {required this.trust, required this.build, required this.load, required this.cacheFile, this.scan, this.withhold}) {
-    // A component the user withdraws (Blocked, its trust changed or forgotten) stops being lent to renders at once,
-    // even one already submitted (API 58), and what the engine has of it no longer counts: trusted again, it reloads.
+    // A component the user withdraws (Blocked or forgotten) stops being lent to renders, even one already submitted
+    // but not started when the withhold lands (API 58; queued with the loads), and what the engine has of it no longer
+    // counts: trusted again, it reloads.
     trust.onRevoked = (id) {
       _forgetLoaded(id);
       withhold?.call(id);
@@ -114,12 +115,22 @@ class NativeComponentManager {
   /// choice forgotten or changed since the load), and, for a packaged build, while that file is still Trusted. A
   /// component Blocked since it loaded stays in the engine until playback lets it go, so the engine is never asked
   /// to lend it.
-  Set<String> exportable(ProjectDoc project) {
+  Set<String> exportable(ProjectDoc project) => exportableFor(sourcesOf(project));
+
+  /// [project]'s C++ components as {component id: source fingerprint}: what an export queued now names, kept with the
+  /// job (ExportQueue saves it), so the allow-list is decided at submit for the job's own sources, never another open
+  /// project's.
+  static Map<String, String> sourcesOf(ProjectDoc project) => {
+        for (final c in project.cppComponents)
+          if (c.componentId.isNotEmpty) c.componentId: NativeTrustStore.sourceFingerprint(c),
+      };
+
+  /// [exportable] for components given as {id: source fingerprint} ([sourcesOf]), with the trust and loads as they
+  /// are now.
+  Set<String> exportableFor(Map<String, String> sources) {
     final out = <String>{};
-    for (final component in project.cppComponents) {
-      final id = component.componentId;
+    for (final MapEntry(key: id, value: fingerprint) in sources.entries) {
       if (id.isEmpty) continue;
-      final fingerprint = NativeTrustStore.sourceFingerprint(component);
       final choice = trust.decide(id, fingerprint);
       if (choice == null || choice == NativeComponentTrust.blocked) continue;
       if (_loadedFingerprint[id] != fingerprint || _loadedTrust[id] != choice) continue;

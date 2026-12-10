@@ -17,6 +17,24 @@ void main() {
     expect(sha256Hex(List<int>.filled(1000000, 0x61)), 'cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0');
   });
 
+  // Only a choice that takes trust away tells the engine to stop lending (API 58): trusting again never does, or a
+  // withhold landing after the reload would withdraw the fresh entry.
+  test('a Block or forget is heard as a revocation; trusting again is not', () {
+    final store = NativeTrustStore(File('${Directory.systemTemp.path}/caw-unused-trust.json'));
+    final heard = <String>[];
+    store.onRevoked = heard.add;
+    store.remember('org.x.a', 'fp', NativeComponentTrust.trusted);
+    expect(heard, isEmpty);
+    store.remember('org.x.a', 'fp', NativeComponentTrust.blocked);
+    expect(heard, ['org.x.a']);
+    store.remember('org.x.a', 'fp', NativeComponentTrust.trusted);  // Blocked -> Trusted
+    expect(heard, ['org.x.a']);
+    store.forget('org.x.a');
+    expect(heard, ['org.x.a', 'org.x.a']);
+    store.remember('org.x.a', 'fp', NativeComponentTrust.trusted);  // forgotten -> Trusted
+    expect(heard, ['org.x.a', 'org.x.a']);
+  });
+
   test('own sources are trusted, others ask once per exact version, and choices survive a restart', () async {
     final dir = await Directory.systemTemp.createTemp('caw-trust');
     addTearDown(() => dir.delete(recursive: true));
