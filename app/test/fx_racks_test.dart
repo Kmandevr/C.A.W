@@ -210,14 +210,14 @@ void main() {
           scrollable: find.byType(Scrollable).last);
       expect(talon, findsOneWidget);
       await tab(tester, 'racks');
-      expect(find.text('Nest'), findsOneWidget);
-      expect(find.text('Talon'), findsNothing);
+      expect(find.text('Nest · FX rack'), findsOneWidget);
+      expect(find.text('Talon · Compressor'), findsNothing);
       await tab(tester, 'all');
       // Search reaches descriptions and keywords.
       await tester.enterText(find.byKey(const ValueKey('fx-browser-search')), 'multipass');
       await tester.pump();
-      expect(find.text('Branch'), findsOneWidget);
-      expect(find.text('Plume'), findsNothing);
+      expect(find.text('Branch · Multiband rack'), findsOneWidget);
+      expect(find.text('Plume · EQ'), findsNothing);
       await tester.enterText(find.byKey(const ValueKey('fx-browser-search')), '');
       await tester.pump();
       // A star puts it in Favourites at the top.
@@ -248,14 +248,9 @@ void main() {
       final s = state('org.caw.eq');
       await openBrowser(tester, s, rackChild: true)();
       expect(find.text('INSTRUMENTS'), findsNothing);
-      // A kind with nothing a slot can hold has no tab; no row anywhere is a rack.
-      expect(find.byKey(const ValueKey('fx-tab-racks')), findsNothing);
-      expect(find.byKey(const ValueKey('fx-tab-dynamics')), findsOneWidget);
-      await tester.enterText(find.byKey(const ValueKey('fx-browser-search')), 'rack');
-      await tester.pump();
-      expect(find.text('Nest'), findsNothing);
-      expect(find.text('Branch'), findsNothing);
-      expect(find.byKey(const ValueKey('fx-tab-plugins')), findsNothing, reason: 'a slot holds built-ins only');
+      await tab(tester, 'racks');
+      expect(find.text('FX rack'), findsNothing);
+      expect(find.text('No Racks effects yet.'), findsOneWidget);
     });
   });
 

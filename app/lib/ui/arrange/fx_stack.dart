@@ -50,10 +50,7 @@ void openSource(BuildContext context, BuildTab tab) => SectionController.maybeOf
 Future<void> addEffectTo(BuildContext context, AppState state, LayerDoc layer) async {
   // The master's chain takes C++ effects only.
   final master = isMasterLayer(layer);
-  // A track with nothing to play it yet (no instrument, not audio) lists the instruments first; else the effects.
-  final silent = !master && !layer.isFolder && !layer.isAudio && layer.instrument == null;
-  final pick = await showAssetPicker(context, state, kinds: {AssetKind.nativeEffect}, instruments: !master,
-      subtitle: 'Adds to ${layer.name}', instrumentsFirst: silent);
+  final pick = await showAssetPicker(context, state, kinds: {AssetKind.nativeEffect}, instruments: !master);
   if (pick != null && context.mounted) await dropOnTrack(context, state, layer, pick);
 }
 
@@ -61,7 +58,7 @@ Future<void> addEffectTo(BuildContext context, AppState state, LayerDoc layer) a
 /// instrument slot's Add and Replace).
 Future<void> pickInstrument(BuildContext context, AppState state, LayerDoc layer) async {
   final pick = await showAssetPicker(context, state, kinds: {AssetKind.nativeEffect},
-      title: 'Instrument', subtitle: 'Plays on ${layer.name}', effects: false);
+      title: 'Instrument', effects: false);
   if (pick != null && context.mounted) await dropOnTrack(context, state, layer, pick);
 }
 

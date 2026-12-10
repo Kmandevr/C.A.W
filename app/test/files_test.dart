@@ -180,7 +180,7 @@ void main() {
     expect(find.text('UTILITY'), findsOneWidget); // built-ins by category (EffectCatalog)
     expect(find.text('MY EFFECTS'), findsOneWidget);
     expect(find.text('Fuzz'), findsOneWidget);
-    expect(find.text('C++ effect · Not built'), findsOneWidget); // listed, saying so, before it is built
+    expect(find.text('Not built'), findsOneWidget); // listed with a badge before it is built
     expect(find.text('Beat'), findsNothing); // patterns weren't asked for
 
     await tester.enterText(find.byType(TextField), 'gai');

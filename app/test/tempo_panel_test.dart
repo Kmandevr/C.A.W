@@ -1,7 +1,8 @@
 // "Tempo and timing" and the kit transport (lib/ui/frame/tempo_panel.dart, frame_widgets.dart) at 360x800 and
 // 1280x800: every control driven with its shipped gesture (drag, tap to type, double-tap reset, tap tempo), the song
 // changing and each gesture one undo step; the other tempo entry points opening the same panel; the phone
-// transport's 48 dp targets, Stop going back to the start and Automate in Record's menu; and goldens.
+// transport keeping its layout with Automate in Record's menu and a mark while armed; the wide bars' 48 dp targets;
+// and goldens.
 import 'dart:convert';
 
 import 'package:caw/model/app_state.dart';
@@ -9,13 +10,14 @@ import 'package:caw/model/automation_writer.dart';
 import 'package:caw/model/live_midi.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/settings.dart';
+import 'package:caw/model/swing.dart';
 import 'package:caw/model/tempo_map.dart';
 import 'package:caw/ui/arrange/tempo_lane.dart';
 import 'package:caw/ui/arranger_screen/project_settings.dart';
 import 'package:caw/ui/frame/frame_widgets.dart';
 import 'package:caw/ui/frame/tempo_panel.dart';
 import 'package:caw/ui/kit/controls.dart';
-import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kDoubleTapTimeout, kMiddleMouseButton, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -147,6 +149,59 @@ void main() {
         await _settle(tester);
       });
 
+      testWidgets('closing the panel mid-series releases the tap series cleanly', (tester) async {
+        final s = _state();
+        var clock = DateTime(2026);
+        s.tapClock = () => clock;
+        await _pump(tester, s, size);
+        await _open(tester, size);
+        for (var i = 0; i < 4; i++) {
+          if (i > 0) clock = clock.add(const Duration(milliseconds: 400));
+          await tester.tap(_in('tempo-tap'));
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(s.project.bpm, 150);
+        Navigator.of(tester.element(find.byKey(const ValueKey('tempo-panel')))).pop();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'no listener told while the tree is locked');
+        expect(find.byKey(const ValueKey('tempo-panel')), findsNothing);
+        // The history is no longer held: the next edit is a step of its own.
+        await _settle(tester);
+        s.editProject((p) => p.bpm = 90);
+        await _settle(tester);
+        expect(s.undo(), isTrue);
+        expect(s.project.bpm, 150);
+        expect(s.undo(), isTrue);
+        expect(s.project.bpm, 120, reason: 'the taps were one step');
+        await _settle(tester);
+      });
+
+      testWidgets('a drag right after tapping is an undo step of its own', (tester) async {
+        final s = _state();
+        var clock = DateTime(2026);
+        s.tapClock = () => clock;
+        await _pump(tester, s, size);
+        await _open(tester, size);
+        for (var i = 0; i < 4; i++) {
+          if (i > 0) clock = clock.add(const Duration(milliseconds: 400));
+          await tester.tap(_in('tempo-tap'));
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(s.project.bpm, 150);
+        final swing = _in('tempo-swing');
+        await tester.ensureVisible(swing);
+        await tester.pump(const Duration(milliseconds: 100)); // still within the series' two seconds
+        await _drag(tester, swing, 96);
+        expect(s.project.swing.on, isTrue);
+        await _settle(tester);
+        expect(s.undo(), isTrue);
+        expect(s.project.swing.on, isFalse);
+        expect(s.project.bpm, 150, reason: 'the tempo stays: the taps were a step of their own');
+        expect(s.undo(), isTrue);
+        expect(s.project.bpm, 120);
+        await _settle(tester);
+      });
+
       testWidgets('time signature: beats dragged, the note picked from its list, a double-tap back to 4/4',
           (tester) async {
         final s = _state();
@@ -175,25 +230,41 @@ void main() {
         await _settle(tester);
       });
 
-      testWidgets('swing: the slider is in the panel, a drag one undo step', (tester) async {
+      testWidgets('swing: a value field (drag, type, double-tap reset) and the grid\'s choice field, each one undo step',
+          (tester) async {
         final s = _state();
         await _pump(tester, s, size);
         await _open(tester, size);
-        final slider = find.descendant(of: _in('project-swing'), matching: find.byType(Slider));
-        await tester.ensureVisible(slider);
+        final swing = _in('tempo-swing');
+        await tester.ensureVisible(swing);
         await tester.pumpAndSettle();
-        final box = tester.getRect(slider);
-        final g = await tester.startGesture(Offset(box.left + 24, box.center.dy));
-        for (var i = 0; i < 6; i++) {
-          await g.moveBy(Offset(box.width * 0.08, 0));
-          await tester.pump();
-        }
-        await g.up();
+        expect(find.descendant(of: swing, matching: find.text('Straight')), findsOneWidget);
+        await _drag(tester, swing, 96); // 0.5 % a pixel past the drag slop
+        final dragged = s.project.swing.amount;
+        expect(dragged, inInclusiveRange(30, 48));
+        expect(find.descendant(of: swing, matching: find.text('$dragged %')), findsOneWidget);
+        await _settle(tester);
+        await _tapToType(tester, swing, '66 %');
+        expect(s.project.swing.amount, 66);
+        await _settle(tester);
+        await tester.tap(_in('tempo-swing-grid'));
+        await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 20));
         await tester.pumpAndSettle();
-        expect(s.project.swing.on, isTrue);
+        await tester.tap(find.widgetWithText(CheckedPopupMenuItem<int>, '1/8'));
+        await tester.pumpAndSettle();
+        expect(s.project.swing, const Swing(amount: 66, grid: 8));
+        await _settle(tester);
+        await _doubleTap(tester, swing);
+        expect(s.project.swing.on, isFalse, reason: 'a double-tap goes back to straight');
         await _settle(tester);
         expect(s.undo(), isTrue);
-        expect(s.project.swing.on, isFalse);
+        expect(s.project.swing, const Swing(amount: 66, grid: 8));
+        expect(s.undo(), isTrue);
+        expect(s.project.swing, const Swing(amount: 66));
+        expect(s.undo(), isTrue);
+        expect(s.project.swing.amount, dragged);
+        expect(s.undo(), isTrue);
+        expect(s.project.swing.on, isFalse, reason: 'the whole drag was one step');
         await _settle(tester);
       });
 
@@ -240,34 +311,42 @@ void main() {
     await _settle(tester);
   });
 
-  testWidgets('phone: every transport target is 48 dp, nothing overflows at 360, and ⏮ is on Stop', (tester) async {
+  testWidgets('phone: the bar keeps its layout (owner, 2026-12-10), no Automate; Record marks armed automation',
+      (tester) async {
     final s = _state();
     final midi = LiveMidi(s, null), w = AutomationWriter(s, pointers: false);
     addTearDown(midi.dispose);
     addTearDown(w.dispose);
     await _pump(tester, s, _phone, midi: midi, writer: w);
     expect(tester.takeException(), isNull);
-    for (final key in ['transport-undo', 'transport-redo', 'transport-keys', 'transport-stop', 'transport-play',
-        'transport-record', 'transport-tempo']) {
-      final size = tester.getSize(find.byKey(ValueKey(key)));
-      expect(size.width, greaterThanOrEqualTo(kitTarget), reason: key);
-      expect(size.height, greaterThanOrEqualTo(kitTarget), reason: key);
+    // The phone's bar as it was: undo, redo, the position, keys, ⏮, Stop, Play, Record, left to right, 40 dp tall.
+    final order = ['transport-undo', 'transport-redo', 'transport-keys', 'transport-start', 'transport-stop',
+        'transport-play', 'transport-record'];
+    final xs = [for (final k in order) tester.getCenter(find.byKey(ValueKey(k))).dx];
+    for (var i = 1; i < xs.length; i++) {
+      expect(xs[i], greaterThan(xs[i - 1]), reason: order[i]);
     }
-    expect(find.byKey(const ValueKey('transport-start')), findsNothing, reason: 'Stop does it on a phone');
-    expect(find.byKey(const ValueKey('transport-automate')), findsNothing, reason: 'in Record\'s menu on a phone');
-    // Stopped, Stop goes back to the loop start; a double tap on to the project start.
-    s.project
-      ..loopRange = true
-      ..loopStartSteps = 16
-      ..loopEndSteps = 64;
+    // Today's sizes (Main at 9ac43f2): Material pads a 40 dp icon button's touch area to 48; ⏮ (compact) and the Play
+    // circle stay 40.
+    const sizes = {
+      'transport-undo': Size(48, 48), 'transport-redo': Size(48, 48), 'transport-keys': Size(48, 48),
+      'transport-start': Size(40, 40), 'transport-stop': Size(48, 48), 'transport-play': Size(40, 40),
+      'transport-record': Size(48, 48),
+    };
+    for (final MapEntry(:key, :value) in sizes.entries) {
+      expect(tester.getSize(find.byKey(ValueKey(key))), value, reason: key);
+    }
+    expect(tester.getSize(find.byType(BottomTransport)).height, 50);
+    expect(find.byKey(const ValueKey('transport-automate')), findsNothing, reason: 'not on a phone (owner, 2026-12-10)');
+    // Stop stops, as it always has: stopped, it is off and ⏮ goes back.
+    expect(tester.widget<IconButton>(find.byKey(const ValueKey('transport-stop'))).onPressed, isNull);
     s.seekTo(40);
-    await tester.tap(find.byKey(const ValueKey('transport-stop')));
-    await tester.pump(const Duration(milliseconds: 50));
-    expect(s.playheadStep, 16);
-    await tester.tap(find.byKey(const ValueKey('transport-stop')));
+    await tester.tap(find.byKey(const ValueKey('transport-start')));
     await tester.pump(const Duration(milliseconds: 500));
     expect(s.playheadStep, 0);
-    // Record's long-press offers Automate in each mode.
+    // No mark on Record until automation is armed from its hold menu.
+    Finder mark() => find.descendant(of: find.byType(RecordButton), matching: find.byKey(const ValueKey('transport-record-automate')));
+    expect(tester.widget<AnimatedOpacity>(mark()).opacity, 0);
     await tester.longPress(find.byKey(const ValueKey('transport-record')));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Automate: Latch'));
@@ -275,6 +354,16 @@ void main() {
     await tester.tap(find.text('Automate: Latch'));
     await tester.pumpAndSettle();
     expect((w.armed, w.mode), (true, AutomationMode.latch));
+    expect(tester.widget<AnimatedOpacity>(mark()).opacity, 1, reason: 'armed: Record shows its lit mark');
+    // And off again from the same menu.
+    await tester.longPress(find.byKey(const ValueKey('transport-record')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Automate off'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Automate off'));
+    await tester.pumpAndSettle();
+    expect(w.armed, isFalse);
+    expect(tester.widget<AnimatedOpacity>(mark()).opacity, 0);
   });
 
   testWidgets('wide: ⏮ and Automate are back in the bar, every target 48 dp', (tester) async {
@@ -289,6 +378,34 @@ void main() {
       expect(size.width, greaterThanOrEqualTo(kitTarget), reason: key);
       expect(size.height, greaterThanOrEqualTo(kitTarget), reason: key);
     }
+  });
+
+  testWidgets('wide Stop: a right or middle click does nothing; a drag from it leaves the keyboard\'s press working',
+      (tester) async {
+    final s = _state();
+    await _pump(tester, s, _desktop);
+    final stop = find.byKey(const ValueKey('transport-stop'));
+    s.seekTo(40);
+    for (final button in [kSecondaryMouseButton, kMiddleMouseButton]) {
+      final g = await tester.startGesture(tester.getCenter(stop), kind: PointerDeviceKind.mouse, buttons: button);
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(s.playheadStep, 40, reason: 'button $button');
+    }
+    // A drag that starts on Stop scrubs the bar, and Stop's own press never comes.
+    final g = await tester.startGesture(tester.getCenter(stop));
+    for (var i = 0; i < 6; i++) {
+      await g.moveBy(const Offset(-20, 0));
+      await tester.pump();
+    }
+    await g.up();
+    await tester.pumpAndSettle();
+    final after = s.playheadStep;
+    // The keyboard's press (Enter or Space on the focused button) still acts: back to the start.
+    s.seekTo(after == 40 ? 24 : 40);
+    tester.widget<IconButton>(stop).onPressed!();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(s.playheadStep, 0);
   });
 
   testWidgets('Arrange\'s project settings and the tempo lane\'s name open the same panel', (tester) async {
