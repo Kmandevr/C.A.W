@@ -531,7 +531,7 @@ ModuleLoadResult ModuleRegistry::loadSharedLibrary(
 #if !CAW_ISOLATED_HOST
     if (trust == NativeModuleTrust::Isolated)
         return {false, ModuleLoadError::IsolationUnavailable, std::string(expectedId),
-                "Isolated native execution is not available in this host; choose Trusted explicitly or keep the component Blocked."};
+                "Isolated native execution is not part of this build (built without the isolated host); choose Trusted explicitly or keep the component Blocked."};
 #endif
     if (trust != NativeModuleTrust::Trusted && trust != NativeModuleTrust::Isolated)
         return {false, ModuleLoadError::InvalidArgument, std::string(expectedId), "Unknown native component trust level."};
@@ -719,7 +719,7 @@ ModuleLoadResult ModuleRegistry::registerIsolated(const std::string& path, std::
     (void)replace;
     (void)sha256;
     return {false, ModuleLoadError::IsolationUnavailable, std::string(expectedId),
-            "Isolated native execution is not available in this host; choose Trusted explicitly or keep the component Blocked."};
+            "Isolated native execution is not part of this build (built without the isolated host); choose Trusted explicitly or keep the component Blocked."};
 #endif
 }
 

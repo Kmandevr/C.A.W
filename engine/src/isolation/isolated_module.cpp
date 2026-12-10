@@ -554,10 +554,11 @@ bool IsolatedModuleProcessor::waitForHostsForTest(uint32_t timeoutMs) {
     for (IsolatedModuleProcessor* p : liveForTest()) {
         IsolatedProcessor* h = p->host_.get();
         if (!h) continue;
-        // Answered: the answer waits in ring 1, or the block's own process() already took it (a quick host).
+        // Answered: the last block's answer waits in ring 1, or its own process() already took it (a quick host).
+        // Not merely "an answer is waiting": a slow host (sanitizers, a busy machine) may have answered only older
+        // blocks, and the test's next callback would then miss the rest.
         const AudioSide& x = h->exchange();
-        while (h->state() == HostState::Running && x.lastBlockSent() && !x.answerReady() &&
-               x.answered() < x.stats().blocks.load(std::memory_order_relaxed)) {
+        while (h->state() == HostState::Running && x.lastBlockSent() && !x.lastBlockAnswered()) {
             if (std::chrono::steady_clock::now() > deadline) return false;
             std::this_thread::sleep_for(std::chrono::microseconds(20));
         }

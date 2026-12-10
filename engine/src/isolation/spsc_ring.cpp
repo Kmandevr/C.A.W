@@ -204,6 +204,14 @@ bool BlockConsumer::ready() const noexcept {
     return ring_.control->writeSeq.load(std::memory_order_acquire) != read_;
 }
 
+bool BlockConsumer::newestSeq(uint64_t* seq) const noexcept {
+    const uint64_t written = ring_.control->writeSeq.load(std::memory_order_acquire);
+    const uint64_t avail = written - read_;
+    if (avail == 0 || avail > ring_.layout.params.slots) return false;
+    *seq = ring_.slot(written - 1)->seq.load(std::memory_order_relaxed);
+    return true;
+}
+
 BlockConsumer::Status BlockConsumer::front(BlockView* out) noexcept {
     const uint64_t avail = ring_.control->writeSeq.load(std::memory_order_acquire) - read_;
     if (avail == 0) return Status::Empty;

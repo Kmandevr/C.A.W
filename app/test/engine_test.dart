@@ -67,15 +67,17 @@ void main() {
     expect(listed.where((c) => c.id == 'org.caw.tests.blocked'), isEmpty);
     expect(listed.every((c) => c.builtin), isTrue);
 
-    // Isolated is a real choice (the engine is built with its host, caw_plugin_host, beside it): a missing file
-    // passes the trust gate and fails at the pre-load scan's read, never as "Isolated is not available".
+    // Isolated is compiled in (CAW_ISOLATED_HOST): a missing file passes the trust gate and fails at the pre-load
+    // scan's read, never as "Isolated is not part of this build". This proves the option only: the engine reads the
+    // file before it looks for the host, so a real start of the host is engine/tests/isolated_module_test.cpp's
+    // isolated_module_loads_through_the_engine (a real component, Isolated, through the C API).
     final isolated = await engine.loadNativeComponent(
       artifactPath: '/not/opened/while/isolated.so',
       expectedComponentId: 'org.caw.tests.isolated',
       trust: NativeComponentTrust.isolated,
     );
     expect(isolated.ok, isFalse);
-    expect(isolated.errorCode, isNot(2), reason: 'Isolated must be available: ${isolated.error}');  // IsolationUnavailable
+    expect(isolated.errorCode, isNot(2), reason: 'Isolated must be compiled in: ${isolated.error}');  // IsolationUnavailable
     expect(isolated.error, contains('could not read the file'), reason: 'Isolated result: ${isolated.error}');
 
     final pending = engine.loadNativeComponent(
@@ -101,7 +103,8 @@ void main() {
         final r = await engine.loadPlugin(path, format: format, trust: trust);
         expect(r.ok, isFalse);
         expect(r.plugins, isEmpty);
-        // Not "built without plug-in hosting" (12) nor "Isolated unavailable" (2): the file itself fails (4).
+        // Not "built without plug-in hosting" (12) nor "Isolated not part of this build" (2): the file itself fails
+        // (4). The file is read before the host is looked for, so this does not prove the host is found.
         expect(r.errorCode, 4, reason: '${format.name} ${trust.name}: ${r.error}');
         expect(r.error, contains('could not read the plug-in'));
       }

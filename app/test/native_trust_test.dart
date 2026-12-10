@@ -33,6 +33,18 @@ void main() {
     expect(heard, ['org.x.a', 'org.x.a']);
     store.remember('org.x.a', 'fp', NativeComponentTrust.trusted);  // forgotten -> Trusted
     expect(heard, ['org.x.a', 'org.x.a']);
+    // Trusted -> Isolated takes in-process trust away; Isolated -> Trusted and a first Isolated don't.
+    store.remember('org.x.a', 'fp', NativeComponentTrust.isolated);
+    expect(heard, ['org.x.a', 'org.x.a', 'org.x.a']);
+    store.remember('org.x.a', 'fp', NativeComponentTrust.trusted);
+    store.remember('org.x.b', 'fp', NativeComponentTrust.isolated);
+    expect(heard, hasLength(3));
+    // A withdrawn choice asks again and is heard; withdrawing nothing is not.
+    store.withdraw('org.x.b', 'fp');
+    expect(store.decide('org.x.b', 'fp'), isNull);
+    expect(heard.last, 'org.x.b');
+    store.withdraw('org.x.b', 'fp');
+    expect(heard, hasLength(4));
   });
 
   test('own sources are trusted, others ask once per exact version, and choices survive a restart', () async {

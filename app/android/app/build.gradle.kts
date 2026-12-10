@@ -90,6 +90,9 @@ android {
     // is about 78 MB uncompressed); Android unpacks them once at install. Decision in docs/decisions.md.
     packaging {
         jniLibs {
+            // Also what lets Isolated run: the isolated host (libcaw_plugin_host.so, below) is an executable, and
+            // Android lets an app targeting API 29+ execute only files installed to nativeLibraryDir; only extracted
+            // (legacy) packaging puts them there. Without it the engine reports the host missing beside the engine.
             useLegacyPackaging = true
             // cloudflared is an executable named like a library (the AI tunnel); it is built stripped, and must
             // reach the device byte for byte.

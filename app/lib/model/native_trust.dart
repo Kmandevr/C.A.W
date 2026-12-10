@@ -116,10 +116,25 @@ class NativeTrustStore {
   /// The user's answer to the prompt. Trusting someone's sources and then editing them makes the edits the
   /// user's own (markAuthored), so they don't ask again.
   void remember(String componentId, String fingerprint, NativeComponentTrust trust) {
-    _choices.putIfAbsent(componentId, () => {})[fingerprint] = trust;
-    // Only a choice that takes trust away: a Block. Trusting (again) never withholds, or a withhold landing after the
-    // reload it triggers would mark the fresh entry withdrawn.
-    if (trust == NativeComponentTrust.blocked) onRevoked?.call(componentId);
+    final choices = _choices.putIfAbsent(componentId, () => {});
+    final before = choices[fingerprint];
+    choices[fingerprint] = trust;
+    // Only a choice that takes trust away: a Block, or Isolated after Trusted (the in-process load must not keep
+    // playing or be lent while the Isolated one starts, or if it fails). Trusting (again) never withholds, or a
+    // withhold landing after the reload it triggers would mark the fresh entry withdrawn.
+    if (trust == NativeComponentTrust.blocked ||
+        (trust == NativeComponentTrust.isolated && before == NativeComponentTrust.trusted)) {
+      onRevoked?.call(componentId);
+    }
+  }
+
+  /// Drops the one remembered choice for [fingerprint] (a key [decide] takes), so the user is asked again; heard as a
+  /// revocation. For an Isolated choice the component can't run under (NativeComponentManager.prepare).
+  void withdraw(String componentId, String fingerprint) {
+    final choices = _choices[componentId];
+    if (choices == null || choices.remove(fingerprint) == null) return;
+    if (choices.isEmpty) _choices.remove(componentId);
+    onRevoked?.call(componentId);
   }
 
   /// Hears a component the user withdrew: Blocked or forgotten (NativeComponentManager stops the engine lending it to

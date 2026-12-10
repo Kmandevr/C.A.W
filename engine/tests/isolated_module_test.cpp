@@ -241,10 +241,12 @@ TEST(isolated_module_plays_whole_device_callbacks_without_misses) {
             CHECK(p && p->host());
             if (!p || !p->host()) continue;
             const uint64_t missed = misses(p), blocks = p->host()->exchange().stats().blocks.load();
-            if (missed)
-                std::fprintf(stderr, "isolated %d-frame callbacks%s: %llu of %llu blocks missed\n", period,
-                             paced ? " (paced)" : "", static_cast<unsigned long long>(missed),
-                             static_cast<unsigned long long>(blocks));
+            if (missed) {
+                const caw::isolation::IsolatedStatus st = p->host()->status();
+                std::fprintf(stderr, "isolated %d-frame callbacks%s: %llu of %llu blocks missed (host restarts %u, crashes %u: %s)\n",
+                             period, paced ? " (paced)" : "", static_cast<unsigned long long>(missed),
+                             static_cast<unsigned long long>(blocks), st.restarts, st.totalCrashes, st.lastError.c_str());
+            }
             if (!paced) CHECK_EQ(missed, 0u);
             CHECK(blocks > 0 && missed * 4 <= blocks);
             if (missed == 0) CHECK(worstAgainst(tl, tr, il, ir, kIsolatedLatencyFrames) <= 1e-6);
@@ -443,6 +445,7 @@ TEST(isolated_module_without_a_host_program_is_unavailable) {
     caw::isolation::setIsolatedHostPathForTest("");
     CHECK(!r.success);
     CHECK(r.error == ModuleLoadError::IsolationUnavailable);
+    CHECK(r.message.find("missing beside the engine") != std::string::npos);  // what the app shows
     CHECK(e.createNativeComponent(kGain) == nullptr);
 }
 

@@ -78,6 +78,12 @@ public:
     const ExchangeStats& stats() const noexcept { return stats_; }
     uint32_t latencyFrames() const noexcept { return latency_; }
     bool answerReady() const noexcept { return fromHost_.ready(); }  // an answer is waiting in ring 1
+    // The last block sent has its answer, taken or waiting in ring 1 (not just an older one): for tests' waits.
+    bool lastBlockAnswered() const noexcept {
+        if (nextSeq_ == 0 || answered_ >= nextSeq_) return true;
+        uint64_t newest = 0;
+        return fromHost_.newestSeq(&newest) && newest + 1 >= nextSeq_;
+    }
     uint64_t answered() const noexcept { return answered_; }  // blocks up to this sequence number have been answered
     bool lastBlockHit() const noexcept { return lastHit_; }    // the last block played the host's output
     bool lastBlockSent() const noexcept { return lastSent_; }  // the last block (and its events) went into ring 0

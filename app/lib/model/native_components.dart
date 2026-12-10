@@ -230,6 +230,16 @@ class NativeComponentManager {
         status.loaded.add(id);
       } else {
         status.loadFailed[id] = loaded.error;
+        // An Isolated choice that can't load (an instrument or a note effect, which the isolated host doesn't run
+        // yet, or no host here) is not kept: the next pass asks again instead of failing on every run. Its error
+        // says why and names Trusted.
+        if (loadTrust == NativeComponentTrust.isolated) {
+          if (choice == NativeComponentTrust.isolated) trust.withdraw(id, fingerprint);
+          if (libraryKey != null && trust.decide(id, libraryKey) == NativeComponentTrust.isolated) {
+            trust.withdraw(id, libraryKey);
+          }
+          await trust.save();
+        }
       }
     }
     if (done > 0) onProgress?.call(done);

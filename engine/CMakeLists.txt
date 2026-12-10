@@ -896,6 +896,9 @@ if(CAW_PLUGIN_HOSTING)
     target_compile_definitions(caw_plugin_loader_tests PRIVATE
       "CAW_LOADER_FIXTURE=\"$<TARGET_FILE:caw_plugin_loader_fixture>\""
       "CAW_HOSTING_FIXTURE=\"$<TARGET_FILE:caw_clap_hosting_fixture>\"")
+    # caw_tests has the C API: a real .clap file loaded through caw_engine_load_plugin (foreign_registration_test.cpp).
+    add_dependencies(caw_tests caw_plugin_loader_fixture)
+    target_compile_definitions(caw_tests PRIVATE "CAW_LOADER_FIXTURE=\"$<TARGET_FILE:caw_plugin_loader_fixture>\"")
     # The reserved variant: the gain's id is ORG.CAW.loader.gain and making any instance aborts.
     add_library(caw_plugin_loader_reserved MODULE tests/plugin_loader_fixture.cpp)
     target_link_libraries(caw_plugin_loader_reserved PRIVATE caw_clap_headers)
