@@ -587,6 +587,15 @@ class Settings extends ChangeNotifier {
     return set.length != n;
   }
 
+  /// App settings' groups the user folded or opened (owner, 2026-12-10: "make things collapsible so you don't need to
+  /// see sections that you don't want to see"), by group name (`SettingsCard.name`): true folded, false open. A group
+  /// not here has its own default. UI state, `settings_folds` in settings.json, at most [maxSettingsFolds] groups.
+  final Map<String, bool> settingsFolds = {};
+  static const maxSettingsFolds = 128;
+
+  /// Whether App settings' group [group] is folded: the user's choice, else [byDefault].
+  bool settingsGroupFolded(String group, {bool byDefault = false}) => settingsFolds[group] ?? byDefault;
+
   /// Keeps [view] as project [id]'s, newest last, dropping the oldest past [maxProjectViews].
   void rememberProjectView(String id, ArrangeView view) {
     projectViews.remove(id);
@@ -866,6 +875,7 @@ class Settings extends ChangeNotifier {
         if (projectViews.isNotEmpty)
           'project_views': {for (final e in projectViews.entries) e.key: [e.value.zoom, e.value.left, e.value.top]},
         if (fxCollapsed.isNotEmpty) 'fx_collapsed': {for (final e in fxCollapsed.entries) e.key: e.value.toList()},
+        if (settingsFolds.isNotEmpty) 'settings_folds': {...settingsFolds},
         'left_handed': leftHanded,
       };
 
@@ -1076,6 +1086,12 @@ class Settings extends ChangeNotifier {
         if (e.key is! String || (e.key as String).length > 128 || e.value is! List) continue;
         final keys = {for (final k in (e.value as List).take(maxFxCollapsed)) if (k is String && k.length <= 300) k};
         if (keys.isNotEmpty) fxCollapsed[e.key as String] = keys;
+      }
+    }
+    if (j['settings_folds'] case final Map folds) {
+      settingsFolds.clear();
+      for (final e in folds.entries.take(maxSettingsFolds)) {
+        if (e.key case final String k when k.length <= 64 && e.value is bool) settingsFolds[k] = e.value as bool;
       }
     }
     keepAwake = pick(KeepAwake.values, j['keep_awake'], keepAwake);

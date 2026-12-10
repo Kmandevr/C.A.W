@@ -1,4 +1,4 @@
-// Settings › App › Updates (#244), a card: this version and the last check, Check now, the running update's progress
+// Settings › Privacy and updates › Updates (#244), a group: this version and the last check, Check now, the running update's progress
 // card, Update now with the release notes, the channel, automatic checks, prompts and automatic updates, and Install
 // another version (older ones too).
 import 'package:flutter/material.dart';
@@ -122,7 +122,6 @@ class UpdateSettings extends StatelessWidget {
             settingSwitch('about.updates.check', s.auto, s.setAuto),
             settingSwitch('about.updates.prompts', s.prompts, s.setPrompts,
                 subtitle: s.prompts ? null : 'Off: this row still shows an update when one is found'),
-          ], more: [
             _choiceRow(
               id: 'about.updates.channel',
               icon: Icons.alt_route,

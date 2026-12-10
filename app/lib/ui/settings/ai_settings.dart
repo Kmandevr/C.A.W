@@ -65,14 +65,15 @@ class AiSettings extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const KitRow(title: 'Where it listens'),
-                  KitSegmented<ConnectorBind>(
-                    key: const ValueKey('ai-listen'),
-                    value: s?.bind ?? ConnectorBind.localhost,
-                    choices: const [
+                  settingChoiceField<ConnectorBind>(
+                    const ValueKey('ai-listen'),
+                    'Where it listens',
+                    s?.bind ?? ConnectorBind.localhost,
+                    const [
                       (ConnectorBind.localhost, 'This device only'),
                       (ConnectorBind.lan, 'Local network'),
                     ],
-                    onChanged: c == null ? null : (v) => change((x) => x.bind = v),
+                    c == null ? null : (v) => change((x) => x.bind = v),
                   ),
                   const KitNote(lanWarning),
                 ],
@@ -100,11 +101,12 @@ class AiSettings extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   KitRow(title: 'Runs without asking', subtitle: (s?.autoAllow ?? AutoAllow.reads).label),
-                  KitSegmented<AutoAllow>(
-                    key: const ValueKey('ai-level'),
-                    value: s?.autoAllow ?? AutoAllow.reads,
-                    choices: [for (final a in AutoAllow.values) (a, levelShort(a))],
-                    onChanged: c == null ? null : (v) => change((x) => x.autoAllow = v),
+                  settingChoiceField<AutoAllow>(
+                    const ValueKey('ai-level'),
+                    'Runs without asking',
+                    s?.autoAllow ?? AutoAllow.reads,
+                    [for (final a in AutoAllow.values) (a, levelShort(a))],
+                    c == null ? null : (v) => change((x) => x.autoAllow = v),
                   ),
                   const SizedBox(height: 8),
                 ],

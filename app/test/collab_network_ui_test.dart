@@ -345,20 +345,23 @@ void main() {
     setUp(() => CollabFlag.debugOverride = true);
     tearDown(() => CollabFlag.debugOverride = null);
 
-    testWidgets('port opening, STUN and switching save through the link; More holds the rest', (tester) async {
+    testWidgets('port opening, STUN and switching save through the link; the folded group holds the rest', (tester) async {
       await pumpPhone(tester, SettingsPage(settings: Settings(), initial: SettingsSection.collab, collab: session));
       await tester.tap(find.byKey(const ValueKey('section-collab')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('card-collabNetwork')), findsOneWidget);
       await tapKey(tester, 'collab.portOpening');
       expect(link.settings.openRouterPort, isFalse);
-      await tester.tap(find.text('Never'));
+      // STUN is a choice field: a tap opens its list.
+      await tester.tap(find.byKey(const ValueKey('collab.stun')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Never').last);
       await tester.pumpAndSettle();
       expect(link.settings.stun, StunMode.off);
       await tapKey(tester, 'collab.autoSwitch');
       expect(link.settings.seamlessSwitching, isFalse);
       expect(find.byKey(const ValueKey('collab-relay-field')), findsNothing, reason: 'Advanced starts folded');
-      await tapKey(tester, 'more-collabNetwork');
+      await tapKey(tester, 'group-collabAdvanced');
       await typeInto(tester, 'collab-relay-field', 'relay.example.org:7000');
       await tapKey(tester, 'collab-relay-add');
       expect(link.settings.relays.single.key, 'relay.example.org:7000');

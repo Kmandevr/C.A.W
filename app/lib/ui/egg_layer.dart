@@ -118,7 +118,7 @@ class _EggLayerState extends State<EggLayer> {
         _after(parrotFlashTime, () => _flash = false);
       case EggKind.parrotUnlocked:
         unawaited(widget.settings.unlockParrot());
-        _say('Parrot found: it is in Settings › Appearance and feel › Theme.');
+        _say('Parrot found: it is in Settings › Look and feel › Theme.');
       case EggKind.caw:
         _caw();
     }

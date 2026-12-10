@@ -1,5 +1,5 @@
-// Settings › App › Performance (#244): the performance profile, the frame rate, keeping the screen awake, the RAM
-// budget, the Benchmark, and the engine's hardware profile and plan.
+// Settings › Performance (#244; its own section 2026-12-10): Profile and screen (the performance profile, the frame
+// rate, keeping the screen awake) and Memory and engine (the RAM budget, the Benchmark, the engine's hardware and plan).
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -23,7 +23,8 @@ class PerformanceSettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = deps.settings;
     final hw = deps.engineProfile, plan = deps.executionPlan;
-    return SettingsCardView(card: SettingsCard.performance, rows: [
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      SettingsCardView(card: SettingsCard.performance, rows: [
       settingDropdown<PerformanceMode>('performance.profile', s.performanceMode,
           [for (final m in PerformanceMode.values) (m, m.label)], (v) => s.update((x) => x.performanceMode = v),
           icon: Icons.speed, subtitle: s.performanceMode.description),
@@ -36,6 +37,8 @@ class PerformanceSettings extends StatelessWidget {
             KeepAwake.playing => 'The screen stays on while playing or recording',
             KeepAwake.always => 'The screen stays on while C.A.W is in front',
           }),
+      ]),
+      SettingsCardView(card: SettingsCard.engine, rows: [
       SettingRow(
         id: 'performance.memory',
         child: Padding(
@@ -55,7 +58,6 @@ class PerformanceSettings extends StatelessWidget {
       Builder(
           builder: (context) => settingAction('performance.benchmark',
               icon: Icons.insights, iconColor: Neon.violet, onTap: () => showBenchmark(context, host: deps.state))),
-    ], more: [
       // What the engine found and plans, in one row (#244 rework, 2026-12-10: the plan was its own row): for a
       // bug report or a question about why this device plays what it does.
       settingAction('performance.hardware',
@@ -68,6 +70,7 @@ class PerformanceSettings extends StatelessWidget {
                   'Plan: ${plan.workerThreads} worker(s) · ${plan.maxConcurrentJobs} concurrent job(s) · '
                   '${plan.preferredBatchFrames} preferred batch frames · '
                   '${plan.latencySensitive ? 'latency-sensitive' : 'throughput-oriented'}'),
+      ]),
     ]);
   }
 }
