@@ -1,6 +1,7 @@
 // Host-side CLAP adapter: loading a .clap, its minimal clap_host and one instance's lifecycle, parameters, state and process.
 #include "clap_plugin.h"
 
+#include "dlopen_held.h"
 #include "fp_environment.h"
 
 #include <clap/clap.h>
@@ -108,7 +109,8 @@ const char* clapErrorName(ClapError error) noexcept {
 
 // ---- The bundle
 
-std::shared_ptr<ClapBundle> ClapBundle::open(const std::string& path, ClapResult& result, const std::string& loadFrom) {
+std::shared_ptr<ClapBundle> ClapBundle::open(const std::string& path, ClapResult& result, const std::string& loadFrom,
+                                              int loadFd) {
     result = {};
     if (path.empty()) {
         result = fail(ClapError::InvalidArgument, "no path");
@@ -149,7 +151,8 @@ std::shared_ptr<ClapBundle> ClapBundle::open(const std::string& path, ClapResult
     const auto* entry = reinterpret_cast<const clap_plugin_entry_t*>(GetProcAddress(module, "clap_entry"));
 #else
     dlerror();
-    void* handle = dlopen(loadFrom.empty() ? bundle->path_.c_str() : loadFrom.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* handle = dlopenHeld(loadFrom.empty() ? bundle->path_.c_str() : loadFrom.c_str(), loadFrom.empty() ? -1 : loadFd,
+                              RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
         const char* detail = dlerror();
         result = fail(ClapError::LoadFailed, std::string("dlopen failed: ") + (detail ? detail : "unknown error"));

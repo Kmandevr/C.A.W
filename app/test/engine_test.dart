@@ -99,7 +99,7 @@ void main() {
     expect(blocked.errorCode, 1, reason: 'CAW_PLUGIN_ERROR_BLOCKED: ${blocked.error}');
     for (final format in PluginFormat.values) {
       for (final trust in [NativeComponentTrust.isolated, NativeComponentTrust.trusted]) {
-        final path = format == PluginFormat.clap ? '/not/there/missing.clap' : '/not/there/missing.vst3';
+        final path = '/not/there/missing.${format.name}';
         final r = await engine.loadPlugin(path, format: format, trust: trust);
         expect(r.ok, isFalse);
         expect(r.plugins, isEmpty);

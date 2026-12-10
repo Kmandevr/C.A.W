@@ -15,7 +15,7 @@
 #include "json.h"
 #include "plugin_loader.h"
 #include "project.h"
-#include "scan/sha256.h"
+#include "scan/plugin_scan.h"
 #include "test.h"
 #include "test_signal.h"
 
@@ -70,11 +70,8 @@ double worstAgainst(const std::vector<float>& tl, const std::vector<float>& tr, 
     return worst;
 }
 
-std::string fileSha256(const char* path) {
-    std::ifstream in(path, std::ios::binary);
-    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    return caw::scan::sha256Hex(bytes);
-}
+// A CLAP file's identity as the engine's scan gives it (scan/plugin_scan.h pluginIdentity), what the host checks.
+std::string clapIdentity(const char* path) { return caw::scan::scanPlugin(path, caw::scan::Kind::Clap).identity; }
 
 IsolatedModuleProcessor* lastLive() {
     const auto live = IsolatedModuleProcessor::liveForTest();
@@ -352,7 +349,7 @@ TEST(plugin_loader_isolated_refuses_a_file_whole_and_names_the_problem) {
         CHECK(error.find("SHA-256") != std::string::npos);
     }
     // Asked for a plug-in the file does not hold: refused by the host.
-    c.librarySha256 = fileSha256(CAW_LOADER_FIXTURE);
+    c.librarySha256 = clapIdentity(CAW_LOADER_FIXTURE);
     c.componentId = "org.example.caw-loader.missing";
     CHECK(!wrong.start(c, &error));
     CHECK(error.find("org.example.caw-loader.missing") != std::string::npos);

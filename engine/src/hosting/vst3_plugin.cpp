@@ -1,6 +1,7 @@
 // Host-side VST3 adapter: loading a module, its factory and classes, and one instance's lifecycle, parameters, state and process.
 #include "vst3_plugin.h"
 
+#include "dlopen_held.h"
 #include "fp_environment.h"
 #include "vst3_host_objects.h"
 
@@ -156,7 +157,7 @@ const char* vst3ErrorName(Vst3Error error) noexcept {
 // ---- The module
 
 std::shared_ptr<Vst3Module> Vst3Module::open(const std::string& binaryPath, Vst3Result& result,
-                                             const std::string& loadFrom) {
+                                             const std::string& loadFrom, int loadFd) {
     result = {};
     if (binaryPath.empty()) {
         result = fail(Vst3Error::InvalidArgument, "no path");
@@ -215,7 +216,8 @@ std::shared_ptr<Vst3Module> Vst3Module::open(const std::string& binaryPath, Vst3
         }
 #else
         dlerror();
-        void* handle = dlopen(loadFrom.empty() ? module->path_.c_str() : loadFrom.c_str(), RTLD_NOW | RTLD_LOCAL);
+        void* handle = dlopenHeld(loadFrom.empty() ? module->path_.c_str() : loadFrom.c_str(),
+                                  loadFrom.empty() ? -1 : loadFd, RTLD_NOW | RTLD_LOCAL);
         if (!handle) {
             const char* detail = dlerror();
             result = fail(Vst3Error::LoadFailed, std::string("dlopen failed: ") + (detail ? detail : "unknown error"));

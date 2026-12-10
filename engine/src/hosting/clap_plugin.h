@@ -237,9 +237,10 @@ class ClapBundle {
 public:
     // On Linux and Windows a .clap is the shared library itself; a macOS bundle directory is not read (refused).
     // `loadFrom`, when given, is what the system loader opens instead of `path` (the plug-in loader's
-    // /proc/self/fd/N for a file it holds open since its scan); `path` is still checked and given to init.
+    // /proc/self/fd/N for a file it holds open since its scan); `path` is still checked and given to init. `loadFd`,
+    // the held file's descriptor, is what Android loads from (dlopenHeld).
     static std::shared_ptr<ClapBundle> open(const std::string& path, ClapResult& result,
-                                            const std::string& loadFrom = {});
+                                            const std::string& loadFrom = {}, int loadFd = -1);
     ~ClapBundle();
     ClapBundle(const ClapBundle&) = delete;
     ClapBundle& operator=(const ClapBundle&) = delete;

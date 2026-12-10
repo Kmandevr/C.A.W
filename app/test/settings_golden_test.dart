@@ -1,5 +1,5 @@
-// Golden tests of Settings (#244): the section list and the Sound page's glass cards at phone size (with a More fold
-// open), and the two panes on a desktop.
+// Golden tests of App settings on the control kit (#244; 2026-12-10): the section list, and two representative
+// sections (Sound, its devices' More fold open; Editing) at phone size and in the desktop's two panes.
 import 'package:caw/model/settings.dart';
 import 'package:caw/ui/settings/settings_page.dart';
 import 'package:caw/ui/settings/settings_registry.dart';
@@ -27,5 +27,20 @@ void main() {
     await pumpGolden(
         tester, SettingsPage(settings: Settings(), initial: SettingsSection.editing), goldenSizes['desktop']!);
     await expectLater(goldenScreen, matchesGoldenFile('goldens/settings_desktop.png'));
+  });
+
+  testWidgets('settings Editing page, phone', (tester) async {
+    await pumpGolden(tester, SettingsPage(settings: Settings()), goldenSizes['phone']!);
+    await tester.tap(find.text('Editing'));
+    await tester.pumpAndSettle();
+    await expectLater(goldenScreen, matchesGoldenFile('goldens/settings_editing_phone.png'));
+  });
+
+  testWidgets('settings list and Sound page, desktop', (tester) async {
+    await pumpGolden(
+        tester, SettingsPage(settings: Settings(), initial: SettingsSection.sound), goldenSizes['desktop']!);
+    await tester.tap(find.byKey(const ValueKey('more-devices')));
+    await tester.pumpAndSettle();
+    await expectLater(goldenScreen, matchesGoldenFile('goldens/settings_sound_desktop.png'));
   });
 }

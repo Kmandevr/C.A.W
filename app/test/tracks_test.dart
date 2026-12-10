@@ -85,8 +85,8 @@ void main() {
     s.ready = true;
     s.starting = false;
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: ArrangerScreen(state: s))));
-    await tester.ensureVisible(find.byTooltip('Settings')); // the phone's toolbar scrolls sideways
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.ensureVisible(find.byTooltip('Project settings')); // the phone's toolbar scrolls sideways
+    await tester.tap(find.byTooltip('Project settings'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     // In the settings (the Tempo and timing row sums it up), and as the ruler's flag at bar 1 (a meter other than 4/4

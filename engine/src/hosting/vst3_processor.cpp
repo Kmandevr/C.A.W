@@ -107,11 +107,16 @@ bool Vst3Processor::start(double sampleRate, uint32_t maxFrames) noexcept {
     return active_;
 }
 
-bool Vst3Processor::idle() noexcept {
-    plugin_->idle();
-    serviceRestart();
-    return refreshLatency();
+void Vst3Processor::pluginIdle() noexcept {
+    try {
+        plugin_->idle();
+    } catch (...) {
+    }
 }
+
+uint32_t Vst3Processor::currentLatency() const noexcept { return plugin_->active() ? plugin_->latency() : 0; }
+
+bool Vst3Processor::askedForMore() noexcept { return plugin_->takeRequests().restartFlags != 0; }
 
 bool Vst3Processor::runnable(const Vst3Plugin& plugin, std::string& why) const {
     const auto& outs = plugin.audioOutputs();

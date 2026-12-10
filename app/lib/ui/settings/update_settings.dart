@@ -8,9 +8,11 @@ import 'package:caw_services/updates/releases.dart';
 import '../../model/updates/update_service.dart';
 import '../motion.dart';
 import '../theme.dart';
+import '../tokens.dart';
 import '../updates/update_flow.dart';
 import '../updates/update_progress.dart';
 import 'settings_registry.dart';
+import '../kit/controls.dart';
 import 'settings_widgets.dart';
 
 /// The privacy line under the Updates row (owner, 2026-11-12: say it plainly).
@@ -60,10 +62,10 @@ class UpdateSettings extends StatelessWidget {
                         Text(status, key: const ValueKey('update-status'), style: dim),
                       ]),
                     ),
-                    TextButton(
+                    KitButton(
                       key: const ValueKey('update-check-now'),
                       onPressed: s.checking || task.busy ? null : s.check,
-                      child: const Text('Check now'),
+                      label: 'Check now',
                     ),
                   ]),
                   const SizedBox(height: 4),
@@ -99,15 +101,16 @@ class UpdateSettings extends StatelessWidget {
                               const SizedBox(height: 6),
                               Wrap(spacing: 8, runSpacing: 4, children: [
                                 // While an update runs, disabled and saying what runs ("Downloading 24%").
-                                FilledButton(
+                                KitButton(
                                   key: const ValueKey('update-now-settings'),
+                                  tone: KitTone.primary,
                                   onPressed: task.canStart ? () => startUpdate(context, s, offer, state: state) : null,
-                                  child: Text(task.canStart ? 'Update now' : task.shortLabel),
+                                  label: task.canStart ? 'Update now' : task.shortLabel,
                                 ),
-                                TextButton(
+                                KitButton(
                                   key: const ValueKey('update-copy-link'),
                                   onPressed: () => copyDownloadLink(context, offer),
-                                  child: const Text('Copy download link'),
+                                  label: 'Copy download link',
                                 ),
                               ]),
                             ]),
@@ -126,16 +129,13 @@ class UpdateSettings extends StatelessWidget {
               title: 'Update channel',
               note: Text(s.channel.description,
                   style: TextStyle(color: s.channel == UpdateChannel.everyChange ? Neon.pink : Neon.dim, fontSize: 12)),
-              choice: DropdownButton<UpdateChannel>(
+              choice: KitValueField.choice(
                 key: const ValueKey('update-channel'),
-                value: s.channel,
-                isExpanded: true,
-                items: [
-                  for (final c in UpdateChannel.values) DropdownMenuItem(value: c, child: Text(c.label)),
-                ],
-                onChanged: (c) {
-                  if (c != null) s.setChannel(c);
-                },
+                label: 'Update channel',
+                options: [for (final c in UpdateChannel.values) c.label],
+                index: s.channel.index,
+                onChanged: (_) {},
+                onChangeEnd: (i) => s.setChannel(UpdateChannel.values[i.round()]),
               ),
             ),
             if (s.channel == UpdateChannel.stable)
@@ -145,16 +145,13 @@ class UpdateSettings extends StatelessWidget {
                 title: 'Automatic updates',
                 note: Text('${s.autoLevel.description} Never an older version, and never while playing, recording or '
                     'rendering.', style: dim),
-                choice: DropdownButton<AutoUpdateLevel>(
+                choice: KitValueField.choice(
                   key: const ValueKey('update-auto-level'),
-                  value: s.autoLevel,
-                  isExpanded: true,
-                  items: [
-                    for (final l in AutoUpdateLevel.values) DropdownMenuItem(value: l, child: Text(l.label)),
-                  ],
-                  onChanged: (l) {
-                    if (l != null) s.setAutoLevel(l);
-                  },
+                  label: 'Automatic updates',
+                  options: [for (final l in AutoUpdateLevel.values) l.label],
+                  index: s.autoLevel.index,
+                  onChanged: (_) {},
+                  onChangeEnd: (i) => s.setAutoLevel(AutoUpdateLevel.values[i.round()]),
                 ),
               )
             else
@@ -171,19 +168,21 @@ class UpdateSettings extends StatelessWidget {
 }
 
 /// A setting with a choice under its title (full width, so long choices fit a 360 dp phone) and a note.
+/// A row of a choice field (its caption is [title]) with [note] under it, as Settings' own choice rows.
 Widget _choiceRow({required String id, required IconData icon, required String title, required Widget note, required Widget choice}) =>
     SettingRow(
       id: id,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+        padding: const EdgeInsets.fromLTRB(Space.s, Space.xs, Space.s, Space.s),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Padding(padding: const EdgeInsets.only(top: 2), child: Icon(icon, color: Neon.blue, size: 20)),
-          const SizedBox(width: 16),
+          Padding(padding: const EdgeInsets.only(top: 19), child: Icon(icon, color: Neon.dim, size: 20)),
+          const SizedBox(width: Space.m),
           Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Text(title),
-              choice,
-              note,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: settingFieldMaxWidth),
+                  child: SizedBox(width: double.infinity, child: choice)),
+              Padding(padding: const EdgeInsets.only(top: Space.xs), child: note),
             ]),
           ),
         ]),

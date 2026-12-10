@@ -16,9 +16,9 @@ const char* verdictId(Verdict v) noexcept;
 // warn, except a structurally unsafe file, which blocks (the third-party profile, below).
 enum class Host : uint8_t { Component, Plugin };
 
-// What is being scanned: a C.A.W component, or a third-party CLAP or VST3 plug-in. Absent means component.
-enum class Kind : uint8_t { Component, Clap, Vst3 };
-const char* kindId(Kind k) noexcept;                     // "component", "clap", "vst3"
+// What is being scanned: a C.A.W component, or a third-party CLAP, VST3 or LV2 plug-in. Absent means component.
+enum class Kind : uint8_t { Component, Clap, Vst3, Lv2 };
+const char* kindId(Kind k) noexcept;                     // "component", "clap", "vst3", "lv2"
 bool kindFromId(std::string_view id, Kind& out) noexcept;  // the reverse; false for anything else
 
 // The binary format and architecture this build of C.A.W can load (ELF64 on Linux and Android, PE32+ on
@@ -35,7 +35,7 @@ struct PolicyInput {
     // declaration section loads with its undeclared capabilities as warnings. Never for a malformed file,
     // invalid or tampered declarations, or a binary that has a section.
     bool legacyGrace = false;
-    Kind kind = Kind::Component;  // reported in the JSON; Clap and Vst3 go with Host::Plugin
+    Kind kind = Kind::Component;  // reported in the JSON; Clap, Vst3 and Lv2 go with Host::Plugin
     // For a plug-in: the format and architecture it must be to load here (Format::Unknown: not checked). A file
     // for another platform is blocked as wrong_platform.
     Format requireFormat = Format::Unknown;

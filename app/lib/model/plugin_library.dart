@@ -38,7 +38,11 @@ class PluginEntry {
   /// Unique among the rows, and its favourites key.
   String get key => componentId == null ? pluginFileKey(file.path) : pluginKey(componentId!);
 
-  String get formatLabel => file.format == PluginFormat.clap ? 'CLAP' : 'VST3';
+  String get formatLabel => switch (file.format) {
+        PluginFormat.clap => 'CLAP',
+        PluginFormat.vst3 => 'VST3',
+        PluginFormat.lv2 => 'LV2',
+      };
 
   /// The one-line description under the name, as a built-in's.
   String get description => componentId == null
@@ -76,8 +80,8 @@ class PluginLibrary {
   final PluginCache cache;
   final NativeTrustStore? trust;
 
-  /// Where to look: (CLAP folders, VST3 folders); null: nowhere (tests set [files]).
-  final Future<(List<String>, List<String>)> Function()? roots;
+  /// Where to look, per format; null: nowhere (tests set [files]).
+  final Future<PluginRoots> Function()? roots;
 
   /// The plug-in files found by the last [refresh].
   List<PluginFile> files = const [];
@@ -133,8 +137,7 @@ class PluginLibrary {
         await ready();
         final r = roots;
         if (r == null || _disposed) return;
-        final (clap, vst3) = await r();
-        final found = await _discoverOffThread(clap, vst3, Platform.isWindows);
+        final found = await _discoverOffThread(await r(), Platform.isWindows);
         if (!_disposed) files = found;
       } finally {
         _listed = DateTime.now();
@@ -224,7 +227,7 @@ class PluginLibrary {
   }
 
   static PluginLoadResult _answer(List<CachedPlugin> plugins) => PluginLoadResult(ok: true, plugins: [
-        for (final p in plugins) LoadedPlugin(id: p.id, name: p.name, role: p.role, format: ''),
+        for (final p in plugins) LoadedPlugin(id: p.id, name: p.name, vendor: p.vendor, role: p.role, format: ''),
       ]);
 
   Future<PluginLoadResult> _loadOnce(PluginFile file, NativeComponentTrust choice, String sha256) async {
@@ -257,7 +260,8 @@ class PluginLibrary {
     final plugins = [
       for (final p in r.plugins)
         if (p.id.isNotEmpty)
-          CachedPlugin(id: p.id, name: cleanPluginText(p.name), role: cleanPluginText(p.role, max: 32),
+          CachedPlugin(id: p.id, name: cleanPluginText(p.name), vendor: cleanPluginText(p.vendor),
+              role: cleanPluginText(p.role, max: 32),
               instrument: p.role == 'instrument'),
     ];
     _register(file, choice, plugins, sha256.isNotEmpty ? sha256 : r.sha256);
@@ -306,8 +310,8 @@ class PluginLibrary {
 }
 
 // The folder walk on a helper isolate (a top-level function, so nothing of the library is sent with it).
-Future<List<PluginFile>> _discoverOffThread(List<String> clap, List<String> vst3, bool windows) =>
-    Isolate.run(() => discoverPluginFiles(clapRoots: clap, vst3Roots: vst3, windows: windows));
+Future<List<PluginFile>> _discoverOffThread(PluginRoots roots, bool windows) => Isolate.run(() =>
+    discoverPluginFiles(clapRoots: roots.clap, vst3Roots: roots.vst3, lv2Roots: roots.lv2, windows: windows));
 
 /// CAW_PLUGIN_ERROR_ALREADY_LOADED (caw.h): the engine has this file loaded already.
 const cawPluginErrorAlreadyLoaded = 16;

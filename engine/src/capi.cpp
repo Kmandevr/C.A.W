@@ -151,14 +151,16 @@ char* caw_engine_scan_component(CawEngine*, const char* library_path, const char
     using namespace caw::scan;
     if (!library_path) return dup(scanErrorJson("missing library path"));
     const uint32_t clap = static_cast<uint32_t>(CAW_SCAN_CLAP), vst3 = static_cast<uint32_t>(CAW_SCAN_VST3),
-                   grace = static_cast<uint32_t>(CAW_LOAD_LEGACY_GRACE);
-    if (flags & ~(grace | clap | vst3)) return dup(scanErrorJson("unknown scan flags"));
-    if ((flags & clap) && (flags & vst3)) return dup(scanErrorJson("a plug-in is CLAP or VST3, not both"));
-    if (flags & (clap | vst3)) {
-        // A third-party plug-in: its .clap file or .vst3 bundle, held to the third-party profile.
+                   lv2 = static_cast<uint32_t>(CAW_SCAN_LV2), grace = static_cast<uint32_t>(CAW_LOAD_LEGACY_GRACE);
+    if (flags & ~(grace | clap | vst3 | lv2)) return dup(scanErrorJson("unknown scan flags"));
+    const uint32_t formats = flags & (clap | vst3 | lv2);
+    if (formats & (formats - 1)) return dup(scanErrorJson("a plug-in is CLAP, VST3 or LV2, only one"));
+    if (formats) {
+        // A third-party plug-in: its .clap file, .vst3 bundle or .lv2 bundle, held to the third-party profile.
         if ((flags & grace) || (expected_component_id && *expected_component_id))
             return dup(scanErrorJson("the legacy grace and a component id are for C.A.W components only"));
-        return dup(pluginScanJson(scanPlugin(library_path, (flags & clap) ? Kind::Clap : Kind::Vst3)));
+        const Kind kind = formats == clap ? Kind::Clap : formats == vst3 ? Kind::Vst3 : Kind::Lv2;
+        return dup(pluginScanJson(scanPlugin(library_path, kind)));
     }
     const FileScan scanned = scanFile(library_path, expected_component_id ? expected_component_id : "");
     if (!scanned.ok) return dup(scanErrorJson(scanned.error));
@@ -198,10 +200,10 @@ int32_t caw_engine_withhold_component(CawEngine* e, const char* component_id) tr
 }
 
 namespace {
-// The plug-in format flag (exactly one of CAW_SCAN_CLAP and CAW_SCAN_VST3); false for anything else.
-bool pluginFormat(uint32_t flags, bool& vst3) {
-    vst3 = flags == static_cast<uint32_t>(CAW_SCAN_VST3);
-    return vst3 || flags == static_cast<uint32_t>(CAW_SCAN_CLAP);
+constexpr const char* kNameFormat = "name the plug-in format: CAW_SCAN_CLAP, CAW_SCAN_VST3 or CAW_SCAN_LV2";
+// The plug-in format flag: exactly one of CAW_SCAN_CLAP, CAW_SCAN_VST3 and CAW_SCAN_LV2.
+bool pluginFormat(uint32_t flags) {
+    return flags == CAW_SCAN_CLAP || flags == CAW_SCAN_VST3 || flags == CAW_SCAN_LV2;
 }
 std::string pluginError(int code, const char* message, const char* tail) {
     return std::string("{\"ok\":false,\"error\":\"") + message + "\",\"errorCode\":" + std::to_string(code) + tail + "}";
@@ -209,8 +211,7 @@ std::string pluginError(int code, const char* message, const char* tail) {
 }  // namespace
 
 char* caw_engine_scan_plugin(CawEngine* e, const char* path, uint32_t flags) try {
-    bool vst3 = false;
-    if (!pluginFormat(flags, vst3)) return dup(caw::scan::scanErrorJson("name the plug-in format: CAW_SCAN_CLAP or CAW_SCAN_VST3"));
+    if (!pluginFormat(flags)) return dup(caw::scan::scanErrorJson(kNameFormat));
     return caw_engine_scan_component(e, path, nullptr, flags);
 } catch (...) {
     return dup(caw::scan::scanErrorJson("the scan failed"));
@@ -224,9 +225,7 @@ char* caw_engine_load_plugin_expect(CawEngine* e, const char* path, int32_t trus
                                     const char* expected_sha256) try {
     const char* const tail = ",\"sha256\":\"\",\"scan_verdict\":\"\",\"plugins\":[],\"skipped\":[]";
     if (!e || !e->engine || !path) return dup(pluginError(CAW_PLUGIN_ERROR_INVALID_ARGUMENT, "missing engine or plug-in path", tail));
-    bool vst3 = false;
-    if (!pluginFormat(flags, vst3))
-        return dup(pluginError(CAW_PLUGIN_ERROR_INVALID_ARGUMENT, "name the plug-in format: CAW_SCAN_CLAP or CAW_SCAN_VST3", tail));
+    if (!pluginFormat(flags)) return dup(pluginError(CAW_PLUGIN_ERROR_INVALID_ARGUMENT, kNameFormat, tail));
     caw::NativeModuleTrust trust;
     switch (trust_level) {
         case CAW_NATIVE_TRUST_BLOCKED: trust = caw::NativeModuleTrust::Blocked; break;
@@ -236,7 +235,10 @@ char* caw_engine_load_plugin_expect(CawEngine* e, const char* path, int32_t trus
     }
 #if CAW_PLUGIN_LOADER
     if (!e->plugins) return dup(pluginError(CAW_PLUGIN_ERROR_UNAVAILABLE, "plug-in hosting is not available", tail));
-    return dup(caw::pluginLoadJson(e->plugins->load(path, vst3 ? caw::PluginFormat::Vst3 : caw::PluginFormat::Clap, trust,
+    const caw::PluginFormat format = flags == CAW_SCAN_CLAP   ? caw::PluginFormat::Clap
+                                     : flags == CAW_SCAN_VST3 ? caw::PluginFormat::Vst3
+                                                              : caw::PluginFormat::Lv2;
+    return dup(caw::pluginLoadJson(e->plugins->load(path, format, trust,
                                                     expected_sha256 ? std::string(expected_sha256) : std::string())));
 #else
     (void)trust;

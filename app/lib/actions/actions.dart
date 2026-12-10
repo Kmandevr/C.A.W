@@ -22,7 +22,7 @@ enum Area {
   mixer('mixer', 'Mixer'),
   files('files', 'Files'),
   tabs('tabs', 'Build tabs'),
-  settings('settings', 'Settings'),
+  settings('settings', 'App settings'),
   page('page', 'Pages and panels'),
   menu('menus', 'Menus and sheets'),
   video('video', 'Music video editor');

@@ -64,20 +64,24 @@ class NativeComponentLoadResult {
       );
 }
 
-/// A third-party plug-in file's format (API 57): a `.clap` file or a `.vst3` bundle folder.
+/// A third-party plug-in file's format (API 57): a `.clap` file, a `.vst3` bundle folder or an `.lv2` bundle folder
+/// (API 61).
 enum PluginFormat {
   clap(cawScanClap),
-  vst3(cawScanVst3);
+  vst3(cawScanVst3),
+  lv2(cawScanLv2);
 
   const PluginFormat(this.nativeFlag);
   final int nativeFlag;
 }
 
-/// One plug-in a loaded file registered: its component id (a CLAP plug-in's own id, "vst3." and a VST3 class id),
-/// name, role ("instrument", "effect", "analyzer", "utility"), format and latency in frames.
+/// One plug-in a loaded file registered: its component id (a CLAP plug-in's own id, "vst3." and a VST3 class id,
+/// "lv2." and an LV2 URI), name, vendor (API 61; '' when the plug-in names none), role ("instrument", "effect",
+/// "analyzer", "utility"), format and latency in frames.
 class LoadedPlugin {
-  const LoadedPlugin({required this.id, required this.name, required this.role, required this.format, this.latency = 0});
-  final String id, name, role, format;
+  const LoadedPlugin({required this.id, required this.name, this.vendor = '', required this.role, required this.format,
+      this.latency = 0});
+  final String id, name, vendor, role, format;
   final int latency;
 }
 
@@ -103,6 +107,7 @@ class PluginLoadResult {
             LoadedPlugin(
               id: p['id'] is String ? p['id'] as String : '',
               name: p['name'] is String ? p['name'] as String : '',
+              vendor: p['vendor'] is String ? p['vendor'] as String : '',
               role: p['role'] is String ? p['role'] as String : '',
               format: p['format'] is String ? p['format'] as String : '',
               latency: (p['latency'] as num?)?.toInt() ?? 0,

@@ -7,7 +7,9 @@ import 'package:flutter/material.dart';
 import '../../model/settings.dart';
 import '../benchmark/benchmark_screen.dart';
 import '../frame_rate.dart';
+import '../kit/controls.dart';
 import '../theme.dart';
+import '../tokens.dart';
 import 'ram_budget.dart';
 import 'settings_deps.dart';
 import 'settings_registry.dart';
@@ -36,33 +38,34 @@ class PerformanceSettings extends StatelessWidget {
           }),
       SettingRow(
         id: 'performance.memory',
-        child: ListTile(
-          dense: true,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-          leading: const Icon(Icons.memory, color: Neon.blue, size: 20),
-          title: const Text('RAM budget'),
-          subtitle: Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: RamBudgetEditor(settings: s, deviceMiB: hw?.memoryBudgetMiB),
-          ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(Space.s, 0, Space.s, Space.s),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            KitRow(
+                title: settingEntry('performance.memory')!.title,
+                subtitle: settingEntry('performance.memory')!.description,
+                icon: Icons.memory),
+            Padding(
+              padding: const EdgeInsets.only(left: 20 + Space.m),
+              child: RamBudgetEditor(settings: s, deviceMiB: hw?.memoryBudgetMiB),
+            ),
+          ]),
         ),
       ),
       Builder(
           builder: (context) => settingAction('performance.benchmark',
               icon: Icons.insights, iconColor: Neon.violet, onTap: () => showBenchmark(context, host: deps.state))),
     ], more: [
+      // What the engine found and plans, in one row (#244 rework, 2026-12-10: the plan was its own row): for a
+      // bug report or a question about why this device plays what it does.
       settingAction('performance.hardware',
-          icon: Icons.memory, iconColor: Neon.green,
-          subtitle: hw == null
+          icon: Icons.memory,
+          subtitle: hw == null || plan == null
               ? 'Unavailable: the native engine did not load'
               : '${hw.logicalCores} logical cores · ${hw.memoryBudgetMiB} MiB work budget · '
                   'SIMD ${hw.supportsSimd ? 'available' : 'unavailable'} · '
-                  'GPU compute ${hw.supportsGpuCompute ? 'available' : 'unavailable'}'),
-      settingAction('performance.plan',
-          icon: Icons.tune,
-          subtitle: plan == null
-              ? 'Unavailable: the native engine did not load'
-              : '${plan.workerThreads} worker(s) · ${plan.maxConcurrentJobs} concurrent job(s) · '
+                  'GPU compute ${hw.supportsGpuCompute ? 'available' : 'unavailable'}. '
+                  'Plan: ${plan.workerThreads} worker(s) · ${plan.maxConcurrentJobs} concurrent job(s) · '
                   '${plan.preferredBatchFrames} preferred batch frames · '
                   '${plan.latencySensitive ? 'latency-sensitive' : 'throughput-oriented'}'),
     ]);

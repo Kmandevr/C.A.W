@@ -4,16 +4,17 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
-const int cawApiVersion = 60;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
+const int cawApiVersion = 61;  // must equal CAW_API_VERSION in engine/include/caw.h (checked by scripts/number-lists.js and a test)
 
 /// caw_engine_load_component_ex and caw_engine_scan_component flags (caw.h, API 37).
 const int cawLoadLegacyGrace = 1;
 const int cawScanPlugin = 2;
 
 /// The plug-in format flag of caw_engine_scan_plugin and caw_engine_load_plugin (API 57): CAW_SCAN_CLAP (the .clap
-/// file) or CAW_SCAN_VST3 (the .vst3 bundle folder).
+/// file), CAW_SCAN_VST3 (the .vst3 bundle folder) or CAW_SCAN_LV2 (the .lv2 bundle folder, API 61).
 const int cawScanClap = 2;
 const int cawScanVst3 = 4;
+const int cawScanLv2 = 8;
 
 /// The load error code of a component the pre-load scan blocked (CAW_LOAD_ERROR_SCAN_BLOCKED).
 const int cawLoadErrorScanBlocked = 11;

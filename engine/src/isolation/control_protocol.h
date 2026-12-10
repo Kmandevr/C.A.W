@@ -20,23 +20,30 @@
 namespace caw::isolation {
 
 inline constexpr uint32_t kControlMagic = 0x43574143u;  // "CAWC" in little-endian byte order
-inline constexpr uint16_t kControlVersion = 4;  // 2: Describe, the state requests, SetParameters, Reply bodies;
+inline constexpr uint16_t kControlVersion = 5;  // 2: Describe, the state requests, SetParameters, Reply bodies;
                                                 // 3: Load carries the scanned file's SHA-256;
                                                 // 4: Load carries the file's format and a rate; List (plug-in
-                                                // files); Latency
+                                                // files); Latency; 5: LoadFormat::Lv2, List carries a vendor,
+                                                // Load carries flags (kLoadOffline)
 inline constexpr std::size_t kControlHeaderBytes = 16;
 inline constexpr uint32_t kMaxControlPayload = 65536;
 inline constexpr std::size_t kMaxControlPath = 2048;  // a component file's path, in bytes
 inline constexpr std::size_t kMaxControlId = 256;     // a component id, in bytes
 inline constexpr std::size_t kMaxControlSha256 = 64;  // a SHA-256 in hex
 
-// What a Load or List names: a C.A.W component library, or a third-party CLAP or VST3 file (CAW_PLUGIN_HOSTING).
-enum class LoadFormat : uint32_t { Component = 0, Clap = 1, Vst3 = 2 };
+// What a Load or List names: a C.A.W component library, or a third-party CLAP or VST3 file or LV2 bundle
+// (CAW_PLUGIN_HOSTING).
+enum class LoadFormat : uint32_t { Component = 0, Clap = 1, Vst3 = 2, Lv2 = 3 };
+
+// Load's flags. kLoadOffline: an offline render's host (export, stems): a plug-in's instance does at once the work a
+// format would hand to another thread (an LV2 worker's, HostedInstance::runOffline), so the render does not depend on
+// timing. Any other bit is refused (BadMessage).
+inline constexpr uint32_t kLoadOffline = 1u;
 
 enum class ControlType : uint16_t {
     Hello = 1,      // engine: u16 version | reply value: the host's process id
     // engine: string path, string component id, string SHA-256 (64 lowercase hex digits the engine's scan gave, or
-    // empty), u32 format (LoadFormat), f64 sample rate, u32 max frames. With a SHA-256 the host refuses a file whose
+    // empty), u32 format (LoadFormat), f64 sample rate, u32 max frames, u32 flags (kLoadOffline). With a SHA-256 the host refuses a file whose
     // own scan (before it is opened) gives another: LoadFailed. A plug-in (Clap, Vst3) is scanned, checked and opened
     // as the plug-in loader's Trusted path does (plugin_loader.h, PluginFile), its instance made and activated once at
     // the rate and frames to learn its latency (the description's), then deactivated; one that takes notes or MIDI is
@@ -139,6 +146,7 @@ inline constexpr uint32_t kMaxListedSkipped = 64;
 struct ListedPlugin {
     std::string id;    // at most kMaxControlId bytes, never empty
     std::string name;  // at most kMaxDescribedName bytes
+    std::string vendor = {};  // at most kMaxDescribedName bytes; may be empty
     bool operator==(const ListedPlugin&) const = default;
 };
 
@@ -222,7 +230,7 @@ bool encodeDescribePage(const IsolatedDescriptor& d, uint32_t first, ControlWrit
 // over.
 bool decodeDescribePage(ControlReader& r, uint32_t first, IsolatedDescriptor* header, uint32_t* totalParameters,
                         std::vector<DescribedParameter>* params, std::string* error);
-// A List Reply's body: u32 count, then each plug-in's id and name; u32 count, then each skipped reason (at most
+// A List Reply's body: u32 count, then each plug-in's id, name and vendor; u32 count, then each skipped reason (at most
 // kMaxReplyText bytes each). False when a list is over its limit, an id empty or over kMaxControlId, or the whole
 // over kMaxReplyBody (names and reasons are made safe and cut here, ids never: a long id is the caller's to skip).
 bool encodeList(const std::vector<ListedPlugin>& plugins, const std::vector<std::string>& skipped, ControlWriter* w);

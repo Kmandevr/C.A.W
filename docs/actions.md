@@ -2,7 +2,7 @@
 title: Actions, keys and macros
 summary: Implemented action routing, macros, keymap persistence and configurable toolbars, plus clearly identified UI gaps.
 covers: [app/lib/actions/, app/lib/ui/key_router.dart, app/lib/ui/key_bindings.dart, app/lib/ui/pattern_editor.dart, app/lib/ui/pattern_editor/, app/lib/ui/touch_quick_actions.dart]
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 # Actions, keys and macros
@@ -18,7 +18,7 @@ updated: 2026-12-09
   - show the current key bindings for each action; **Edit keys** opens the key bindings editor
   - run the action
   - It also serves as the shortcut overlay the [UI design](ui.md#keyboard-pc) asked for.
-- **The key bindings editor** (owner, 2026-11-05; `lib/ui/key_bindings.dart`), from Settings → Key bindings, the action list's **Edit keys**, or the `view.keys` action (no default key):
+- **The key bindings editor** (owner, 2026-11-05; `lib/ui/key_bindings.dart`), from App settings → Key bindings, the action list's **Edit keys**, or the `view.keys` action (no default key):
   - search every action and see its keys; a pencil marks one changed from the default
   - give an action a key by pressing it (each press adds a chord, up to three, so `G G` works; holding a key counts once; Cmd is Ctrl on macOS, as the router reads it) or by typing it (`Ctrl+Shift+K`), for phones. Typed keys are read as the keyboard sends them: `Shift+/` is `?`, and Shift with a plain digit is refused
   - a plain digit first is refused: it is always a count (`3D`)
@@ -54,7 +54,7 @@ macro "Run of four"
   roll.notes.up
 ```
 
-- **Phone without a keyboard:** the Quick Actions strip is available in Sounds, Tracks and Export when Settings → Motion and feel → Quick actions bar is on; it is off by default (owner, 2026-11-04: not very useful yet). The tune control lets you add actions or macros, remove them, reorder them and restore defaults. The piano roll keeps its own dedicated toolbar. Buttons dispatch through the action registry; they do not simulate key presses. Vim remains a physical-keyboard feature.
+- **Phone without a keyboard:** the Quick Actions strip is available in Sounds, Tracks and Export when App settings → Appearance and feel → Quick actions bar is on; it is off by default (owner, 2026-11-04: not very useful yet). The tune control lets you add actions or macros, remove them, reorder them and restore defaults. The piano roll keeps its own dedicated toolbar. Buttons dispatch through the action registry; they do not simulate key presses. Vim remains a physical-keyboard feature.
 
 ## Vim-style control
 
@@ -178,7 +178,7 @@ Grid and view:
 | Switch piano roll / drum grid | G |
 | Zoom in / out / fit the pattern, gliding there (also Ctrl + wheel, at once; Ctrl + Shift + wheel for the row height) | Ctrl+= / Ctrl+- / F |
 | Show velocity lane / extras lanes | Alt+V / Alt+X (Ctrl+1/2/3 always switch areas, owner) |
-| Hear notes on / off | ⋮ menu (no default key) |
+| Hear notes on / off (a tapped-in note plays its own length; a held or dragged one sounds until let go) | ⋮ menu (no default key) |
 
 Generators (buttons; no default keys):
 
@@ -242,7 +242,7 @@ The whole app works from the keyboard (owner, 2026-11-11, [decisions](decisions.
 | Mixer (`mixer`) | ← → / A D strips, ↑ ↓ (W up; S is solo) level, pan and sends, + − change, Home the default (0 dB, centre), M mute, S solo |
 | Files (`files`) | arrows / WASD move the selection (a row of the grid up and down), Enter opens, F2 renames, Delete deletes after asking |
 | Build tabs (`tabs`) | ← → / A D switch tabs, Enter opens the tab and goes to its editor, Delete or Ctrl+W closes it |
-| Settings (`settings`) | ↑ ↓ / W S rows, Space toggles or presses, → / D a switch on or a slider up, ← / A off or down |
+| App settings (`settings`) | ↑ ↓ / W S rows, Space toggles or presses, → / D a switch row on, ← / A off; a focused value field takes the arrows itself (step up and down, Shift fine) |
 | Pages and panels (`page`: Build tool pages and the plug-in page's steps, Files' folders and inspector) | arrows / WASD move between controls in reading order, Space presses |
 | Menus, sheets and dialogs (`menus`) | ↑ ↓ move, a letter jumps to the item it starts (type-ahead), Enter chooses, Esc closes; a focused text field in one keeps every key but Esc |
 | Music video editor (`video`: the shot lane and list, in the sheet or full screen) | A add a shot at the cursor, S split there, Ctrl+D duplicate, Delete or Backspace delete, Ctrl+Z undo and Ctrl+Shift+Z or Ctrl+Y redo (the lane's own steps), ← → move the shot by the snap, [ ] the previous or next shot, Ctrl+Shift+A Auto-cut…, F11 full screen; typing in a text field inside a context (the video's Text & media tab) is the field's, not the context's keys |

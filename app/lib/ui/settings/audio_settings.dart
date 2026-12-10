@@ -17,6 +17,7 @@ import 'midi_settings.dart';
 import 'recording_settings.dart';
 import 'settings_deps.dart';
 import 'settings_registry.dart';
+import '../kit/controls.dart';
 import 'settings_widgets.dart';
 
 /// The running device in one line (Settings › Sound's Device now, and the Performance page's Audio section): backend,
@@ -246,7 +247,7 @@ class _SoundSettingsState extends State<SoundSettings> {
     final test = settingAction(
         'audio.test',
         icon: Icons.volume_up_outlined,
-        trailing: FilledButton.tonal(
+        trailing: KitButton(
           key: const ValueKey('test-tone'),
           onPressed: widget.deps.state == null
               ? null
@@ -256,7 +257,7 @@ class _SoundSettingsState extends State<SoundSettings> {
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('No sound: $error')));
                   }
                 },
-          child: const Text('Play'),
+          label: 'Play',
         ),
       );
     final s2 = widget.deps.settings;

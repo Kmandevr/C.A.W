@@ -222,7 +222,7 @@ extension _ArrangeLayout on _ArrangerScreenState {
           IconButton(key: const ValueKey('arrange-mixer'), onPressed: () => setState(() => mixerCard = !mixerCard),
             color: mixerCard ? Neon.blue : Neon.dim, icon: const Icon(Icons.tune), tooltip: 'Mixer'),
           IconButton(onPressed: () => setState(() => settings = !settings),
-            color: settings ? Neon.blue : Neon.dim, icon: const Icon(Icons.settings_outlined), tooltip: 'Settings'),
+            color: settings ? Neon.blue : Neon.dim, icon: const Icon(Icons.settings_outlined), tooltip: 'Project settings'),
           IconButton(onPressed: () => setState(() { cardsView = true; mixerCard = false; }),
             icon: const Icon(Icons.view_agenda_outlined), tooltip: 'Track cards'),
         ];
@@ -314,22 +314,6 @@ extension _ArrangeLayout on _ArrangerScreenState {
               s.endUndoStep();
               setState(() {});
             }),
-        ])),
-        // App-wide: how long-press menus open (owner: a list near the finger by default, a ring as a setting).
-        Padding(padding: const EdgeInsets.only(top: 6), child: Row(children: [
-          const Expanded(child: Text('Long-press menus', style: TextStyle(color: Neon.dim))),
-          SegmentedButton<LongPressMenuStyle>(
-            key: const ValueKey('menu-style'),
-            showSelectedIcon: false,
-            style: const ButtonStyle(visualDensity: VisualDensity.compact),
-            segments: const [
-              ButtonSegment(value: LongPressMenuStyle.list, icon: Icon(Icons.list, size: 18), tooltip: 'List near the finger'),
-              ButtonSegment(value: LongPressMenuStyle.ring, icon: Icon(Icons.donut_large, size: 18), tooltip: 'Ring'),
-            ],
-            selected: {s.settings.longPressMenu},
-            onSelectionChanged: (v) => s.settings.update((x) => x.longPressMenu = v.first)
-                .then((_) { if (mounted) setState(() {}); }),
-          ),
         ])),
       ])),
     ));
