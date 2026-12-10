@@ -64,6 +64,7 @@ part 'app_state/library.dart';
 part 'app_state/arrange.dart';
 part 'app_state/collab_song.dart';
 part 'app_state/branches.dart';
+part 'app_state/play_together.dart';
 
 /// A request to bring the views (Arrange, an open piano roll) back to [step] (sixteenth steps): the transport's ⏮.
 /// [always] (a double tap, Ctrl+Home: the project start) scrolls them there; otherwise (one tap, the loop start) a
@@ -244,6 +245,10 @@ class AppState extends ChangeNotifier implements StressHost {
   /// The live session's copy rule (collab/rights.dart), set while this device is in a session; null outside one.
   SessionCopyGate? sessionCopy;
 
+  /// Play together's say over the transport (collab/play_together.dart), null while it is off: following, Play,
+  /// Stop and the scrub do nothing; leading, they go to everyone ([TransportLead]).
+  TransportLead? transportLead;
+
   /// Called after every edit of the open project and every bookkeeping change of it (the live session's song
   /// bridge, collab/song_bridge.dart, sends what changed); null outside a session.
   void Function()? onProjectEdit;
@@ -285,7 +290,8 @@ class AppState extends ChangeNotifier implements StressHost {
   String? selectedModuleId;
   // The library's and the automation screen's own undo (projects.dart): their own buttons, the history's stacks.
   final UndoStack<_LibrarySnapshot> _libraryUndo = UndoStack(limit: 50);
-  final UndoStack<_AutomationSnapshot> _automationUndo = UndoStack(limit: 64);
+  final UndoStack<_AutomationStep> _automationUndo = UndoStack(limit: 64);
+  _AutomationCapture? _automationCapture;
 
   // Shared tap history keeps the toolbar and keyboard action on the same tempo measurement.
   final List<DateTime> _tempoTaps = [];
@@ -682,6 +688,9 @@ class AppState extends ChangeNotifier implements StressHost {
   void togglePlay({int countInBars = 0}) {
     final e = engine;
     if (e == null) return;
+    final lead = transportLead;
+    if (lead != null && lead.following) return;
+    if (lead != null && lead.leading && !_transportOn && countInBars <= 0 && lead.leadStart(pausedStep ?? 0)) return;
     if (_transportOn) {
       // Where the engine renders now, until the freeze has landed (its next block and the fade): then where it froze.
       final m = e.meters();
@@ -691,6 +700,7 @@ class AppState extends ChangeNotifier implements StressHost {
       _pausedAt = pausedStep;
       _settleStop = true;
       _transportOn = false;
+      if (lead != null && lead.leading) lead.leadStop(pausedStep ?? 0);
     } else {
       if (useAudioDevice && !e.audioOn) {
         if (_openAudio(e) != null) return notifyListeners(); // no sound card: the pause stays where it was
@@ -723,6 +733,8 @@ class AppState extends ChangeNotifier implements StressHost {
   /// stays there, so the next play starts there (⏮ goes back to the start); what still sounds (releases, reverb and
   /// delay tails) rings out. A stop while paused ends the pause silently and keeps its position.
   void stopPlayback() {
+    final lead = transportLead;
+    if (lead != null && lead.following) return;
     final e = engine;
     if (_transportOn && e != null) {
       // Where the engine renders now, until its stop has landed (its next block): then exactly where it stopped.
@@ -738,14 +750,18 @@ class AppState extends ChangeNotifier implements StressHost {
       _readPlayhead();
       _poller.wake();
     }
+    if (lead != null && lead.leading) lead.leadStop(pausedStep ?? 0);
     notifyListeners();
   }
 
   /// Moves the playhead to [step] (sixteenth steps into the song; the transport's scrub). While playing, playback
   /// jumps there; otherwise the next play starts there.
   void seekTo(double step) {
+    final lead = transportLead;
+    if (lead != null && lead.following) return;
     final e = engine;
     final at = step.clamp(0.0, math.max(0, project.engineLoopSteps - 1).toDouble()).toDouble();
+    if (lead != null && lead.leading && _transportOn && lead.leadStart(at)) return;
     if (_transportOn && e != null) {
       _markPlayStart(at);
       e.playAt(at);
@@ -758,6 +774,7 @@ class AppState extends ChangeNotifier implements StressHost {
       if (_paused && e != null) e.stop();
       pausedStep = at;
       _settleStop = false;  // the cursor is where it was put, not where the engine stopped
+      if (lead != null && lead.leading) lead.leadLocate(at);
     }
     notifyListeners();
   }

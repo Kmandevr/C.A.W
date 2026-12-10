@@ -73,9 +73,10 @@ int samplerCost(double seconds) {
     std::printf("Sampler (µs of CPU per second of audio, the whole engine; ceiling µs/s):\n");
     for (const Case& c : cases) {
         const double us = chordCost(wav, c.extra, seconds);
-        const bool bad = us > c.ceilingUs;
+        const double ceiling = bench::runnerCeiling(c.name, c.ceilingUs);
+        const bool bad = us > ceiling;
         over += bad;
-        std::printf("  %-48s %8.0f  %6.0f%s\n", c.name, us, c.ceilingUs, bad ? "  OVER" : "");
+        std::printf("  %-48s %8.0f  %6.0f%s\n", c.name, us, ceiling, bad ? "  OVER" : "");
     }
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);

@@ -448,6 +448,20 @@ List<String> expectedSound(ProjectDoc p, double from, double to, String? layer) 
 /// The octave bands' centres (Hz) the spectrum reports.
 const List<double> octaveBands = [31.5, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 
+/// The third-octave bands' nominal centres (Hz, IEC 61260's preferred numbers) the finer spectrum reports.
+const List<double> thirdOctaveBands = [
+  25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150,
+  4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000,
+];
+
+/// The width (octaves) of the band a `focusHz` measure reads around its frequency: a sixth of an octave, about
+/// +-6 % (each stage of its two-stage band-pass, [analyseWavFile]), narrow enough to see a peaking EQ move at its
+/// centre that an octave band blurs with its neighbours.
+const double focusBandOctaves = 1 / 6;
+
+/// The frequencies a focus measure accepts (Hz).
+const double focusMinHz = 20, focusMaxHz = 20000;
+
 /// Reads a WAV (PCM 16/24/32 or 32-bit float, any channels; the extensible form too) in blocks and measures it:
 /// sample peak and RMS (dBFS, all channels), and with [full] also octave-band levels (dB, a band-pass per band on the
 /// mono mix) and onset times ([OnsetDetector]: spectral flux with adaptive peak picking). Throws [FormatException] for a file it can't read.
@@ -457,8 +471,13 @@ const List<double> octaveBands = [31.5, 63, 125, 250, 500, 1000, 2000, 4000, 800
 /// over the whole file (`chroma`) and below 260 Hz (`bassChroma`), as raw lists for [audioPitch].
 ///
 /// Always also a true-peak estimate ([TruePeak]); [onsets] false leaves the onsets out (a stem's mix check).
+///
+/// With [full], [thirdOctave] adds third-octave band levels (`thirdOctaveBandsDb`, [thirdOctaveBands]) and [focusHz]
+/// the level in a [focusBandOctaves]-wide band centred there (`focusDb`): the octave bands' band-pass at that width,
+/// run twice in a row for steeper skirts. [Assumption] these are this code's own filters, not IEC 61260 class
+/// filters: a level read, not a certified measurement.
 Map<String, Object?> analyseWavFile(String path, {bool full = true, List<double> beats = const [], bool onsets = true,
-    List<double> bars = const []}) {
+    List<double> bars = const [], bool thirdOctave = false, double? focusHz}) {
   final f = File(path).openSync();
   try {
     final head = f.readSync(12);
@@ -493,7 +512,8 @@ Map<String, Object?> analyseWavFile(String path, {bool full = true, List<double>
     final float = format == 3 && bits == 32;
     if (!float && !(format == 1 && (bits == 16 || bits == 24 || bits == 32))) throw FormatException('unsupported WAV format $format/$bits');
     final width = bits ~/ 8, frameBytes = width * channels;
-    final m = _Meter(rate, full, full ? beats : const [], onsets: onsets, bars: bars);
+    final m = _Meter(rate, full, full ? beats : const [], onsets: onsets, bars: bars, thirdOctave: thirdOctave,
+        focusHz: focusHz);
     var left = dataLength! - dataLength % frameBytes;
     const blockFrames = 8192;
     while (left > 0) {
@@ -578,19 +598,24 @@ void trimWavStart(String path, int frames) {
 }
 
 class _Meter {
-  _Meter(this.rate, this.full, this.beats, {this.onsets = true, this.bars = const []}) {
+  _Meter(this.rate, this.full, this.beats, {this.onsets = true, this.bars = const [], bool thirdOctave = false,
+      double? focusHz}) {
     _barPeaks = List<double>.filled(bars.length, 0);
     for (final fc in octaveBands) {
       if (fc >= rate / 2.2) continue;
-      // A constant-skirt band-pass (RBJ cookbook) one octave wide around fc.
-      final w = 2 * math.pi * fc / rate;
-      final alpha = math.sin(w) * _sinh(math.ln2 / 2 * 1 * w / math.sin(w));
-      final a0 = 1 + alpha;
-      _bands.add(_Band(fc, alpha / a0, -alpha / a0, -2 * math.cos(w) / a0, (1 - alpha) / a0));
+      _bands.add(_Band.pass(fc, 1, rate));
+    }
+    if (full && thirdOctave) {
+      for (final fc in thirdOctaveBands) {
+        if (fc >= rate / 2.2) continue;
+        _thirds.add(_Band.pass(fc, 1 / 3, rate, twice: true));
+      }
+    }
+    if (full && focusHz != null && focusHz.isFinite && focusHz >= focusMinHz && focusHz <= focusMaxHz &&
+        focusHz < rate / 2.2) {
+      _focus = _Band.pass(focusHz, focusBandOctaves, rate, twice: true);
     }
   }
-
-  static double _sinh(double x) => (math.exp(x) - math.exp(-x)) / 2;
 
   final int rate;
   final bool full, onsets;
@@ -601,6 +626,8 @@ class _Meter {
   late final List<double> _barPeaks;
   int _frame = 0, _bar = 0;
   final _bands = <_Band>[];
+  final _thirds = <_Band>[];
+  _Band? _focus;
   final _truePeak = TruePeak();
   late final _chroma = _Chroma(rate, beats);
   late final _onsets = OnsetDetector(rate);
@@ -658,6 +685,10 @@ class _Meter {
     for (final b in _bands) {
       b.run(mono);
     }
+    for (final b in _thirds) {
+      b.run(mono);
+    }
+    _focus?.run(mono);
     if (onsets) _onsets.add(mono);
   }
 
@@ -672,7 +703,9 @@ class _Meter {
         // for a heavily limited master (common mastering guidance, an assumption rather than a standard).
         if (_peak > 1e-10) 'crestDb': _r(_db(_peak) - _db(math.sqrt(_sum / _samples))),
         'stereo': ?_stereo(channels),
-        if (full) 'octaveBandsDb': {for (final b in _bands) '${b.fc}': _r(_db(b.frames == 0 ? 0 : math.sqrt(b.sum / b.frames)))},
+        if (full) 'octaveBandsDb': {for (final b in _bands) '${b.fc}': _r(_db(b.rms))},
+        if (_thirds.isNotEmpty) 'thirdOctaveBandsDb': {for (final b in _thirds) '${b.fc}': _r(_db(b.rms))},
+        if (_focus case final f?) 'focusDb': {'hz': f.fc, 'widthOctaves': _r(focusBandOctaves), 'db': _r(_db(f.rms))},
         if (full && onsets) 'onsetsSeconds': _onsets.onsets(),
         'measuredLufs': _loud.integrated(),
         if (full)
@@ -1103,17 +1136,41 @@ class _Biquad {
 List<List<double>> kWeightingCoefficients(int rate) => [for (final b in Loudness._kWeighting(rate)) b.coefficients];
 
 class _Band {
-  _Band(this.fc, this.b0, this.b2, this.a1, this.a2);
+  _Band(this.fc, this.b0, this.b2, this.a1, this.a2, {this.twice = false});
+
+  /// A constant-skirt band-pass (RBJ cookbook) [octaves] wide around [fc] at [rate]; [twice] runs it two times in a
+  /// row (12 dB per octave skirts, not 6) for the narrow bands, so a strong neighbour leaks less into them.
+  factory _Band.pass(double fc, double octaves, int rate, {bool twice = false}) {
+    final w = 2 * math.pi * fc / rate;
+    final alpha = math.sin(w) * _sinh(math.ln2 / 2 * octaves * w / math.sin(w));
+    final a0 = 1 + alpha;
+    return _Band(fc, alpha / a0, -alpha / a0, -2 * math.cos(w) / a0, (1 - alpha) / a0, twice: twice);
+  }
+
+  static double _sinh(double x) => (math.exp(x) - math.exp(-x)) / 2;
+
   final double fc, b0, b2, a1, a2;
+  final bool twice;
   double x1 = 0, x2 = 0, y1 = 0, y2 = 0, sum = 0;
+  double u1 = 0, u2 = 0, v1 = 0, v2 = 0;
   int frames = 0;
 
+  double get rms => frames == 0 ? 0 : math.sqrt(sum / frames);
+
   void run(double x) {
-    final y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2;
+    var y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2;
     x2 = x1;
     x1 = x;
     y2 = y1;
     y1 = y;
+    if (twice) {
+      final z = b0 * y + b2 * u2 - a1 * v1 - a2 * v2;
+      u2 = u1;
+      u1 = y;
+      v2 = v1;
+      v1 = z;
+      y = z;
+    }
     sum += y * y;
     frames++;
   }

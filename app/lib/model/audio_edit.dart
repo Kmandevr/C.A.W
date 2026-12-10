@@ -205,10 +205,8 @@ extension AudioEdit on AppState {
     final clip = AudioClipDoc(id: newId('ac'), assetId: asset.id, startSteps: at, stretch: AudioStretch.keepPitch,
         lengthSeconds: known ? asset.seconds : project.stepsPerBar * 15 / project.bpm);
     if (!known) (_unsized[this] ??= {}).add(clip.id);
-    editLayer(track, (l) {
-      l.audioClips.add(clip);
-      l.input ??= newTrackInput();
-    });
+    apply(ProjectInsert(track.id, OpList.audioClips, kAtEnd, clip),
+        andThen: track.input == null ? () => track.input = newTrackInput() : null);
     selectAudioClip(track, clip);
     if (!known) unawaited(measureAsset(asset));
     return clip;
@@ -293,15 +291,14 @@ extension AudioEdit on AppState {
     final at = math.max(0.0, start);
     endUndoStep();
     AudioClipDoc placed = clip;
+    // A track that gets its first audio clip gets an input too (no op covers it: that edit keeps the whole project).
+    final input = target.input == null ? () => target.input = newTrackInput() : null;
     if (copy) {
-      editProject((_) {
-        placed = clip.copyWith(id: newId('ac'), startSteps: at);
-        target.audioClips.add(placed);
-        target.input ??= newTrackInput();
-      });
+      placed = clip.copyWith(id: newId('ac'), startSteps: at);
+      apply(ProjectInsert(target.id, OpList.audioClips, kAtEnd, placed), andThen: input);
     } else {
       applyAll([ProjectMove(clip.id, target.id, OpList.audioClips, kAtEnd), ProjectSet(clip.id, OpField.start, at)],
-          andThen: () => target.input ??= newTrackInput());
+          andThen: input);
     }
     endUndoStep();
     selectAudioClip(target, placed);
@@ -370,15 +367,21 @@ extension AudioEdit on AppState {
     if (chosen.isEmpty) return false;
     final rights = <PlacedAudioClip>[];
     endUndoStep();
-    editProject((p) {
-      for (final c in chosen) {
-        final r = splitAudioClip(c.clip, at, newId('ac'), bpm: p.bpm, assetBpm: _assetBpm(c.clip),
-            assetSeconds: _assetSeconds(c.clip));
-        if (r == null) continue;
-        c.layer.audioClips.add(r);
-        rights.add((layer: c.layer, clip: r));
-      }
-    });
+    final ops = <ProjectOp>[];
+    for (final c in chosen) {
+      // The left part is the clip changed (its length and fades), worked out on a copy and set as one op, so the
+      // split is ops an undo takes back.
+      final left = c.clip.clone();
+      final r = splitAudioClip(left, at, newId('ac'), bpm: project.bpm, assetBpm: _assetBpm(c.clip),
+          assetSeconds: _assetSeconds(c.clip));
+      if (r == null) continue;
+      ops.addAll([
+        ProjectSet(c.clip.id, OpField.audio, left),
+        ProjectInsert(c.layer.id, OpList.audioClips, kAtEnd, r),
+      ]);
+      rights.add((layer: c.layer, clip: r));
+    }
+    applyAll(ops);
     endUndoStep();
     if (rights.isNotEmpty) {
       selectedClipIds
@@ -394,7 +397,7 @@ extension AudioEdit on AppState {
   AudioClipDoc duplicateAudioClip(LayerDoc layer, AudioClipDoc clip) {
     final copy = clip.copyWith(id: newId('ac'), startSteps: clip.endAt(project.bpm));
     endUndoStep();
-    editLayer(layer, (l) => l.audioClips.add(copy));
+    apply(ProjectInsert(layer.id, OpList.audioClips, kAtEnd, copy));
     endUndoStep();
     selectAudioClip(layer, copy);
     return copy;
@@ -408,13 +411,13 @@ extension AudioEdit on AppState {
     final hi = chosen.map((c) => c.clip.endAt(project.bpm)).reduce(math.max);
     final copies = <String>[];
     endUndoStep();
-    editProject((_) {
-      for (final c in chosen) {
-        final copy = c.clip.copyWith(id: newId('ac'), startSteps: c.clip.startSteps + hi - lo);
-        c.layer.audioClips.add(copy);
-        copies.add(copy.id);
-      }
-    });
+    final ops = <ProjectOp>[];
+    for (final c in chosen) {
+      final copy = c.clip.copyWith(id: newId('ac'), startSteps: c.clip.startSteps + hi - lo);
+      ops.add(ProjectInsert(c.layer.id, OpList.audioClips, kAtEnd, copy));
+      copies.add(copy.id);
+    }
+    applyAll(ops);
     endUndoStep();
     selectedClipIds
       ..clear()
@@ -426,7 +429,7 @@ extension AudioEdit on AppState {
 
   void removeAudioClip(LayerDoc layer, AudioClipDoc clip) {
     endUndoStep();
-    editLayer(layer, (l) => l.audioClips.remove(clip));
+    apply(ProjectDelete(clip.id));
     endUndoStep();
     selectedClipIds.remove(clip.id);
     clipSelectionChanged();
@@ -437,9 +440,8 @@ extension AudioEdit on AppState {
     final chosen = [for (final c in selectedAudioClips) if (!c.clip.lock) c];
     if (chosen.isEmpty) return false;
     endUndoStep();
-    editProject((_) {
+    applyAll([for (final c in chosen) ProjectDelete(c.clip.id)], select: () {
       for (final c in chosen) {
-        c.layer.audioClips.remove(c.clip);
         selectedClipIds.remove(c.clip.id);
       }
     });

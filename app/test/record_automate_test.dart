@@ -1,6 +1,7 @@
 // Tests automation writing (Touch, Latch, Write, Read; thinning; one undo step per take; the Automate button) and the
 // recording flow (the on-screen keys and pads playing and recording a take, the "Keep take?" toast, loop takes and
 // their picker, and the count-in's timing with the engine, which needs CAW_LIB).
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:caw/engine/engine.dart';
@@ -111,6 +112,12 @@ void main() {
       s.at = 4;
       s.mixLayer(l1(), pan: 0.5);
       expect(s.suspendedLanes, contains(automationKey('track', 'pan', layerId: 'L1')));
+      // A render meanwhile (an AI's caw_level, a freeze) plays the lane as saved: only the live sync leaves it out.
+      List<Object?> lanesOf(String json) =>
+          [for (final l in (jsonDecode(json) as Map)['layers'] as List) if ((l as Map)['id'] == 'L1') ...l['automation'] as List];
+      expect(lanesOf(s.engineJsonOf(s.project)).map((a) => (a as Map)['target']), contains('pan'));
+      expect(lanesOf(s.project.toEngineJson(suspendLanes: s.suspendedLanes)).map((a) => (a as Map)['target']),
+          isNot(contains('pan')));
       s.at = 6;
       w.pointerUp();
       expect(s.suspendedLanes, isEmpty);

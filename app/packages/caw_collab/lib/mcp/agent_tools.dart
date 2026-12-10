@@ -131,6 +131,13 @@ class CawAgentTools implements McpToolHost {
 
   static const _str = {'type': 'string'};
 
+  /// A sidechain key's fields ([AgentKey.parse]): `layer` is read as `track`, as a device's key reads back.
+  static const _keyProps = {
+    'track': {'type': 'string', 'description': 'the key track\'s id'},
+    'layer': {'type': 'string', 'description': 'the same as track'},
+    'tap': {'type': 'string', 'enum': ['pre', 'post']},
+  };
+
   /// Each tool with the category the permission check gives it (null: always allowed, it shows only the AI's own
   /// requests and the connector's settings; edit tools are checked by what the edit does).
   static final Map<String, (McpTool, AgentCategory?)> _defs = {
@@ -261,9 +268,8 @@ class CawAgentTools implements McpToolHost {
             'replace': {'type': 'boolean', 'description': 'with instrument: in place of the track\'s instrument (asks '
                 'when that one is a third-party or C++ component)'},
             'preset': {..._str, 'description': 'a preset of the component: its "preset" from caw_list_presets'},
-            'key': {'description': 'a sidechain key: {"track": <track id>, "tap": "pre" or "post"}', 'type': 'object',
-              'properties': {'track': _str, 'tap': {'type': 'string', 'enum': ['pre', 'post']}}, 'required': ['track'],
-              'additionalProperties': false},},
+            'key': {'description': 'a sidechain key: ${AgentKey.shape}', 'type': 'object',
+              'properties': _keyProps, 'additionalProperties': false},},
               ['component'])), null),
       (McpTool(name: 'caw_set_device', title: 'Set a device', description: 'Loads a preset (caw_list_presets) into a '
           'device, bypasses it, sets its sidechain key, or moves it in its chain or to another track. One undoable edit.',
@@ -271,9 +277,8 @@ class CawAgentTools implements McpToolHost {
             'preset': {..._str, 'description': 'its "preset" from caw_list_presets'}, 'bypass': {'type': 'boolean'},
             'index': {'type': 'integer', 'minimum': 0, 'description': 'its place in its chain, 0 first'},
             'track': {..._str, 'description': 'move it to this track\'s effects, or "master"'},
-            'key': {'description': 'a sidechain key {"track": <track id>, "tap": "pre" or "post"}, or false to remove '
-                'it', 'anyOf': [{'type': 'boolean', 'const': false}, {'type': 'object',
-              'properties': {'track': _str, 'tap': {'type': 'string', 'enum': ['pre', 'post']}}, 'required': ['track'],
+            'key': {'description': 'a sidechain key ${AgentKey.shape}, or false to remove it',
+              'anyOf': [{'type': 'boolean', 'const': false}, {'type': 'object', 'properties': _keyProps,
               'additionalProperties': false}]}},
               ['device']), idempotent: true), null),
       (McpTool(name: 'caw_list_presets', title: 'Presets', description: 'Presets to apply: the built-in ones and the '
@@ -801,16 +806,34 @@ class CawAgentTools implements McpToolHost {
   /// caw_batch: each step is read by its own tool into an action, then all of them land as one edit (checked once,
   /// at the highest category among them). A step that doesn't read or apply lands nothing and names itself.
   Future<ToolResult> _batch(Map<String, Object?> a, McpCaller caller) async {
-    final raw = a['steps'];
-    if (raw is! List || raw.isEmpty || raw.length > maxBatchSteps) throw ArgumentError('steps is a list of 1-$maxBatchSteps steps');
+    // `calls`, and a step's `name` and `arguments`, are read as `steps`, `tool` and `args` (an MCP tools/call's own
+    // names, which an AI reaches for by analogy).
+    if (a.containsKey('steps') && a.containsKey('calls')) throw ArgumentError('give steps or calls, not both. $batchShape');
+    // Other top-level keys (a client's `_meta` and the like) are ignored.
+    final raw = a['steps'] ?? a['calls'];
+    if (raw is! List || raw.isEmpty || raw.length > maxBatchSteps) {
+      throw ArgumentError('steps is a list of 1-$maxBatchSteps steps. $batchShape');
+    }
     final steps = <BatchStep>[];
+    final tree = workspace.readTree();
+    final set = <String, double>{};
+    final unchanged = <String>[];
+    // Devices a step other than a parameter set may have changed (a preset load): their later parameter steps are
+    // not checked against the values from before the batch. Any other kind of step leaves every later one unchecked.
+    final touched = <String>{};
+    var anyTouched = false;
     for (var i = 0; i < raw.length; i++) {
       final s = raw[i];
-      final tool = s is Map ? s['tool'] : null, args = s is Map ? s['args'] : null;
-      if (tool is! String || !batchTools.contains(tool)) {
-        return ToolResult.error('step ${i + 1}: tool must be one of ${(batchTools.toList()..sort()).join(', ')}');
+      if (s is! Map) return ToolResult.error('step ${i + 1}: each step is an object. $batchShape');
+      if ((s.containsKey('tool') && s.containsKey('name')) || (s.containsKey('args') && s.containsKey('arguments'))) {
+        return ToolResult.error('step ${i + 1}: give tool or name, args or arguments, not both. $batchShape');
       }
-      if (args is! Map) return ToolResult.error('step ${i + 1} ($tool): args must be an object');
+      final tool = s['tool'] ?? s['name'], args = s['args'] ?? s['arguments'];
+      if (tool is! String || !batchTools.contains(tool)) {
+        return ToolResult.error('step ${i + 1}: tool must be one of ${(batchTools.toList()..sort()).join(', ')}. '
+            '$batchShape');
+      }
+      if (args is! Map) return ToolResult.error('step ${i + 1} ($tool): args must be an object. $batchShape');
       final got = <BatchStep>[];
       try {
         await runZoned(() => _runTool(tool, {for (final e in args.entries) '${e.key}': e.value}, caller),
@@ -820,9 +843,42 @@ class CawAgentTools implements McpToolHost {
       }
       if (got.length != 1) return ToolResult.error('step ${i + 1} ($tool): makes no edit a batch can hold');
       steps.add(got.single);
+      // A parameter set to the value it has (counting the steps before it) changes nothing: inside a batch that is
+      // no failure, only reported (tester, 1.1.4-alpha.7: a resent batch failed whole as "That changes nothing").
+      switch (got.single.action) {
+        case SetParameterAction(:final device, :final param, :final value):
+          final k = '$device\u0000$param';
+          final params = tree?.node(device)?.fields['params'];
+          final now = set.containsKey(k)
+              ? set[k]
+              : anyTouched || touched.contains(device) ? null : (params is Map ? params[param] : null);
+          if (now is num && now.toDouble() == value) unchanged.add('step ${i + 1} ($tool)');
+          set[k] = value;
+        case SetDeviceAction(:final device):
+          touched.add(device);
+          set.removeWhere((k, _) => k.startsWith('$device\u0000'));
+        default:
+          anyTouched = true;
+          set.clear();
+      }
     }
+    // Every step changes nothing: each is listed (when the apply finds that, every step, flagged or not).
+    ToolResult same({bool all = false}) => _data({'status': 'unchanged',
+      'unchanged': all ? [for (var i = 0; i < steps.length; i++) 'step ${i + 1} (${steps[i].tool})'] : unchanged,
+      'next': 'Every step sets what the project already has: nothing changed.'});
+    if (unchanged.length == steps.length) return same();
     final label = steps.length == 1 ? steps.single.label : '${steps.length} edits: ${steps.map((s) => s.label).join('; ')}';
-    return _action(BatchAction(steps), label.length > 80 ? '${label.substring(0, 79)}…' : label, 'caw_batch', caller);
+    final ToolResult r;
+    try {
+      r = await _action(BatchAction(steps), label.length > 80 ? '${label.substring(0, 79)}…' : label, 'caw_batch', caller);
+    } on EditRefused catch (e) {
+      if (e.message == noChangeRefusal) return same(all: true);
+      rethrow;
+    }
+    final data = r.structured;
+    if (unchanged.isEmpty || data == null) return r;
+    final out = {...data, 'unchanged': unchanged};
+    return ToolResult(jsonEncode(out), structured: out, isError: r.isError);
   }
 
   /// caw_cue: the loop range as an edit (when given), then the playhead and playback, then the question.
@@ -848,13 +904,22 @@ class CawAgentTools implements McpToolHost {
       throw ArgumentError('give from_bar, at, play or question');
     }
     final out = <String, Object?>{};
+    var loopSet = false;
     if (from != null) {
-      final r = await _action(
-          SetSongAction(loopOn: true, loopStart: AgentPosition.barBeat(from), loopEnd: AgentPosition.barBeat(to! + 1)),
-          from == to ? 'Loop bar $from' : 'Loop bars $from-$to', 'caw_cue', caller);
-      if (r.isError || r.structured?['status'] != 'applied') return r;
-      out['loop'] = {'from_bar': from, 'to_bar': to, 'edit': r.structured!['id']};
-    } else if (at != null || play == true) {
+      try {
+        final r = await _action(
+            SetSongAction(loopOn: true, loopStart: AgentPosition.barBeat(from), loopEnd: AgentPosition.barBeat(to! + 1)),
+            from == to ? 'Loop bar $from' : 'Loop bars $from-$to', 'caw_cue', caller);
+        if (r.isError || r.structured?['status'] != 'applied') return r;
+        out['loop'] = {'from_bar': from, 'to_bar': to, 'edit': r.structured!['id']};
+        loopSet = true;
+      } on EditRefused catch (e) {
+        // The loop already there (a cue sent again): no failure, the playhead still moves.
+        if (e.message != noChangeRefusal) rethrow;
+        out['loop'] = {'from_bar': from, 'to_bar': to, 'unchanged': true};
+      }
+    }
+    if (!loopSet && (at != null || play == true)) {
       // Moving the playhead changes nothing in the project: checked as a plain edit, which runs at the default level.
       final Gate g;
       try {

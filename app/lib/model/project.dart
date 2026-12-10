@@ -85,7 +85,7 @@ class ModuleDoc {
   /// the MIDI's, as a v5 file would read). Throws a FormatException for stored MIDI it can't read.
   static ModuleDoc fromJson(Map<String, dynamic> j) {
     final id = j['id'] as String;
-    final name = (j['name'] as String?) ?? 'Module';
+    final name = boundedName((j['name'] as String?) ?? 'Module');
     final folder = (j['folder_path'] as String?) ?? '';
     final tags = ((j['tags'] as List?) ?? const []).whereType<String>().take(16)
         .map((tag) => _boundedProjectText(tag, 48)).where((tag) => tag.isNotEmpty).toList();
@@ -921,7 +921,7 @@ class LayerDoc {
 
   static LayerDoc fromJson(Map<String, dynamic> j, {int Function(String assetId)? rateOf}) => LayerDoc(
         id: j['id'] as String,
-        name: (j['name'] as String?) ?? 'Layer',
+        name: boundedName((j['name'] as String?) ?? 'Layer'),
         color: (j['color'] as num?)?.toInt() ?? 0,
         patternId: j['pattern'] as String?,
         lengthSteps: (j['length_steps'] as num?)?.toInt() ?? 0,
@@ -1010,6 +1010,12 @@ class MidiOutDoc {
 
   MidiOutDoc copy() => MidiOutDoc(port: port, channel: channel, program: program, bendRange: bendRange);
 }
+
+/// The longest name a track, a pattern or a VCA group keeps (an edit and the reader cut a longer one to it).
+const kMaxNameLength = 1024;
+
+/// [name] cut to [kMaxNameLength] characters.
+String boundedName(String name) => name.length > kMaxNameLength ? name.substring(0, kMaxNameLength) : name;
 
 String _boundedProjectText(Object? raw, int maxLength) {
   if (raw is! String) return '';

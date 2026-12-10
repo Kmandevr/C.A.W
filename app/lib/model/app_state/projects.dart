@@ -15,7 +15,36 @@ class _LibrarySnapshot {
   final Map<String, List<String>> moduleTags;
 }
 
-class _AutomationSnapshot {
+/// One step of the automation screen's own undo: the lanes' ops' inverses ([_AutomationOps]), or every lane as it
+/// stood ([_AutomationSnapshot]) when the step had a lane edit no op covers (a lane's mode, a take of writing).
+sealed class _AutomationStep {}
+
+final class _AutomationOps extends _AutomationStep {
+  _AutomationOps(this.ops);
+  final List<ProjectOp> ops;
+}
+
+/// The automation edits being gathered into one step of the automation screen's undo (a gesture, or one edit).
+class _AutomationCapture {
+  _AutomationCapture(this.before, this.epoch);
+
+  /// Every lane as the step began: kept when the step has an edit no op covers.
+  final _AutomationSnapshot before;
+
+  /// The history's epoch as the step began: another author's change during it skips what it touched on undo.
+  final int epoch;
+
+  /// The inverses of the lanes' ops, in the order to apply them back.
+  final List<ProjectOp> inverses = [];
+
+  /// A lane changed outside ops during it: the step keeps [before].
+  bool coarse = false;
+
+  /// The lanes whose points [inverses] set since its last other op.
+  final Set<String> sets = {};
+}
+
+final class _AutomationSnapshot extends _AutomationStep {
   _AutomationSnapshot(ProjectDoc project)
       : projectLanes = [for (final lane in project.automation)
           ProjectAutomationLaneDoc.fromJson(lane.toJson(withIds: true))],
@@ -75,20 +104,49 @@ extension AppStateProjects on AppState {
     return text;
   }
 
-  /// The inverses of ops just applied ([ProjectOps]): the undo history keeps them for the burst they are in.
+  /// The inverses of ops just applied ([ProjectOps]): the undo history keeps them for the burst they are in, and
+  /// an automation step being gathered keeps those of lane edits.
   void recordUndo(List<ProjectOp> inverses) {
-    if (starting || _restoring || inverses.isEmpty) return;
-    history.record(inverses);
+    if (_restoring || inverses.isEmpty) return;
+    if (!starting) history.record(inverses);
+    final capture = _automationCapture;
+    if (capture == null) return;
+    for (final op in inverses.reversed) {
+      if (!_isLaneOp(op)) continue;
+      // A later set of the same lane adds nothing: the older inverse, applied after it, puts the points back.
+      if (op is ProjectSet) {
+        if (!capture.sets.add(op.node)) continue;
+      } else {
+        capture.sets.clear();
+      }
+      capture.inverses.insert(0, op);
+    }
   }
+
+  /// Whether [op] (an inverse) edits a lane: its points, or the lane itself put back or taken out.
+  bool _isLaneOp(ProjectOp op) => switch (op) {
+        ProjectSet(:final field) => field == OpField.points,
+        ProjectInsert(:final node) =>
+          node is AutomationLaneDoc || node is ProjectAutomationLaneDoc || node is ClipAutomationLaneDoc,
+        ProjectDelete(:final node) => project.isLane(node),
+        ProjectMove() => false,
+      };
 
   /// [ProjectHistory.verifyOps]: the inverses applied to a copy of the project after the burst give the project
   /// before it, text for text (with the project's own stats as they stood then, [stamp]: they change without an
   /// edit). One decode and one encode, on the UI isolate after the burst's pause, so a project over
-  /// [verifyMaxChars] of JSON isn't checked: its burst keeps the whole project. Only bursts of sets and of moves
-  /// that carry nothing are checked (the rest put real objects back, which a copy must not take); a change outside
-  /// ops in theirs makes the burst whole anyway ([changedOutsideOps]).
+  /// [verifyMaxChars] of JSON isn't checked: its burst keeps the whole project. Every inverse must apply (each is
+  /// valid where it stands). Inserts are checked with a copy of what they put back (the copy must not take the real
+  /// object); only an insert or move that puts lanes, links and memberships back ([OpRestore]) goes unchecked, as
+  /// it holds real objects of the project. A change outside ops in a burst makes it whole anyway
+  /// ([changedOutsideOps]).
   bool _verifyOpStep(List<ProjectOp> inverses, String before, String after, Object? stamp) {
-    if (inverses.any((op) => op is! ProjectSet && !(op is ProjectMove && op.restore == null))) return true;
+    final checked = <ProjectOp>[];
+    for (final op in inverses) {
+      final copy = detachedOp(op);
+      if (copy == null) return true;  // an inverse holding the project's own lanes and links: not checked
+      checked.add(copy);
+    }
     if (after.length > AppState.verifyMaxChars) return false;
     final copy = ProjectDoc.fromJson(jsonDecode(after) as Map<String, dynamic>);
     if (stamp case (final int spent, final DateTime? exported)) {
@@ -96,8 +154,8 @@ extension AppStateProjects on AppState {
         ..timeSpentSeconds = spent
         ..lastExport = exported;
     }
-    for (final op in inverses) {
-      copy.applyOp(op);
+    for (final op in checked) {
+      if (copy.applyOp(op) == null) return false;  // an inverse that names nothing where it is applied
     }
     return jsonEncode(copy.toJson()) == before;
   }
@@ -111,7 +169,9 @@ extension AppStateProjects on AppState {
   }
 
   void _recordHistory({bool byOps = false}) {
-    if (starting || _restoring) return;
+    if (_restoring) return;
+    if (!byOps) _automationCapture?.coarse = true;  // an automation step being gathered keeps every lane
+    if (starting) return;
     EasterEggs.instance.streakBroken();
     final could = (history.canUndo, history.canRedo);
     history.begin(coarse: !byOps);
@@ -195,7 +255,7 @@ extension AppStateProjects on AppState {
       _restoring = false;
     }
     if (!starting) {
-      history.foreign(applied.reversed, _snapshot());
+      history.foreign(applied.reversed, _snapshot(), parentOf: project.opParent);
       if (applied.isNotEmpty) _logRevision(_snapshot(reuse: true), kind: RevisionLog.remote);
     }
     notifyListeners();
@@ -388,17 +448,40 @@ extension AppStateProjects on AppState {
     notifyListeners();
   }
 
+  /// Starts one step of the automation screen's own undo: the lane edits until [endAutomationGesture] undo as one.
   void beginAutomationGesture() {
     if (_automationGestureOpen) return;
-    _pushAutomationUndo();
+    _automationCapture = _AutomationCapture(_AutomationSnapshot(project), history.epoch);
     _automationGestureOpen = true;
   }
 
-  void endAutomationGesture() => _automationGestureOpen = false;
+  /// Ends the step [beginAutomationGesture] started: its lane ops' inverses, or every lane as it stood when an edit
+  /// no op covers was in it. A gesture that changed nothing adds no step.
+  void endAutomationGesture() {
+    if (!_automationGestureOpen) return;
+    _automationGestureOpen = false;
+    final capture = _automationCapture;
+    _automationCapture = null;
+    if (capture == null) return;
+    if (capture.coarse) {
+      _automationUndo.push(capture.before, capture.epoch);
+    } else if (capture.inverses.isNotEmpty) {
+      _automationUndo.push(_AutomationOps(List.of(capture.inverses)), capture.epoch);
+    } else {
+      return;
+    }
+    notifyListeners();  // the automation screen's undo button
+  }
 
-  void _pushAutomationUndo() {
-    if (_automationGestureOpen) return;
-    _automationUndo.push(_AutomationSnapshot(project), history.epoch);
+  /// [edit] as one step of the automation screen's own undo, unless a gesture already gathers it.
+  void _automationEdit(void Function() edit) {
+    if (_automationGestureOpen) return edit();
+    beginAutomationGesture();
+    try {
+      edit();
+    } finally {
+      endAutomationGesture();
+    }
   }
 
   void _restoreAutomationSnapshot(_AutomationSnapshot snapshot) {
@@ -418,21 +501,34 @@ extension AppStateProjects on AppState {
 
   bool redoAutomation() => _moveAutomation(back: false);
 
-  /// One step of the automation screen's own undo. A step restores every lane whole, so one with another author's
-  /// ops after it is skipped (it would drop their lane edits too).
+  /// One step of the automation screen's own undo. An op step applies its inverses that still apply (another
+  /// author's change of the same lane since skips them, as the project's undo does); a whole-lanes step with another
+  /// author's ops after it is skipped (it would drop their lane edits too).
   bool _moveAutomation({required bool back}) {
+    endAutomationGesture();
     while (true) {
-      final step = back ? _automationUndo.popUndo() : _automationUndo.popRedo();
-      if (step == null) return false;
-      if (history.foreignSince(step.$2)) continue;
-      final now = _AutomationSnapshot(project);
-      if (back) {
-        _automationUndo.pushRedo(now, history.epoch);
-      } else {
-        _automationUndo.push(now, history.epoch, clearRedo: false);
+      final entry = back ? _automationUndo.popUndo() : _automationUndo.popRedo();
+      if (entry == null) return false;
+      final (step, epoch) = entry;
+      final _AutomationStep other;
+      switch (step) {
+        case _AutomationSnapshot():
+          if (history.foreignSince(epoch)) continue;
+          other = _AutomationSnapshot(project);
+          _restoreAutomationSnapshot(step);
+          _changed();
+        case _AutomationOps(:final ops):
+          final valid = [for (final op in ops) if (history.stillApplies(op, epoch)) op];
+          if (valid.isEmpty) continue;
+          final inverses = applyAll(valid);
+          if (inverses.isEmpty) continue;
+          other = _AutomationOps(inverses);
       }
-      _restoreAutomationSnapshot(step.$1);
-      _changed();
+      if (back) {
+        _automationUndo.pushRedo(other, history.epoch);
+      } else {
+        _automationUndo.push(other, history.epoch, clearRedo: false);
+      }
       return true;
     }
   }

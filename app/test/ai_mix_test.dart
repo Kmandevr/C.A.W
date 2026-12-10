@@ -9,6 +9,7 @@ import 'dart:typed_data';
 
 import 'package:caw/engine/component_info.dart';
 import 'package:caw/model/ai/ai_actions.dart';
+import 'package:caw/model/ai/ai_mix.dart' show AgentMixTools;
 import 'package:caw/model/ai/ai_render.dart';
 import 'package:caw/model/ai/ai_workspace.dart';
 import 'package:caw/model/audio_clips.dart';
@@ -62,13 +63,16 @@ class _Handle implements SongRenderHandle {
   void cancel() {}
 }
 
-/// Each track a sine at [_tone]'s frequency and amplitude, times its fader (a muted track silent); the mix their sum
+/// Each track a sine at [_tone]'s frequency and amplitude, times its fader (a muted or soloed-out track silent); the mix their sum
 /// through the master: its compressor's output gain, then its limiter's gain and ceiling (a clamp).
 class _FakeRender {
   final requests = <Map<String, Object?>>[];
 
   /// Tracks that render exactly silent for this many more renders (the engine not ready yet).
   final silentRenders = <String, int>{};
+
+  /// Tracks that render far too quietly (about -100 dBFS, under the -70 LUFS gate) for this many more renders.
+  final faintRenders = <String, int>{};
 
   static const _tone = {'drums': (110.0, 0.5), 'bass': (110.0, 0.1), 'keys': (880.0, 0.05), 'pad': (880.0, 0.04)};
 
@@ -81,9 +85,12 @@ class _FakeRender {
     final layers = [for (final l in p['layers'] as List) (l as Map).cast<String, Object?>()];
     final quiet = {for (final e in silentRenders.entries) if (e.value > 0) e.key};
     silentRenders.updateAll((_, v) => v - 1);
+    final faint = {for (final e in faintRenders.entries) if (e.value > 0) e.key};
+    faintRenders.updateAll((_, v) => v - 1);
     List<double> track(Map<String, Object?> l) {
       final (hz, amp) = quiet.contains(l['id']) ? (0.0, 0.0) : _tone[l['id']] ?? (0.0, 0.0);
-      final g = l['mute'] == true ? 0.0 : amp * (l['volume'] as num);
+      final soloedOut = l['solo'] != true && layers.any((o) => o['solo'] == true);
+      final g = (l['mute'] == true || soloedOut ? 0.0 : amp * (l['volume'] as num)) * (faint.contains(l['id']) ? 1e-5 : 1.0);
       return [for (var i = 0; i < n; i++) g * math.sin(2 * math.pi * hz * i / _rate)];
     }
     var master = 1.0, ceiling = 1.0;
@@ -312,6 +319,56 @@ void main() {
     final zero = await call('caw_mix_check', {'length_beats': 8});
     expect(render.requests, hasLength(1));
     expect(zero['silent'], contains('Keys'));
+  });
+
+  test('caw_level renders again when a track with notes measures as silent, not only exactly silent', () async {
+    // AI tester, 2026-12-09: "Nothing to level: Kick is silent in the span" once, while the user played the song.
+    host.project.modules.add(ModuleDoc(id: 'mk', name: 'Keys',
+        source: '---\ncaw: 1\nkind: pattern\nname: Keys\nlength: 16\n---\n0 C2 1 1\n'));
+    host.project.layers.firstWhere((l) => l.id == 'keys').clips
+        .add(ClipDoc(id: 'c1', patternId: 'mk', startSteps: 0, lengthSteps: 32));
+    render.faintRenders['keys'] = 1;
+    final r = await call('caw_level', {
+      'length_beats': 8,
+      'targets': [{'track': track('drums'), 'db': -6, 'relative_to': track('keys')}],
+    });
+    expect(rows(r).keys, ['Drums'], reason: '$r');
+    expect(render.requests.first['layers'], unorderedEquals(['drums', 'keys']));
+    expect(render.requests[1]['layers'], ['keys'], reason: 'only the faint file is rendered again');
+    expect(render.requests[1]['mix'], isFalse);
+    // Once per call: a track that stays faint is measured as it is, not rendered again on every measure.
+    render
+      ..requests.clear()
+      ..faintRenders['keys'] = 100;
+    final faint = await tools.call('caw_level', {
+      'length_beats': 8,
+      'targets': [{'track': track('drums'), 'db': -6, 'relative_to': track('keys')}],
+    }, caller);
+    expect(faint.text, contains('Keys is silent in the span'));
+    expect(render.requests, hasLength(2));
+  });
+
+  test('caw_level says why a reference track is silent: muted, soloed out', () async {
+    host.project.layers.firstWhere((l) => l.id == 'keys').mute = true;
+    final a = {'length_beats': 8, 'targets': [{'track': track('drums'), 'db': -6, 'relative_to': track('keys')}]};
+    final muted = await tools.call('caw_level', a, caller);
+    expect(muted.isError, isTrue);
+    expect(muted.text, contains('Keys is muted'));
+    host.project.layers.firstWhere((l) => l.id == 'keys').mute = false;
+    host.project.layers.firstWhere((l) => l.id == 'drums').solo = true;
+    final solo = await tools.call('caw_level', a, caller);
+    expect(solo.text, contains('Keys is soloed out'));
+    // A folder whose track is soloed plays, and so does a track in a soloed folder: not soloed out.
+    final p = ProjectDoc(id: 'f', name: 'F', layers: [
+      LayerDoc(id: 'kit', name: 'Kit', color: 0, isFolder: true),
+      LayerDoc(id: 'snare', name: 'Snare', color: 1, parentId: 'kit', solo: true),
+      LayerDoc(id: 'pad', name: 'Pad', color: 2),
+      LayerDoc(id: 'bus', name: 'Bus', color: 3, isFolder: true, solo: true),
+      LayerDoc(id: 'lead', name: 'Lead', color: 4, parentId: 'bus'),
+    ]);
+    expect(AgentMixTools.whySilent(p, 'kit'), 'is silent in the span');
+    expect(AgentMixTools.whySilent(p, 'lead'), 'is silent in the span');
+    expect(AgentMixTools.whySilent(p, 'pad'), contains('soloed out'));
   });
 
   test('the meter estimates the true peak between samples', () async {

@@ -263,6 +263,9 @@ class SyncClient {
   /// Whether the host relays text chat ([supportsChat]).
   bool get hostSupportsChat => supportsChat(hostProtocol);
 
+  /// Whether the host holds play together and answers clock pings ([supportsPlay]).
+  bool get hostSupportsPlay => supportsPlay(hostProtocol);
+
   /// Who would host next, from the latest session update.
   List<Successor> successors = const [];
 
@@ -698,7 +701,7 @@ class SyncClient {
       case Refused():
         break;
       case PresenceNotice() || LockAnswer() || BlobStatus() || BlobData() || BlobError() || AgentNotice() || AgentAnswer() || UndoAnswer() ||
-          ChatNotice() || ChatRefused():
+          ChatNotice() || ChatRefused() || PlayNotice() || PlayCommandNotice() || PlayRefused() || ClockPong():
         if (_joined) onSideMessage?.call(m);
     }
     if (m.epoch > _epoch) _epoch = m.epoch;

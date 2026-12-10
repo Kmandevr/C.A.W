@@ -360,8 +360,15 @@ Map<String, Object?> studioCue(AgentProjectHost host, AgentPosition at, {bool pl
   final s = host is AgentStudioHost ? host as AgentStudioHost : throw const EditRefused('C.A.W has no transport here');
   final step = resolvePosition(host.project, at, host.view);
   if (step < 0 || step >= host.project.maxArrangementSteps) throw ArgumentError('that position is past the song');
+  final already = host.view.playing;
   s.cueTransport(step, play: play);
-  return {'playhead': agentPosition(host.project, step), 'playing': play || host.view.playing};
+  return {
+    'playhead': agentPosition(host.project, step),
+    'playing': play || already,
+    // play: false only moves the playhead: playback is the user's to stop (tester, 1.1.4-alpha.7).
+    if (!play && already) 'note': 'The user was already playing: play: false moved the playhead and did not stop '
+        'playback (only the user stops it).',
+  };
 }
 
 /// caw_list_projects on [host].

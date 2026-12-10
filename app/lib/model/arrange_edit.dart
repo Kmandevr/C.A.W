@@ -149,17 +149,28 @@ extension ArrangeEdit on AppState {
     if (chosen.isEmpty) return audio;
     endUndoStep();
     final rights = <PlacedClip>[];
-    editProject((p) {
-      for (final c in chosen) {
-        rights.add((layer: c.layer, clip: _splitOne(c.layer, c.clip, step)));
+    final made = <ModuleDoc>[];
+    final ops = <ProjectOp>[];
+    for (final c in chosen) {
+      final (module, right) = _splitOne(c.clip, step, made);
+      if (module != null) {
+        made.add(module);
+        ops.add(ProjectInsert(kProjectNode, OpList.modules, kAtEnd, module));
       }
-    });
+      ops
+        ..add(ProjectSet(c.clip.id, OpField.length, step - c.clip.startSteps))
+        ..add(ProjectInsert(c.layer.id, OpList.clips, kAtEnd, right));
+      rights.add((layer: c.layer, clip: right));
+    }
+    applyAll(ops);
     selectClipsInBox(rights);
     endUndoStep();
     return true;
   }
 
-  ClipDoc _splitOne(LayerDoc layer, ClipDoc clip, int step) {
+  /// The right part of [clip] split at [step], and the pattern it plays when it gets its own ([made]: patterns the
+  /// same split adds before it, whose names it doesn't take).
+  (ModuleDoc?, ClipDoc) _splitOne(ClipDoc clip, int step, List<ModuleDoc> made) {
     final end = clip.startSteps + clip.lengthSteps;
     final original = project.module(clip.patternId);
     final src = original == null ? null : PatternDoc.parse(original.runSource).doc;
@@ -174,15 +185,12 @@ extension ArrangeEdit on AppState {
           sourceOffsetSteps: clip.sourceOffsetSteps + step - clip.startSteps, loop: clip.loop, linked: true,
           name: clip.name, color: clip.color, mute: clip.mute, loopSteps: clip.loopSteps,
           automation: [for (final a in clip.automation) a.copy(fresh: true)]);
-    } else {
-      final module = _patternModule(_uniqueName('${original!.name} part'), end - step, notes);
-      project.modules.add(module);
-      right = ClipDoc(id: newId('c'), patternId: module.id, startSteps: step, lengthSteps: end - step,
-          loop: clip.loop, name: clip.name, color: clip.color, mute: clip.mute);
+      return (null, right);
     }
-    clip.lengthSteps = step - clip.startSteps;
-    layer.clips.add(right);
-    return right;
+    final module = _patternModule(_uniqueName('${original!.name} part', made), end - step, notes);
+    right = ClipDoc(id: newId('c'), patternId: module.id, startSteps: step, lengthSteps: end - step,
+        loop: clip.loop, name: clip.name, color: clip.color, mute: clip.mute);
+    return (module, right);
   }
 
   /// Glue (REAPER, UG 7.33): the selected clips on each track become one clip from the first start to the last end,
@@ -236,14 +244,14 @@ extension ArrangeEdit on AppState {
     }
     if (plans.isEmpty) return false;
     endUndoStep();
-    editProject((p) {
-      for (final (layer, clips, module, clip) in plans) {
-        p.modules.add(module);
-        layer.clips.removeWhere(clips.contains);
-        layer.clips.add(clip);
-        glued.add((layer: layer, clip: clip));
-      }
-    });
+    applyAll([
+      for (final (layer, clips, module, clip) in plans) ...[
+        ProjectInsert(kProjectNode, OpList.modules, kAtEnd, module),
+        for (final c in clips) ProjectDelete(c.id),
+        ProjectInsert(layer.id, OpList.clips, kAtEnd, clip),
+      ],
+    ]);
+    glued.addAll([for (final (layer, _, _, clip) in plans) (layer: layer, clip: clip)]);
     selectClipsInBox(glued);
     endUndoStep();
     return true;
@@ -259,17 +267,14 @@ extension ArrangeEdit on AppState {
     final hi = chosen.map((c) => c.clip.startSteps + c.clip.lengthSteps).reduce(math.max);
     final copies = <PlacedClip>[];
     endUndoStep();
-    editProject((p) {
-      for (final c in chosen) {
-        final start = c.clip.startSteps + hi - lo;
-        if (start >= p.maxArrangementSteps) continue;
-        final copy = _copyOf(c.clip, start);
-        if (copy != null) {
-          c.layer.clips.add(copy);
-          copies.add((layer: c.layer, clip: copy));
-        }
-      }
-    });
+    final ops = <ProjectOp>[];
+    for (final c in chosen) {
+      final start = c.clip.startSteps + hi - lo;
+      if (start >= project.maxArrangementSteps) continue;
+      final copy = _copyOps(c.clip, start, c.layer, ops);
+      if (copy != null) copies.add((layer: c.layer, clip: copy));
+    }
+    applyAll(ops);
     selectClipsInBox(copies);
     endUndoStep();
     return copies.isNotEmpty;
@@ -282,9 +287,8 @@ extension ArrangeEdit on AppState {
     final chosen = [for (final c in selectedClips) if (!c.clip.lock) c];
     if (chosen.isEmpty) return audio;
     endUndoStep();
-    editProject((_) {
+    applyAll([for (final c in chosen) ProjectDelete(c.clip.id)], select: () {
       for (final c in chosen) {
-        c.layer.clips.remove(c.clip);
         selectedClipIds.remove(c.clip.id);
       }
     });
@@ -348,29 +352,33 @@ extension ArrangeEdit on AppState {
     bool fits(LayerDoc l, ClipboardClip c) => (c.audio != null) == l.isAudio;
     final pasted = <String>[];
     endUndoStep();
-    editProject((p) {
-      for (final c in items) {
-        final start = at + c.at;
-        if (start < 0 || start >= p.maxArrangementSteps) continue;
-        final step = start.round();
-        final i = base + c.row;
-        var target = i < tracks.length ? tracks[i] : track;
-        if (!fits(target, c)) target = track;
-        if (!fits(target, c)) continue;
-        if (c.midi case final m?) {
-          final source = ModuleDoc(id: newId('m'), name: _uniqueName(c.sourceName), source: c.source);
-          p.modules.add(source);
-          final clip = ClipDoc.fromJson({...m, 'id': newId('c'), 'pattern': source.id, 'start_steps': step});
-          clip.lengthSteps = clip.lengthSteps.clamp(1, p.maxArrangementSteps - step).toInt();
-          target.clips.add(clip);
-          pasted.add(clip.id);
-        } else if (c.audio case final a?) {
-          final clip = a.copyWith(id: newId('ac'), startSteps: start);
-          target.audioClips.add(clip);
-          pasted.add(clip.id);
-        }
+    final p = project;
+    final made = <ModuleDoc>[];
+    final ops = <ProjectOp>[];
+    for (final c in items) {
+      final start = at + c.at;
+      if (start < 0 || start >= p.maxArrangementSteps) continue;
+      final step = start.round();
+      final i = base + c.row;
+      var target = i < tracks.length ? tracks[i] : track;
+      if (!fits(target, c)) target = track;
+      if (!fits(target, c)) continue;
+      if (c.midi case final m?) {
+        final source = ModuleDoc(id: newId('m'), name: _uniqueName(c.sourceName, made), source: c.source);
+        made.add(source);
+        final clip = ClipDoc.fromJson({...m, 'id': newId('c'), 'pattern': source.id, 'start_steps': step});
+        clip.lengthSteps = clip.lengthSteps.clamp(1, p.maxArrangementSteps - step).toInt();
+        ops
+          ..add(ProjectInsert(kProjectNode, OpList.modules, kAtEnd, source))
+          ..add(ProjectInsert(target.id, OpList.clips, kAtEnd, clip));
+        pasted.add(clip.id);
+      } else if (c.audio case final a?) {
+        final clip = a.copyWith(id: newId('ac'), startSteps: start);
+        ops.add(ProjectInsert(target.id, OpList.audioClips, kAtEnd, clip));
+        pasted.add(clip.id);
       }
-    });
+    }
+    applyAll(ops);
     endUndoStep();
     if (pasted.isEmpty) return false;
     selectedClipIds
@@ -408,14 +416,12 @@ extension ArrangeEdit on AppState {
     endUndoStep();
     LayerDoc targetOf(PlacedClip c) => down == 0 ? c.layer : tracks[tracks.indexOf(c.layer) + down];
     if (copy) {
-      editProject((p) {
-        for (final c in chosen) {
-          final made = _copyOf(c.clip, c.clip.startSteps + shift);
-          if (made == null) continue;
-          targetOf(c).clips.add(made);
-          placed.add((layer: targetOf(c), clip: made));
-        }
-      });
+      final ops = <ProjectOp>[];
+      for (final c in chosen) {
+        final made = _copyOps(c.clip, c.clip.startSteps + shift, targetOf(c), ops);
+        if (made != null) placed.add((layer: targetOf(c), clip: made));
+      }
+      applyAll(ops);
     } else {
       applyAll([
         // "Automation follows clips" (#230): clips that stay on their track take the points over them along.
@@ -445,19 +451,25 @@ extension ArrangeEdit on AppState {
       {String? name, int? color, int? lengthSteps, bool? loop, int? sourceOffsetSteps, bool? mute, bool? lock}) {
     if ((lengthSteps != null || loop != null || sourceOffsetSteps != null || mute != null) && guardFrozen(layer)) return;
     endUndoStep();
+    // The length (a resize), the source offset and the name are ops; the sheet's other fields change with them, in
+    // the same edit.
+    final ops = [
+      if (lengthSteps != null)
+        ProjectSet(clip.id, OpField.length, lengthSteps.clamp(1, project.maxArrangementSteps - clip.startSteps).toInt()),
+      if (sourceOffsetSteps != null)
+        ProjectSet(clip.id, OpField.offset, sourceOffsetSteps.clamp(0, project.maxArrangementSteps).toInt()),
+      if (name != null)
+        ProjectSet(clip.id, OpField.name, name.trim().isEmpty ? null : name.trim().substring(0, math.min(128, name.trim().length))),
+    ];
+    final rest = color != null || loop != null || mute != null || lock != null;
     void others() {
-      if (name != null) clip.name = name.trim().isEmpty ? null : name.trim().substring(0, math.min(128, name.trim().length));
       if (color != null) clip.color = color < 0 ? null : color % LayerDoc.trackColors;
       if (loop != null) clip.loop = loop;
-      if (sourceOffsetSteps != null) clip.sourceOffsetSteps = sourceOffsetSteps.clamp(0, project.maxArrangementSteps).toInt();
       if (mute != null) clip.mute = mute;
       if (lock != null) clip.lock = lock;
     }
-    // The length is a resize (one op); the rest of the sheet's fields change with it, in the same edit.
-    final resized = lengthSteps != null &&
-        apply(ProjectSet(clip.id, OpField.length, lengthSteps.clamp(1, project.maxArrangementSteps - clip.startSteps).toInt()),
-            andThen: others) != null;
-    if (!resized) editLayer(layer, (_) => others());
+    final applied = ops.isNotEmpty && applyAll(ops, andThen: rest ? others : null).isNotEmpty;
+    if (!applied && rest) editLayer(layer, (_) => others());
     endUndoStep();
   }
 
@@ -467,15 +479,32 @@ extension ArrangeEdit on AppState {
   ClipDoc? copyClipAt(ClipDoc clip, int start) => _copyOf(clip, start);
 
   ClipDoc? _copyOf(ClipDoc clip, int start) {
+    final made = _copyMade(clip, start);
+    if (made == null) return null;
+    project.modules.add(made.$1);
+    return made.$2;
+  }
+
+  /// A copy of [clip] at [start] on [track] with its own pattern, as the two ops that add them ([ops]); null when its
+  /// pattern is gone.
+  ClipDoc? _copyOps(ClipDoc clip, int start, LayerDoc track, List<ProjectOp> ops) {
+    final made = _copyMade(clip, start);
+    if (made == null) return null;
+    ops
+      ..add(ProjectInsert(kProjectNode, OpList.modules, kAtEnd, made.$1))
+      ..add(ProjectInsert(track.id, OpList.clips, kAtEnd, made.$2));
+    return made.$2;
+  }
+
+  (ModuleDoc, ClipDoc)? _copyMade(ClipDoc clip, int start) {
     final original = project.module(clip.patternId);
     if (original == null) return null;
     final source = ModuleDoc(id: newId('m'), name: '${original.name} copy',
         source: original.source, runSource: original.runSource);
-    project.modules.add(source);
-    return ClipDoc(id: newId('c'), patternId: source.id, startSteps: start,
+    return (source, ClipDoc(id: newId('c'), patternId: source.id, startSteps: start,
         lengthSteps: clip.lengthSteps.clamp(1, project.maxArrangementSteps - start).toInt(),
         sourceOffsetSteps: clip.sourceOffsetSteps, loop: clip.loop, name: clip.name, color: clip.color, mute: clip.mute,
-        loopSteps: clip.loopSteps, automation: [for (final a in clip.automation) a.copy(fresh: true)]);
+        loopSteps: clip.loopSteps, automation: [for (final a in clip.automation) a.copy(fresh: true)]));
   }
 
   ModuleDoc _patternModule(String name, int lengthSteps, List<PatternNote> notes) {
@@ -488,10 +517,12 @@ extension ArrangeEdit on AppState {
     return ModuleDoc(id: newId('m'), name: name, source: text);
   }
 
-  String _uniqueName(String base) {
-    if (project.modules.every((m) => m.name != base)) return base;
+  /// [base], or with the first number no pattern takes after it ([made]: patterns about to be added too).
+  String _uniqueName(String base, [List<ModuleDoc> made = const []]) {
+    bool taken(String name) => project.modules.any((m) => m.name == name) || made.any((m) => m.name == name);
+    if (!taken(base)) return base;
     var n = 2;
-    while (project.modules.any((m) => m.name == '$base $n')) {
+    while (taken('$base $n')) {
       n++;
     }
     return '$base $n';

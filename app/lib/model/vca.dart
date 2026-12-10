@@ -54,7 +54,7 @@ class VcaGroupDoc {
         ? AutomationLaneDoc.fromJson(lanes.first as Map<String, dynamic>) : null;
     return VcaGroupDoc(
       id: j['id'] as String,
-      name: j['name'] is String ? j['name'] as String : 'VCA',
+      name: j['name'] is String ? boundedName(j['name'] as String) : 'VCA',
       volume: volume is num && volume.isFinite ? volume.toDouble().clamp(0.0, kMaxMixGain).toDouble() : 1.0,
       mute: j['mute'] == true,
       solo: j['solo'] == true,

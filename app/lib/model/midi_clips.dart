@@ -394,7 +394,7 @@ String placeMidiImport(AppState s, MidiImport m, {LayerDoc? layer, bool adoptTem
     for (final mod in modules) {
       s.addLayer();
       final l = s.project.layers.last;
-      s.editLayer(l, (l) => l.name = mod.name);
+      s.renameLayer(l, mod.name);
       s.addClip(l, mod.id, startSteps: 0);
     }
   }

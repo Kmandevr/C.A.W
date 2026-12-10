@@ -13,6 +13,7 @@ import '../ids.dart';
 import '../limits.dart';
 import '../ops.dart';
 import '../chat.dart';
+import '../play.dart';
 import '../presence.dart';
 import '../schema.dart';
 import '../tree.dart';
@@ -246,6 +247,15 @@ class HostCore {
 
   /// The session's text chat: the recent messages in memory only (never stored, cleared when the session ends).
   late final chat = ChatHub(settings.chat, random);
+
+  /// Play together: who leads, who follows and the open request, in memory only (play.dart).
+  late final play = PlayHub(settings.play);
+
+  /// The host's steady clock (µs) that clock pings are answered with and starts are scheduled on: a monotonic
+  /// stopwatch, never the wall clock (tests set their own).
+  int Function() playClockUs = _steadyUs;
+  static final _steady = Stopwatch()..start();
+  static int _steadyUs() => _steady.elapsedMicroseconds;
 
   /// Chunked blob uploads and fetches.
   late final blobTransfer = BlobHost(settings.blobTransfer);
@@ -515,6 +525,34 @@ class HostCore {
     final n = presence.leave(_epoch, member, _now);
     if (n != null) _fanOut(n);
     _agentsOffline(member);
+    _sendPlay(null, play.left(_epoch, member, _now, unsupported: _playMembers().$2));
+  }
+
+  /// The connected members who speak 1.3 (play together's), and the others.
+  (Set<String>, List<String>) _playMembers() {
+    final capable = <String>{}, others = <String>{};
+    for (final c in _conns.values) {
+      final m = c.member;
+      if (m == null) continue;
+      (supportsPlay(c.protocol) ? capable : others).add(m);
+    }
+    others.removeAll(capable);
+    return (capable, others.toList());
+  }
+
+  /// Sends what play together gave: a refusal to [connection], the notice to every member who speaks 1.3, a command
+  /// to the followers only.
+  void _sendPlay(String? connection, PlayOut out) {
+    if (out.refused != null && connection != null) outbox.send(connection, out.refused!);
+    final n = out.notice, cmd = out.command;
+    if (n == null && cmd == null) return;
+    final followers = play.followers;
+    for (final e in _conns.entries) {
+      final m = e.value.member;
+      if (m == null || !supportsPlay(e.value.protocol)) continue;
+      if (n != null) outbox.send(e.key, n);
+      if (cmd != null && followers.contains(m)) outbox.send(e.key, cmd);
+    }
   }
 
   /// Sends what presence gave: messages to one member's connections, notices to everyone but their member.
@@ -622,6 +660,22 @@ class HostCore {
         final m = c.member;
         if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
         _chat(connection, c, m, message, now);
+      case PlaySend():
+        final m = c.member;
+        if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
+        if (!supportsPlay(c.protocol)) return;
+        final (capable, unsupported) = _playMembers();
+        _sendPlay(connection, play.play(_epoch, m, message, now, capable: capable, unsupported: unsupported));
+      case PlayCommandSend():
+        final m = c.member;
+        if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
+        if (!supportsPlay(c.protocol)) return;
+        _sendPlay(connection, play.command(_epoch, m, message, now, playClockUs()));
+      case ClockPing():
+        final m = c.member;
+        if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
+        if (!supportsPlay(c.protocol) || !play.ping(m, now)) return;
+        outbox.send(connection, ClockPong(epoch: _epoch, counter: message.counter, at: playClockUs()));
       case BlobQuery():
         final m = c.member;
         if (m == null) return _refuse(connection, Refused.notJoined, 'Join the session first.');
@@ -836,6 +890,7 @@ class HostCore {
       final history = chat.snapshot(_epoch);
       if (history != null) outbox.send(connection, history);
     }
+    if (supportsPlay(c.protocol) && play.active) outbox.send(connection, PlayNotice(epoch: _epoch, state: play.state(_now)));
     _sendSessionUpdates();
   }
 
@@ -1356,6 +1411,7 @@ class HostCore {
     }
     _conns.clear();
     chat.clear();
+    play.clear();
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -1377,6 +1433,7 @@ class HostCore {
       }
       _deliver(presence.flushAll(_epoch, now, _rules));
       chat.expire(now);
+      _sendPlay(null, play.expire(_epoch, now));
       blobTransfer.sweep(now);
     }
     for (final m in [_tries, _joins, _resumes, _invitesMade, _agentAsks]) {
@@ -1408,6 +1465,7 @@ class HostCore {
     _state = HostState.ended;
     presence.clear();
     chat.clear();
+    play.clear();
     agents.clear();
     blobTransfer.clear();
     _writeSnapshot();
@@ -1454,6 +1512,7 @@ class HostCore {
     storage.purge();
     presence.clear();
     chat.clear();
+    play.clear();
     blobTransfer.clear();
     _state = HostState.purged;
   }

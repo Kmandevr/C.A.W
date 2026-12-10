@@ -129,6 +129,52 @@ class CollabSession extends ChangeNotifier implements SessionCopyGate {
     _notifySoon();
   }
 
+  // Play together (protocol 1.3; in memory only: PlayLink, play_together.dart).
+
+  PlayLink? get _playLink => switch (link) {
+        final PlayLink l => l,
+        _ => null,
+      };
+
+  /// Whether this session can show play together: in a session, over a link that carries it.
+  bool get hasPlay => inSession && _playLink != null;
+
+  /// This device's play-together side, or null outside a session or with a host older than 1.3 ([playUnsupported]).
+  PlayClient? get play => hasPlay ? _playLink!.playClient : null;
+
+  /// Whether the host is known to be too old for play together.
+  bool get playUnsupported => hasPlay && _playLink!.playKnown && _playLink!.playClient == null;
+
+  /// [id] as the members list shows it now, or by its handle once it has left.
+  SessionMember memberOf(String id) => link.members.where((m) => m.id == id).firstOrNull ?? SessionMember(id: id, connected: false);
+
+  /// The member's name for play together's lines: the name it chose, else its handle.
+  String playName(String id) {
+    final n = memberOf(id).name;
+    return n == null || n.isEmpty ? memberHandle(id) : n;
+  }
+
+  String? _sendPlay(ClientMessage Function(PlayClient c, int epoch) build) {
+    final l = _playLink, c = play;
+    if (l == null || c == null) return 'Play together isn\'t available in this session.';
+    if (!l.sendPlay((e) => build(c, e))) return 'Not connected to the host right now: try again in a moment.';
+    notifyListeners();
+    return null;
+  }
+
+  /// Asks the others to follow this device's transport; returns why it can't go, or null when it went.
+  String? askToLead() => _sendPlay((c, e) => c.ask(e));
+
+  /// Follows the member asking ([PlayClient.askedBy]), or declines.
+  String? answerPlay({required bool accept}) {
+    final who = play?.askedBy;
+    if (who == null) return 'That request is over.';
+    return _sendPlay((c, e) => accept ? c.accept(e, who) : c.decline(e, who));
+  }
+
+  /// Stops leading, stops following, or takes this device's request back.
+  String? endPlay() => _sendPlay((c, e) => c.end(e));
+
   bool _disposed = false;
 
   // Watching starts in a widget's initState and ends in its dispose, both while the tree is being built: the badge

@@ -76,7 +76,7 @@ extension RoutingEdit on AppState {
   bool setOutput(LayerDoc layer, String? busId) {
     if (busId == layer.output) return true;
     if (busId != null && !routing.canOutput(layer, busId)) return false;
-    editLayer(layer, (l) => l.output = busId);
+    apply(ProjectSet(layer.id, OpField.output, busId));
     return true;
   }
 
@@ -101,7 +101,7 @@ extension RoutingEdit on AppState {
     final plan = routing;
     if (!(feedback ? plan.canSendFeedback(layer, to) : plan.canSend(layer, to))) return null;
     final send = SendDoc(to, level: level, feedback: feedback);
-    editLayer(layer, (l) => l.sends.add(send));
+    apply(ProjectInsert(layer.id, OpList.sends, kAtEnd, send));
     return send;
   }
 
@@ -115,14 +115,14 @@ extension RoutingEdit on AppState {
       // Checked with the send as it is now: a feedback send is no edge, so this asks whether a plain one would loop.
       if (!routing.canSend(layer, s.to)) return false;
     }
-    editLayer(layer, (_) => s.feedback = feedback);
+    apply(ProjectSet(s.uid, OpField.feedback, feedback));
     return true;
   }
 
   /// Turns [layer]'s send [index]'s loop limiter on or off (it acts only on a feedback send), one undo step.
   void setSendLimiter(LayerDoc layer, int index, bool limiter) {
     if (index < 0 || index >= layer.sends.length || layer.sends[index].limiter == limiter) return;
-    editLayer(layer, (_) => layer.sends[index].limiter = limiter);
+    apply(ProjectSet(layer.sends[index].uid, OpField.limiter, limiter));
   }
 
   /// A new bus folder at the end of the track list, named for [kind] ("Reverb", "Reverb 2"...), running that effect
@@ -136,12 +136,11 @@ extension RoutingEdit on AppState {
     }
     final bus = LayerDoc(id: newId('l'), name: name, color: p.layers.length % LayerDoc.trackColors, isFolder: true,
         volume: 1, components: [ComponentUseDoc(kind.componentId, {'mix': 1.0})]);
-    editProject((p) {
-      p.layers.add(bus);
-      if (from != null && from.sends.length < SendDoc.maxSends && !(from.isFolder && !from.busEnabled)) {
-        from.sends.add(SendDoc(bus.id));
-      }
-    });
+    applyAll([
+      ProjectInsert(kProjectNode, OpList.layers, kAtEnd, bus),
+      if (from != null && from.sends.length < SendDoc.maxSends && !(from.isFolder && !from.busEnabled))
+        ProjectInsert(from.id, OpList.sends, kAtEnd, SendDoc(bus.id)),
+    ]);
     return bus;
   }
 
@@ -173,7 +172,7 @@ extension RoutingEdit on AppState {
 
   void removeSend(LayerDoc layer, int index) {
     if (index < 0 || index >= layer.sends.length) return;
-    editLayer(layer, (l) => l.sends.removeAt(index));
+    apply(ProjectDelete(layer.sends[index].uid));
   }
 
   /// Keys component [slot] of [layer] from [sourceId] (null: no key), [pre] or post fader.

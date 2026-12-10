@@ -228,9 +228,10 @@ int toolsCost(double seconds) {
         }
         const bool midi = m.p->descriptor().role == ModuleRole::EventProcessor;
         const double us = midi ? midiCost(*m.p, c.values, seconds) : audioCost(*m.p, c.values, seconds);
-        const bool bad = us > c.ceilingUs;
+        const double ceiling = bench::runnerCeiling(c.name, c.ceilingUs);
+        const bool bad = us > ceiling;
         over += bad;
-        std::printf("  %-44s %8.0f %9zu B  %6.0f%s\n", c.name, us, m.bytes, c.ceilingUs, bad ? "  OVER" : "");
+        std::printf("  %-44s %8.0f %9zu B  %6.0f%s\n", c.name, us, m.bytes, ceiling, bad ? "  OVER" : "");
     }
     return over;
 }

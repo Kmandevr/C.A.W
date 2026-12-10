@@ -243,9 +243,9 @@ extension AppStateLibrary on AppState {
 
   void renameModule(String id, String name) {
     final m = project.module(id);
-    if (m == null || name.trim().isEmpty) return;
-    m.name = name.trim();
-    _changed(engine: false);
+    final next = name.trim();
+    if (m == null || next.isEmpty) return;
+    apply(ProjectSet(m.id, OpField.name, next));
   }
 
   void deleteModule(String id) {

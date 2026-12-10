@@ -40,6 +40,7 @@ import 'files/project_file_actions.dart';
 import 'files/project_library_view.dart';
 import 'midi_file_actions.dart';
 import 'key_router.dart';
+import 'motion.dart';
 import 'panel_motion.dart';
 import 'theme.dart';
 import 'settings/settings_page.dart';
@@ -57,6 +58,7 @@ import 'frame/strain.dart';
 import 'adaptive_sheet.dart';
 import 'collab/chat_card.dart' show ChatUnreadBadge;
 import 'collab/collab_scope.dart';
+import 'collab/play_together_card.dart' show PlayRequestBanner;
 import 'collab/session_entry.dart';
 import '../model/collab/rights.dart' show sessionOnlyReason;
 import 'back_dispatcher.dart';
@@ -403,7 +405,7 @@ class _ShellState extends State<Shell> {
   /// What the transport shows from the app state: it rebuilds only when one of these changes (frame_widgets.dart,
   /// Selected), not on every app-state change.
   Object _transportLook() => (s.transportOn, s.canUndo, s.canRedo, s.pausedStep, s.paused, s.project, s.project.bpm,
-      s.project.name, LiveMidi.current, AutomationWriter.current, s.project.loopsRange, s.settings.leftHanded);
+      s.project.name, LiveMidi.current, AutomationWriter.current, s.project.loopsRange, s.settings.leftHanded, s.transportFollows);
 
   Widget? _banner() {
     final error = s.engineError ?? s.audioError ?? s.openError;
@@ -440,6 +442,7 @@ class _ShellState extends State<Shell> {
           child: Column(children: [
             Selected(select: _transportLook, builder: (_) => _TransportBar(state: s, dock: _dock)),
             ?_banner(),
+            const PlayRequestBanner(), // play together's Accept / Decline (play_together_card.dart)
             Expanded(
               // The AI's activity as a right-hand side panel while an AI works (ai_activity_panel.dart).
               child: AiActivityLayer(wide: true, child: LayoutBuilder(
@@ -549,6 +552,7 @@ class _ShellState extends State<Shell> {
             child: Column(children: [
               SizedBox(height: pad.top),
               ?_banner(),
+              const PlayRequestBanner(), // play together's Accept / Decline (play_together_card.dart)
                 Expanded(child: Padding(padding: lefty ? EdgeInsets.only(left: pad.left) : EdgeInsets.only(right: pad.right),
                   child: body)),
               if (!keyboard)
@@ -559,6 +563,7 @@ class _ShellState extends State<Shell> {
                   inset: lefty ? EdgeInsets.only(left: pad.left, bottom: pad.bottom)
                       : EdgeInsets.only(right: pad.right, bottom: pad.bottom),
                   extras: [
+                    SessionPlayChip(state: s, flexible: true),
                     const AiActivityButton(),
                     UpdateChip(state: s),
                     _BpmButton(state: s),
@@ -585,11 +590,13 @@ class _ShellState extends State<Shell> {
           child: status,
         ),
       ?_banner(),
+      const PlayRequestBanner(), // play together's Accept / Decline (play_together_card.dart)
       Expanded(child: Padding(padding: EdgeInsets.only(left: pad.left, right: pad.right), child: body)),
       if (_reach) status,
       if (!keyboard) ...[
         Selected(select: () => (_transportLook(), pad), builder: (_) =>
-            BottomTransport(state: s, midi: LiveMidi.current, inset: EdgeInsets.only(left: pad.left, right: pad.right))),
+            BottomTransport(state: s, midi: LiveMidi.current, inset: EdgeInsets.only(left: pad.left, right: pad.right),
+                extras: [SessionPlayChip(state: s, flexible: true)])),
         Selected(select: () => (_sections.current, pad.bottom), builder: (_) =>
             SectionBar(sections: _sections, bottomInset: pad.bottom, onReach: () => setState(() => _reach = true))),
       ],
@@ -745,6 +752,7 @@ class _TransportBar extends StatelessWidget {
         Widget name(Widget c) =>
             narrow ? ConstrainedBox(constraints: const BoxConstraints(maxWidth: 120), child: c) : Expanded(child: c);
         final tail = <Widget>[
+          SessionPlayChip(state: state),
           const AiActivityButton(),
           UpdateChip(state: state),
           Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
@@ -803,17 +811,23 @@ class _TransportBar extends StatelessWidget {
             visualDensity: VisualDensity.compact,
             constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
             icon: const Icon(Icons.stop),
-            onPressed: state.stopPlayback,
+            onPressed: state.transportFollows ? null : state.stopPlayback, // following: the leader's
           )),
           Tooltip(
             message: playing ? 'Pause (Space)' : state.paused ? 'Resume (Space)' : 'Play (Space)',
             child: InkWell(
               borderRadius: BorderRadius.circular(28),
-              onTap: () {
-                Haptics.tap();
-                state.togglePlay();
-              },
-              child: Pressable(circle: true, child: AnimatedContainer(
+              // Following someone's transport (play together), Play is theirs.
+              onTap: state.transportFollows
+                  ? null
+                  : () {
+                      Haptics.tap();
+                      state.togglePlay();
+                    },
+              child: Pressable(circle: true, child: AnimatedOpacity(
+                opacity: state.transportFollows ? 0.4 : 1,
+                duration: Motion.fade(Motion.small, Motion.of(context)),
+                child: AnimatedContainer(
                 duration: const Duration(milliseconds: 150),
                 width: 52,
                 height: 52,
@@ -824,7 +838,7 @@ class _TransportBar extends StatelessWidget {
                   boxShadow: Neon.glow(Neon.green, strength: playing ? 0.8 : 0.3),
                 ),
                 child: Icon(playing ? Icons.pause : Icons.play_arrow, color: playing ? Neon.bg : Neon.green, size: 30),
-              )),
+              ))),
             ),
           ),
           RecordButton(midi: LiveMidi.current, state: state),

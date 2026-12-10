@@ -346,7 +346,7 @@ class _BottomTransportState extends State<BottomTransport> {
             constraints: small,
             color: Neon.green,
             icon: const Icon(Icons.stop),
-            onPressed: playing || s.paused ? s.stopPlayback : null,
+            onPressed: (playing || s.paused) && !s.transportFollows ? s.stopPlayback : null, // following: the leader's
           )),
           const SizedBox(width: 4),
           Tooltip(
@@ -354,11 +354,17 @@ class _BottomTransportState extends State<BottomTransport> {
             child: InkResponse(
               key: const ValueKey('transport-play'),
               radius: 24,
-              onTap: () {
-                Haptics.tap();
-                s.togglePlay();
-              },
-              child: Pressable(circle: true, child: AnimatedContainer(
+              // Following someone's transport (play together), Play is theirs.
+              onTap: s.transportFollows
+                  ? null
+                  : () {
+                      Haptics.tap();
+                      s.togglePlay();
+                    },
+              child: Pressable(circle: true, child: AnimatedOpacity(
+                opacity: s.transportFollows ? 0.4 : 1,
+                duration: Motion.fade(Motion.small, Motion.of(context)),
+                child: AnimatedContainer(
                 duration: const Duration(milliseconds: 150),
                 width: 40,
                 height: 40,
@@ -369,7 +375,7 @@ class _BottomTransportState extends State<BottomTransport> {
                   boxShadow: Neon.glow(Neon.green, strength: playing ? 0.6 : 0.2),
                 ),
                 child: Icon(playing ? Icons.pause : Icons.play_arrow, color: playing ? Neon.bg : Neon.green, size: 24),
-              )),
+              ))),
             ),
           ),
           const SizedBox(width: 4),

@@ -180,6 +180,125 @@ void main() {
     });
   });
 
+  group('G4: the edits that changed the project directly, as ops', () {
+    test('clips, audio clips and patterns added and removed', () {
+      _roundTrip(ProjectInsert('b', OpList.clips, 0, ClipDoc(id: 'cn', patternId: 'm1', startSteps: 4, lengthSteps: 8)),
+          check: (p) => expect(_layer(p, 'b').clips.single.id, 'cn'));
+      _roundTrip(ProjectInsert('a', OpList.audioClips, 0, AudioClipDoc(id: 'acn', assetId: 'x', startSteps: 2)));
+      _roundTrip(ProjectInsert(kProjectNode, OpList.modules, 0, ModuleDoc(id: 'mn', name: 'N', source: '---\nkind: pattern\n---\n')));
+      // A removed clip takes its own lanes with it, and its inverse brings them back at its place.
+      _roundTrip(const ProjectDelete('c1'), check: (p) => expect(_layer(p, 'a').clips, isEmpty));
+      _roundTrip(const ProjectDelete('ac1'));
+      expect(_project().applyOp(const ProjectDelete('m1')), isNull, reason: 'a pattern a clip plays stays');
+      final unused = _project()..applyOp(const ProjectDelete('c1'));
+      _roundTrip(const ProjectDelete('m1'), project: unused, check: (p) => expect(p.modules, isEmpty));
+    });
+
+    test('an audio clip\'s whole state in place: a split\'s left part', () {
+      final p = _project();
+      final clip = _layer(p, 'a').audioClips.single;
+      final left = clip.clone()
+        ..fadeOut = 0.5
+        ..gain = 0.5
+        ..name = 'Left';
+      _roundTrip(ProjectSet('ac1', OpField.audio, left), project: p, check: (q) {
+        expect(identical(_layer(q, 'a').audioClips.single, clip), isTrue, reason: 'changed in place');
+        expect((clip.fadeOut, clip.gain, clip.name), (0.5, 0.5, 'Left'));
+      });
+    });
+
+    test('sends added and removed, their feedback and limiter, and a track\'s output', () {
+      final p = _project();
+      final send = _layer(p, 'a').sends.single.uid;
+      _roundTrip(ProjectInsert('b', OpList.sends, 0, SendDoc('f', level: 0.3)), project: p);
+      _roundTrip(ProjectDelete(send), project: p, check: (q) => expect(_layer(q, 'a').sends, isEmpty));
+      _roundTrip(ProjectSet(send, OpField.feedback, true), project: p);
+      _roundTrip(ProjectSet(send, OpField.limiter, false), project: p);
+      _roundTrip(const ProjectSet('b', OpField.output, 'f'), project: p, check: (q) => expect(_layer(q, 'b').output, 'f'));
+      _roundTrip(const ProjectSet('b', OpField.output, LayerDoc.toMaster), project: p);
+    });
+
+    test('automation lanes added and removed, on tracks, the project and clips, and their points', () {
+      final p = _project();
+      final trackLane = _layer(p, 'a').automation.single.uid;
+      final clipLane = _layer(p, 'a').clips.single.automation.single.uid;
+      _roundTrip(ProjectInsert('b', OpList.automation, 0, AutomationLaneDoc(target: 'pan',
+          points: [AutomationPointDoc(step: 0, value: 0.5)])), project: p);
+      _roundTrip(ProjectInsert(kProjectNode, OpList.automation, 1,
+          ProjectAutomationLaneDoc(targetType: 'component', target: 'ratio', layerId: 'b', component: 0)), project: p);
+      _roundTrip(ProjectInsert('c1', OpList.automation, 0,
+          ClipAutomationLaneDoc(targetType: 'track', target: 'pan', points: [AutomationPointDoc(step: 1, value: 0)])),
+          project: p);
+      _roundTrip(ProjectDelete(trackLane), project: p);
+      _roundTrip(ProjectDelete(p.automation.first.uid), project: p);
+      _roundTrip(ProjectDelete(clipLane), project: p);
+      _roundTrip(ProjectSet(clipLane, OpField.points, [AutomationPointDoc(step: 3, value: 0.7)]), project: p);
+    });
+
+    test('renames of tracks, VCA groups, patterns, clips and audio clips', () {
+      final p = _project();
+      _roundTrip(const ProjectSet('a', OpField.name, 'Lead'), project: p, check: (q) => expect(_layer(q, 'a').name, 'Lead'));
+      _roundTrip(ProjectSet(p.vcaGroups.single.id, OpField.name, 'Drums'), project: p);
+      _roundTrip(const ProjectSet('m1', OpField.name, 'Groove'), project: p);
+      _roundTrip(const ProjectSet('c1', OpField.name, 'Verse'), project: p);
+      _roundTrip(const ProjectSet('ac1', OpField.name, 'Hit'), project: p);
+      // A clip's name back to none shows its pattern's again.
+      p.applyOp(const ProjectSet('c1', OpField.name, 'Verse'));
+      _roundTrip(const ProjectSet('c1', OpField.name, null), project: p);
+    });
+
+    test('each reads back from its JSON and applies as the op itself does', () {
+      final base = _project();
+      ProjectDoc copy() => ProjectDoc.fromJson(jsonDecode(_json(base)) as Map<String, dynamic>);
+      final a = _layer(base, 'a');
+      for (final op in <ProjectOp>[
+        ProjectInsert('b', OpList.clips, 0, ClipDoc(id: 'cn', patternId: 'm1', startSteps: 4, lengthSteps: 8)),
+        ProjectInsert('b', OpList.audioClips, 0, AudioClipDoc(id: 'acn', assetId: 'x', startSteps: 2)),
+        ProjectInsert(kProjectNode, OpList.modules, 1, ModuleDoc(id: 'mn', name: 'N', source: '---\nkind: pattern\n---\n')),
+        ProjectInsert('b', OpList.sends, 0, SendDoc('f')..uid = newId(InstanceIds.send)),
+        ProjectInsert('b', OpList.automation, 0, AutomationLaneDoc(target: 'pan')..uid = newId(InstanceIds.lane)),
+        ProjectInsert(kProjectNode, OpList.automation, 0,
+            ProjectAutomationLaneDoc(targetType: 'component', target: 'ratio', layerId: 'b', component: 0)
+              ..uid = newId(InstanceIds.lane)),
+        ProjectInsert('c1', OpList.automation, 0,
+            ClipAutomationLaneDoc(targetType: 'track', target: 'pan')..uid = newId(InstanceIds.lane)),
+        const ProjectDelete('c1'),
+        ProjectDelete(a.sends.single.uid),
+        const ProjectSet('a', OpField.name, 'Lead'),
+        const ProjectSet('c1', OpField.name, null),
+        const ProjectSet('b', OpField.output, 'f'),
+        ProjectSet(a.sends.single.uid, OpField.feedback, true),
+      ]) {
+        final remote = ProjectOp.fromJson(jsonDecode(jsonEncode(op.toJson())));
+        expect(remote, op, reason: '$op');
+        final here = copy(), there = copy();
+        expect(here.applyOp(op), isNotNull, reason: '$op');
+        expect(there.applyOp(remote!), isNotNull);
+        expect(_json(there), _json(here), reason: '$op');
+      }
+    });
+
+    test('ops that name nothing, or the wrong place or value, change nothing', () {
+      final p = _project();
+      final start = _json(p);
+      for (final op in <ProjectOp>[
+        ProjectInsert('zz', OpList.clips, 0, ClipDoc(id: 'cn', patternId: 'm1')),
+        ProjectInsert('a', OpList.clips, 0, ClipDoc(id: 'c1', patternId: 'm1')),  // already there
+        ProjectInsert('a', OpList.audioClips, 0, ClipDoc(id: 'cn', patternId: 'm1')),  // the wrong list
+        ProjectInsert('a', OpList.modules, 0, ModuleDoc(id: 'mn', name: 'N', source: '')),
+        ProjectInsert('zz', OpList.automation, 0, ClipAutomationLaneDoc(targetType: 'track', target: 'pan')),
+        const ProjectSet('a', OpField.name, ''),
+        const ProjectSet('a', OpField.name, null),
+        const ProjectSet('a', OpField.output, 3),
+        const ProjectSet('c1', OpField.name, 7),
+        const ProjectSet('c1', OpField.audio, null),
+      ]) {
+        expect(p.applyOp(op), isNull, reason: '$op');
+      }
+      expect(_json(p), start);
+    });
+  });
+
   test('ops read back from their JSON, as a remote op would arrive', () {
     final base = _project();
     ProjectDoc copy() => ProjectDoc.fromJson(jsonDecode(_json(base)) as Map<String, dynamic>);

@@ -339,6 +339,27 @@ abstract interface class ChatLink {
   String? sendChat(String text, {String? as});
 }
 
+/// Play together as a link carries it (protocol 1.3; the live link is one): this device's side of it while in a
+/// session whose host holds it, in memory only. The play bridge (play_together.dart) gives it the engine's clock and
+/// takes the leader's commands.
+abstract interface class PlayLink {
+  /// This device's play-together side, or null outside a session or with a host older than 1.3.
+  PlayClient? get playClient;
+
+  /// Whether the host's protocol is known yet (its welcome came): until then a missing [playClient] says nothing.
+  bool get playKnown;
+
+  /// This device's steady clock (µs) that clock samples are taken on: the engine's, so a start lands on it.
+  int Function() get playClockUs;
+  set playClockUs(int Function() clock);
+
+  /// Called with each command from the leader this device follows.
+  void Function(PlayCommandNotice command)? onPlayCommand;
+
+  /// Sends a play-together message built for the current epoch; false when not connected or the host is older.
+  bool sendPlay(ClientMessage Function(int epoch) build);
+}
+
 /// What the song bridge needs of a link for AI members (protocol 1.1): this device's side of the session's agents
 /// while in a session (the live link is one; a link without it carries no AI members).
 abstract interface class AgentLink {

@@ -271,18 +271,31 @@ class BounceAction extends AgentAction {
   final bool replace;
 }
 
-/// A sidechain key: track [track] (its node id) heard [pre] or post its fader.
+/// A sidechain key: track [track] (its node id, or its project id as a device's stored key names it) heard [pre] or
+/// post its fader.
 class AgentKey {
   const AgentKey(this.track, {this.pre = true});
   final String track;
   final bool pre;
 
-  /// Reads `{"track": id, "tap": "pre" | "post"}` (tap defaults to pre, as the app's key picker).
+  /// The shape [parse] reads, for errors and descriptions.
+  static const shape = '{"track": <track id>, "tap": "pre" or "post"} ("layer" is read as "track": a device\'s key '
+      'reads back as {"layer", "tap"})';
+
+  /// Reads `{"track": id, "tap": "pre" | "post"}` (tap defaults to pre, as the app's key picker); `layer` is taken for
+  /// `track`, as a device's key reads back (caw_read_node).
   static AgentKey parse(Object? v) {
-    if (v is! Map || v['track'] is! String) throw ArgumentError('key is {"track": <track node id>, "tap": "pre" or "post"}');
+    if (v is! Map) throw ArgumentError('key is $shape');
+    if (v.containsKey('track') && v.containsKey('layer') && v['track'] != v['layer']) {
+      throw ArgumentError('key.track and key.layer differ: give one');
+    }
+    final track = v['track'] ?? v['layer'];
+    if (track is! String || track.isEmpty) throw ArgumentError('key is $shape');
+    final unknown = v.keys.where((k) => !const {'track', 'layer', 'tap'}.contains(k));
+    if (unknown.isNotEmpty) throw ArgumentError('key has no ${unknown.first}: it is $shape');
     final tap = v['tap'] ?? 'pre';
     if (tap != 'pre' && tap != 'post') throw ArgumentError('key.tap is "pre" or "post"');
-    return AgentKey(v['track'] as String, pre: tap == 'pre');
+    return AgentKey(track, pre: tap == 'pre');
   }
 }
 

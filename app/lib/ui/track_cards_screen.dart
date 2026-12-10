@@ -376,7 +376,7 @@ Future<void> _rename(BuildContext context, AppState state, LayerDoc layer) async
       ],
     ),
   );
-  if (name != null && name.trim().isNotEmpty) state.editLayer(layer, (l) => l.name = name.trim());
+  if (name != null && name.trim().isNotEmpty) state.renameLayer(layer, name);
 }
 
 /// One track: its colour, name and sound, its clips across the song with their notes and the playhead, a level
