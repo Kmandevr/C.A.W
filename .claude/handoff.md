@@ -10,9 +10,11 @@ C.A.W to 2.0 in the owner's order (Hub docs/caw/roadmap.md). Now: the UI rework 
 - #375 startup test, #376 LV2 hosting + identity v2 + review fixes (API 61), #377 App settings on the kit (0 targets under 48 dp).
 - Owner answers: Arrange toolbar on a phone keeps tools, View, Mixer, ⋮ More (Hub decisions 2026-12-10).
 
-## In progress (worktrees from b37f761, builder agents, not pushed)
-- .claude/worktrees/ui-addfx (4bfa795+): effect browser on the kit. Owner additions: effects first, instruments first on a track with no instrument, sort (Suggested, Name, Kind); titles are the bare name ("Bittern"), common names are tags; user tags on plug-ins (app state, shared across formats); automatic tags from VST3 categories, LV2 classes, CLAP features once loaded (never load to read tags).
-- .claude/worktrees/ui-transport: transport at 48 dp, one Tempo and timing panel; BPM boost/turntable only if the engine already has a temporary rate. Also: project menu "Settings…" → "App settings…" in shell.dart.
+## In progress (builder agents in worktrees; their committed tips are merged into the session branch as a backup, no PR yet)
+- ui-transport: phone bar back to Main's buttons and sizes but WITHOUT Automate (Record's hold menu, lit mark when armed); Tempo and timing panel (swing a slider, choices as drop-downs); shell.dart "App settings…". Boost/turntable need an engine call for a temporary rate (not built).
+- ui-addfx: effects first, instruments first on a track with no instrument, sort as a drop-down; bare-name titles, common names as tags; user tags on plug-ins; automatic tags (VST3 categories, LV2 classes, CLAP features once loaded).
+- ui-settings2 (from 9ac43f2): about 12 sections (look, feel and motion together), groups that fold (remembered), full search, phone opens search first; controls by meaning, no button rows for choices (drop-downs), live pictures, side-by-side pairs, lighter groups; write the kit rule into docs/ui.md; Send feedback moves here.
+- After transport merges: the project menu (Rename, Branches, Save a copy + Save as template; All projects, no recents; New project with templates; App settings; one Export…; Live session + AI in one entry). Owner's words: Hub docs/caw/decisions.md 2026-12-10.
 
 ## Next
 1. One PR per area after each builder reports (screenshots to the owner first).
