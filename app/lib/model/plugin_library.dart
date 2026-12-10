@@ -27,8 +27,11 @@ String pluginKey(String componentId) => 'plugin:$componentId';
 /// One row of the effect browser for a plug-in: a plug-in the file held when it was last loaded ([componentId] set),
 /// or, for a file never loaded (or changed since), the file itself.
 class PluginEntry {
-  const PluginEntry({required this.name, required this.file, this.componentId, this.instrument});
+  const PluginEntry({required this.name, required this.file, this.componentId, this.instrument, this.vendor = ''});
   final String name;
+
+  /// Who made it, from the last load or, before one, a VST3 file's moduleinfo.json ('' while unknown).
+  final String vendor;
   final PluginFile file;
   final String? componentId;
 
@@ -187,9 +190,10 @@ class PluginLibrary {
         for (final f in files)
           if (cache.pluginsOf(f) case final plugins? when plugins.isNotEmpty)
             for (final p in plugins)
-              PluginEntry(name: p.name.isEmpty ? p.id : p.name, file: f, componentId: p.id, instrument: p.instrument)
+              PluginEntry(name: p.name.isEmpty ? p.id : p.name, file: f, componentId: p.id, instrument: p.instrument,
+                  vendor: p.vendor)
           else
-            PluginEntry(name: f.displayName, file: f, instrument: f.instrumentHint),
+            PluginEntry(name: f.displayName, file: f, instrument: f.instrumentHint, vendor: f.vendorHint),
       ];
 
   static String _trustId(String path) => 'plugin:$path';

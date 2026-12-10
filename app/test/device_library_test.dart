@@ -53,6 +53,10 @@ void main() {
         expect(n!.name, isNotEmpty);
         expect(n.plain, isNotEmpty);
       }
+      // Every device has tags: the common names search finds it by (owner, 2026-12-10).
+      for (final e in DeviceNames.table.entries) {
+        expect(e.value.tags, isNotEmpty, reason: '${e.key} has no tags');
+      }
       // Every name is one device's (two components never share a crow name).
       final names = [for (final n in DeviceNames.table.values) n.name];
       expect(names.toSet().length, names.length);
@@ -156,7 +160,7 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('searching "EQ" lists Plume first, by its crow name and plain subtitle', (tester) async {
+    testWidgets('searching "EQ" lists Plume first, titled by its own name with its common name as a tag', (tester) async {
       await pump(tester);
       await tester.enterText(find.byKey(const ValueKey('fx-browser-search')), 'EQ');
       await tester.pump();
@@ -165,19 +169,24 @@ void main() {
           (w.key! as ValueKey<String>).value.contains('org.caw.'));
       expect(rows, findsWidgets);
       expect((tester.widget(rows.first).key! as ValueKey<String>).value, endsWith('org.caw.eq'));
-      expect(find.text('Plume · EQ'), findsOneWidget);
+      expect(find.text('Plume'), findsOneWidget, reason: 'its own name as the title');
+      expect(find.descendant(of: rows.first, matching: find.text('EQ')), findsOneWidget,
+          reason: 'its common name as a tag');
     });
 
     testWidgets('a purpose chip lists its chain templates, then its devices; a template adds its chain', (tester) async {
       await pump(tester);
+      // The purposes follow the kinds of effect in the one filter row, which scrolls sideways.
+      await tester.scrollUntilVisible(find.byKey(const ValueKey('fx-purpose-guitar')), 120, scrollable: find.descendant(
+          of: find.byKey(const ValueKey('fx-browser-tabs')), matching: find.byType(Scrollable)).first);
       await tester.tap(find.byKey(const ValueKey('fx-purpose-guitar')));
       await tester.pump();
       for (final id in ['chain:guitar-clean', 'chain:guitar-crunch', 'chain:guitar-lead']) {
         expect(find.byKey(ValueKey('fx-template-$id')), findsOneWidget);
       }
       expect(find.byKey(const ValueKey('fx-template-chain:vocal')), findsNothing);
-      expect(find.text('Hatch · Gate'), findsOneWidget, reason: 'a guitar device');
-      expect(find.text('Chirp · Pitch correction'), findsNothing, reason: 'not a guitar device');
+      expect(find.text('Hatch'), findsOneWidget, reason: 'a guitar device');
+      expect(find.text('Chirp'), findsNothing, reason: 'not a guitar device');
     });
 
     test('every chain template\'s presets are the engine\'s, and one applies as one undo step', () {
@@ -341,6 +350,7 @@ void main() {
     final byId = {for (final c in infos) c.id: c};
     for (final c in infos.where((c) => c.builtin)) {
       expect(DeviceNames.of(c.id), isNotNull, reason: '${c.id} has no name');
+      expect(DeviceNames.of(c.id)?.tags, isNotEmpty, reason: '${c.id} has no tags');
     }
     for (final e in fieldGuides.entries) {
       final info = byId[e.key];

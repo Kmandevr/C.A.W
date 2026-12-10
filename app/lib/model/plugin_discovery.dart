@@ -86,6 +86,9 @@ class PluginFile {
   String get displayName =>
       classes.length == 1 && classes.first.name.isNotEmpty ? classes.first.name : moduleName.isNotEmpty ? moduleName : fileStem;
 
+  /// Who made it, from moduleinfo.json, when the file has one audio class; '' otherwise.
+  String get vendorHint => classes.length == 1 ? classes.first.vendor : '';
+
   /// Whether it holds instruments, from moduleinfo.json: true when every class is one, false when none is, null when
   /// unknown (a CLAP file, a mixed or unreadable bundle).
   bool? get instrumentHint {
@@ -97,8 +100,11 @@ class PluginFile {
 
 /// One audio class of a VST3 module (moduleinfo.json's "Classes" entry with Category "Audio Module Class").
 class ModuleClass {
-  const ModuleClass({required this.name, this.subCategories = const []});
+  const ModuleClass({required this.name, this.subCategories = const [], this.vendor = ''});
   final String name;
+
+  /// Its "Vendor", else the module's "Factory Info" one; '' when neither is given.
+  final String vendor;
 
   /// Its "Sub Categories" ("Fx", "Delay", "Instrument", "Synth", ...).
   final List<String> subCategories;
@@ -255,6 +261,8 @@ Future<(String, List<ModuleClass>)> readModuleInfo(File file) async {
   }
   if (j is! Map) return none;
   final classes = <ModuleClass>[];
+  final factory = j['Factory Info'];
+  final factoryVendor = factory is Map ? cleanPluginText(factory['Vendor']) : '';
   final list = j['Classes'];
   if (list is List) {
     for (final c in list.take(64)) {
@@ -263,6 +271,7 @@ Future<(String, List<ModuleClass>)> readModuleInfo(File file) async {
       final raw = subs is List ? subs : subs is String ? subs.split('|') : const [];
       classes.add(ModuleClass(
         name: cleanPluginText(c['Name']),
+        vendor: switch (cleanPluginText(c['Vendor'])) { '' => factoryVendor, final v => v },
         subCategories: [for (final s in raw.take(16)) if (cleanPluginText(s) case final t when t.isNotEmpty) t],
       ));
     }
