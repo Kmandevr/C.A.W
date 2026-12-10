@@ -110,8 +110,10 @@ void main() {
     expect(tester.binding.hasScheduledFrame, isTrue); // still revealing, frame by frame
     await tester.pump(revealDuration);
     await tester.pump();
-    // Real time passing wakes nothing either (a late decode or I/O would schedule a frame here).
+    // Real work (decoding, asset reads) runs off the fake clock and may land a frame after the reveal on a slow runner
+    // (Main's CI, twice on 2026-12-10): let it land and draw it. A reveal still running would ask for the next frame.
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+    await tester.pump();
     expect(tester.binding.hasScheduledFrame, isFalse); // done, and nothing waiting on loading: no frames
   });
 
