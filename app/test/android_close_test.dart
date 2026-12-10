@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:caw/ui/kit/controls.dart';
 import 'package:caw/engine/engine.dart';
 import 'package:caw/model/app_close.dart';
 import 'package:caw/model/app_state.dart';
@@ -315,7 +316,7 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    final tile = tester.widget<SwitchListTile>(find.byKey(const ValueKey('switch-audio.silenceNotifications')));
+    final tile = tester.widget<KitSwitch>(find.byKey(const ValueKey('switch-audio.silenceNotifications')));
     expect(tile.onChanged, isNull, reason: 'greyed out, not hidden');
     expect(find.textContaining('Needs Android 10 or newer'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('switch-audio.silenceNotifications')), warnIfMissed: false);

@@ -1,4 +1,4 @@
-// The RAM budget editor (owner, 2026-12-02): a total slider over one bar split into plug-ins, engine and play-ahead with two draggable dividers, each part's MB, and an Auto split switch; in Settings › App › Performance and the Performance page's Memory section.
+// The RAM budget editor (owner, 2026-12-02): a total value field (the control kit's) over one bar split into plug-ins, engine and play-ahead with two draggable dividers, each part's MB, and an Auto split switch; in Settings › App › Performance and the Performance page's Memory section.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -7,6 +7,7 @@ import '../../model/engine_memory.dart';
 import '../../model/memory_budget.dart';
 import '../../model/settings.dart';
 import '../haptics.dart';
+import '../kit/controls.dart';
 import '../motion.dart';
 import '../theme.dart';
 import '../tokens.dart';
@@ -113,22 +114,25 @@ class _RamBudgetEditorState extends State<RamBudgetEditor> {
     final maxTotal = MemoryBudget.maxTotalFor(widget.deviceMiB);
     final level = Motion.of(context);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Row(children: [
-        const Expanded(child: Text('Total', style: TextStyle(fontSize: TypeScale.body))),
-        Text(_mb(b.totalMiB), key: const ValueKey('ram-total'), style: TypeScale.number(color: Neon.yellow)),
-      ]),
-      Slider(
-        key: const ValueKey('ram-total-slider'),
-        value: b.totalMiB.clamp(MemoryBudget.minTotal, maxTotal).toDouble(),
-        min: MemoryBudget.minTotal.toDouble(),
-        max: maxTotal.toDouble(),
-        divisions: (maxTotal - MemoryBudget.minTotal) ~/ MemoryBudget.step,
-        onChanged: (v) => _show(b.withTotal(v.round())),
-        onChangeEnd: (v) {
-          Haptics.tick();
-          _save(_budget.withTotal(v.round()));
-        },
+      // The total: a kit value field (drag, tap to type, double-tap for the device's default).
+      ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: SizedBox(width: double.infinity, child: KitValueField(
+          key: const ValueKey('ram-total-slider'),
+          label: 'Total',
+          value: b.totalMiB.clamp(MemoryBudget.minTotal, maxTotal).toDouble(),
+          min: MemoryBudget.minTotal.toDouble(),
+          max: maxTotal.toDouble(),
+          step: MemoryBudget.step.toDouble(),
+          perPixel: (maxTotal - MemoryBudget.minTotal) / 240,
+          format: (v) => _mb(v.round()),
+          parse: (t) => double.tryParse(t.replaceAll(RegExp(r'[^0-9.]'), '')),
+          defaultValue: MemoryBudget.forDevice(widget.deviceMiB).totalMiB.toDouble(),
+          onChanged: (v) => _show(_budget.withTotal(v.round())),
+          onChangeEnd: (v) => _save(_budget.withTotal(v.round())),
+        )),
       ),
+      const SizedBox(height: Space.s),
       if (_use.appBytes != null)
         Padding(
           padding: const EdgeInsets.only(bottom: Space.xs),
@@ -138,16 +142,17 @@ class _RamBudgetEditorState extends State<RamBudgetEditor> {
       _bar(b, level),
       const SizedBox(height: Space.s),
       for (final p in RamPart.values) _legend(p, b),
-      SwitchListTile(
-        key: const ValueKey('ram-auto'),
-        dense: true,
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Auto split'),
-        value: b.auto,
-        onChanged: (v) {
-          Haptics.tap();
-          _save(_budget.withAuto(v));
-        },
+      KitRow(
+        title: 'Auto split',
+        onTap: () => _save(_budget.withAuto(!b.auto)),
+        trailing: ExcludeFocus(
+          child: KitSwitch(
+            key: const ValueKey('ram-auto'),
+            value: b.auto,
+            label: 'Auto split',
+            onChanged: (v) => _save(_budget.withAuto(v)),
+          ),
+        ),
       ),
       AnimatedSwitcher(
         duration: Motion.fade(Motion.standard, level),

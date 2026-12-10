@@ -11,9 +11,9 @@ import '../../model/audio_record.dart';
 import '../../model/latency_comp.dart' show PingSeries, pingSeriesProblem;
 import '../haptics.dart';
 import '../theme.dart';
+import '../kit/controls.dart';
 import 'settings_widgets.dart';
 import '../panel_motion.dart';
-import '../crow.dart';
 
 /// The input rows' ids, in the order they show.
 const audioInputRows = ['audio.input', 'audio.inputDevice', 'audio.inputChannels', 'audio.latency', 'audio.latencyOffset',
@@ -205,10 +205,8 @@ class _AudioInputSettingsState extends State<AudioInputSettings> {
           subtitle: _pinging ? 'Listening…'
               : 'Now ${lat.ms.toStringAsFixed(1)} ms ($source)'
                   '${_ping != null && !_ping!.reliable ? ' · the last measurement was unreliable' : ''}',
-          trailing: FilledButton.tonal(key: const ValueKey('latency-measure'), onPressed: _pinging ? null : _measure,
-              child: _pinging
-                  ? const CrowLoader(size: 16)
-                  : const Text('Measure'))),
+          trailing: KitButton(key: const ValueKey('latency-measure'), onPressed: _pinging ? null : _measure,
+              label: _pinging ? 'Listening…' : 'Measure')),
       'audio.latencyOffset': settingAction('audio.latencyOffset', icon: Icons.tune,
           subtitle: p.latencyOverride < 0 ? 'Not set: the measured or device latency is used'
               : '${lat.ms.toStringAsFixed(1)} ms, typed in (tap to change or clear)',

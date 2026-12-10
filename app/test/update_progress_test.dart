@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:caw/ui/kit/controls.dart';
 import 'package:caw/model/app_state.dart';
 import 'package:caw/model/settings.dart';
 import 'package:caw/model/updates/update_service.dart';
@@ -194,15 +195,15 @@ void main() {
     await tester.runAsync(s.check);
     await _pump(tester, SingleChildScrollView(child: UpdateSettings(service: s)));
     await tester.pumpAndSettle();
-    expect(tester.widget<FilledButton>(find.byKey(const ValueKey('update-now-settings'))).onPressed, isNotNull);
+    expect(tester.widget<KitButton>(find.byKey(const ValueKey('update-now-settings'))).onPressed, isNotNull);
     s.debugTask = _with(_downloading);
     await tester.pumpAndSettle();
-    final button = tester.widget<FilledButton>(find.byKey(const ValueKey('update-now-settings')));
+    final button = tester.widget<KitButton>(find.byKey(const ValueKey('update-now-settings')));
     expect(button.onPressed, isNull);
     expect(find.descendant(of: find.byKey(const ValueKey('update-now-settings')), matching: find.text('Downloading 24%')),
         findsOneWidget);
     expect(find.byKey(const ValueKey('update-cancel')), findsOneWidget, reason: 'the card in Settings');
-    expect(tester.widget<TextButton>(find.byKey(const ValueKey('update-check-now'))).onPressed, isNull);
+    expect(tester.widget<KitButton>(find.byKey(const ValueKey('update-check-now'))).onPressed, isNull);
     expect(tester.takeException(), isNull);
   });
 

@@ -535,7 +535,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(body: ArrangerScreen(state: state)),
     ));
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.tap(find.byTooltip('Project settings'));
     await tester.pumpAndSettle();
 
     final fader = find.byWidgetPredicate((w) => w is VolumeFader && w.label == 'Master level');
@@ -556,7 +556,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(body: ListenableBuilder(listenable: state, builder: (_, _) => ArrangerScreen(state: state))),
     ));
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.tap(find.byTooltip('Project settings'));
     await tester.pumpAndSettle();
 
     final shown = find.widgetWithText(TextField, 'abc');

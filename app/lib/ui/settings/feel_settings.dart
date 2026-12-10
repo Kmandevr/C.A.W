@@ -50,27 +50,15 @@ class FeelSettings extends StatelessWidget {
       ]),
       SettingsCardView(card: SettingsCard.touch, rows: [
       settingSwitch('feel.haptics', s.haptics, (v) => s.update((x) => x.haptics = v), icon: Icons.vibration),
-      SettingRow(
-        id: 'feel.hapticStrength',
-        child: ListTile(
-          dense: true,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-          leading: const Icon(Icons.vibration, size: 20),
-          title: Text('Haptic strength: ${(s.hapticStrength * 100).round()}%'),
-          subtitle: Slider(
-            key: const ValueKey('settings-haptic-strength'),
-            value: s.hapticStrength,
-            divisions: 10,
-            onChanged: s.haptics ? (v) => s.adjust((x) => x.hapticStrength = v) : null,
-            // A tick at the new strength, so it can be felt.
-            onChangeEnd: (_) {
-              s.save();
-              Haptics.reset();
-              Haptics.tap();
-            },
-          ),
-        ),
-      ),
+      settingSlider('feel.hapticStrength', s,
+          value: s.hapticStrength, min: 0, max: 1, divisions: 10, icon: Icons.vibration, enabled: s.haptics,
+          show: (v) => '${(v * 100).round()}%', set: (x, v) => x.hapticStrength = v, reset: Settings().hapticStrength,
+          subtitle: s.haptics ? null : 'Off with Haptics off',
+          // A tick at the new strength, so it can be felt.
+          onEnd: () {
+            Haptics.reset();
+            Haptics.tap();
+          }),
       settingChoice<bool>('feel.knobDrag', s.knobSideways, const [(true, 'Sideways'), (false, 'Up and down')],
           (v) => s.update((x) => x.knobSideways = v),
           icon: Icons.swap_horiz,
