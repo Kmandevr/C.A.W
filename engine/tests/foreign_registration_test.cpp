@@ -285,7 +285,9 @@ TEST(plugin_c_api_answers_unavailable_without_hosting_and_checks_the_trust_first
     const std::string scan = take(caw_engine_scan_plugin(nullptr, "/no/such.clap", CAW_SCAN_CLAP));
     CHECK(scan.find("\"ok\":false") != std::string::npos);
     const std::string both = take(caw_engine_scan_plugin(nullptr, "/no/such.clap", CAW_SCAN_CLAP | CAW_SCAN_VST3));
-    CHECK(both.find("CAW_SCAN_CLAP or CAW_SCAN_VST3") != std::string::npos);
+    CHECK(both.find("CAW_SCAN_CLAP, CAW_SCAN_VST3 or CAW_SCAN_LV2") != std::string::npos);
+    const std::string clapLv2 = take(caw_engine_scan_plugin(nullptr, "/no/such.lv2", CAW_SCAN_CLAP | CAW_SCAN_LV2));
+    CHECK(clapLv2.find("CAW_SCAN_CLAP, CAW_SCAN_VST3 or CAW_SCAN_LV2") != std::string::npos);
     caw_engine_destroy(e);
 }
 

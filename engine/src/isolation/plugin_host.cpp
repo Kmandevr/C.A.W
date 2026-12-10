@@ -35,6 +35,15 @@ constexpr int kBadStart = 2;  // the exit code for bad arguments or a malformed 
 // every request and between them, however many requests come.
 constexpr auto kIdleEvery = std::chrono::milliseconds(50);
 
+#if CAW_PLUGIN_LOADER
+// The loader's format for a third-party file's LoadFormat (Clap, Vst3 or Lv2; the caller checked it is one).
+PluginFormat pluginFormatOf(uint32_t format) {
+    if (format == static_cast<uint32_t>(LoadFormat::Vst3)) return PluginFormat::Vst3;
+    if (format == static_cast<uint32_t>(LoadFormat::Lv2)) return PluginFormat::Lv2;
+    return PluginFormat::Clap;
+}
+#endif
+
 constexpr const char* kNeedsSha256 = "a plug-in opens only with the engine's SHA-256 of the file (64 hex digits)";
 
 // A SHA-256 as the engine's scan gives it: 64 hex digits.
@@ -193,7 +202,7 @@ ControlStatus PluginHost::load(ControlReader& r, std::string* text) {
     const uint32_t format = r.u32();
     const double rate = r.f64();
     const uint32_t frames = r.u32();
-    if (!r.done() || path.empty() || id.empty() || format > static_cast<uint32_t>(LoadFormat::Vst3))
+    if (!r.done() || path.empty() || id.empty() || format > static_cast<uint32_t>(LoadFormat::Lv2))
         return ControlStatus::BadMessage;
     if (format == static_cast<uint32_t>(LoadFormat::Component)) {
         if (!sha256.empty() && sha256.size() != kMaxControlSha256) return ControlStatus::BadMessage;
@@ -289,8 +298,7 @@ ControlStatus PluginHost::loadPlugin(LoadFormat format, const std::string& path,
     if (pluginFile_) return ControlStatus::WrongState;
     // Scanned, checked against the engine's SHA-256 and opened as the loader's Trusted path does (PluginFile).
     PluginLoadResult opened;
-    pluginFile_ = PluginFile::open(path, format == LoadFormat::Clap ? PluginFormat::Clap : PluginFormat::Vst3, sha256,
-                                   opened);
+    pluginFile_ = PluginFile::open(path, pluginFormatOf(static_cast<uint32_t>(format)), sha256, opened);
     if (!pluginFile_) {
         *text = opened.message;
         return ControlStatus::LoadFailed;
@@ -324,7 +332,7 @@ ControlStatus PluginHost::list(ControlReader& r, uint64_t* value, std::string* t
     const std::string sha256 = r.str(kMaxControlSha256);
     const uint32_t format = r.u32();
     if (!r.done() || path.empty() ||
-        (format != static_cast<uint32_t>(LoadFormat::Clap) && format != static_cast<uint32_t>(LoadFormat::Vst3)))
+        format == static_cast<uint32_t>(LoadFormat::Component) || format > static_cast<uint32_t>(LoadFormat::Lv2))
         return ControlStatus::BadMessage;
     if (!isSha256(sha256)) {
         *text = kNeedsSha256;
@@ -334,8 +342,7 @@ ControlStatus PluginHost::list(ControlReader& r, uint64_t* value, std::string* t
 #if CAW_PLUGIN_LOADER
     // Opened as Load opens it, listed, and closed again.
     PluginLoadResult opened;
-    std::unique_ptr<PluginFile> file = PluginFile::open(
-        path, format == static_cast<uint32_t>(LoadFormat::Clap) ? PluginFormat::Clap : PluginFormat::Vst3, sha256, opened);
+    std::unique_ptr<PluginFile> file = PluginFile::open(path, pluginFormatOf(format), sha256, opened);
     if (!file) {
         *text = opened.message;
         return ControlStatus::LoadFailed;
@@ -344,7 +351,7 @@ ControlStatus PluginHost::list(ControlReader& r, uint64_t* value, std::string* t
     std::vector<std::string> skipped;
     for (const LoadedPlugin& p : opened.plugins) {
         if (p.id.size() > kMaxControlId) skipped.push_back("a plug-in id over " + std::to_string(kMaxControlId) + " bytes");
-        else plugins.push_back({p.id, p.name});
+        else plugins.push_back({p.id, p.name, p.vendor});
     }
     for (const std::string& why : opened.skipped) skipped.push_back(why);
     if (plugins.size() > kMaxListedPlugins) {

@@ -1,20 +1,25 @@
-// A third-party plug-in's pre-load scan: find the binaries a .clap file or .vst3 bundle loads, then scan and weigh them.
+// A third-party plug-in's pre-load scan: find the binaries a .clap file or .vst3 or .lv2 bundle loads, then scan and weigh them.
 #pragma once
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "policy.h"
 #include "scan_file.h"
 
+namespace caw::lv2 {
+struct Bundle;
+}
+
 namespace caw::scan {
 
 struct BundleLimits {
     uint32_t maxPathBytes = 4096;           // the path given, and each binary's
     uint32_t maxNameBytes = 200;            // the bundle's name and each name listed in its architecture folder
-    uint32_t maxEntries = 64;               // entries listed in the architecture folder
+    uint32_t maxEntries = 64;               // entries listed in the architecture folder (an LV2 binary's folder)
     uint64_t maxLibraryBytes = 1ull << 30;  // the architecture folder's library files together (each is also
                                             // held to the scan's 256 MiB)
     uint32_t maxDependencyChecks = 4096;    // folder lookups for bundled dependencies, all files together
@@ -26,8 +31,8 @@ struct ResolvedBinary {
     std::string binary;      // UTF-8: the file to scan and load
     std::string name;        // the binary as the JSON names it: "Contents/<arch>/X.so" in a bundle, else its file name
     std::string root;        // UTF-8: the bundle folder, or the folder that holds the file
-    bool bundle = false;     // a .vst3 bundle folder (otherwise the path itself is the binary)
-    std::string archFolder;  // the bundle's Contents/<arch> folder name, when a bundle
+    bool bundle = false;     // a .vst3 or .lv2 bundle folder (otherwise the path itself is the binary)
+    std::string archFolder;  // a VST3 bundle's Contents/<arch> folder name
     // A bundle's other library files in its architecture folder (by name, or by an ELF or MZ start), scanned with
     // the binary: {UTF-8 path, the name the JSON gives it}.
     std::vector<std::pair<std::string, std::string>> siblings;
@@ -44,6 +49,9 @@ std::string vst3ArchFolder(const Platform& platform);
 // - Vst3: a bundle folder X.vst3 whose Contents/<arch>/ holds X.so (Linux) or X.vst3 (Windows; a second .vst3
 //   there is refused), its other library files becoming siblings; or, on Windows only, a single X.vst3 file
 //   (the legacy form).
+// - Lv2: a bundle folder X.lv2 holding a manifest.ttl (Linux and Windows; LV2 has no Android form). Only the
+//   bundle is checked here (binary stays empty): its Turtle names the binary, so scanPlugin reads that first
+//   (scan/lv2_ttl.h) and fills binary, name and siblings (lv2Binary).
 // The path, the bundle, its folders and every file in the architecture folder must not be symbolic links, and the
 // binary must resolve inside the bundle. A Component kind is refused (a component is scanned with scanFile).
 ResolvedBinary resolvePluginBinary(const std::string& path, Kind kind, const Platform& platform = runningPlatform(),
@@ -55,6 +63,13 @@ struct ScannedFile {
     FileScan scan;
 };
 
+// One LV2 Turtle file read by the scan (bundle-relative), with its SHA-256.
+struct ScannedData {
+    std::string name;
+    std::string sha256;
+    uint64_t size = 0;
+};
+
 struct PluginScan {
     ResolvedBinary resolved;
     FileScan scan;                      // of resolved.binary (ok false when it could not be resolved or read)
@@ -64,6 +79,14 @@ struct PluginScan {
     // bundled_dependency_unscanned finding (blocking) for each library a scanned file needs that lies in the
     // plug-in's own folder or bundle (beside it, or on an $ORIGIN or in-bundle search path) and was not scanned.
     Decision decision;
+    // What the user's trust is given for (the "sha256" of the scan's JSON, the load's expected SHA-256): the binary's
+    // SHA-256 for CLAP and VST3. For LV2 the SHA-256 of the UTF-8 text "caw-lv2-identity-v1\n", "binary <the binary's
+    // SHA-256>\n", then for each Turtle file read, sorted by name (bytewise), "<bundle-relative name>\n<its
+    // SHA-256>\n" (hex digits lowercase): a change to the binary or to any Turtle file read is another plug-in.
+    // Empty when the binary had no SHA-256 (past the size cap).
+    std::string identity;
+    std::vector<ScannedData> data;              // LV2: every Turtle file read, in the order read
+    std::shared_ptr<const lv2::Bundle> lv2;     // LV2: the bundle's model (the plug-ins of `resolved.binary` only)
     bool ok() const { return resolved.ok && scan.ok && scan.report; }
     std::string error() const { return !resolved.ok ? resolved.error : scan.error; }
 };
@@ -74,12 +97,17 @@ struct PluginScan {
 // `read` scans one file (the binary, then each sibling) in place of scanFile: the plug-in loader passes one that
 // reads the file through a handle it keeps open and then loads from (component_file.h), so what is scanned is what
 // is loaded.
+// `readData` reads one LV2 Turtle file's bytes (the path checked inside the bundle, never through a symbolic link)
+// in place of reading it by path: the loader again reads through a handle it keeps, so the Turtle hashed and parsed
+// is the Turtle used. False with the reason.
 using PluginFileReader = std::function<FileScan(const std::string& path)>;
+using PluginDataReader = std::function<bool(const std::string& path, std::vector<uint8_t>& bytes, std::string& error)>;
 PluginScan scanPlugin(const std::string& path, Kind kind, const BundleLimits& limits = {},
-                      const PluginFileReader& read = {});
+                      const PluginFileReader& read = {}, const PluginDataReader& readData = {});
 
 // scanJson with "binary" (the resolved file) and "files" (every file scanned: {"file","sha256","size","format",
-// "arch"}) added, each finding with its "file"; or {"ok":false,"error"} when it could not be resolved or read.
+// "arch"}; an LV2 Turtle file's format "turtle", arch "none") added, each finding with its "file", "sha256" the
+// identity; or {"ok":false,"error"} when it could not be resolved or read.
 std::string pluginScanJson(const PluginScan& s);
 
 }  // namespace caw::scan

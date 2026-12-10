@@ -248,7 +248,7 @@ extern "C" {
    step at the first sample whose time on the MIDI clock (the one caw_engine_position_at reads) reaches a given time,
    silent before it in that callback; caw_engine_play_at_time_late reads how late the last one arrived. Nothing else
    changes.
-   57 (2026-12-09): third-party plug-ins, Trusted (docs/engine.md "CLAP and VST3 plug-in hosting"):
+   57 (2026-12-09): third-party plug-ins, Trusted (docs/engine.md "CLAP, VST3 and LV2 plug-in hosting"):
    caw_engine_scan_plugin (the static scan, never opens), caw_engine_load_plugin (a .clap file or .vst3 bundle under
    the user's trust: scanned, opened and every plug-in in it registered), caw_engine_unload_plugin and
    caw_engine_plugin_idle (the plug-in thread's control-thread pump). In an engine built without plug-in hosting
@@ -271,8 +271,14 @@ extern "C" {
    instance in a host of its own, under the exports' cap). caw_engine_withhold_component also takes a plug-in's id:
    the host must call it when the user Blocks a plug-in file (or changes or forgets its trust), and the allow-list
    names a plug-in's ids only while its file is trusted. A render playing a component or plug-in withheld meanwhile
-   fails "not loaded" at its next 512-frame chunk. Nothing else changes. */
-#define CAW_API_VERSION 60
+   fails "not loaded" at its next 512-frame chunk. Nothing else changes.
+   61 (2026-12-10): LV2 plug-ins (docs/engine.md "CLAP, VST3 and LV2 plug-in hosting"). New flag CAW_SCAN_LV2 for
+   caw_engine_scan_plugin, caw_engine_scan_component, caw_engine_load_plugin and caw_engine_load_plugin_expect:
+   the path is the plug-in's .lv2 bundle folder, its id "lv2." and the plug-in's URI, and its "sha256" (scan and
+   load) the bundle's identity: the binary's and every Turtle file's SHA-256 together, so an edited .ttl file asks
+   again. The load JSON's plug-ins gain "vendor" (every format; "" when the plug-in names none). An engine built
+   without LV2 answers CAW_PLUGIN_ERROR_UNAVAILABLE. Nothing else changes. */
+#define CAW_API_VERSION 61
 /* The component index that names a layer's native instrument rather than one of its "components". */
 #define CAW_INSTRUMENT_INDEX 0xFFFFFFFFu
 /* A component index with this bit (API version 22) names component (index & ~CAW_NOTE_COMPONENT) of the layer's
@@ -401,15 +407,17 @@ CAW_API char* caw_engine_load_component_ex(CawEngine* e, const char* library_pat
 /* Scans a file without opening it, as the loader would (e may be NULL). expected_component_id (may be NULL)
    checks a caw-component.json beside the file against the declarations built in. flags: CAW_LOAD_LEGACY_GRACE
    (a preview: the grace as if the hash matched; compare "sha256" with the recorded one); or, for a third-party
-   plug-in, CAW_SCAN_CLAP (library_path is its .clap file) or CAW_SCAN_VST3 (its .vst3 bundle folder, or the
-   legacy single .vst3 file on Windows), with no component id and no grace: the binary the bundle holds for
+   plug-in, CAW_SCAN_CLAP (library_path is its .clap file), CAW_SCAN_VST3 (its .vst3 bundle folder, or the
+   legacy single .vst3 file on Windows) or CAW_SCAN_LV2 (its .lv2 bundle folder: the Turtle files are read with
+   limits, the binary its manifest names is the one scanned, and "sha256" is the bundle's identity: SHA-256 over the
+   binary's and every Turtle file's SHA-256, docs/engine.md), with no component id and no grace: the binary the bundle holds for
    this platform is found (Contents/<arch>/, never through a symbolic link), scanned with the bundle's other
    libraries there and weighed by the third-party profile, where only a malformed file, another format or
    platform, invalid declarations, writable and executable code, an executable stack or a library loaded from
    the plug-in's own folder that was not scanned block, and every other finding warns at most.
    CAW_SCAN_PLUGIN is CAW_SCAN_CLAP's old name. Returns JSON (free with caw_free; always valid UTF-8):
    {"ok","sha256","size","format" ("elf64","pe32+","unknown"),"arch","host" ("component","plugin"),
-   "kind" ("component","clap","vst3"),"binary" (plug-ins only: the file scanned),"files" (plug-ins only: every
+   "kind" ("component","clap","vst3","lv2"),"binary" (plug-ins only: the file scanned),"files" (plug-ins only: every
    file scanned, [{"file","ok","sha256","size","format","arch"}]),"verdict" ("clean","notice","warning",
    "blocked"),"reason","grace_applied","cached","manifest_checked","declarations" ("absent","valid","invalid"),
    "declared":[{"id","title","reason","sites"}],"blocked_by":[ids],"summary":{"imports","constructors",
@@ -418,12 +426,13 @@ CAW_API char* caw_engine_load_component_ex(CawEngine* e, const char* library_pat
    "strength" ("hint","certain"),"severity" ("notice","warning"),"declared","blocks"}]},
    or {"ok":false,"error"} (a plug-in path that names no single binary for this platform says why).
    Reads every file it scans in full: call it off the audio thread. */
-enum { CAW_SCAN_CLAP = 2u, CAW_SCAN_PLUGIN = CAW_SCAN_CLAP, CAW_SCAN_VST3 = 4u };
+enum { CAW_SCAN_CLAP = 2u, CAW_SCAN_PLUGIN = CAW_SCAN_CLAP, CAW_SCAN_VST3 = 4u, CAW_SCAN_LV2 = 8u };
 CAW_API char* caw_engine_scan_component(CawEngine* e, const char* library_path, const char* expected_component_id,
                                         uint32_t flags);
 CAW_API int32_t caw_engine_unload_component(CawEngine* e, const char* component_id);
-/* Third-party CLAP and VST3 plug-ins (API 57; docs/engine.md "CLAP and VST3 plug-in hosting"). flags name the
-   format: CAW_SCAN_CLAP (path is the .clap file) or CAW_SCAN_VST3 (the .vst3 bundle folder), exactly one.
+/* Third-party CLAP, VST3 and LV2 plug-ins (API 57, LV2 61; docs/engine.md "CLAP, VST3 and LV2 plug-in hosting").
+   flags name the format: CAW_SCAN_CLAP (path is the .clap file), CAW_SCAN_VST3 (the .vst3 bundle folder) or
+   CAW_SCAN_LV2 (the .lv2 bundle folder), exactly one.
    caw_engine_scan_plugin is caw_engine_scan_component for a plug-in: the static scan only, nothing is opened; its
    JSON is that function's ("kind" is the plug-in format, "format" the binary's, "sha256", "verdict", "findings",
    ...). e may be NULL. */
@@ -434,11 +443,12 @@ CAW_API char* caw_engine_scan_plugin(CawEngine* e, const char* path, uint32_t fl
    reads every file the plug-in loads through a handle kept open, scans those bytes with the third-party profile
    and refuses a blocking verdict before anything of the file runs, then opens it from the same handle and registers
    every plug-in in it under that trust, all or none. Ids: a CLAP plug-in's own id (refused in the org.caw.
-   namespace or when already registered), a VST3 class's "vst3." and its class id in 32 hex digits. A project names
+   namespace or when already registered), a VST3 class's "vst3." and its class id in 32 hex digits, an LV2 plug-in's "lv2." and its URI (refused over 256
+   bytes in all, or with a byte outside printable ASCII, a space, a quote, a backslash, '<' or '>'). A project names
    a plug-in by id like any component; its state is the component's "state"/"stateVersion". Returns JSON (free
    with caw_free): {"ok","error","errorCode" (CAW_PLUGIN_ERROR_*),"sha256","scan_verdict" ("clean","notice",
-   "warning","blocked"),"plugins":[{"id","name","role" ("instrument","effect","analyzer","utility"),"format"
-   ("clap","vst3"),"latency" (frames, once activated at the engine's rate)}],"skipped":[reasons]}. Off the audio
+   "warning","blocked"),"plugins":[{"id","name","vendor" (API 61; may be ""),"role" ("instrument","effect","analyzer",
+   "utility"),"format" ("clap","vst3","lv2"),"latency" (frames, once activated at the engine's rate)}],"skipped":[reasons]}. Off the audio
    thread: it reads the files in full. */
 enum {
     CAW_PLUGIN_ERROR_NONE = 0,
@@ -448,7 +458,7 @@ enum {
     CAW_PLUGIN_ERROR_LOAD_FAILED = 4,
     CAW_PLUGIN_ERROR_DUPLICATE_ID = 10,
     CAW_PLUGIN_ERROR_SCAN_BLOCKED = 11,
-    CAW_PLUGIN_ERROR_UNAVAILABLE = 12,  /* built without plug-in hosting (or VST3 without its half) */
+    CAW_PLUGIN_ERROR_UNAVAILABLE = 12,  /* built without plug-in hosting (or VST3 or LV2 without its half) */
     CAW_PLUGIN_ERROR_RESERVED_ID = 13,
     CAW_PLUGIN_ERROR_IN_USE = 14,
     CAW_PLUGIN_ERROR_NOT_LOADED = 15,

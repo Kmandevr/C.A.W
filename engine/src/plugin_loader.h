@@ -1,7 +1,7 @@
 // Opens third-party CLAP and VST3 plug-ins under the user's trust and registers each with the engine (CMake CAW_PLUGIN_HOSTING).
 #pragma once
 
-// Plug-in hosting (docs/engine.md, "CLAP and VST3 plug-in hosting"). load() takes the trust the
+// Plug-in hosting (docs/engine.md, "CLAP, VST3 and LV2 plug-in hosting"). load() takes the trust the
 // user gave one file (there is no default: Blocked never opens it; Isolated runs it in caw_plugin_host, below), reads
 // every file the plug-in loads through a handle it keeps open (component_file.h), runs the pre-load
 // scan on those bytes with the third-party profile (scan::scanPlugin, policy.h Host::Plugin) and refuses a blocking
@@ -61,7 +61,7 @@ namespace caw {
 
 class Engine;
 
-enum class PluginFormat : uint8_t { Clap, Vst3 };
+enum class PluginFormat : uint8_t { Clap, Vst3, Lv2 };
 
 // The C API's errorCode values (caw.h CAW_PLUGIN_ERROR_*); the first ones are ModuleLoadError's numbers.
 enum class PluginLoadError : uint8_t {
@@ -72,7 +72,7 @@ enum class PluginLoadError : uint8_t {
     LoadFailed = 4,            // the file could not be read, resolved, opened, or no plug-in in it could be made
     DuplicateId = 10,          // a plug-in's id is already registered (another file, a component, a built-in)
     ScanBlocked = 11,          // the pre-load scan's verdict blocks the file: it was never opened
-    Unavailable = 12,          // this engine was built without plug-in hosting (or, for VST3, without CAW_VST3)
+    Unavailable = 12,          // this engine was built without plug-in hosting (or, for VST3 or LV2, without CAW_VST3 or CAW_LV2)
     ReservedId = 13,           // a CLAP plug-in's id is in C.A.W's own org.caw. namespace
     InUse = 14,                // unload: an instance of one of its plug-ins still lives (a project, retiring, a render)
     NotLoaded = 15,            // unload: no file loaded by that path or SHA-256
@@ -81,7 +81,9 @@ enum class PluginLoadError : uint8_t {
 };
 
 struct LoadedPlugin {
-    std::string id, name, role, format;  // role: "instrument", "effect", "analyzer", "utility"; format "clap", "vst3"
+    std::string id, name, role, format;  // role: "instrument", "effect", "analyzer", "utility"; format "clap", "vst3",
+                                         // "lv2"
+    std::string vendor;                  // as the plug-in names its maker; may be empty
     uint32_t latency = 0;                // frames, as the plug-in reported it once activated at the engine's rate
 };
 
@@ -110,6 +112,7 @@ public:
     PluginLoader& operator=(const PluginLoader&) = delete;
 
     static bool vst3Available() noexcept;  // built with CAW_VST3 as well
+    static bool lv2Available() noexcept;   // built with CAW_LV2 as well
     static bool isolationAvailable() noexcept;  // built with CAW_ISOLATED_HOST as well (Isolated loads)
 
     // Control thread (any thread but the audio thread); serialised with unload and idle.

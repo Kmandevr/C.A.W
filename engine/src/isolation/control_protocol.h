@@ -20,18 +20,19 @@
 namespace caw::isolation {
 
 inline constexpr uint32_t kControlMagic = 0x43574143u;  // "CAWC" in little-endian byte order
-inline constexpr uint16_t kControlVersion = 4;  // 2: Describe, the state requests, SetParameters, Reply bodies;
+inline constexpr uint16_t kControlVersion = 5;  // 2: Describe, the state requests, SetParameters, Reply bodies;
                                                 // 3: Load carries the scanned file's SHA-256;
                                                 // 4: Load carries the file's format and a rate; List (plug-in
-                                                // files); Latency
+                                                // files); Latency; 5: LoadFormat::Lv2, List carries a vendor
 inline constexpr std::size_t kControlHeaderBytes = 16;
 inline constexpr uint32_t kMaxControlPayload = 65536;
 inline constexpr std::size_t kMaxControlPath = 2048;  // a component file's path, in bytes
 inline constexpr std::size_t kMaxControlId = 256;     // a component id, in bytes
 inline constexpr std::size_t kMaxControlSha256 = 64;  // a SHA-256 in hex
 
-// What a Load or List names: a C.A.W component library, or a third-party CLAP or VST3 file (CAW_PLUGIN_HOSTING).
-enum class LoadFormat : uint32_t { Component = 0, Clap = 1, Vst3 = 2 };
+// What a Load or List names: a C.A.W component library, or a third-party CLAP or VST3 file or LV2 bundle
+// (CAW_PLUGIN_HOSTING).
+enum class LoadFormat : uint32_t { Component = 0, Clap = 1, Vst3 = 2, Lv2 = 3 };
 
 enum class ControlType : uint16_t {
     Hello = 1,      // engine: u16 version | reply value: the host's process id
@@ -139,6 +140,7 @@ inline constexpr uint32_t kMaxListedSkipped = 64;
 struct ListedPlugin {
     std::string id;    // at most kMaxControlId bytes, never empty
     std::string name;  // at most kMaxDescribedName bytes
+    std::string vendor = {};  // at most kMaxDescribedName bytes; may be empty
     bool operator==(const ListedPlugin&) const = default;
 };
 
@@ -222,7 +224,7 @@ bool encodeDescribePage(const IsolatedDescriptor& d, uint32_t first, ControlWrit
 // over.
 bool decodeDescribePage(ControlReader& r, uint32_t first, IsolatedDescriptor* header, uint32_t* totalParameters,
                         std::vector<DescribedParameter>* params, std::string* error);
-// A List Reply's body: u32 count, then each plug-in's id and name; u32 count, then each skipped reason (at most
+// A List Reply's body: u32 count, then each plug-in's id, name and vendor; u32 count, then each skipped reason (at most
 // kMaxReplyText bytes each). False when a list is over its limit, an id empty or over kMaxControlId, or the whole
 // over kMaxReplyBody (names and reasons are made safe and cut here, ids never: a long id is the caller's to skip).
 bool encodeList(const std::vector<ListedPlugin>& plugins, const std::vector<std::string>& skipped, ControlWriter* w);

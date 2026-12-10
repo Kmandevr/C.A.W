@@ -113,7 +113,7 @@ bool IsolatedProcessor::list(const IsolatedConfig& config, std::vector<ListedPlu
     plugins->clear();
     skipped->clear();
     if (config_.hostPath.empty() || config_.libraryPath.empty() ||
-        (config_.format != LoadFormat::Clap && config_.format != LoadFormat::Vst3))
+        (config_.format != LoadFormat::Clap && config_.format != LoadFormat::Vst3 && config_.format != LoadFormat::Lv2))
         return fail(error, "isolated: no host or plug-in file to list");
     if (!makeRegion(error)) return false;
     cancel_.store(false, std::memory_order_release);

@@ -1,4 +1,4 @@
-// The plug-in loader's one seam per hosted format (CLAP, VST3): open a scanned binary, list its plug-ins, make one, check an id.
+// The plug-in loader's one seam per hosted format (CLAP, VST3, LV2): open a scanned binary, list its plug-ins, make one, check an id.
 #pragma once
 
 // Internal to the loader (plugin_loader.cpp) and PluginFile: everything the loader does that depends on the format
@@ -14,11 +14,15 @@
 #include "plugin_loader.h"
 #include "scan/policy.h"
 
+namespace caw::lv2 {
+struct Bundle;
+}
+
 namespace caw::formats {
 
-// One plug-in an opened binary lists: its C.A.W id (the format's own scheme, see Format::checkId) and name.
+// One plug-in an opened binary lists: its C.A.W id (the format's own scheme, see Format::checkId), name and vendor.
 struct ListedPlugin {
-    std::string id, name;
+    std::string id, name, vendor;
 };
 
 // One opened plug-in binary of a format. Closed (deinit, unloaded) when the last reference goes: the loader's
@@ -39,17 +43,20 @@ protected:
     std::vector<std::string> skipped_;
 };
 
-// What the scan resolved, for open(): the binary's path and what the system loader opens instead (loadPathOf).
+// What the scan resolved, for open(): the binary's path, what the system loader opens instead (loadPathOf), the
+// bundle folder (or the file's folder), and an LV2 bundle's model.
 struct OpenRequest {
     std::string binary;
     std::string loadFrom;
+    std::string root;
+    std::shared_ptr<const lv2::Bundle> lv2;
 };
 
 struct Format {
     PluginFormat format;
     scan::Kind kind;       // what scanPlugin resolves and scans
-    const char* id;        // "clap", "vst3": the load JSON's "format"
-    const char* name;      // "CLAP", "VST3": for messages
+    const char* id;        // "clap", "vst3", "lv2": the load JSON's "format"
+    const char* name;      // "CLAP", "VST3", "LV2": for messages
     bool available;        // built into this engine
     // Opens the scanned binary on the calling thread; null with `error`.
     std::shared_ptr<OpenedBinary> (*open)(const OpenRequest& request, std::string& error);

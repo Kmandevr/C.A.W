@@ -1,4 +1,4 @@
-// A plug-in's pre-load scan (plugin_scan.h): .clap and .vst3 binary resolution with limits, then scan and policy.
+// A plug-in's pre-load scan (plugin_scan.h): .clap, .vst3 and .lv2 binary resolution with limits, then scan and policy.
 #include "plugin_scan.h"
 
 #include <algorithm>
@@ -10,7 +10,11 @@
 #include <vector>
 
 #include "json.h"
+#include "sha256.h"
 #include "utf8_path.h"
+#if CAW_PLUGIN_HOSTING_LV2
+#include "lv2_ttl.h"
+#endif
 
 namespace caw::scan {
 
@@ -109,7 +113,7 @@ std::string vst3ArchFolder(const Platform& platform) {
 ResolvedBinary resolvePluginBinary(const std::string& path, Kind kind, const Platform& platform,
                                    const BundleLimits& limits) {
     if (kind == Kind::Component) return refuse("a C.A.W component is scanned as a component, not as a plug-in");
-    const char* what = kind == Kind::Clap ? "CLAP plug-in" : "VST3 plug-in";
+    const char* what = kind == Kind::Clap ? "CLAP plug-in" : kind == Kind::Vst3 ? "VST3 plug-in" : "LV2 plug-in";
     if (path.empty()) return refuse(std::string("no ") + what + " path");
     if (path.size() > limits.maxPathBytes)
         return refuse("the path is longer than " + std::to_string(limits.maxPathBytes) + " bytes");
@@ -144,6 +148,26 @@ ResolvedBinary resolvePluginBinary(const std::string& path, Kind kind, const Pla
             return refuse("a .clap folder is a macOS bundle; C.A.W hosts CLAP plug-ins on Linux, Android and Windows, "
                           "where a .clap is a single library file");
         return single();
+    }
+
+    if (kind == Kind::Lv2) {
+#if defined(__ANDROID__)
+        return refuse("LV2 has no Android plug-in form, so no LV2 plug-in can load on Android");
+#elif !CAW_PLUGIN_HOSTING_LV2
+        return refuse("this build of C.A.W hosts no LV2 plug-ins");
+#else
+        // An LV2 bundle: a folder X.lv2 with a manifest.ttl (the LV2 core specification's bundle layout).
+        if (!endsWith(name, ".lv2", windows)) return refuse("an LV2 plug-in is a bundle folder whose name ends in .lv2");
+        if (top != Entry::Folder) return refuse("an LV2 plug-in is a bundle folder, not a file");
+        const Entry manifest = entryType(given / "manifest.ttl");
+        if (manifest == Entry::Link) return refuse("the bundle's manifest.ttl is a symbolic link");
+        if (manifest != Entry::File) return refuse("not an LV2 bundle: no manifest.ttl");
+        ResolvedBinary r;
+        r.ok = true;
+        r.root = path;
+        r.bundle = true;
+        return r;
+#endif
     }
 
     // VST3.
@@ -326,14 +350,171 @@ void merge(Decision& into, Decision from, const std::string& file) {
 
 }  // namespace
 
-PluginScan scanPlugin(const std::string& path, Kind kind, const BundleLimits& limits, const PluginFileReader& read) {
+#if CAW_PLUGIN_HOSTING_LV2
+namespace {
+
+// The bundle-relative `relative` inside `root`, every part an entry of its own type (no symbolic link), the last a
+// file. Empty with `why` otherwise.
+fs::path insideBundle(const fs::path& root, const std::string& relative, std::string& why) {
+    fs::path at = root;
+    std::size_t start = 0;
+    for (;;) {
+        const std::size_t end = relative.find('/', start);
+        at /= utf8Path(relative.substr(start, end == std::string::npos ? std::string::npos : end - start));
+        const Entry e = entryType(at);
+        if (e == Entry::Link) {
+            why = relative + " is (or lies under) a symbolic link";
+            return {};
+        }
+        if (end == std::string::npos) {
+            if (e != Entry::File) {
+                why = relative + (e == Entry::Missing ? " does not exist" : " is not a file");
+                return {};
+            }
+            return at;
+        }
+        if (e != Entry::Folder) {
+            why = relative + " does not lie in a folder of the bundle";
+            return {};
+        }
+        start = end + 1;
+    }
+}
+
+bool readWhole(const fs::path& p, uint64_t limit, std::vector<uint8_t>& bytes, std::string& why) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) {
+        why = "it could not be opened";
+        return false;
+    }
+    bytes.clear();
+    char buffer[65536];
+    while (f) {
+        f.read(buffer, sizeof buffer);
+        const std::streamsize n = f.gcount();
+        if (n <= 0) break;
+        if (bytes.size() + static_cast<uint64_t>(n) > limit) {
+            why = "it is larger than " + std::to_string(limit >> 20) + " MiB";
+            return false;
+        }
+        bytes.insert(bytes.end(), buffer, buffer + n);
+    }
+    return true;
+}
+
+// The LV2 half of scanPlugin before the binary's scan: the Turtle read and modelled, the binary chosen (the first
+// plug-in's, by URI; plug-ins naming another binary are skipped) and its folder's other libraries made siblings
+// (ui:binary libraries left out: never loaded). False with s.resolved's error set.
+bool lv2Binary(PluginScan& s, const BundleLimits& limits, const PluginDataReader& readData) {
+    auto refuseWith = [&](std::string why) {
+        s.resolved.ok = false;
+        s.resolved.error = std::move(why);
+        return false;
+    };
+    const fs::path root = utf8Path(s.resolved.root);
+    const lv2::TtlLimits ttl;
+    const lv2::DataReader reader = [&](const std::string& relative, std::vector<uint8_t>& bytes, std::string& why) {
+        const fs::path at = insideBundle(root, relative, why);
+        if (at.empty()) return false;
+        if (readData ? !readData(pathText(at), bytes, why) : !readWhole(at, ttl.maxFileBytes, bytes, why)) return false;
+        s.data.push_back({relative, sha256Hex(bytes), bytes.size()});
+        return true;
+    };
+    auto bundle = std::make_shared<lv2::Bundle>();
+    std::string error;
+    if (!lv2::readBundle(reader, *bundle, error, ttl)) return refuseWith("the bundle's Turtle: " + error);
+    if (bundle->plugins.empty()) {
+        std::string why = "the bundle lists no plug-in C.A.W can load";
+        if (!bundle->skipped.empty()) why += " (" + bundle->skipped.front() + ")";
+        return refuseWith(why);
+    }
+    const std::string binary = bundle->plugins.front().binary;
+    std::vector<lv2::Plugin> kept;
+    for (lv2::Plugin& p : bundle->plugins) {
+        if (p.binary == binary) kept.push_back(std::move(p));
+        else bundle->skipped.push_back(p.uri + ": it is in another binary of the bundle (" + p.binary +
+                                       "); C.A.W loads one binary per bundle, " + binary);
+    }
+    bundle->plugins = std::move(kept);
+    std::string why;
+    const fs::path binaryPath = insideBundle(root, binary, why);
+    if (binaryPath.empty()) return refuseWith("the bundle's binary: " + why);
+    const std::string binaryText = pathText(binaryPath);
+    if (binaryText.size() > limits.maxPathBytes)
+        return refuseWith("the binary's path is longer than " + std::to_string(limits.maxPathBytes) + " bytes");
+    s.resolved.binary = binaryText;
+    s.resolved.name = binary;
+    // The binary's folder's other libraries (by name, or by an ELF or MZ start), scanned with it, as a VST3 bundle's.
+    const bool windows = runningPlatform().format == Format::Pe32Plus;
+    const fs::path folder = binaryPath.parent_path();
+    const std::size_t slash = binary.rfind('/');
+    const std::string prefix = slash == std::string::npos ? std::string() : binary.substr(0, slash + 1);
+    std::vector<std::string> libraries;
+    uint64_t libraryBytes = 0;
+    std::error_code ec;
+    uint32_t seen = 0;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        if (++seen > limits.maxEntries)
+            return refuseWith("the binary's folder holds more than " + std::to_string(limits.maxEntries) + " entries");
+        const std::string entry = pathText(it->path().filename());
+        if (entry.size() > limits.maxNameBytes)
+            return refuseWith("a name in the binary's folder is longer than " + std::to_string(limits.maxNameBytes) +
+                              " bytes");
+        const std::string relative = prefix + entry;
+        if (relative == binary || std::binary_search(bundle->uiBinaries.begin(), bundle->uiBinaries.end(), relative) ||
+            endsWith(entry, ".ttl", windows))
+            continue;
+        const Entry type = entryType(it->path());
+        if (type == Entry::Link) {
+            if (libraryName(entry, windows)) return refuseWith("the bundle's library " + entry + " is a symbolic link");
+            continue;
+        }
+        if (type != Entry::File || !(libraryName(entry, windows) || binaryStart(it->path()))) continue;
+        std::error_code sizeError;
+        libraryBytes += fs::file_size(it->path(), sizeError);
+        if (libraryBytes > limits.maxLibraryBytes)
+            return refuseWith("the bundle holds more than " + std::to_string(limits.maxLibraryBytes >> 20) +
+                              " MiB of libraries");
+        libraries.push_back(entry);
+    }
+    if (ec) return refuseWith("the binary's folder could not be listed");
+    std::sort(libraries.begin(), libraries.end());
+    for (const std::string& library : libraries) s.resolved.siblings.push_back({pathText(folder / utf8Path(library)), prefix + library});
+    s.lv2 = std::move(bundle);
+    return true;
+}
+
+std::string lv2Identity(const PluginScan& s) {
+    if (s.scan.sha256.empty()) return {};
+    std::vector<const ScannedData*> files;
+    for (const ScannedData& d : s.data) files.push_back(&d);
+    std::sort(files.begin(), files.end(), [](const ScannedData* a, const ScannedData* b) { return a->name < b->name; });
+    std::string text = "caw-lv2-identity-v1\nbinary " + s.scan.sha256 + "\n";
+    for (const ScannedData* d : files) text += d->name + "\n" + d->sha256 + "\n";
+    return sha256Hex(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
+}
+
+}  // namespace
+#endif
+
+PluginScan scanPlugin(const std::string& path, Kind kind, const BundleLimits& limits, const PluginFileReader& read,
+                      const PluginDataReader& readData) {
     auto scanOne = [&](const std::string& file) { return read ? read(file) : scanFile(file); };
     PluginScan s;
     s.input = inputFor(kind);
     s.resolved = resolvePluginBinary(path, kind, runningPlatform(), limits);
     if (!s.resolved.ok) return s;
+#if CAW_PLUGIN_HOSTING_LV2
+    if (kind == Kind::Lv2 && !lv2Binary(s, limits, readData)) return s;
+#else
+    (void)readData;
+#endif
     s.scan = scanOne(s.resolved.binary);
     if (!s.scan.ok || !s.scan.report) return s;
+    s.identity = s.scan.sha256;
+#if CAW_PLUGIN_HOSTING_LV2
+    if (kind == Kind::Lv2) s.identity = lv2Identity(s);
+#endif
     std::set<fs::path> scanned;
     scanned.insert(resolvedPath(utf8Path(s.resolved.binary)));
     merge(s.decision, decide(*s.scan.report, s.input), s.resolved.name);
@@ -375,7 +556,9 @@ PluginScan scanPlugin(const std::string& path, Kind kind, const BundleLimits& li
 
 std::string pluginScanJson(const PluginScan& s) {
     if (!s.ok()) return scanErrorJson(s.error().empty() ? "no scan" : s.error());
-    std::string j = scanJson(s.scan, s.decision, s.input);
+    FileScan shown = s.scan;
+    shown.sha256 = s.identity;  // what the user's trust is given for (plugin_scan.h)
+    std::string j = scanJson(shown, s.decision, s.input);
     // scanJson's object always starts {"ok":true,: add the resolved binary and the files after it.
     const std::string head = "{\"ok\":true,";
     if (j.compare(0, head.size(), head) != 0) return j;
@@ -391,6 +574,9 @@ std::string pluginScanJson(const PluginScan& s) {
     };
     std::string files = "[" + file(s.resolved.name, s.scan);
     for (const ScannedFile& f : s.siblings) files += "," + file(f.name, f.scan);
+    for (const ScannedData& d : s.data)
+        files += ",{\"file\":" + q(d.name) + ",\"ok\":true,\"sha256\":" + q(d.sha256) + ",\"size\":" +
+                 std::to_string(d.size) + ",\"format\":\"turtle\",\"arch\":\"none\"}";
     files += "]";
     return head + "\"binary\":" + q(s.resolved.binary) + ",\"files\":" + files + "," + j.substr(head.size());
 }

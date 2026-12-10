@@ -27,6 +27,9 @@ public:
     virtual bool refreshLatency() noexcept = 0;
     // Whether the plug-in asked the host for more main-thread work since the last call (cleared).
     virtual bool askedForMore() noexcept = 0;
+    // An offline render's instance (made for an export, never on a device's audio thread): work a format would hand to
+    // another thread is done at once in process() instead (LV2's worker), so the render does not depend on timing.
+    virtual void runOffline() noexcept {}
     // pluginIdle(), serviceRestart(), then refreshLatency(): the isolated host's whole idle step. True when the
     // descriptor's latency changed.
     bool idle() noexcept {

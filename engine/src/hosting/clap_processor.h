@@ -4,7 +4,7 @@
 // The same boundary the registry puts around a loaded C.A.W component (ComponentProcessor, module_registry.cpp):
 // a ModuleDescriptor the engine owns, activate/deactivate on the control thread, process on the audio thread with
 // views sized at activate, state through saveState/loadState. Not wired: nothing in the registry, the C API or the
-// app creates one yet (docs/engine.md, "CLAP and VST3 plug-in hosting").
+// app creates one yet (docs/engine.md, "CLAP, VST3 and LV2 plug-in hosting").
 //
 // The descriptor: the plug-in's id and name; role Instrument ("instrument" feature), Effect ("audio-effect"),
 // Analyzer ("analyzer"), else Utility; a stereo audio input when the plug-in has an audio input, always a stereo

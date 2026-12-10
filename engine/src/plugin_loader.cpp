@@ -31,6 +31,7 @@
 #endif
 #include "json.h"
 #include "plugin_formats.h"
+#include "scan/lv2_ttl.h"
 #include "scan/scan.h"
 #include "utf8_path.h"
 
@@ -329,6 +330,7 @@ public:
             try {
                 std::string error;
                 inner_ = makeInner(entry_, error);
+                if (inner_ && lent_) inner_->runOffline();  // e.g. an LV2 worker's jobs done at once, in the render
                 if (inner_) thread().live.push_back(this);
             } catch (...) {
                 inner_.reset();
@@ -645,10 +647,13 @@ struct HeldScan {
     std::string binaryFrom;  // what the system loader opens for it (loadPathOf)
     ComponentFile* binaryFile = nullptr;
     std::vector<std::pair<std::string, ComponentFile*>> libraries;  // the bundle's libraries the binary needs, in order
+    std::string root;                          // the bundle folder, or the folder holding the file
+    std::shared_ptr<const lv2::Bundle> lv2;    // an LV2 bundle's model (scan/lv2_ttl.h)
 };
 
 // The scan and every check before anything of the file runs: the scan (third-party profile) of every file the plug-in
-// loads, read through a handle kept open; a SHA-256 other than `expectedSha256` (when given; any case) refused; a
+// loads, read through a handle kept open (an LV2 bundle's Turtle too); an identity (PluginScan::identity: the binary's
+// SHA-256, or LV2's over the binary and its Turtle) other than `expectedSha256` (when given; any case) refused; a
 // blocking verdict refused; every library it needs from the system or what was scanned; the binary's folder unchanged
 // since it was listed. False with the result's error and message set (its sha256 and scanVerdict once known).
 bool scanHeld(const std::string& path, PluginFormat format, const std::string& expectedSha256, HeldScan& out,
@@ -666,7 +671,7 @@ bool scanHeld(const std::string& path, PluginFormat format, const std::string& e
     std::vector<std::string> listedBefore;
     const scan::PluginFileReader reader = [&](const std::string& file) {
         scan::FileScan f;
-        if (held.empty()) {
+        if (folder.empty()) {  // the binary (read before its siblings): its folder is listed again before loading
             folder = utf8Path(file).parent_path();
             listedBefore = listFolder(folder);
         }
@@ -680,12 +685,27 @@ bool scanHeld(const std::string& path, PluginFormat format, const std::string& e
         bundle->files.push_back(std::move(handle));
         return f;
     };
-    const scan::PluginScan scanned = scan::scanPlugin(path, formats::formatOf(format).kind, {}, reader);
-    result.sha256 = scanned.scan.sha256;
+    // An LV2 bundle's Turtle: read through a handle kept open too (the identity covers it).
+    const scan::PluginDataReader dataReader = [&](const std::string& file, std::vector<uint8_t>& bytes,
+                                                  std::string& error) {
+        auto handle = std::make_unique<ComponentFile>();
+        bool tooLarge = false;
+        if (!handle->open(file, error) || !handle->read(lv2::TtlLimits{}.maxFileBytes, bytes, tooLarge, error))
+            return false;
+        if (tooLarge) {
+            error = "it is larger than " + std::to_string(lv2::TtlLimits{}.maxFileBytes >> 20) + " MiB";
+            return false;
+        }
+        bundle->files.push_back(std::move(handle));
+        return true;
+    };
+    const scan::PluginScan scanned =
+        scan::scanPlugin(path, formats::formatOf(format).kind, {}, reader, dataReader);
+    result.sha256 = scanned.identity.empty() ? scanned.scan.sha256 : scanned.identity;
     if (!scanned.ok())
         return refuse(PluginLoadError::LoadFailed, "The pre-load scan could not read the plug-in: " +
                                                        (scanned.error().empty() ? "no scan" : scanned.error()));
-    if (!expectedSha256.empty() && lower(expectedSha256) != scanned.scan.sha256)
+    if (!expectedSha256.empty() && lower(expectedSha256) != scanned.identity)
         return refuse(PluginLoadError::LoadFailed,
                       "The plug-in file is not the one that was scanned (its SHA-256 differs); scan it again.");
     result.scanVerdict = scan::verdictId(scanned.decision.verdict);
@@ -696,13 +716,15 @@ bool scanHeld(const std::string& path, PluginFormat format, const std::string& e
     std::string why;
     if (!pluginDependenciesLoadable(scanned, why, preload))
         return refuse(PluginLoadError::UnsafeDependency, "The plug-in can't be loaded from what was scanned: " + why + ".");
-    bundle->sha256 = scanned.scan.sha256;
+    bundle->sha256 = scanned.identity;
     // What the system loader opens: the held files (binary, then the libraries it needs).
     auto heldFile = [&](const std::string& file) -> ComponentFile* {
         auto it = held.find(file);
         return it == held.end() ? nullptr : it->second;
     };
     out.binary = scanned.resolved.binary;
+    out.root = scanned.resolved.root;
+    out.lv2 = scanned.lv2;
     out.binaryFile = heldFile(out.binary);
     out.binaryFrom = out.binaryFile ? loadPathOf(*out.binaryFile, out.binary) : std::string();
     if (out.binaryFrom.empty()) return refuse(PluginLoadError::LoadFailed, "The scanned plug-in binary is not held open.");
@@ -765,7 +787,7 @@ bool openHeld(HeldScan& h, PluginFormat format, std::vector<Listed>& listed, std
             left = std::move(again);
         }
         bundle.loadedFrom.emplace_back(h.binaryFrom, h.binaryFile);
-        bundle.binary = formats::formatOf(format).open({h.binary, h.binaryFrom}, openError);
+        bundle.binary = formats::formatOf(format).open({h.binary, h.binaryFrom, h.root, h.lv2}, openError);
         if (!bundle.binary) return false;
         void* native = bundle.binary->nativeHandle();
         for (const std::string& why : bundle.binary->skipped()) skipped.push_back(why);
@@ -848,6 +870,7 @@ std::unique_ptr<PluginFile> PluginFile::open(const std::string& path, PluginForm
         LoadedPlugin p;
         p.id = l.id;
         p.name = l.name;
+        p.vendor = l.vendor;
         p.format = formats::formatOf(format).id;
         result.plugins.push_back(std::move(p));
     }
@@ -941,6 +964,14 @@ bool PluginLoader::vst3Available() noexcept {
 #endif
 }
 
+bool PluginLoader::lv2Available() noexcept {
+#if CAW_PLUGIN_HOSTING_LV2
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool PluginLoader::isolationAvailable() noexcept {
 #if CAW_ISOLATED_HOST
     return true;
@@ -1022,6 +1053,7 @@ PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format
                 LoadedPlugin p;
                 p.id = listed[i].id;
                 p.name = std::string(entry->descriptor.d.name);
+                p.vendor = listed[i].vendor;
                 p.role = roleName(entry->descriptor.d.role);
                 p.format = formats::formatOf(format).id;
                 if (probe->activate(rate, kProbeFrames)) {
@@ -1071,7 +1103,9 @@ PluginLoadResult PluginLoader::Impl::loadIsolated(const std::string& path, Plugi
         result.message = std::move(message);
         return result;
     };
-    const isolation::LoadFormat kind = format == PluginFormat::Clap ? isolation::LoadFormat::Clap : isolation::LoadFormat::Vst3;
+    const isolation::LoadFormat kind = format == PluginFormat::Clap   ? isolation::LoadFormat::Clap
+                                       : format == PluginFormat::Vst3 ? isolation::LoadFormat::Vst3
+                                                                      : isolation::LoadFormat::Lv2;
     auto codeOf = [](ModuleLoadError code) {
         return code == ModuleLoadError::IsolationUnavailable ? PluginLoadError::IsolationUnavailable : PluginLoadError::LoadFailed;
     };
@@ -1082,7 +1116,7 @@ PluginLoadResult PluginLoader::Impl::loadIsolated(const std::string& path, Plugi
     if (!isolation::listIsolatedPlugins(path, kind, result.sha256, &fromHost, &result.skipped, &code, &why))
         return refuse(codeOf(code), why);
     std::vector<Listed> listed;
-    for (const isolation::ListedPlugin& p : fromHost) listed.push_back({p.id, p.name});
+    for (const isolation::ListedPlugin& p : fromHost) listed.push_back({p.id, p.name, p.vendor});
     // 2. The ids, before any instance is made.
     if (auto [error, message] = checkIds(engine, listed, format); error != PluginLoadError::None)
         return refuse(error, std::move(message));
@@ -1108,6 +1142,7 @@ PluginLoadResult PluginLoader::Impl::loadIsolated(const std::string& path, Plugi
         LoadedPlugin p;
         p.id = l.id;
         p.name = c->described.name;
+        p.vendor = l.vendor;
         p.role = roleName(c->descriptor.role);
         p.format = formats::formatOf(format).id;
         p.latency = c->described.latencyFrames;  // the plug-in's own; its descriptor adds the exchange's delay
@@ -1279,7 +1314,8 @@ std::string pluginLoadJson(const PluginLoadResult& r) {
                     ",\"scan_verdict\":" + q(r.scanVerdict) + ",\"plugins\":[";
     for (size_t i = 0; i < r.plugins.size(); ++i) {
         const LoadedPlugin& p = r.plugins[i];
-        j += (i ? ",{" : "{") + std::string("\"id\":") + q(p.id) + ",\"name\":" + q(p.name) + ",\"role\":" + q(p.role) +
+        j += (i ? ",{" : "{") + std::string("\"id\":") + q(p.id) + ",\"name\":" + q(p.name) + ",\"vendor\":" + q(p.vendor) +
+             ",\"role\":" + q(p.role) +
              ",\"format\":" + q(p.format) + ",\"latency\":" + std::to_string(p.latency) + "}";
     }
     j += "],\"skipped\":[";

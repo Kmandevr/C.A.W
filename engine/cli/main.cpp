@@ -60,8 +60,8 @@ const char* kUsage =
     "      --normalize peak|rms [--target DB] [--group]  --loop  --loop-xfade MS  --rr N  --dither tpdf\n"
     "      --sfz  --max-files N  --overwrite\n"
     "  caw scan PATH [options]  the pre-load scan and its verdict, nothing loaded (exit 2 when blocked)\n"
-    "      --kind component|clap|vst3 (default component; --plugin is --kind clap): a plug-in's PATH is its .clap\n"
-    "      file or .vst3 bundle  --id ID (a component's id: checks a caw-component.json beside it)\n"
+    "      --kind component|clap|vst3|lv2 (default component; --plugin is --kind clap): a plug-in's PATH is its\n"
+    "      .clap file, .vst3 bundle or .lv2 bundle  --id ID (a component's id: checks a caw-component.json beside it)\n"
     "      --legacy-grace  --json\n";
 
 bool readFile(const std::string& path, std::string& out) {

@@ -104,7 +104,7 @@ public:
     // Asks the host to shut down (killing it when it does not), then joins the supervisor. Not while process() runs.
     void stop();
     // Off the audio thread, on a processor not started: a host lists the plug-ins of the plug-in file `config` names
-    // (List: libraryPath, librarySha256, format Clap or Vst3; loadTimeoutMs bounds it), then is shut down. The listing
+    // (List: libraryPath, librarySha256, format Clap, Vst3 or Lv2; loadTimeoutMs bounds it), then is shut down. The listing
     // is checked (decodeList). False (lists empty) when the host could not start or refused the file.
     bool list(const IsolatedConfig& config, std::vector<ListedPlugin>* plugins, std::vector<std::string>* skipped,
               std::string* error);

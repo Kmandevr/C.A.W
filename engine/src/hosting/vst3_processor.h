@@ -3,7 +3,7 @@
 
 // The sibling of ClapProcessor, the same boundary the registry puts around a loaded C.A.W component
 // (ComponentProcessor, module_registry.cpp). Not wired: nothing in the registry, the C API or the app creates one
-// yet (docs/engine.md, "CLAP and VST3 plug-in hosting").
+// yet (docs/engine.md, "CLAP, VST3 and LV2 plug-in hosting").
 //
 // The descriptor: id "vst3." and the class id in hex, the class name; role Instrument (sub-category
 // "Instrument"), Analyzer ("Analyzer"), Utility ("Tools"), Effect ("Fx"), else Utility; a stereo audio input when
