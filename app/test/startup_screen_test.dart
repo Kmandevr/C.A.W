@@ -110,11 +110,11 @@ void main() {
     expect(tester.binding.hasScheduledFrame, isTrue); // still revealing, frame by frame
     await tester.pump(revealDuration);
     await tester.pump();
-    // Real work (decoding, asset reads) runs off the fake clock and may land a frame after the reveal on a slow runner
-    // (Main's CI, twice on 2026-12-10): let it land and draw it. A reveal still running would ask for the next frame.
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
-    await tester.pump();
-    expect(tester.binding.hasScheduledFrame, isFalse); // done, and nothing waiting on loading: no frames
+    // Done, and nothing waiting on loading: no Ticker asks for frames. A running Ticker registers a frame callback
+    // (a transient callback) every frame; real work off the fake clock (an image decode, an asset read) can still
+    // schedule one plain frame at any time on a slow runner, so `hasScheduledFrame` failed Main's CI three times on
+    // 2026-12-10 however long the test waited, while no Ticker ran. Counting the Tickers' callbacks tests the claim.
+    expect(tester.binding.transientCallbackCount, 0);
   });
 
   testWidgets('the reveal keeps its own clock whatever loading reports', (tester) async {
