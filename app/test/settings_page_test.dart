@@ -286,7 +286,11 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('group-rollView')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('fold-rollView')), findsOneWidget);
-    await tester.runAsync(() => s.save());
+    // The heading's own save writes the file; let its real I/O finish (the test's clock is fake).
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+    }
     // A restart: the settings read back from the file.
     final back = (await tester.runAsync(() => Settings.open(base: dir)))!;
     expect(back.settingsFolds, {'drawing': true, 'rollView': false});
@@ -364,10 +368,12 @@ void main() {
     final search = find.byKey(const ValueKey('settings-search'));
     expect(tester.getRect(search).right, lessThan(400), reason: 'at the top of the list on the left');
     expect(tester.getRect(search).bottom, lessThanOrEqualTo(tester.getRect(find.byKey(const ValueKey('section-audio'))).top));
+    await tester.ensureVisible(find.byKey(const ValueKey('section-projects')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('section-projects')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('section-page-projects')), findsOneWidget);
-    expect(find.byKey(const ValueKey('section-audio')), findsOneWidget, reason: 'the list stays');
+    expect(find.byKey(const ValueKey('section-projects')), findsOneWidget, reason: 'the list stays');
     await tester.enterText(search, 'tab width');
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('result-code.tabWidth')));

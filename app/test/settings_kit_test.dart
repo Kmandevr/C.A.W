@@ -35,6 +35,8 @@ Future<void> _open(WidgetTester tester, SettingsSection section, Size size) asyn
   if (size.width < settingsTwoPaneWidth) {
     final tile = find.byKey(ValueKey('section-${section.name}'));
     await tester.scrollUntilVisible(tile, 100, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
     await tester.tap(tile);
     await tester.pumpAndSettle();
   }
@@ -286,7 +288,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getSize(picture).height, greaterThanOrEqualTo(48));
       // Up is softer, down is harder, a step per 28 px.
-      await tester.drag(picture, const Offset(0, -40));
+      await tester.drag(picture, const Offset(0, -50));
       await tester.pumpAndSettle();
       expect(s.velocityCurve, VelocityCurve.soft);
       expect(s.last('velocity_curve'), 'soft');

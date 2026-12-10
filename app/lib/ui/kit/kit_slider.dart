@@ -129,6 +129,8 @@ class _KitSliderState extends State<KitSlider> {
       slider: true,
       label: w.label,
       value: w.format(w.value),
+      increasedValue: w.format((w.value + w.step).clamp(w.min, w.max).toDouble()),
+      decreasedValue: w.format((w.value - w.step).clamp(w.min, w.max).toDouble()),
       enabled: _enabled,
       onIncrease: _enabled ? () => _once(w.value + w.step) : null,
       onDecrease: _enabled ? () => _once(w.value - w.step) : null,
