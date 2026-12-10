@@ -1,5 +1,5 @@
-// Templates on screen: the project menu's New from template and Save as template, the track menu's Save as track
-// template, and the add-track menu (the toolbar's + long-pressed) that inserts track templates.
+// Templates on screen: the project menu's New project (Blank or a template) and Save as template, the track menu's
+// Save as track template, and the add-track menu (the toolbar's + long-pressed) that inserts track templates.
 import 'package:flutter/material.dart';
 
 import '../pointer_input.dart';
@@ -50,7 +50,7 @@ Future<void> saveProjectTemplate(BuildContext context, AppState s) async {
   if (r == null || r.$1.trim().isEmpty || !context.mounted) return;
   final t = s.saveProjectTemplate(r.$1);
   Haptics.drop();
-  _say(context, 'Saved template ${t.name}: project menu › New from template');
+  _say(context, 'Saved template ${t.name}: project menu › New project');
 }
 
 /// The track menu's Save as track template: [layer] (a folder with what is inside it), optionally with its clips.
@@ -62,8 +62,8 @@ Future<void> saveTrackTemplate(BuildContext context, AppState s, LayerDoc layer)
   _say(context, 'Saved track template ${t.name}: ${PointerInput.hold} + to add it');
 }
 
-/// The project menu's New from template: every project template; tap one to start a project from it, ☆ to make it
-/// what New project opens, and a saved one can be deleted.
+/// The project menu's New project…: Blank and every project template; tap one to start a project from it, ☆ to make
+/// it what the New project shortcut opens, and a saved one can be deleted.
 Future<void> showProjectTemplates(BuildContext context, AppState s) => showGlassSheet<void>(
   context: context,
   isScrollControlled: true,
@@ -81,7 +81,7 @@ Future<void> showProjectTemplates(BuildContext context, AppState s) => showGlass
           s.settings.update((x) => x.newProjectTemplate = id);
         });
       return ListView(shrinkWrap: true, children: [
-        const Heading('New from template'),
+        const Heading('New project'),
         ListTile(
           key: const ValueKey('template-blank'),
           leading: const Icon(Icons.crop_square, color: Neon.dim),

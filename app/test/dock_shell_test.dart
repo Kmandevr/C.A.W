@@ -164,12 +164,14 @@ void main() {
         expect(find.byKey(const ValueKey('more-tools')), findsNothing, reason: 'no other workspaces are left');
         await tester.tap(find.byKey(const ValueKey('project-menu')).first);
         await tester.pumpAndSettle();
-        // Scroll the menu's own list (the AI helper's row made the menu taller than a landscape phone).
-        await tester.scrollUntilVisible(find.byKey(const ValueKey('project-export')), 60,
-            scrollable: find.ancestor(of: find.text('Save as template…'), matching: find.byType(Scrollable)).first);
-        await tester.ensureVisible(find.byKey(const ValueKey('project-export'))); // built is not yet on screen
+        // Scroll the menu's own list (it is taller than a landscape phone).
+        const export = ValueKey('menu-item-Export…');
+        await tester.scrollUntilVisible(find.byKey(export), 60,
+            scrollable: find.ancestor(of: find.byKey(const ValueKey('menu-item-Rename')),
+                matching: find.byType(Scrollable)).first);
+        await tester.ensureVisible(find.byKey(export)); // built is not yet on screen
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('project-export')));
+        await tester.tap(find.byKey(export));
         await tester.pumpAndSettle();
         expect(find.byType(ExportPage), findsOneWidget);
         expect(tester.takeException(), isNull, reason: 'Export at ${size.key}');

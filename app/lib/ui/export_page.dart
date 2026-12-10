@@ -1,5 +1,5 @@
-// The Export page (the project menu's Export…): the Export song sheet (mix, stems, regions), and a loop,
-// free-length take, one-shot, wavetable or MIDI file saved with the picker.
+// The Export page (the project menu's Export…): the Export song sheet (mix, stems, regions), a loop, free-length
+// take, one-shot, wavetable or MIDI file saved with the picker, the music video and the .caw project file.
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -19,6 +19,7 @@ import '../model/settings.dart';
 import '../engine/component_info.dart';
 import '../model/arrange_fx.dart';
 import 'export_sheet.dart';
+import 'files/project_file_actions.dart' show exportPortableProject;
 import 'music_video/video_setup_sheet.dart';
 import 'glass.dart';
 import 'haptics.dart';
@@ -888,6 +889,20 @@ class _ExportPageState extends State<ExportPage> {
           onPressed: busy ? null : () => showMusicVideoSheet(context, s),
           icon: const Icon(Icons.movie_filter_outlined),
           label: const Text('Music video…', style: TextStyle(fontWeight: FontWeight.w800)),
+        ),
+      ])),
+      const SizedBox(height: 12),
+      // The .caw project file (Files' ⋯ and the project library have it too; project_file_actions.dart).
+      NeonPanel(color: Neon.yellow, child: Row(children: [
+        const Expanded(child: Text('The project as a .caw file, with the samples, builds, presets and theme you tick.',
+            style: TextStyle(color: Neon.dim, fontSize: 12))),
+        const SizedBox(width: 8),
+        FilledButton.icon(
+          key: const ValueKey('export-project-file'),
+          style: FilledButton.styleFrom(backgroundColor: Neon.yellow, foregroundColor: Neon.bg, minimumSize: const Size(0, 48)),
+          onPressed: busy ? null : () => exportPortableProject(context, s),
+          icon: const Icon(Icons.file_upload_outlined),
+          label: const Text('Project file…', style: TextStyle(fontWeight: FontWeight.w800)),
         ),
       ])),
     ]);

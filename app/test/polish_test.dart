@@ -129,7 +129,7 @@ void main() {
       expect(find.byKey(const ValueKey('more-tools')), findsNothing);
       await tester.tap(find.byKey(const ValueKey('project-menu')).first);
       await tester.pumpAndSettle();
-      expect(find.text('The song or stems, a loop, a one-shot, a wavetable or MIDI'), findsOneWidget);
+      expect(find.byKey(const ValueKey('menu-item-Export…')), findsOneWidget);
       a.dispose();
     }, skip: skip);
   });
