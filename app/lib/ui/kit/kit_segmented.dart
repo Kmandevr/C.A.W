@@ -48,7 +48,8 @@ class KitSegmented<T> extends StatelessWidget {
                         onChanged!(v);
                       },
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: kitTarget),
+                  // The ink is the touch area: 48 dp both ways inside the outline, not 46.
+                  constraints: const BoxConstraints(minHeight: kitTarget, minWidth: kitTarget),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: Space.m),
                     child: Center(

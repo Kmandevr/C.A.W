@@ -2,6 +2,7 @@
 // in exactly one card, every searchable setting's row in its card (its More fold opened), search by keyword jumping to
 // a setting (its fold opened, scrolled to and flashing), the desktop's two panes, and a row's control changing it.
 import 'package:caw/model/settings.dart';
+import 'package:caw/ui/kit/controls.dart';
 import 'package:caw/ui/settings/settings_deps.dart';
 import 'package:caw/ui/settings/settings_page.dart';
 import 'package:caw/ui/settings/settings_registry.dart';
@@ -65,8 +66,8 @@ Future<void> _pump(WidgetTester tester, Settings s, {Size size = const Size(390,
 }
 
 void main() {
-  testWidgets('a dropdown with a long choice goes under its title, never squeezing it (owner, 2026-11-18)',
-      (tester) async {
+  testWidgets('a list of choices is a kit choice field as wide as its row: a long choice never squeezes the title '
+      '(owner, 2026-11-18; the kit, 2026-12-08)', (tester) async {
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -84,16 +85,15 @@ void main() {
               ])))));
       await tester.pump();
       expect(tester.takeException(), isNull);
+      // The field's caption is the setting's title, and the field takes the row's width (up to its cap).
       final title = find.text(settingEntry('audio.inputDevice')!.title);
-      for (final e in title.evaluate()) {
-        expect(tester.getSize(find.byWidget(e.widget)).width, greaterThan(100), reason: 'scale $scale');
+      expect(title, findsNWidgets(2));
+      final fields = find.byType(KitValueField);
+      for (final e in fields.evaluate()) {
+        expect(tester.getSize(find.byWidget(e.widget)).width, greaterThan(250), reason: 'scale $scale');
+        expect(tester.getSize(find.byWidget(e.widget)).height, greaterThanOrEqualTo(48));
       }
-      // The long choice sits below the title, the short one on the right.
-      final rows = find.byType(ListTile);
-      final longDropdown = find.descendant(of: rows.first, matching: find.byType(DropdownButton<String>));
-      expect(tester.getTopLeft(longDropdown).dy, greaterThan(tester.getTopLeft(title.first).dy + 10));
-      final shortDropdown = find.descendant(of: rows.at(1), matching: find.byType(DropdownButton<String>));
-      expect(tester.getTopLeft(shortDropdown).dx, greaterThan(180));
+      expect(find.text('Default Capture Device · 2 ch'), findsOneWidget);
     }
   });
 

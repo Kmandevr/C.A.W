@@ -12,6 +12,7 @@ import '../widgets.dart';
 import 'export_settings.dart';
 import 'settings_deps.dart';
 import 'settings_registry.dart';
+import '../kit/controls.dart';
 import 'settings_widgets.dart';
 
 class ProjectsSettings extends StatefulWidget {
@@ -121,10 +122,10 @@ class _ProjectsSettingsState extends State<ProjectsSettings> {
           icon: Icons.cleaning_services_outlined,
           subtitle: 'Deletes temporary renders waiting to be saved; projects, settings and restore points stay. '
               'Not while an export runs',
-          trailing: FilledButton.tonal(
+          trailing: KitButton(
             key: const ValueKey('clear-caches'),
             onPressed: _temp == null || _clearing ? null : _clear,
-            child: Text(_clearing ? 'Clearing…' : 'Clear'),
+            label: _clearing ? 'Clearing…' : 'Clear',
           )),
       ]),
     ]);
