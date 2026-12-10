@@ -360,6 +360,9 @@ class ExportQueue extends ChangeNotifier {
     _next();
   }
 
+  /// Completes once every save asked for so far is written (tests: a second queue loads what this one saved).
+  Future<void> get saved => _writing;
+
   Future<void> _save() {
     final text = jsonEncode({'version': 1, 'last': last.toJson(), 'jobs': [for (final j in jobs) j.toJson()]});
     return _writing = _writing.then((_) async {
