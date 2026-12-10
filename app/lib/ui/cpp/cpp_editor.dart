@@ -455,7 +455,7 @@ class CppEditorState extends State<CppEditor> {
 
   void _mirrorIndicator() => _paragraphs.value = _boundIndicator?.value;
 
-  // Line numbers off (Settings › App › Code editor): only the problem marks' strip.
+  // Line numbers off (Settings › Code and keys › Code editor): only the problem marks' strip.
   double get _gutterWidth =>
       CodePrefs.lineNumbers ? 14 + 7.6 * math.max(3, view.controller.lineCount.toString().length) : 8;
 

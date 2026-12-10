@@ -1,4 +1,4 @@
-// The RAM budget editor (owner, 2026-12-02): a total value field (the control kit's) over one bar split into plug-ins, engine and play-ahead with two draggable dividers, each part's MB, and an Auto split switch; in Settings › App › Performance and the Performance page's Memory section.
+// The RAM budget editor (owner, 2026-12-02): a total value field (the control kit's) over one bar split into plug-ins, engine and play-ahead with two draggable dividers, each part's MB, and an Auto split switch; in Settings › Performance and the Performance page's Memory section.
 import 'dart:async';
 
 import 'package:flutter/material.dart';

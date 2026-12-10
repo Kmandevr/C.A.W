@@ -1,4 +1,4 @@
-// The output's platform events for Settings › Sound (#244): headphones or a Bluetooth device unplugged (Android's ACTION_AUDIO_BECOMING_NOISY over "caw/audio_noisy"; a removed output found in the audio status on desktop), and keeping the screen awake (Android's FLAG_KEEP_SCREEN_ON over "caw/display", Windows' SetThreadExecutionState over "caw/window").
+// The output's platform events for Settings › Audio device (#244): headphones or a Bluetooth device unplugged (Android's ACTION_AUDIO_BECOMING_NOISY over "caw/audio_noisy"; a removed output found in the audio status on desktop), and keeping the screen awake (Android's FLAG_KEEP_SCREEN_ON over "caw/display", Windows' SetThreadExecutionState over "caw/window").
 import 'dart:async';
 import 'dart:io';
 

@@ -1,4 +1,4 @@
-// The RAM budget setting (Settings › App › Performance, the Performance page's Memory): a total split between plug-ins, the engine and play-ahead, with the auto split, the defaults from the device and the divider maths.
+// The RAM budget setting (Settings › Performance, the Performance page's Memory): a total split between plug-ins, the engine and play-ahead, with the auto split, the defaults from the device and the divider maths.
 import 'dart:math' as math;
 
 /// How much memory C.A.W may use, split into three parts (MiB, plug-ins + engine + play-ahead = total). What the

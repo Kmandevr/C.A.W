@@ -1,4 +1,4 @@
-// Settings › Sound's "Silence notification sounds while C.A.W is open" row (owner, 2026-12-04): the setting's switch,
+// Settings › Audio device's "Silence notification sounds while C.A.W is open" row (owner, 2026-12-04): the setting's switch,
 // which opens Android's Do Not Disturb access page when C.A.W does not have it yet, and says what it does; greyed out
 // with the reason below Android 10, never hidden there.
 import 'dart:async';

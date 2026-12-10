@@ -502,7 +502,7 @@ class _ArrangerScreenState extends State<ArrangerScreen> with TickerProviderStat
     }
   }
 
-  /// Settings › Editing › Follow the playhead: while playing, the view keeps the playhead in sight, paging on when it
+  /// Settings › Arrange › Following the playhead: while playing, the view keeps the playhead in sight, paging on when it
   /// leaves the view (REAPER's continuous-scroll-off follow) or, Smooth, scrolling so it stays a third in. It never
   /// pulls the view while the user scrolls, zooms or drags, and waits [FollowGate]'s quiet spell after that or after
   /// the selection (clips, a time selection) changes (owner, 2026-11-11).

@@ -112,7 +112,7 @@ Future<void> main(List<String> args) async {
     ..follow(midi, () => midi.recording)
     ..load();
 
-  // The update check (Settings › App › Updates): its choices load before the first frame, so the startup screen
+  // The update check (Settings › Privacy and updates › Updates): its choices load before the first frame, so the startup screen
   // can say "Update available"; the check itself runs after the app is shown (UpdatePromptHost).
   // The Play build has no updater of its own: Google Play updates it (platform/distribution.dart).
   if (selfUpdates) {
@@ -139,7 +139,7 @@ Future<void> main(List<String> args) async {
   // Other apps' audio and the media buttons: the audio focus while playing, and the media session's buttons drive the
   // transport through the same handling as the notification's (media_transport.dart).
   MediaTransport.current = MediaTransport(state, platformMediaControls(), act: background.act);
-  // Settings › Sound › Silence notification sounds while C.A.W is open (notification_silencer.dart).
+  // Settings › Audio device › Unplugging and interruptions › Silence notification sounds while C.A.W is open (notification_silencer.dart).
   NotificationSilencer.current = NotificationSilencer(state, platformNotificationSilence());
   // Swiping C.A.W away from Recents (Android) closes it after a last save (app_close.dart).
   listenForAppClose(() => AppClose.run(state));

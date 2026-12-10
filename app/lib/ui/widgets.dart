@@ -788,7 +788,7 @@ class _ResetOnDoubleTapState extends State<ResetOnDoubleTap> {
       : Listener(onPointerDown: _taps.down, onPointerUp: _up, child: widget.child);
 }
 
-/// Settings › Editing › Ask before deleting a track: a dialog when it is on (true at once when off; undo takes a
+/// Settings › Arrange › Editing and automation › Ask before deleting a track: a dialog when it is on (true at once when off; undo takes a
 /// delete back either way).
 Future<bool> confirmTrackDelete(BuildContext context, AppState state, LayerDoc layer) async {
   if (!state.settings.confirmDelete) return true;

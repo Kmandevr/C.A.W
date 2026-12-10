@@ -67,7 +67,7 @@ extension AppStateEngineSync on AppState {
         MergedDevices.resolver = Engine.resolveComponent;  // old presets' effects as merged devices (user_presets.dart)
         applyAudioSettings();  // before the device opens, so it opens on the chosen device at the chosen size
         hardwareProfile = EngineExecutionPolicy.hardwareProfile;
-        // The RAM budget (Settings › App › Performance): play-ahead's rings and the asset store's budget, now and on
+        // The RAM budget (Settings › Performance): play-ahead's rings and the asset store's budget, now and on
         // each saved change.
         final memory = NativeEngineMemory(engine!, sampleRate: () => settings.sampleRate);
         EngineMemory.current = memory;

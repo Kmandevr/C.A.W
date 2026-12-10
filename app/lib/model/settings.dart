@@ -464,7 +464,7 @@ class Settings extends ChangeNotifier {
   bool vimKeys = false;
 
   /// The key hint strip (which keys work where the keyboard focus is): null follows the keyboard (shown once a
-  /// hardware keyboard is used, and on a desktop), true or false as chosen in Settings › App › Keys and shortcuts.
+  /// hardware keyboard is used, and on a desktop), true or false as chosen in Settings › Code and keys › Keys and shortcuts.
   bool? keyHints;
 
   /// The music video editor has shown its photosensitivity warning (the first time Strobe is added).
@@ -493,7 +493,7 @@ class Settings extends ChangeNotifier {
   SoundQuality soundQuality = SoundQuality.normal;
   AudioBuffer audioBuffer = AudioBuffer.auto;
 
-  /// Settings › Sound: the playback device by the backend's id (two identical interfaces share a name) and by name,
+  /// Settings › Audio device: the playback device by the backend's id (two identical interfaces share a name) and by name,
   /// which opens it when the id has changed (a driver reinstall) ('' both: the system default), the engine's sample
   /// rate (fixed when the engine is made, so a change applies at the next start), a callback size in frames (0: the
   /// buffer mode chooses) and exclusive mode where the backend takes it (WASAPI, AAudio).
@@ -503,18 +503,18 @@ class Settings extends ChangeNotifier {
   static const sampleRates = [44100, 48000, 88200, 96000];
   int bufferFrames = 0;
 
-  /// The AAudio output's buffer sized automatically (#236, caw_audio_tune_buffer; Settings › Sound › Quality and
+  /// The AAudio output's buffer sized automatically (#236, caw_audio_tune_buffer; Settings › Audio device › Listening and
   /// buffer, "Find the smallest stable buffer"): on by default since 1.1.2 (the platform's own answer to dropouts, as
   /// Oboe's LatencyTuner: a burst more at each underrun; a fixed size only grows), and the size it settled on per kind
   /// of output (AudioDeviceKind's name → frames), where the next stream on that kind starts. Saved under a new key,
   /// so the old default's saved "off" (#244: off until it had run on phones) does not carry over.
   bool bufferTuning = true;
   final Map<String, int> tunedBufferFrames = {};
-  /// Settings › Sound (#244, owner 2026-11-18): playback stops when headphones or a Bluetooth device disconnect
+  /// Settings › Audio device (#244, owner 2026-11-18): playback stops when headphones or a Bluetooth device disconnect
   /// (Android's "becoming noisy" broadcast; a removed output on desktop). On by default.
   bool pauseOnUnplug = true;
 
-  /// Settings › Sound (owner, 2026-12-04, Android): notification sounds silenced through Do Not Disturb while C.A.W is
+  /// Settings › Audio device (owner, 2026-12-04, Android): notification sounds silenced through Do Not Disturb while C.A.W is
   /// in front or playing, the notifications still shown (model/notification_silencer.dart). Off by default.
   bool silenceNotifications = false;
 
@@ -524,14 +524,14 @@ class Settings extends ChangeNotifier {
   /// (owner, 2026-12-03), so a sound that only play-ahead makes can be checked by turning it off.
   bool playAhead = true;
 
-  /// Settings › App › Performance › RAM budget (owner, 2026-12-02): the total and its split between plug-ins, the
+  /// Settings › Performance › RAM budget (owner, 2026-12-02): the total and its split between plug-ins, the
   /// engine and play-ahead, saved as "memory". Null until the person sets it: [memoryFor] the device's default then.
   MemoryBudget? memory;
 
   /// The RAM budget in force on a device whose engine work budget is [deviceMiB] (null: unknown).
   MemoryBudget memoryFor(int? deviceMiB) => memory ?? MemoryBudget.forDevice(deviceMiB);
 
-  /// Settings › Sound (device shell, 1.0.8): whether a newly added device starts with its auto gain on. Each device
+  /// Settings › Audio device (device shell, 1.0.8): whether a newly added device starts with its auto gain on. Each device
   /// keeps its own switch after that (the header's ear icon). Off by default.
   bool autoGainNewDevices = false;
 
@@ -611,7 +611,7 @@ class Settings extends ChangeNotifier {
   static const bufferSizes = [0, 16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048, 4096, 8192];
   bool exclusiveAudio = false;
 
-  /// Settings › Sound › MIDI and controllers: the keyboard read ('' every connected one), its channel (0 every channel, else 1-16),
+  /// Settings › MIDI and controllers: the keyboard read ('' every connected one), its channel (0 every channel, else 1-16),
   /// the velocity curve (and the Fixed value), and whether notes play the selected track outside a recording.
   String midiDevice = '';
   int midiChannel = 0;
@@ -619,7 +619,7 @@ class Settings extends ChangeNotifier {
   double midiFixedVelocity = 0.8;
   bool midiThru = true;
 
-  /// The MIDI devices turned off in Settings › Sound › MIDI and controllers (by name; the others are read), MPE, and the semitones a full
+  /// The MIDI devices turned off in Settings › MIDI and controllers (by name; the others are read), MPE, and the semitones a full
   /// pitch bend moves (MPE: the master channel's; member channels and MIDI 2.0 per-note bend use 48).
   Set<String> midiClosed = {};
   bool midiMpe = false;
@@ -651,7 +651,7 @@ class Settings extends ChangeNotifier {
   MidiRecordMode midiRecordMode = MidiRecordMode.takes;
   static const maxRecordOffsetMs = 250.0;
 
-  /// Settings › Editing: the piano roll opens with this grid (1/n note), snapping, tool and note length (steps; 0
+  /// Settings › Piano roll › Drawing notes: the piano roll opens with this grid (1/n note), snapping, tool and note length (steps; 0
   /// follows the grid); the arrangement follows the playhead; the mouse wheel zooms without Ctrl; deleting a track asks.
   int rollGrid = 16;
   static const rollGrids = [4, 8, 16, 32, 64];
@@ -672,7 +672,7 @@ class Settings extends ChangeNotifier {
   bool wheelZooms = false;
   bool confirmDelete = false;
 
-  /// Settings › App › Code editor: the code font size (the C++ editor's is scaled from it), tab width, line numbers and
+  /// Settings › Code and keys › Code editor: the code font size (the C++ editor's is scaled from it), tab width, line numbers and
   /// soft wrap (the C++ editor; the .caw editor always wraps).
   double codeFontSize = 15;
   static const minCodeFontSize = 10.0, maxCodeFontSize = 24.0;
