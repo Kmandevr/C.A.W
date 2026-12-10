@@ -30,13 +30,18 @@
 //
 // Worker: during a live run() schedule_work copies the request into a lock-free ring (64 KiB) and posts the instance's
 // worker thread (one per live instance with a worker:interface, started after activate and stopped and joined before
-// deactivate, activate, restore and destruction; the post is a semaphore's, real-time safe, no lock). That thread
+// deactivate, activate, restore and destruction; the post is a semaphore's, real-time safe, no lock). A work() still
+// running 2 s after the stop (a plug-in stuck in it) fails closed, as the CLAP and VST3 gates do: the thread is
+// detached, the instance abandoned (never called again: activate, restore and save refuse, its gate stays shut) and
+// what the thread may touch (instance, library, rings, features) kept for the process's life. That thread
 // calls work() for each request; its responses go through a second ring, delivered (work_response) before the next
 // run(), then any made during it after it, then end_run: a live response arrives a block or more after its request,
 // however slow work() is (a disk load runs on the instance's own thread, not the shared plug-in thread). Where no
 // semaphore can be made (macOS) the plug-in thread's idle work (pluginIdle) does the requests instead. An offline
 // render's instance (runOffline, before activate: no thread) does its work at once inside run() (the spec's
 // free-wheeling), its responses delivered right after it in the same block, so an export does not depend on timing.
+// A restore first finishes the work from before it (responses waiting, then requests waiting, straight to the
+// plug-in), so none lands after the state just loaded.
 // During instantiate (queued until it returns) and restore (the audio thread kept out) the work is done at once on the
 // calling thread, its responses delivered at once; schedule_work from anywhere else (save(), which runs beside run(),
 // is given no worker:schedule; a plug-in thread of its own) is refused. activate() of the same instance delivers the
@@ -49,8 +54,9 @@
 // limits (at most kMaxLv2StateBytes and 4096-byte URIs), no Turtle. restore() runs with the audio thread kept out
 // (ProcessGate: a block meanwhile is refused and played dry), since the spec puts it in the instantiation class;
 // save() may run beside run(). A state the instance could not take (made again at another rate and the save, the
-// instantiate or the restore failed) is kept (saveState returns it) until one restores, and takeRestartProblem says
-// so. log:log messages are dropped and counted (never printed), on every thread.
+// instantiate or the restore failed) is kept (saveState returns it, and an instance made again carries it rather than
+// the defaults it plays) until one restores. Every activate tries it again; while it fails, takeRestartProblem says so,
+// and that changes made to the defaults instance are not saved. log:log messages are dropped and counted (never printed), on every thread.
 // reset() (audio thread) sends Sustain off (CC 64 = 0), All Sound Off (CC 120) and All Notes Off (CC 123) on every
 // channel before the next block's notes to a plug-in taking notes, else nothing: LV2 has no reset, and
 // activate/deactivate may not run on the audio thread. The MIDI input's sequence holds kLv2EventCapacity notes and
@@ -60,6 +66,7 @@
 // and reset() on the audio thread, real-time safe (every buffer made at activate; the URID map is lock-free).
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -113,7 +120,10 @@ public:
     // Tests: events that did not reach the plug-in, log messages dropped, worker requests or responses refused.
     uint64_t droppedNotes() const noexcept { return droppedNotes_.load(std::memory_order_relaxed); }
     uint64_t droppedLogs() const noexcept { return droppedLogs_.load(std::memory_order_relaxed); }
-    uint64_t workerRefused() const noexcept { return workerRefused_.load(std::memory_order_relaxed); }
+    uint64_t workerRefused() const noexcept;
+    // Tests: how long stopWorker waits for a work() to return before abandoning the instance (2 s otherwise).
+    void setWorkerStopLimitForTest(std::chrono::milliseconds limit) noexcept { workerStopLimit_ = limit; }
+    bool abandoned() const noexcept { return abandoned_; }
     bool instantiated() const noexcept { return handle_ != nullptr; }
 
     struct Ring;   // lv2_processor.cpp
@@ -130,8 +140,10 @@ private:
     void connectAll() noexcept;
     void deliverResponses() noexcept;
     void startWorker() noexcept;  // main thread: after activate, a live instance with a worker
-    void stopWorker() noexcept;   // main thread: before deactivate, activate, restore and destruction (joined)
-    void workerLoop(WorkerThread& t) noexcept;
+    // Main thread: before deactivate, activate, restore and destruction; joined within workerStopLimit_, else the
+    // instance abandoned (false).
+    bool stopWorker() noexcept;
+    void abandon() noexcept;
     void doRequests(std::vector<uint8_t>& message) noexcept;  // the worker's: work() for each request waiting
     void finishWork() noexcept;  // activate, same instance: responses and requests waiting delivered straight
     void dropWork() noexcept;    // the instance made again: its requests and responses dropped
@@ -176,6 +188,8 @@ private:
     std::unique_ptr<WorkerThread> workerThread_;  // main thread's
     std::atomic<WorkerThread*> wake_{nullptr};    // the audio thread's view of it (null: none, or stopping)
     std::string restartProblem_;                  // main thread's (takeRestartProblem)
+    std::chrono::milliseconds workerStopLimit_{2000};
+    bool abandoned_ = false;  // its worker thread stuck in work(): never called again, never freed (stopWorker)
     std::atomic<bool> offline_{false};
     std::atomic<bool> worked_{false};
     std::atomic<uint32_t> latency_{0};

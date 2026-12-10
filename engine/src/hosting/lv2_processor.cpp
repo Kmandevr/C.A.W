@@ -17,11 +17,14 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <thread>
 
 #if defined(_WIN32)
@@ -64,6 +67,18 @@ struct ThreadMark {
 };
 
 uint32_t urid(const char* u) noexcept { return UridMap::instance().map(u); }
+
+// What an abandoned instance's stuck worker thread may still touch, kept (reachably) for the process's life.
+void keepForever(std::shared_ptr<void> p) noexcept {
+    static std::mutex* lock = new std::mutex;
+    static auto* kept = new std::vector<std::shared_ptr<void>>;
+    try {
+        const std::lock_guard<std::mutex> hold(*lock);
+        kept->push_back(std::move(p));
+    } catch (...) {
+        new std::shared_ptr<void>(std::move(p));  // leaked, never freed under the thread
+    }
+}
 
 }  // namespace
 
@@ -129,9 +144,18 @@ struct Lv2Processor::WorkerThread {
         }
     }
 #endif
-    std::atomic<bool> stop{false};
+    // What the thread touches, all its own or kept alive past the processor if it is abandoned (stopWorker): never
+    // the processor itself (a plug-in's own callbacks during work() aside, such as log:log's).
+    Ring* requests = nullptr;
+    Ring* responses = nullptr;
+    const void* iface = nullptr;  // const LV2_Worker_Interface*
+    void* handle = nullptr;       // LV2_Handle
+    std::atomic<bool> stop{false}, done{false}, worked{false};
+    std::atomic<uint64_t> refused{0};
     std::vector<uint8_t> message;  // one request, read off the ring (made before the thread starts)
     std::thread thread;
+
+    void loop() noexcept;  // the thread's body: work() for each request, until stop
 };
 
 struct Lv2Processor::Param {
@@ -195,6 +219,16 @@ struct Lv2Processor::Host {
         }
         if (!self->responses_->write(data, size)) {
             self->workerRefused_.fetch_add(1, std::memory_order_relaxed);
+            return LV2_WORKER_ERR_NO_SPACE;
+        }
+        return LV2_WORKER_SUCCESS;
+    }
+    // A response from the worker thread's work(): into the ring (its handle is the WorkerThread, not the processor).
+    static LV2_Worker_Status respondQueued(LV2_Worker_Respond_Handle handle, uint32_t size, const void* data) {
+        auto* t = static_cast<WorkerThread*>(handle);
+        if (size && !data) return LV2_WORKER_ERR_UNKNOWN;
+        if (!t->responses->write(data, size)) {
+            t->refused.fetch_add(1, std::memory_order_relaxed);
             return LV2_WORKER_ERR_NO_SPACE;
         }
         return LV2_WORKER_SUCCESS;
@@ -463,6 +497,19 @@ Lv2Processor::~Lv2Processor() { destroyInstance(); }
 
 void Lv2Processor::destroyInstance() noexcept {
     stopWorker();
+    if (abandoned_) {
+        // Its worker thread may still be in work(): the instance, the library's code, the rings and the features
+        // are kept for the process's life, never cleaned up or unloaded under it.
+        if (handle_) keepForever(std::shared_ptr<void>(handle_, [](void*) {}));
+        keepForever(library_);
+        keepForever(std::shared_ptr<void>(std::move(requests_)));
+        keepForever(std::shared_ptr<void>(std::move(responses_)));
+        keepForever(std::shared_ptr<void>(std::move(host_)));
+        handle_ = nullptr;
+        worker_ = nullptr;
+        state_ = nullptr;
+        return;
+    }
     if (!handle_) return;
     const auto* d = static_cast<const LV2_Descriptor*>(lv2_);
     if (active_ && d->deactivate) d->deactivate(handle_);
@@ -543,8 +590,9 @@ void Lv2Processor::connectAll() noexcept {
 }
 
 bool Lv2Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
+    if (abandoned_) return false;  // its worker thread is stuck in it: never called again
+    if (!stopWorker()) return false;
     gate_.open();  // the engine activates only an instance no block runs
-    stopWorker();
     if (maxFrames == 0 || !(sampleRate > 0.0)) return false;
     const auto* d = static_cast<const LV2_Descriptor*>(lv2_);
     if (active_ && d->deactivate) d->deactivate(handle_);
@@ -558,13 +606,15 @@ bool Lv2Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
             std::vector<uint8_t> carried;
             bool carry = false;
             if (handle_) {
-                carry = saveBlob(carried);
-                if (!carry) {
-                    restartProblem_ = "its state could not be saved to carry it to the new sample rate or block size";
-                    if (hasPendingState_) {
-                        carried = pendingState_;  // the last state it was given, still not restored
-                        carry = true;
-                    }
+                if (hasPendingState_) {
+                    // A state still not restored: the instance plays its defaults, so that state is what is carried
+                    // (a save would carry the defaults, and its restore then drop the kept state for good).
+                    carried = pendingState_;
+                    carry = true;
+                } else {
+                    carry = saveBlob(carried);
+                    if (!carry)
+                        restartProblem_ = "its state could not be saved to carry it to the new sample rate or block size";
                 }
                 destroyInstance();
                 dropWork();
@@ -588,7 +638,7 @@ bool Lv2Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
                     hasPendingState_ = true;
                     restartProblem_ = "its state could not be restored into the instance made at the new sample rate "
                                       "or block size; it plays from its defaults, and its state is kept (saved with "
-                                      "the project) until it restores";
+                                      "the project) until it restores: changes made to it meanwhile are not saved";
                     if (loaded) return false;
                 } else {
                     hasPendingState_ = false;
@@ -600,6 +650,18 @@ bool Lv2Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
             }
         } else {
             finishWork();  // the same instance: its worker's requests and responses delivered, not lost
+            if (hasPendingState_) {
+                // A kept state (its restore failed): tried again on every activate. Until it restores, saveState
+                // returns it, so the changes made to the defaults instance are not saved: said each time.
+                if (restoreBlob(pendingState_.data(), pendingState_.size())) {
+                    hasPendingState_ = false;
+                    pendingState_.clear();
+                } else {
+                    restartProblem_ = "its kept state still could not be restored; it plays from its defaults, and "
+                                      "changes made to it are not saved (the project keeps the state it could not "
+                                      "restore)";
+                }
+            }
         }
         sentPosition_ = false;
         notesOff_.store(false, std::memory_order_relaxed);
@@ -623,7 +685,7 @@ bool Lv2Processor::activate(double sampleRate, uint32_t maxFrames) noexcept {
 }
 
 void Lv2Processor::deactivate() noexcept {
-    stopWorker();
+    if (!stopWorker()) return;  // abandoned: its worker thread is still in it, nothing else is called
     if (active_ && handle_) {
         const auto* d = static_cast<const LV2_Descriptor*>(lv2_);
         if (d->deactivate) d->deactivate(handle_);
@@ -633,13 +695,17 @@ void Lv2Processor::deactivate() noexcept {
 }
 
 void Lv2Processor::startWorker() noexcept {
-    if (!worker_ || !handle_ || offline_.load(std::memory_order_acquire) || workerThread_) return;
+    if (!worker_ || !handle_ || abandoned_ || offline_.load(std::memory_order_acquire) || workerThread_) return;
     try {
         auto t = std::make_unique<WorkerThread>();
         if (!t->made()) return;  // no thread: the plug-in thread's idle work does the requests (pluginIdle)
         t->message.assign(kRingBytes, 0);
+        t->requests = requests_.get();
+        t->responses = responses_.get();
+        t->iface = worker_;
+        t->handle = handle_;
         WorkerThread* raw = t.get();
-        t->thread = std::thread([this, raw] { workerLoop(*raw); });
+        t->thread = std::thread([raw] { raw->loop(); });
         wake_.store(raw, std::memory_order_release);
         workerThread_ = std::move(t);
         if (!requests_->empty()) raw->post();  // made before it started
@@ -648,20 +714,57 @@ void Lv2Processor::startWorker() noexcept {
     }
 }
 
-void Lv2Processor::stopWorker() noexcept {
-    if (!workerThread_) return;
+bool Lv2Processor::stopWorker() noexcept {
+    if (!workerThread_) return !abandoned_;
+    WorkerThread& t = *workerThread_;
     wake_.store(nullptr, std::memory_order_release);
-    workerThread_->stop.store(true, std::memory_order_release);
-    workerThread_->post();
-    if (workerThread_->thread.joinable()) workerThread_->thread.join();
+    t.stop.store(true, std::memory_order_release);
+    t.post();
+    const auto until = std::chrono::steady_clock::now() + workerStopLimit_;
+    while (!t.done.load(std::memory_order_acquire)) {
+        if (std::chrono::steady_clock::now() >= until) {
+            // A work() still running after the limit (a plug-in stuck in it): fail closed, as the CLAP and VST3
+            // gates do. The thread is left running and everything it may still touch kept for the process's life;
+            // the instance is never called again (abandon()).
+            t.thread.detach();
+            keepForever(std::shared_ptr<void>(std::move(workerThread_)));
+            abandon();
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    t.thread.join();
+    workerRefused_.fetch_add(t.refused.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    if (t.worked.load(std::memory_order_relaxed)) worked_.store(true, std::memory_order_relaxed);
     workerThread_.reset();
+    return true;
 }
 
-void Lv2Processor::workerLoop(WorkerThread& t) noexcept {
+void Lv2Processor::abandon() noexcept {
+    abandoned_ = true;
+    gate_.close(std::chrono::milliseconds(0));  // no block enters it again (one still running finishes on its own)
+    active_ = false;
+    maxFrames_ = 0;
+    restartProblem_ = "its worker thread did not stop within " + std::to_string(workerStopLimit_.count()) +
+                      " ms (stuck in its work); it is out of the chain until the project is opened again, and "
+                      "changes made to it since its last save are not saved";
+}
+
+void Lv2Processor::WorkerThread::loop() noexcept {
+    const auto* w = static_cast<const LV2_Worker_Interface*>(iface);
     for (;;) {
-        t.wait();
-        if (t.stop.load(std::memory_order_acquire)) return;
-        doRequests(t.message);
+        wait();
+        for (;;) {
+            if (stop.load(std::memory_order_acquire)) {
+                done.store(true, std::memory_order_release);
+                return;
+            }
+            const int64_t n = requests->read(message.data(), static_cast<uint32_t>(message.size()));
+            if (n == -1) break;
+            if (n < 0) continue;
+            worked.store(true, std::memory_order_relaxed);
+            w->work(handle, &Host::respondQueued, this, static_cast<uint32_t>(n), n ? message.data() : nullptr);
+        }
     }
 }
 
@@ -906,6 +1009,7 @@ bool Lv2Processor::run(const float* const* in, float* const* out, uint32_t frame
     }
     {
         const FpControlGuard keep;  // the caller's rounding and flush-to-zero, whatever the plug-in does to them
+        const UridMap::RealTimeScope realTime;  // a URI mapped from run() never waits long
         tInRun = this;
         deliverResponses();
         d->run(handle_, frames);
@@ -975,6 +1079,12 @@ std::string Lv2Processor::takeRestartProblem() {
     return out;
 }
 
+uint64_t Lv2Processor::workerRefused() const noexcept {
+    uint64_t n = workerRefused_.load(std::memory_order_relaxed);
+    if (workerThread_) n += workerThread_->refused.load(std::memory_order_relaxed);
+    return n;
+}
+
 uint32_t Lv2Processor::currentLatency() const noexcept { return active_ ? latency_.load(std::memory_order_relaxed) : 0; }
 
 bool Lv2Processor::refreshLatency() noexcept {
@@ -985,7 +1095,8 @@ bool Lv2Processor::refreshLatency() noexcept {
 }
 
 bool Lv2Processor::askedForMore() noexcept {
-    const bool worked = worked_.exchange(false, std::memory_order_relaxed);
+    bool worked = worked_.exchange(false, std::memory_order_relaxed);
+    if (workerThread_ && workerThread_->worked.exchange(false, std::memory_order_relaxed)) worked = true;
     return worked || (!workerThread_ && !requests_->empty()) || currentLatency() != descriptor_.latencyFrames;
 }
 
@@ -1050,7 +1161,7 @@ bool Lv2Processor::saveState(uint8_t* destination, uint32_t capacity, uint32_t& 
     try {
         std::vector<uint8_t> bytes;
         if (hasPendingState_) bytes = pendingState_;  // not restored yet (no instance, or a restore that failed)
-        else if (!saveBlob(bytes)) return false;
+        else if (abandoned_ || !saveBlob(bytes)) return false;  // abandoned: its stuck worker thread is in it
         if (bytes.size() > capacity || !destination) return false;
         std::memcpy(destination, bytes.data(), bytes.size());
         written = static_cast<uint32_t>(bytes.size());
@@ -1063,6 +1174,7 @@ bool Lv2Processor::saveState(uint8_t* destination, uint32_t capacity, uint32_t& 
 bool Lv2Processor::loadState(const uint8_t* source, uint32_t size, uint32_t version) noexcept {
     if (version != 1 || (size && !source)) return false;
     try {
+        if (abandoned_) return false;
         if (size == 0) return true;  // nothing saved: the plug-in keeps its own defaults
         if (!handle_) {
             if (!restoreBlob(source, size)) return false;  // checked now, restored once the instance is made
@@ -1077,7 +1189,11 @@ bool Lv2Processor::loadState(const uint8_t* source, uint32_t size, uint32_t vers
             return false;
         }
         const bool running = workerThread_ != nullptr;
-        stopWorker();
+        if (!stopWorker()) return false;  // abandoned (the gate stays shut)
+        // Work from before the restore is finished first, never delivered after it (a sampler's "load sample X"
+        // landing on the preset just loaded): responses waiting and requests still to do, straight to the plug-in.
+        // Finished, not dropped: a response may hand over memory only work_response frees.
+        finishWork();
         const bool ok = restoreBlob(source, size);
         if (ok) {
             hasPendingState_ = false;  // a state kept from a failed restore is replaced by this one
