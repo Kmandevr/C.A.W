@@ -221,7 +221,7 @@ class SectionRail extends StatelessWidget {
       );
 }
 
-/// Left-handed layout (Settings › Appearance and feel › Layout and sizes, #244): a bar's children in mirrored order,
+/// Left-handed layout (Settings › Look and feel › Layout, #244): a bar's children in mirrored order,
 /// so Play and Record sit under the left thumb.
 List<Widget> handed(bool leftHanded, List<Widget> children) => leftHanded ? children.reversed.toList() : children;
 

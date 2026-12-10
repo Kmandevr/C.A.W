@@ -10,5 +10,5 @@ Distribution distributionFor(String? flavor) => flavor == 'play' ? Distribution.
 /// This build's distribution.
 final Distribution buildDistribution = distributionFor(appFlavor);
 
-/// Whether this build has the in-app updater (Settings › App › Updates, the update prompt).
+/// Whether this build has the in-app updater (Settings › Privacy and updates › Updates, the update prompt).
 bool get selfUpdates => buildDistribution == Distribution.github;

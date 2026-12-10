@@ -1,4 +1,4 @@
-// Settings › App › Keys and shortcuts (#244): the key bindings editor, the key hint strip and the symbol key row; under More, Vim keys.
+// Settings › Code and keys › Keys and shortcuts (#244): the key bindings editor, the key hint strip, the symbol key row and Vim keys.
 import 'package:flutter/material.dart';
 
 import '../../model/settings.dart';
@@ -35,7 +35,6 @@ class KeysSettings extends StatelessWidget {
                 isScrollControlled: true,
                 builder: (_) => _KeyRowEditor(settings: s),
               )),
-    ], more: [
       settingSwitch('keys.vim', s.vimCode, (v) => s.update((x) => x.vimCode = v), icon: Icons.keyboard),
       settingSwitch('keys.vimKeys', s.vimKeys, (v) => s.update((x) => x.vimKeys = v), icon: Icons.keyboard_alt_outlined),
     ]);

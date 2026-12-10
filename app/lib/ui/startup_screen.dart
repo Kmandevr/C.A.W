@@ -29,7 +29,7 @@ const Color _pink = Color(0xFFFF2BD6);
 
 /// How long the reveal takes: the wave runs in, the crow's outline traces, the logo fades in (owner, 2026-12-02: 3 to 5
 /// s is fine, smooth over fast). It runs on its own clock, never driven by loading, and plays to its end unless
-/// Settings › Appearance and feel › Full startup animation is off, when loading that ends sooner cuts it short
+/// Settings › Look and feel › Motion › Full startup animation is off, when loading that ends sooner cuts it short
 /// ([StartupGate]).
 const Duration revealDuration = Duration(milliseconds: 3400);
 

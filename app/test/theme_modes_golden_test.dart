@@ -1,4 +1,4 @@
-// Goldens of key screens in light (and Flat) palettes: Arrange at phone size, a device editor and Settings › Appearance and feel,
+// Goldens of key screens in light (and Flat) palettes: Arrange at phone size, a device editor and Settings › Look and feel,
 // in Dawn light, Neon light and Flat light or dark, so light mode is checked by eye where it matters most.
 import 'package:caw/model/app_state.dart';
 import 'package:caw/model/device_display.dart';
@@ -104,14 +104,15 @@ void main() {
   }
 
   for (final e in looks.entries) {
-    testWidgets('golden: Settings › Appearance and feel at phone size, ${e.key}', (tester) async {
+    testWidgets('golden: Settings › Look and feel at phone size, ${e.key}', (tester) async {
       final s = Settings();
       _look(s, e.value.$1, e.value.$2);
       await pumpGolden(tester, SettingsPage(settings: s), goldenSizes['phone']!);
-      await tester.tap(find.text('Appearance and feel'));
+      await tester.tap(find.text('Look and feel'));
       await tester.pumpAndSettle();
       expect(find.text('Theme family'), findsOneWidget);
-      expect(find.text('Follow system'), findsOneWidget);
+      // Mode is a choice field (2026-12-10): its caption shows, the options are in its list.
+      expect(find.text('Mode'), findsOneWidget);
       await expectLater(goldenScreen, matchesGoldenFile('goldens/theme_settings_${e.key}_phone.png'));
     });
   }

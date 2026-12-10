@@ -1,6 +1,7 @@
-// Settings › Editing (#244): Arrange (following the playhead, asking before a delete, remembering each project's zoom,
-// the mouse wheel), New tracks (instrument, colours, names), Piano roll (grid, snap, tool, note length, sizes and touch)
-// and Automation (the write mode).
+// Settings › Piano roll and Settings › Arrange (#244; two sections since 2026-12-10). Piano roll: Drawing notes (tool,
+// the grid beside snapping, note length, value grid, hearing notes), Touch and Sizes and labels. Arrange: Following the
+// playhead, New tracks (instrument, colours, names, auto gain on new devices), Editing and automation, and Zoom and
+// track sizes.
 import 'package:flutter/material.dart';
 
 import '../../model/cpp_reference.dart' show cppBuiltins;
@@ -9,8 +10,8 @@ import 'settings_deps.dart';
 import 'settings_registry.dart';
 import 'settings_widgets.dart';
 
-class EditingSettings extends StatelessWidget {
-  const EditingSettings({super.key, required this.deps});
+class PianoRollSettings extends StatelessWidget {
+  const PianoRollSettings({super.key, required this.deps});
   final SettingsDeps deps;
 
   @override
@@ -47,6 +48,162 @@ class EditingSettings extends StatelessWidget {
       set: (x, v) => x.roll = set(x.roll, v),
       reset: reset,
     );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SettingsCardView(
+          card: SettingsCard.drawing,
+          rows: [
+            settingChoice<StartTool>(
+              'editing.tool',
+              s.rollTool,
+              [for (final t in StartTool.values) (t, t.label)],
+              (v) => s.update((x) => x.rollTool = v),
+              icon: Icons.draw_outlined,
+              subtitle: s.rollTool == StartTool.draw
+                  ? 'A tap on empty grid draws a note'
+                  : 'A tap selects; a drag draws a box',
+            ),
+            // A pair (owner, 2026-12-10): the grid beside snapping.
+            SettingPair(
+              left: settingDropdown<int>(
+                'editing.grid',
+                s.rollGrid,
+                [for (final g in Settings.rollGrids) (g, '1/$g')],
+                (v) => s.update((x) => x.rollGrid = v),
+                icon: Icons.grid_on,
+              ),
+              right: settingSwitch(
+                'editing.snap',
+                s.rollSnap,
+                (v) => s.update((x) => x.rollSnap = v),
+                icon: Icons.straighten,
+              ),
+            ),
+            settingDropdown<double>(
+              'editing.noteLength',
+              s.rollNoteSteps,
+              [for (final l in Settings.rollNoteLengths) (l, length(l))],
+              (v) => s.update((x) => x.rollNoteSteps = v),
+              icon: Icons.straighten_outlined,
+              subtitle: 'A new note\'s length until you change one (the last length then carries on)',
+            ),
+            settingChoice<ValueGrid>(
+              'editing.valueGrid',
+              r.valueGrid,
+              [for (final g in ValueGrid.values) (g, g.label)],
+              (v) => s.update((x) => x.roll = x.roll.copyWith(valueGrid: v)),
+              icon: Icons.linear_scale,
+            ),
+            settingSwitch(
+              'editing.hearNotes',
+              r.hearNotes,
+              (v) => s.update((x) => x.roll = x.roll.copyWith(hearNotes: v)),
+              icon: Icons.hearing,
+            ),
+          ],
+        ),
+        SettingsCardView(
+          card: SettingsCard.rollTouch,
+          rows: [
+            settingChoice<EmptyDrag>(
+              'editing.emptyDrag',
+              r.emptyDrag,
+              const [(EmptyDrag.scroll, 'Scroll'), (EmptyDrag.select, 'Select'), (EmptyDrag.draw, 'Draw')],
+              (v) => s.update((x) => x.roll = x.roll.copyWith(emptyDrag: v)),
+              icon: Icons.swipe,
+              subtitle: 'With the Draw tool (a tap still draws)',
+            ),
+            roll(
+              'editing.grab',
+              r.grab,
+              6,
+              40,
+              px,
+              (r, v) => r.copyWith(grab: v.roundToDouble()),
+              d.grab,
+              Icons.pan_tool_alt_outlined,
+            ),
+            roll(
+              'editing.hold',
+              r.holdMs.toDouble(),
+              250,
+              1500,
+              (v) => '${v.round()} ms',
+              (r, v) => r.copyWith(holdMs: (v / 50).round() * 50),
+              d.holdMs.toDouble(),
+              Icons.touch_app_outlined,
+            ),
+          ],
+        ),
+        SettingsCardView(
+          card: SettingsCard.rollView,
+          rows: [
+            settingChoice<KeyLabels>(
+              'editing.keyNames',
+              r.keyLabels,
+              const [(KeyLabels.none, 'None'), (KeyLabels.octaves, 'C'), (KeyLabels.all, 'All')],
+              (v) => s.update((x) => x.roll = x.roll.copyWith(keyLabels: v)),
+              icon: Icons.piano,
+            ),
+            roll(
+              'editing.rowHeight',
+              r.rowHeight,
+              10,
+              40,
+              px,
+              (r, v) => r.copyWith(rowHeight: v.roundToDouble()),
+              d.rowHeight,
+              Icons.height,
+            ),
+            roll(
+              'editing.velocityLane',
+              r.velocityLane,
+              32,
+              160,
+              px,
+              (r, v) => r.copyWith(velocityLane: v.roundToDouble()),
+              d.velocityLane,
+              Icons.equalizer,
+            ),
+            roll(
+              'editing.chanceLane',
+              r.chanceLane,
+              24,
+              120,
+              px,
+              (r, v) => r.copyWith(chanceLane: v.roundToDouble()),
+              d.chanceLane,
+              Icons.casino_outlined,
+            ),
+            // How strong the grid lines are is felt, not counted: a slider.
+            settingAmount(
+              'editing.gridLines',
+              s,
+              value: r.gridStrength,
+              min: 0.2,
+              max: 2,
+              divisions: 18,
+              show: (v) => '${(v * 100).round()}%',
+              set: (x, v) => x.roll = x.roll.copyWith(gridStrength: (v * 10).round() / 10),
+              reset: d.gridStrength,
+              icon: Icons.grid_4x4,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class ArrangeSettings extends StatelessWidget {
+  const ArrangeSettings({super.key, required this.deps});
+  final SettingsDeps deps;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = deps.settings;
+    String px(double v) => v == 0 ? 'Default' : '${v.round()} px';
     final instruments = [
       for (final b in cppBuiltins)
         if (b.instrument) (b.id, b.name),
@@ -55,7 +212,7 @@ class EditingSettings extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SettingsCardView(
-          card: SettingsCard.arrange,
+          card: SettingsCard.playhead,
           rows: [
             settingSwitch(
               'editing.follow',
@@ -73,26 +230,6 @@ class EditingSettings extends StatelessWidget {
                   ? 'The playhead stays a third in; the tracks glide under it'
                   : 'The view pages on when the playhead nears its edge',
             ),
-            settingSwitch(
-              'editing.confirmDelete',
-              s.confirmDelete,
-              (v) => s.update((x) => x.confirmDelete = v),
-              icon: Icons.delete_outline,
-              subtitle: s.confirmDelete
-                  ? 'Asks first; undo still takes a delete back'
-                  : 'Deletes at once; undo takes it back',
-            ),
-            settingSwitch(
-              'editing.rememberZoom',
-              s.rememberZoom,
-              (v) => s.update((x) => x.rememberZoom = v),
-              icon: Icons.zoom_in_map,
-              subtitle: s.rememberZoom
-                  ? 'Each project reopens at its arrangement\'s zoom and scroll position'
-                  : 'Off: every project opens at the default zoom, at the start',
-            ),
-          ],
-          more: [
             // The slider's last stop, past 10 s, is Never (0 in the settings): following waits for the next Play.
             settingSlider(
               'editing.followResume',
@@ -106,15 +243,6 @@ class EditingSettings extends StatelessWidget {
               reset: 2.5,
               enabled: s.followPlayhead,
               icon: Icons.timer_outlined,
-            ),
-            settingSwitch(
-              'editing.wheel',
-              s.wheelZooms,
-              (v) => s.update((x) => x.wheelZooms = v),
-              icon: Icons.mouse_outlined,
-              subtitle: s.wheelZooms
-                  ? 'The wheel zooms the arrangement; Ctrl + wheel scrolls'
-                  : 'Ctrl + wheel zooms the arrangement',
             ),
           ],
         ),
@@ -151,132 +279,29 @@ class EditingSettings extends StatelessWidget {
                   ? 'e.g. MIDI 3, Audio 4'
                   : 'e.g. Flagship 2 (a track without an instrument keeps its kind and number)',
             ),
-          ],
-        ),
-        SettingsCardView(
-          card: SettingsCard.roll,
-          rows: [
-            settingDropdown<int>(
-              'editing.grid',
-              s.rollGrid,
-              [for (final g in Settings.rollGrids) (g, '1/$g')],
-              (v) => s.update((x) => x.rollGrid = v),
-              icon: Icons.grid_on,
-            ),
-            settingSwitch('editing.snap', s.rollSnap, (v) => s.update((x) => x.rollSnap = v), icon: Icons.straighten),
-            settingChoice<StartTool>(
-              'editing.tool',
-              s.rollTool,
-              [for (final t in StartTool.values) (t, t.label)],
-              (v) => s.update((x) => x.rollTool = v),
-              icon: Icons.draw_outlined,
-              subtitle: s.rollTool == StartTool.draw
-                  ? 'A tap on empty grid draws a note'
-                  : 'A tap selects; a drag draws a box',
-            ),
-            settingDropdown<double>(
-              'editing.noteLength',
-              s.rollNoteSteps,
-              [for (final l in Settings.rollNoteLengths) (l, length(l))],
-              (v) => s.update((x) => x.rollNoteSteps = v),
-              icon: Icons.straighten_outlined,
-              subtitle: 'A new note\'s length until you change one (the last length then carries on)',
-            ),
             settingSwitch(
-              'editing.hearNotes',
-              r.hearNotes,
-              (v) => s.update((x) => x.roll = x.roll.copyWith(hearNotes: v)),
+              'audio.autoGain',
+              s.autoGainNewDevices,
+              (v) => s.update((x) => x.autoGainNewDevices = v),
               icon: Icons.hearing,
-            ),
-          ],
-          more: [
-            settingChoice<KeyLabels>(
-              'editing.keyNames',
-              r.keyLabels,
-              const [(KeyLabels.none, 'None'), (KeyLabels.octaves, 'C'), (KeyLabels.all, 'All')],
-              (v) => s.update((x) => x.roll = x.roll.copyWith(keyLabels: v)),
-              icon: Icons.piano,
-            ),
-            settingChoice<EmptyDrag>(
-              'editing.emptyDrag',
-              r.emptyDrag,
-              const [(EmptyDrag.scroll, 'Scroll'), (EmptyDrag.select, 'Select'), (EmptyDrag.draw, 'Draw')],
-              (v) => s.update((x) => x.roll = x.roll.copyWith(emptyDrag: v)),
-              icon: Icons.swipe,
-              subtitle: 'With the Draw tool (a tap still draws)',
-            ),
-            settingChoice<ValueGrid>(
-              'editing.valueGrid',
-              r.valueGrid,
-              [for (final g in ValueGrid.values) (g, g.label)],
-              (v) => s.update((x) => x.roll = x.roll.copyWith(valueGrid: v)),
-              icon: Icons.linear_scale,
-            ),
-            roll(
-              'editing.rowHeight',
-              r.rowHeight,
-              10,
-              40,
-              px,
-              (r, v) => r.copyWith(rowHeight: v.roundToDouble()),
-              d.rowHeight,
-              Icons.height,
-            ),
-            roll(
-              'editing.velocityLane',
-              r.velocityLane,
-              32,
-              160,
-              px,
-              (r, v) => r.copyWith(velocityLane: v.roundToDouble()),
-              d.velocityLane,
-              Icons.equalizer,
-            ),
-            roll(
-              'editing.chanceLane',
-              r.chanceLane,
-              24,
-              120,
-              px,
-              (r, v) => r.copyWith(chanceLane: v.roundToDouble()),
-              d.chanceLane,
-              Icons.casino_outlined,
-            ),
-            roll(
-              'editing.gridLines',
-              r.gridStrength,
-              0.2,
-              2,
-              (v) => '${(v * 100).round()}%',
-              (r, v) => r.copyWith(gridStrength: (v * 10).round() / 10),
-              d.gridStrength,
-              Icons.grid_4x4,
-            ),
-            roll(
-              'editing.grab',
-              r.grab,
-              6,
-              40,
-              px,
-              (r, v) => r.copyWith(grab: v.roundToDouble()),
-              d.grab,
-              Icons.pan_tool_alt_outlined,
-            ),
-            roll(
-              'editing.hold',
-              r.holdMs.toDouble(),
-              250,
-              1500,
-              (v) => '${v.round()} ms',
-              (r, v) => r.copyWith(holdMs: (v / 50).round() * 50),
-              d.holdMs.toDouble(),
-              Icons.touch_app_outlined,
+              subtitle: s.autoGainNewDevices
+                  ? 'On: a device you add keeps its output as loud as its input; switch it per device with the ear'
+                  : 'Off: devices start without auto gain; switch it per device with the ear in its header',
             ),
           ],
         ),
         SettingsCardView(
-          card: SettingsCard.automation,
+          card: SettingsCard.arrangeEditing,
           rows: [
+            settingSwitch(
+              'editing.confirmDelete',
+              s.confirmDelete,
+              (v) => s.update((x) => x.confirmDelete = v),
+              icon: Icons.delete_outline,
+              subtitle: s.confirmDelete
+                  ? 'Asks first; undo still takes a delete back'
+                  : 'Deletes at once; undo takes it back',
+            ),
             settingChoice<String>(
               'recording.automation',
               s.automationMode,
@@ -289,6 +314,65 @@ class EditingSettings extends StatelessWidget {
                 'read' => 'Read: only plays the lanes',
                 _ => 'Touch: writes while a control is held, then goes back to the lane',
               },
+            ),
+          ],
+        ),
+        SettingsCardView(
+          card: SettingsCard.arrangeView,
+          rows: [
+            settingSwitch(
+              'editing.rememberZoom',
+              s.rememberZoom,
+              (v) => s.update((x) => x.rememberZoom = v),
+              icon: Icons.zoom_in_map,
+              subtitle: s.rememberZoom
+                  ? 'Each project reopens at its arrangement\'s zoom and scroll position'
+                  : 'Off: every project opens at the default zoom, at the start',
+            ),
+            settingSwitch(
+              'editing.wheel',
+              s.wheelZooms,
+              (v) => s.update((x) => x.wheelZooms = v),
+              icon: Icons.mouse_outlined,
+              subtitle: s.wheelZooms
+                  ? 'The wheel zooms the arrangement; Ctrl + wheel scrolls'
+                  : 'Ctrl + wheel zooms the arrangement',
+            ),
+            settingSlider(
+              'look.trackHeight',
+              s,
+              value: s.trackHeight == 0 ? Settings.minTrackHeight - 4 : s.trackHeight,
+              min: Settings.minTrackHeight - 4,
+              max: Settings.maxTrackHeight,
+              icon: Icons.height,
+              show: (v) => px(v < Settings.minTrackHeight ? 0 : v),
+              set: (x, v) => x.trackHeight = v < Settings.minTrackHeight ? 0 : v.roundToDouble(),
+              reset: 0,
+              subtitle: 'Also dragged from a row\'s bottom edge; all the way left is the screen\'s default',
+            ),
+            settingSlider(
+              'look.headerWidth',
+              s,
+              value: s.headerWidth == 0 ? Settings.minHeaderWidth - 8 : s.headerWidth,
+              min: Settings.minHeaderWidth - 8,
+              max: Settings.maxHeaderWidth,
+              icon: Icons.view_sidebar_outlined,
+              show: (v) => px(v < Settings.minHeaderWidth ? 0 : v),
+              set: (x, v) => x.headerWidth = v < Settings.minHeaderWidth ? 0 : v.roundToDouble(),
+              reset: 0,
+              subtitle: 'Also dragged from the headers\' right edge; all the way left is the screen\'s default',
+            ),
+            settingSlider(
+              'look.trackGap',
+              s,
+              value: s.trackGap,
+              min: 0,
+              max: Settings.maxTrackGap,
+              divisions: 24,
+              icon: Icons.format_line_spacing,
+              show: (v) => '${v.round()} px',
+              set: (x, v) => x.trackGap = v.roundToDouble(),
+              reset: 6,
             ),
           ],
         ),

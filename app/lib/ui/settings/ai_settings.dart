@@ -13,6 +13,7 @@ import '../ai/ai_words.dart';
 import '../kit/controls.dart';
 import '../panel_motion.dart';
 import '../theme.dart';
+import '../tokens.dart';
 import 'settings_deps.dart';
 import 'settings_registry.dart';
 import 'settings_widgets.dart';
@@ -64,15 +65,17 @@ class AiSettings extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const KitRow(title: 'Where it listens'),
-                  KitSegmented<ConnectorBind>(
-                    key: const ValueKey('ai-listen'),
-                    value: s?.bind ?? ConnectorBind.localhost,
-                    choices: const [
+                  // The field's caption is the row's title: no second heading over it.
+                  const SizedBox(height: 4),
+                  settingChoiceField<ConnectorBind>(
+                    const ValueKey('ai-listen'),
+                    'Where it listens',
+                    s?.bind ?? ConnectorBind.localhost,
+                    const [
                       (ConnectorBind.localhost, 'This device only'),
                       (ConnectorBind.lan, 'Local network'),
                     ],
-                    onChanged: c == null ? null : (v) => change((x) => x.bind = v),
+                    c == null ? null : (v) => change((x) => x.bind = v),
                   ),
                   const KitNote(lanWarning),
                 ],
@@ -99,14 +102,20 @@ class AiSettings extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  KitRow(title: 'Runs without asking', subtitle: (s?.autoAllow ?? AutoAllow.reads).label),
-                  KitSegmented<AutoAllow>(
-                    key: const ValueKey('ai-level'),
-                    value: s?.autoAllow ?? AutoAllow.reads,
-                    choices: [for (final a in AutoAllow.values) (a, levelShort(a))],
-                    onChanged: c == null ? null : (v) => change((x) => x.autoAllow = v),
+                  const SizedBox(height: 4),
+                  settingChoiceField<AutoAllow>(
+                    const ValueKey('ai-level'),
+                    'Runs without asking',
+                    s?.autoAllow ?? AutoAllow.reads,
+                    [for (final a in AutoAllow.values) (a, levelShort(a))],
+                    c == null ? null : (v) => change((x) => x.autoAllow = v),
                   ),
-                  const SizedBox(height: 8),
+                  // What the chosen level lets through, in full, under the field.
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(Space.m, 4, Space.m, 8),
+                    child: Text((s?.autoAllow ?? AutoAllow.reads).label,
+                        style: const TextStyle(color: Neon.dim, fontSize: 12)),
+                  ),
                 ],
               ),
             ),

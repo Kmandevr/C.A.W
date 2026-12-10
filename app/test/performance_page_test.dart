@@ -269,10 +269,13 @@ void main() {
         'Keep the screen awake', 'Benchmark']) {
         expect(find.text(title), findsWidgets, reason: title);
       }
-      final always = find.text(KeepAwake.always.label);
-      await tester.ensureVisible(always);
+      // A choice field since 2026-12-10: a tap opens its list.
+      final field = find.byKey(const ValueKey('choice-performance.keepAwake'));
+      await tester.ensureVisible(field);
       await tester.pumpAndSettle();
-      await tester.tap(always);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(KeepAwake.always.label).last);
       await tester.pumpAndSettle();
       expect(s.settings.keepAwake, KeepAwake.always);
     });

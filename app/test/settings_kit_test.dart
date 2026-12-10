@@ -1,13 +1,15 @@
-// Tests Settings on the control kit (owner, 2026-12-08): on a 360x800 phone and a 1280x800 desktop every section's
-// page, every More fold open, has no tap target under 48 dp and no cut-off text; and each kind of row (switch, choice,
-// value field, list) changes its saved setting through the shipped gestures (tap, sideways drag, tap to type,
-// double-tap to reset).
+// Tests Settings on the control kit (owner, 2026-12-08; controls by meaning, 2026-12-10): on a 360x800 phone and a
+// 1280x800 desktop every section's page, every group unfolded, has no tap target under 48 dp and no cut-off text; and
+// each kind of row (switch, choice field, value field, slider, the drawn velocity curve) changes its saved setting
+// through the shipped gestures (tap, sideways drag, tap to choose or type, double-tap to reset).
 import 'package:caw/model/settings.dart';
 import 'package:caw/ui/kit/controls.dart';
 import 'package:caw/ui/settings/settings_page.dart';
 import 'package:caw/ui/settings/settings_registry.dart';
+import 'package:caw/ui/settings/settings_widgets.dart';
 import 'package:caw/ui/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,22 +31,36 @@ Future<void> _pump(WidgetTester tester, Settings s, Size size, {SettingsSection?
   await tester.pumpAndSettle();
 }
 
-/// Opens [section]'s page (a tap in the list on a phone; the initial pane on a desktop) with every More fold open.
+/// Opens [section]'s page (a tap in the list on a phone; the initial pane on a desktop) with every group unfolded.
 Future<void> _open(WidgetTester tester, SettingsSection section, Size size) async {
   if (size.width < settingsTwoPaneWidth) {
     final tile = find.byKey(ValueKey('section-${section.name}'));
-    await tester.scrollUntilVisible(tile, 100, scrollable: find.byType(Scrollable).first);
+    await tester.scrollUntilVisible(tile, 100, scrollable: find.descendant(of: find.byKey(const ValueKey('settings-list')), matching: find.byType(Scrollable)).first);
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
     await tester.tap(tile);
     await tester.pumpAndSettle();
   }
   for (final card in section.cards) {
-    final more = find.byKey(ValueKey('more-${card.name}'));
-    if (more.evaluate().isEmpty) continue;
-    await tester.ensureVisible(more.first);
+    if (find.byKey(ValueKey('fold-${card.name}'), skipOffstage: false).evaluate().isNotEmpty) continue;
+    final heading = find.byKey(ValueKey('group-${card.name}'));
+    if (heading.evaluate().isEmpty) continue;
+    await tester.ensureVisible(heading.first);
     await tester.pumpAndSettle();
-    await tester.tap(more.first);
+    await tester.tap(heading.first);
     await tester.pumpAndSettle();
   }
+}
+
+/// Picks [option] from the choice field [key]'s list (a tap opens it).
+Future<void> _choose(WidgetTester tester, String key, String option) async {
+  final field = find.byKey(ValueKey(key));
+  await tester.ensureVisible(field);
+  await tester.pumpAndSettle();
+  await tester.tap(field);
+  await tester.pumpAndSettle();
+  await tester.tap(find.descendant(of: find.byType(CheckedPopupMenuItem<int>), matching: find.text(option)).last);
+  await tester.pumpAndSettle();
 }
 
 /// Every text on screen that hit its line limit (cut off with an ellipsis or clipped).
@@ -127,15 +143,13 @@ class _Saved extends Settings {
   Object? last(String key) => saved.isEmpty ? null : saved.last[key];
 }
 
-Finder _in(String key, Finder f) => find.descendant(of: find.byKey(ValueKey(key)), matching: f);
-
 void main() {
   for (final (name, size) in [('phone', _phone), ('desktop', _desktop)]) {
-    testWidgets('$name: a switch row, segments, a value field and a choice field change and save their settings',
+    testWidgets('$name: a switch row, a choice field, a pair and a value field change and save their settings',
         (tester) async {
       final s = _Saved();
-      await _pump(tester, s, size, initial: SettingsSection.editing);
-      await _open(tester, SettingsSection.editing, size);
+      await _pump(tester, s, size, initial: SettingsSection.arrange);
+      await _open(tester, SettingsSection.arrange, size);
 
       // A switch: a tap on its row (the whole row is the target) turns it off and saves.
       final follow = find.byKey(const ValueKey('setting-editing.follow'));
@@ -151,19 +165,41 @@ void main() {
       await tester.pumpAndSettle();
       expect(s.last('follow_playhead'), true);
 
-      // Segments: a tap on one.
-      final select = _in('choice-editing.tool', find.text('Select'));
-      await tester.ensureVisible(select);
-      await tester.pumpAndSettle();
-      await tester.tap(select);
-      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+      await _pump(tester, s, size, initial: SettingsSection.roll);
+      await _open(tester, SettingsSection.roll, size);
+
+      // A few choices are a choice field, never a row of buttons (owner, 2026-12-10): a tap opens the list...
+      expect(find.byType(KitSegmented<StartTool>), findsNothing);
+      await _choose(tester, 'choice-editing.tool', 'Select');
       expect(s.rollTool, StartTool.select);
       expect(s.last('roll_tool'), 'select');
+      // ...and a sideways drag steps back, applied once when the finger lifts.
+      final tool = find.byKey(const ValueKey('choice-editing.tool'));
+      final saves0 = s.saved.length;
+      final t = await tester.startGesture(tester.getCenter(tool));
+      await t.moveBy(const Offset(-20, 0));
+      await t.moveBy(const Offset(-kitChoicePixels, 0));
+      await tester.pump();
+      expect(s.rollTool, StartTool.select, reason: 'not applied while the finger is down');
+      await t.up();
+      await tester.pumpAndSettle();
+      expect(s.rollTool, StartTool.draw);
+      expect(s.saved.length, saves0 + 1, reason: 'one save for the gesture');
 
-      // A choice field (the grid): a sideways drag steps through the choices, applied once, when the finger lifts.
+      // The grid and snapping are a pair: side by side where the page is wide enough, else one over the other.
       final grid = find.byKey(const ValueKey('dropdown-editing.grid'));
+      final snap = find.byKey(const ValueKey('setting-editing.snap'));
       await tester.ensureVisible(grid);
       await tester.pumpAndSettle();
+      final pairWide = tester.getSize(find.byType(SettingPair).first).width >= settingPairWidth;
+      if (pairWide) {
+        expect((tester.getTopLeft(snap).dy - tester.getTopLeft(find.byKey(const ValueKey('setting-editing.grid'))).dy).abs(),
+            lessThan(40), reason: 'side by side');
+      } else {
+        expect(tester.getTopLeft(snap).dy, greaterThan(tester.getBottomLeft(grid).dy), reason: 'one over the other');
+      }
+      // A choice field (the grid): a sideways drag steps through the choices, applied once, when the finger lifts.
       final before = s.rollGrid, saves = s.saved.length;
       final g = await tester.startGesture(tester.getCenter(grid));
       await g.moveBy(const Offset(20, 0));
@@ -176,12 +212,6 @@ void main() {
       expect(s.rollGrid, next);
       expect(s.last('roll_grid'), next);
       expect(s.saved.length, saves + 1, reason: 'one save for the gesture');
-      // A tap opens the list; a pick applies it.
-      await tester.tap(grid);
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(CheckedPopupMenuItem<int>, '1/${Settings.rollGrids.first}'));
-      await tester.pumpAndSettle();
-      expect(s.last('roll_grid'), Settings.rollGrids.first);
 
       // A value field (the piano roll's row height): a sideways drag shows it moving and saves once at the end.
       final rows = find.byKey(const ValueKey('slider-editing.rowHeight'));
@@ -216,17 +246,77 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('$name: the Fixed velocity opens inside the velocity curve row, and its field saves', (tester) async {
+    testWidgets('$name: a felt amount is a slider: a drag follows the finger and saves once, a double-tap resets',
+        (tester) async {
       final s = _Saved();
-      await _pump(tester, s, size, initial: SettingsSection.sound);
-      await _open(tester, SettingsSection.sound, size);
-      final fixed = find.byKey(const ValueKey('slider-midi.fixedVelocity'));
+      await _pump(tester, s, size, initial: SettingsSection.recording);
+      await _open(tester, SettingsSection.recording, size);
+      final vol = find.byKey(const ValueKey('amount-recording.clickVolume'));
+      await tester.ensureVisible(vol);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(vol).height, greaterThanOrEqualTo(48));
+      expect(find.descendant(of: vol, matching: find.text('100%')), findsOneWidget, reason: 'the value shows');
+      final n0 = s.saved.length;
+      final r = tester.getRect(vol);
+      // The drag starts at the finger: the thumb jumps to it, then follows.
+      final g = await tester.startGesture(Offset(r.left + r.width * 0.5, r.center.dy + 10));
+      await g.moveBy(const Offset(-30, 0));
+      await tester.pump();
+      expect(s.clickVolume, lessThan(0.6), reason: 'shown while dragging');
+      expect(s.saved.length, n0, reason: 'not saved while dragging');
+      await g.up();
+      await tester.pumpAndSettle();
+      expect(s.saved.length, n0 + 1, reason: 'one save for the gesture');
+      expect(s.last('click_volume'), s.clickVolume);
+      expect(find.descendant(of: vol, matching: find.text('${(s.clickVolume * 100).round()}%')), findsOneWidget);
+      // A double-tap puts back the default (full volume).
+      await tester.tap(vol);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tap(vol);
+      await tester.pumpAndSettle();
+      expect(s.clickVolume, 1);
+      expect(s.last('click_volume'), 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('$name: the velocity curve is drawn and dragged; Fixed opens its slider inside the row',
+        (tester) async {
+      final s = _Saved();
+      await _pump(tester, s, size, initial: SettingsSection.midi);
+      await _open(tester, SettingsSection.midi, size);
+      final picture = find.byKey(const ValueKey('velocity-curve-picture'));
+      await tester.ensureVisible(picture);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(picture).height, greaterThanOrEqualTo(48));
+      // A vertical drag that starts on the picture is the page's scroll: the page moves, the curve doesn't.
+      final page = tester.state<ScrollableState>(find
+          .descendant(of: find.byKey(const ValueKey('section-page-midi')), matching: find.byType(Scrollable))
+          .first).position;
+      final before = page.pixels;
+      s.saved.clear(); // the groups unfolded to get here
+      expect(before, greaterThan(0), reason: 'scrolled down to the picture, so it can scroll back');
+      await tester.drag(picture, const Offset(0, 120));
+      await tester.pumpAndSettle();
+      expect(page.pixels, lessThan(before), reason: 'the page scrolled');
+      expect(s.velocityCurve, VelocityCurve.linear);
+      expect(s.saved, isEmpty, reason: 'nothing changed, nothing saved');
+      await tester.ensureVisible(picture);
+      await tester.pumpAndSettle();
+      // Sideways: right is softer, left is harder, a step per 28 px, shown while moving and saved once at the end.
+      await tester.drag(picture, const Offset(50, 0));
+      await tester.pumpAndSettle();
+      expect(s.velocityCurve, VelocityCurve.soft);
+      expect(s.saved, hasLength(1));
+      expect(s.last('velocity_curve'), 'soft');
+      await tester.drag(picture, const Offset(-90, 0));
+      await tester.pumpAndSettle();
+      expect(s.velocityCurve, VelocityCurve.hard);
+      expect(s.saved, hasLength(2), reason: 'two steps in one drag, one save');
+      expect(s.last('velocity_curve'), 'hard');
+      // Fixed, from the choice field, opens its velocity inside the row.
+      final fixed = find.byKey(const ValueKey('amount-midi.fixedVelocity'));
       expect(fixed, findsNothing);
-      final chip = _in('choice-midi.velocity', find.text('Fixed'));
-      await tester.ensureVisible(chip);
-      await tester.pumpAndSettle();
-      await tester.tap(chip);
-      await tester.pumpAndSettle();
+      await _choose(tester, 'choice-midi.velocity', 'Fixed');
       expect(s.last('velocity_curve'), 'fixed');
       expect(find.descendant(of: find.byKey(const ValueKey('setting-midi.velocity')), matching: fixed), findsOneWidget);
       await tester.ensureVisible(fixed);
@@ -235,6 +325,71 @@ void main() {
       await tester.pumpAndSettle();
       expect(s.midiFixedVelocity, lessThan(0.8));
       expect(s.last('midi_fixed_velocity'), s.midiFixedVelocity);
+      // With Fixed, dragging the drawn line sideways moves the one velocity, saved when the drag ends.
+      final v0 = s.midiFixedVelocity;
+      await tester.ensureVisible(picture);
+      await tester.pumpAndSettle();
+      await tester.drag(picture, const Offset(60, 0));
+      await tester.pumpAndSettle();
+      expect(s.midiFixedVelocity, greaterThan(v0));
+      expect(s.last('midi_fixed_velocity'), s.midiFixedVelocity);
+    });
+  }
+
+  for (final (kind, divisions) in [('divided', 19), ('free', null)]) {
+    testWidgets('a $kind kit slider: Shift+arrow moves it, holding an arrow is one gesture ended on release',
+        (tester) async {
+      var value = 0.6;
+      var starts = 0, changes = 0, ends = 0;
+      await tester.pumpWidget(MaterialApp(
+        theme: Neon.theme(),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => KitSlider(
+              key: const ValueKey('slider'),
+              label: 'Velocity',
+              format: (v) => '${(v * 100).round()}%',
+              value: value,
+              min: 0.05,
+              max: 1,
+              divisions: divisions,
+              onChangeStart: (_) => starts++,
+              onChanged: (v) => setState(() {
+                changes++;
+                value = v;
+              }),
+              onChangeEnd: (_) => ends++,
+            ),
+          ),
+        ),
+      ));
+      tester
+          .widget<Focus>(find.descendant(of: find.byKey(const ValueKey('slider')), matching: find.byType(Focus)).first)
+          .focusNode!
+          .requestFocus();
+      await tester.pump();
+      value = 0.6;
+      starts = changes = ends = 0;
+      final step = (1 - 0.05) / (divisions ?? 100);
+      // Shift is fine: a tenth of a step when free, one division when divided (a tenth would snap back).
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      final moved = value - 0.6;
+      expect(moved, greaterThan(0), reason: 'Shift+Right moved it');
+      expect(moved, closeTo(divisions == null ? step / 10 : step, divisions == null ? 1e-9 : step / 2));
+      expect((starts, ends), (1, 1));
+      // Holding Right: one start, a change per repeat, one end on release.
+      starts = changes = ends = 0;
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+      for (var i = 0; i < 5; i++) {
+        await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowRight);
+      }
+      expect((starts, ends), (1, 0), reason: 'nothing ends while the key is held');
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect((starts, changes, ends), (1, 6, 1));
     });
   }
 
@@ -242,8 +397,8 @@ void main() {
     final s = _Saved();
     await _pump(tester, s, _phone);
     expect(find.text('App settings'), findsOneWidget);
-    await _pump(tester, s, _desktop, initial: SettingsSection.editing);
-    expect(find.text('App settings · Editing'), findsOneWidget);
+    await _pump(tester, s, _desktop, initial: SettingsSection.roll);
+    expect(find.text('App settings · Piano roll'), findsOneWidget);
   });
 
   for (final (name, size) in [('phone', _phone), ('desktop', _desktop)]) {

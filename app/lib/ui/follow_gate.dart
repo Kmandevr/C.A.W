@@ -1,5 +1,5 @@
 // When an editor's view may follow the playhead (owner, 2026-11-11): never while the user is zooming, scrolling or
-// dragging, and only once a quiet spell (Settings › Editing › Resume after, 2.5 s by default) has passed since the
+// dragging, and only once a quiet spell (Settings › Arrange › Following the playhead › Resume after, 2.5 s by default) has passed since the
 // last interaction or selection change; "Never" waits for the next Play.
 import 'package:flutter/gestures.dart';
 

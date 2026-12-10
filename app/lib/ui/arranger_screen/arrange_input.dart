@@ -240,7 +240,7 @@ extension _ArrangeInput on _ArrangerScreenState {
   }
 
   /// Ctrl + wheel zooms time around the mouse; Ctrl + Shift + wheel changes the track height. Registered before the
-  /// scroll views see the wheel, so they don't also scroll. Settings › Editing › Wheel zooms swaps them: the wheel
+  /// scroll views see the wheel, so they don't also scroll. Settings › Arrange › Zoom and track sizes › Wheel zooms swaps them: the wheel
   /// alone zooms and Ctrl + wheel scrolls.
   void _wheel(PointerSignalEvent e, double? focal) {
     final zooms = HardwareKeyboard.instance.isControlPressed != widget.state.settings.wheelZooms;
