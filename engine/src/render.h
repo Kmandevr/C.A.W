@@ -30,6 +30,8 @@ struct ExportOptions {
 // components; the master's; the audition's; a modulator's): a render never gets one its project does not use. Null when
 // none is left.
 LentComponents lentNamedBy(const ProjectSpec& project, const LentComponents& lent);
+// The error a render fails with when one of its loans was withdrawn mid-render (withdrawnLentId between chunks).
+std::string withdrawnDuringRender(const std::string& id);
 
 // Around an offline render's project build (setProjectOffline), on its thread: begin clears this thread's record of an
 // Isolated host refused for the offline renders' cap (isolation::kMaxOfflineIsolatedHosts); explain appends to a failed

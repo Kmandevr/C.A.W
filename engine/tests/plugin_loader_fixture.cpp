@@ -173,6 +173,7 @@ struct Delay {
     const clap_host_latency_t* hostLatency = nullptr;
     std::atomic<uint32_t> delay{0};    // set by a state load (main thread), read by process
     std::atomic<uint32_t> latency{0};  // reported; follows delay on the main thread
+    std::atomic<uint32_t> rounds{0};   // main-thread callbacks still to ask for before the latency follows (state)
     double gain = 1.0;                 // audio thread
     float buffer[2][kMaxDelay + 1] = {};
     uint32_t write = 0;
@@ -228,6 +229,11 @@ clap_process_status CLAP_ABI delayProcess(const clap_plugin_t* p, const clap_pro
 }
 void CLAP_ABI delayOnMainThread(const clap_plugin_t* p) {
     Delay* s = delaySelf(p);
+    if (const uint32_t r = s->rounds.load(); r > 0) {  // a deferred report: one more callback first
+        s->rounds.store(r - 1);
+        s->host->request_callback(s->host);
+        return;
+    }
     if (s->delay.load() != s->latency.load()) {
         s->latency.store(s->delay.load());
         if (s->hostLatency) s->hostLatency->changed(s->host);
@@ -260,7 +266,9 @@ void CLAP_ABI delayParamsFlush(const clap_plugin_t* p, const clap_input_events_t
 }
 const clap_plugin_params_t kDelayParams = {delayParamsCount, delayParamsInfo, delayParamsValue, paramsToText,
                                            paramsFromText, delayParamsFlush};
-// State: the delay in frames, a little-endian u32. A new delay is reported as the latency from the main thread.
+// State: the delay in frames, a little-endian u32, and optionally a second one: how many main-thread callbacks the
+// plug-in asks for, one after another, before it reports the new latency (a plug-in that settles over several idle
+// rounds; never saved). A new delay is reported as the latency from the main thread.
 bool CLAP_ABI delayStateSave(const clap_plugin_t* p, const clap_ostream_t* stream) {
     const uint32_t d = delaySelf(p)->delay.load();
     return stream->write(stream, &d, sizeof d) == static_cast<int64_t>(sizeof d);
@@ -268,8 +276,11 @@ bool CLAP_ABI delayStateSave(const clap_plugin_t* p, const clap_ostream_t* strea
 bool CLAP_ABI delayStateLoad(const clap_plugin_t* p, const clap_istream_t* stream) {
     uint32_t d = 0;
     if (stream->read(stream, &d, sizeof d) != static_cast<int64_t>(sizeof d) || d > kMaxDelay) return false;
+    uint32_t rounds = 0;
+    if (stream->read(stream, &rounds, sizeof rounds) != static_cast<int64_t>(sizeof rounds)) rounds = 0;
     Delay* s = delaySelf(p);
     s->delay.store(d);
+    s->rounds.store(rounds);
     if (d != s->latency.load()) s->host->request_callback(s->host);
     return true;
 }

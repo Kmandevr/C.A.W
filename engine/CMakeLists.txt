@@ -620,6 +620,10 @@ target_include_directories(caw_cli PRIVATE src)
   add_test(NAME caw_offload_timing
     COMMAND ${CMAKE_COMMAND} -E env CAW_TIMING_TESTS=1 "$<TARGET_FILE:caw_tests>" mix_pool_engine_offload_pays)
   set_tests_properties(caw_offload_timing PROPERTIES RUN_SERIAL TRUE)
+  # The isolation host loop's 15.6 ms tick control (isolation_test.cpp): timing, so alone (the shards skip it, #366).
+  add_test(NAME caw_isolation_timing
+    COMMAND ${CMAKE_COMMAND} -E env CAW_TIMING_TESTS=1 "$<TARGET_FILE:caw_tests>" isolation_poll_host_keeps_up)
+  set_tests_properties(caw_isolation_timing PROPERTIES RUN_SERIAL TRUE)
   add_test(NAME caw_parallel_identity
     COMMAND ${CMAKE_COMMAND} -DDIGEST_DIR=${CAW_DIGEST_DIR} -DSHARD_COUNT=${CAW_TEST_SHARDS}
       -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CompareDigests.cmake")
@@ -948,6 +952,9 @@ if(CAW_PLUGIN_HOSTING)
       LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts")
     add_dependencies(caw_plugin_loader_tests caw_plugin_loader_restart)
     target_compile_definitions(caw_plugin_loader_tests PRIVATE "CAW_LOADER_RESTART=\"$<TARGET_FILE:caw_plugin_loader_restart>\"")
+    # Exports of a project playing hosted plug-ins through the C API (export_components_test.cpp, API 60).
+    add_dependencies(caw_tests caw_plugin_loader_delay)
+    target_compile_definitions(caw_tests PRIVATE "CAW_LOADER_DELAY=\"$<TARGET_FILE:caw_plugin_loader_delay>\"")
     if(CAW_ISOLATED_HOST)  # the loader's Isolated path: the plug-ins in caw_plugin_host (built beside the tests)
       target_sources(caw_plugin_loader_tests PRIVATE tests/plugin_loader_isolated_test.cpp)
       target_compile_definitions(caw_plugin_loader_tests PRIVATE CAW_ISOLATED_HOST=1

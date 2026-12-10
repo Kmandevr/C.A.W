@@ -98,26 +98,31 @@ public:
     bool unloadNativeComponent(const std::string& id);
     // Export gap (API 58): an offline render's Engine is made from the project JSON alone, so it borrows the live
     // engine's loaded components named in `ids` (the app's allow-list: what it counts as loaded and trusted for this
-    // project; ModuleRegistry::lend, under the trust the user chose, never reopened, hosted plug-ins left out) before
-    // setProjectOffline. Any thread.
+    // project; ModuleRegistry::lend, under the trust the user chose, never reopened; hosted plug-ins too since API 60)
+    // before setProjectOffline. Any thread.
     LentComponents lendLoadedComponents(const std::vector<std::string>& ids);
-    // The user withdrew loaded component `id` (ModuleRegistry::withhold): never lent again, and renders that borrowed
-    // it fail "not loaded" from their next build. False when no loaded component has that id.
+    // The user withdrew loaded component or plug-in `id` (ModuleRegistry::withhold): never lent again, and renders
+    // that borrowed it fail "not loaded" from their next build. False when no loaded component or plug-in has that id.
     bool withholdNativeComponent(const std::string& id);
     void borrowComponents(const LentComponents& lent);
     // A foreign component (ModuleRegistry::addForeign: a hosted plug-in's processor, made by its loader), registered
     // and removed under the same lock as a loaded library's; a project names it by id like any component. The C API
-    // reaches it through the plug-in loader only (caw_engine_load_plugin, API 57).
+    // reaches it through the plug-in loader only (caw_engine_load_plugin, API 57). `lend`: how it is lent to an
+    // offline render (ModuleRegistry::addForeign; null: never). `withdrawn` and `keep`: a removal rolled back keeps
+    // the entry's withdrawn flag (ModuleRegistry::removeForeign and addForeign).
     ModuleLoadResult registerForeignComponent(const ModuleDescriptor& descriptor, std::shared_ptr<void> owner,
-                                              ForeignCreate create);
-    bool unregisterForeignComponent(const std::string& id);
+                                              ForeignCreate create, ForeignLend lend = nullptr,
+                                              WithdrawnFlag withdrawn = nullptr);
+    bool unregisterForeignComponent(const std::string& id, WithdrawnFlag* keep = nullptr);
     // Whether any component (built-in, loaded or foreign) is registered under `id` (the plug-in loader checks a
     // file's ids before making any of its plug-ins).
     bool componentRegistered(const std::string& id);
-    // The plug-in loader's control-thread pump (plugin_loader.h), once its idle work found a new latency: runs
+    // The plug-in loader's pump (plugin_loader.h), on its plug-in thread, once its idle work found a new latency: runs
     // `idle` under the control lock (so no chain reads a latency while it changes; it only copies the latency the
     // adapters read into the descriptors, no plug-in code) and, when it returns true, works out the delay
-    // compensation again. `idle` must not call back into the Engine. True when it returned true.
+    // compensation again. `idle` must not call back into the Engine. The lock is only tried (for about 10 ms): a
+    // control call holding it may be waiting for the plug-in thread. True when `idle` ran and returned true; false
+    // too when the lock was busy (the caller tries again at its next pump).
     bool idleForeignComponents(bool (*idle)(void* context), void* context);
     // A rebuild of a loaded component (a new file): it replaces the old build, and every chain that
     // uses it is rebuilt with the new one, crossfaded, keeping each instance's values, bypass and

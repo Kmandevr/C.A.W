@@ -344,9 +344,11 @@ extension AppStateEngineSync on AppState {
           if (c.id.startsWith('org.caw.')) c.id,
       };
 
-  /// The C++ components the live engine may lend an export of [project] (API 58's allow-list): those loaded and
-  /// trusted for their current sources (NativeComponentManager.exportable); none without a manager.
-  Set<String> exportableComponents(ProjectDoc project) => nativeComponents?.exportable(project) ?? const {};
+  /// The components the live engine may lend an export of [project] (API 58's allow-list): the C++ ones loaded and
+  /// trusted for their current sources (NativeComponentManager.exportable; none without a manager) and, since API 60,
+  /// the plug-ins whose files are still Trusted or Isolated as they loaded (PluginLibrary.exportable).
+  Set<String> exportableComponents(ProjectDoc project) =>
+      {...?nativeComponents?.exportable(project), ...exportablePlugins};
 
   /// Returns once the engine holds the project as it is now: an update still waiting on its timer is sent at once,
   /// and one being sent is awaited (an AI's render or analysis right after its edits, 2026-12-09).
