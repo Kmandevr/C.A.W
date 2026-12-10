@@ -471,13 +471,18 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
                   child: Row(mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min, children: [
                     Icon(sort.icon, size: 18, color: Neon.dim),
                     const SizedBox(width: 6),
-                    if (expand) const Text('Sort  ', style: TextStyle(fontSize: TypeScale.label, color: Neon.dim)),
-                    AnimatedSwitcher(
-                      duration: Motion.fade(Motion.small, Motion.usabilityOf(context)),
-                      child: Text(sort.short, key: ValueKey(sort),
-                          style: const TextStyle(fontSize: TypeScale.label, fontWeight: FontWeight.w600)),
+                    Flexible(
+                      fit: expand ? FlexFit.tight : FlexFit.loose,
+                      child: AnimatedSwitcher(
+                        duration: Motion.fade(Motion.small, Motion.usabilityOf(context)),
+                        layoutBuilder: (current, previous) =>
+                            Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
+                        child: Text(sort.short, key: ValueKey(sort), maxLines: 1, overflow: TextOverflow.fade,
+                            softWrap: false,
+                            style: const TextStyle(fontSize: TypeScale.label, fontWeight: FontWeight.w600)),
+                      ),
                     ),
-                    if (expand) const Spacer() else const SizedBox(width: 2),
+                    const SizedBox(width: 2),
                     const Icon(Icons.expand_more, size: 18, color: Neon.dim),
                   ]),
                 ),
