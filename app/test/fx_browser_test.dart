@@ -8,6 +8,7 @@ import 'package:caw/model/files_catalog.dart';
 import 'package:caw/model/mixer_fx.dart' show masterLayerOf;
 import 'package:caw/model/plugin_discovery.dart';
 import 'package:caw/model/plugin_library.dart';
+import 'package:caw/model/plugin_tags.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/settings.dart';
 import 'package:caw/ui/arrange/fx_stack.dart' show addEffectTo, pickInstrument;
@@ -321,6 +322,126 @@ void main() {
       expect(find.text('Rook'), findsOneWidget, reason: 'the title is its own name');
       expect(find.text('Drums'), findsOneWidget, reason: 'its common name is a tag');
       expect(find.text('Rook · Drums'), findsNothing);
+    });
+  });
+
+  group('tags (owner, 2026-12-10: "add tags to existing plugins", recognised from the format)', () {
+    /// Opens [row]'s hold menu and its "Edit tags…" sheet.
+    Future<void> editTags(WidgetTester tester, Finder row) async {
+      await tester.longPress(row);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('menu-item-Edit tags…')));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> closeSheet(WidgetTester tester) async {
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> addTag(WidgetTester tester, String tag) async {
+      await tester.enterText(find.byKey(const ValueKey('tag-add-field')), tag);
+      await tester.tap(find.byKey(const ValueKey('tag-add')));
+      await tester.pumpAndSettle();
+    }
+
+    for (final (name, size) in [('phone', _phone), ('desktop', _desktop)]) {
+      testWidgets('$name: a tag of the user\'s own shows on the row, search finds it, and it can be removed',
+          (tester) async {
+        await install();
+        await pump(tester, size);
+        await open(tester, '+ FX');
+        await search(tester, 'acme');
+        await editTags(tester, find.text('Acme Delay'));
+        expect(find.byKey(const ValueKey('tag-none')), findsOneWidget);
+        await addTag(tester, ' zebra crossing ');
+        expect(find.byKey(const ValueKey('tag-mine-zebra crossing')), findsOneWidget);
+        await addTag(tester, 'Zebra  Crossing');
+        expect(find.text('It has that tag already.'), findsOneWidget);
+        await closeSheet(tester);
+        expect(find.text('zebra crossing'), findsOneWidget, reason: 'a chip on the row');
+
+        // Closed and opened again, search finds it by the tag.
+        await tester.tap(find.byTooltip('Close'));
+        await tester.pumpAndSettle();
+        await open(tester, '+ FX');
+        await search(tester, 'zebra');
+        expect(find.text('Acme Delay'), findsOneWidget);
+        expect(find.byKey(const ValueKey('fx-browser-empty')), findsNothing);
+
+        await editTags(tester, find.text('Acme Delay'));
+        await tester.tap(find.byKey(const ValueKey('tag-remove-zebra crossing')));
+        await tester.pumpAndSettle();
+        await closeSheet(tester);
+        expect(find.byKey(const ValueKey('fx-browser-empty')), findsOneWidget, reason: 'nothing has it now');
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('a built-in takes tags too, and can hide its common name', (tester) async {
+      await pump(tester, _phone);
+      await open(tester, '+ FX');
+      await search(tester, 'talon');
+      await editTags(tester, find.text('Talon'));
+      expect(find.byKey(const ValueKey('tag-own-Compressor')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('tag-hide-Compressor')));
+      await tester.pumpAndSettle();
+      await addTag(tester, 'vocal glue');
+      await closeSheet(tester);
+      final row = find.byKey(const ValueKey('fx-browser-Dynamics-org.caw.compressor'));
+      expect(find.descendant(of: row, matching: find.text('Compressor')), findsNothing, reason: 'hidden');
+      expect(find.descendant(of: row, matching: find.text('vocal glue')), findsOneWidget);
+      await search(tester, 'vocal glue');
+      expect(row, findsOneWidget);
+    });
+
+    testWidgets('a VST3 plug-in is tagged from its sub categories; the tag can be hidden, not removed', (tester) async {
+      lib.files = [
+        PluginFile(path: '/vst3/Echo Pro.vst3', format: PluginFormat.vst3, size: 1, modified: 1,
+            classes: const [ModuleClass(name: 'Echo Pro', subCategories: ['Fx', 'Delay', 'Spatial'])]),
+      ];
+      await pump(tester, _phone);
+      await open(tester, '+ FX');
+      await tester.tap(find.byKey(const ValueKey('fx-tab-plugins')));
+      await tester.pumpAndSettle();
+      expect(find.text('Echo Pro'), findsOneWidget);
+      expect(find.text('Delay'), findsOneWidget, reason: 'its "Fx|Delay" as a tag');
+      expect(find.text('Stereo'), findsOneWidget, reason: 'its "Fx|Spatial" as a tag');
+      await search(tester, 'stereo');
+      expect(find.text('Echo Pro'), findsOneWidget);
+      await editTags(tester, find.text('Echo Pro'));
+      expect(find.byKey(const ValueKey('tag-remove-Delay')), findsNothing, reason: 'the format says it');
+      await tester.tap(find.byKey(const ValueKey('tag-hide-Stereo')));
+      await tester.pumpAndSettle();
+      await closeSheet(tester);
+      expect(find.text('Echo Pro'), findsNothing, reason: 'hidden, so "stereo" finds it no more');
+      expect(find.byKey(const ValueKey('fx-browser-empty')), findsOneWidget);
+    });
+
+    testWidgets('one plug-in in two formats shares its tags', (tester) async {
+      const clap = LoadedPlugin(id: 'com.acme.verb', name: 'Acme Verb', vendor: 'Acme', role: 'effect', format: 'clap');
+      const vst3 = LoadedPlugin(id: 'vst3.0011', name: 'Acme Verb', vendor: 'Acme', role: 'effect', format: 'vst3');
+      final clapFile = PluginFile(path: '/p/Acme Verb.clap', format: PluginFormat.clap, size: 1, modified: 1);
+      final vst3File = PluginFile(path: '/p/Acme Verb.vst3', format: PluginFormat.vst3, size: 1, modified: 1);
+      final both = PluginLibrary(cache: PluginCache(null),
+          load: (path, {required format, required trust, sha256}) async =>
+              _loaded([path.endsWith('.clap') ? clap : vst3]));
+      addTearDown(both.dispose);
+      s.plugins = both;
+      both.files = [clapFile, vst3File];
+      await both.loadFile(clapFile, NativeComponentTrust.trusted);
+      await both.loadFile(vst3File, NativeComponentTrust.trusted);
+      final keys = {for (final e in both.entries) tagKeyOfPlugin(e)};
+      expect(keys, hasLength(1), reason: 'one key for both formats');
+
+      await pump(tester, _phone);
+      await open(tester, '+ FX');
+      await search(tester, 'acme verb');
+      expect(find.text('Acme Verb'), findsNWidgets(2), reason: 'a row per format');
+      await editTags(tester, find.text('Acme Verb').first);
+      await addTag(tester, 'plate');
+      await closeSheet(tester);
+      expect(find.text('plate'), findsNWidgets(2), reason: 'both rows show it');
     });
   });
 
