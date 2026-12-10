@@ -25,6 +25,7 @@ Implemented UI/workflow foundations include:
 - Track/folder volume-pan automation.
 - Idle work: per-frame reads stop when nothing moves (`Poller`, capped tickers), and the glass strain check and Android's headroom read pause behind the app (2026-12-09).
 - The live session UI (session sheet, consent, presence marks, the Chat card and its unread badge, the Play together card, its Accept / Decline banner and the transport's chip), on in the Android and Windows release builds since the switch-on of 2026-12-04 ([app](app.md), "The live session UI").
+- The effect browser ("+ FX", "Instrument…", a rack's slot) on the control kit (2026-12-10): a sheet on a phone, a panel with a filter rail wider, one filter row, the same row for built-ins and plug-ins, empty states and the desktop keyboard ([UI design](ui.md#the-effect-browser)).
 - The control kit's value field and one edit menu (2026-12-09, `lib/ui/kit/`; the menu on the long-press menu helper and glass sheet): built and tested, used by no screen until the rework ([UI design](ui.md#control-kit)).
 - The AI connector's screens (2026-12-08): Settings › AI, the project menu's AI helper… sheet, the permission bottom sheet over any screen and the AI activity panel (a bottom panel on phones, a side panel on wide screens, its button in the status row and transports), on the first control kit pieces (`lib/ui/kit/`; [AI connector](ai-connector.md#screens), [UI design](ui.md#control-kit)).
 - Freeze, Unfreeze and Bounce to audio from the track and clip hold menus (1.0.5, [app](app.md)).
