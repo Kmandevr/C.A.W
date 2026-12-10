@@ -333,9 +333,10 @@ extension AppStateEngineSync on AppState {
   }
 
   // The components playback plays of [project] (toEngineJson(playableComponents:); null: every one): the C++ ones
-  // the engine loaded, and the engine's built-ins (org.caw.*), which are always loaded.
+  // the engine loaded, the plug-ins loaded this session, and the engine's built-ins (org.caw.*), always loaded.
   Set<String>? _playableComponents(ProjectDoc project) => nativeComponents == null ? null : {
         ...nativeComponents!.loaded,
+        ...plugins.loaded.keys,
         for (final c in [
           ...project.masterComponents,
           for (final l in project.layers) ...[...l.components, ?l.instrument],

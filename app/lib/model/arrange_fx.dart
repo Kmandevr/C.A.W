@@ -23,6 +23,7 @@ import 'instance_ids.dart';
 import 'automation_writer.dart' show AutomationTarget;
 import 'native_trust.dart';
 import 'pattern_doc.dart';
+import 'plugin_library.dart';
 import 'project.dart';
 import 'user_presets.dart';
 
@@ -149,10 +150,17 @@ extension ArrangeFx on AppState {
   /// component is sent; with one, the built-ins and the components it loaded.
   bool componentPlayable(String id) {
     final manager = nativeComponents;
-    return manager == null || isBuiltinComponent(id) || manager.loaded.contains(id);
+    return manager == null || isBuiltinComponent(id) || manager.loaded.contains(id) || plugins.loaded.containsKey(id);
   }
 
   NativeEffectState nativeEffectState(String id) {
+    // A plug-in this device knows that isn't loaded: waiting for a choice, Blocked, or failed (plugin_library.dart).
+    switch (plugins.problems[id]?.$1) {
+      case PluginProblem.needsTrust: return NativeEffectState.needsTrust;
+      case PluginProblem.blocked: return NativeEffectState.blocked;
+      case PluginProblem.failed: return NativeEffectState.loadFailed;
+      case null: break;
+    }
     if (componentPlayable(id)) return NativeEffectState.playing;
     final status = nativeStatus;
     if (status == null) return NativeEffectState.waiting;

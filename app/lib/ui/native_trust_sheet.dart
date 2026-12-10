@@ -6,6 +6,8 @@ import '../model/app_state.dart';
 import '../model/arrange_fx.dart';
 import '../model/capabilities.dart';
 import '../model/cpp_component.dart';
+import '../model/plugin_discovery.dart';
+import '../model/plugin_library.dart';
 import 'adaptive_sheet.dart';
 import 'capability_text.dart';
 import 'haptics.dart';
@@ -57,12 +59,14 @@ class TrustRow {
 
 /// Asks Isolated / Trusted / Blocked for [name]. Rows come from [scan] when there is a build, else from what its
 /// manifest [declared]. A blocked scan explains why and offers neither Trusted nor Isolated (the engine scans an
-/// Isolated load as it does a Trusted one). Null: closed without a choice.
+/// Isolated load as it does a Trusted one). [isolatedDry]: the audio buffer is over 512 frames, so the sheet says an
+/// Isolated choice would play dry. Null: closed without a choice.
 Future<NativeComponentTrust?> showNativeTrustSheet(BuildContext context,
-        {required String name, ComponentScan? scan, List<CapabilityDeclaration> declared = const []}) =>
+        {required String name, ComponentScan? scan, List<CapabilityDeclaration> declared = const [],
+        bool isolatedDry = false}) =>
     showDialogOrSheet<NativeComponentTrust>(
       context: context,
-      builder: (c) => NativeTrustSheet(name: name, scan: scan, declared: declared),
+      builder: (c) => NativeTrustSheet(name: name, scan: scan, declared: declared, isolatedDry: isolatedDry),
     );
 
 /// The sheet for a project's C++ component waiting for the user's choice: this device's build of its sources is
@@ -83,16 +87,76 @@ Future<void> askNativeTrust(BuildContext context, AppState state, CppComponentDo
   }
   if (!context.mounted) return;
   final name = component.name.isEmpty ? component.componentId : component.name;
-  final choice = await showNativeTrustSheet(context, name: name, scan: scan, declared: declared);
+  final choice = await showNativeTrustSheet(context, name: name, scan: scan, declared: declared,
+      isolatedDry: isolatedPlaysDry(state.audioPeriodFrames));
   if (choice == null) return;
   await state.decideNativeTrust(component, trust: choice);
 }
 
+/// Gets plug-in [file] loaded for the browser: at once when it is loaded already; else the engine's static scan,
+/// the trust sheet when this exact file has no choice yet (remembered), then the load under that choice. Returns
+/// what the file holds, or null (closed, Blocked or failed: a line says why).
+Future<List<CachedPlugin>?> askPluginLoad(BuildContext context, AppState state, PluginFile file) async {
+  final lib = state.plugins;
+  if (lib.isLoaded(file.path)) return lib.loadedFrom(file.path);
+  void say(String text) => ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
+  final name = file.displayName;
+  ComponentScan scan;
+  try {
+    await lib.ready();
+    scan = await lib.scanFile(file);
+  } catch (e) {
+    scan = ComponentScan(ok: false, error: '$e');
+  }
+  if (!context.mounted) return null;
+  if (!scan.ok || scan.sha256.isEmpty) {
+    say('Could not read $name${scan.error.isEmpty ? '' : ': ${scan.error}'}');
+    return null;
+  }
+  var choice = lib.decide(file.path, scan.sha256);
+  if (choice == null) {
+    choice = await showNativeTrustSheet(context, name: name, scan: scan,
+        isolatedDry: isolatedPlaysDry(state.audioPeriodFrames));
+    if (choice == null) return null;
+    await lib.remember(file.path, scan.sha256, choice);
+  }
+  if (!context.mounted) return null;
+  if (choice == NativeComponentTrust.blocked) {
+    say('$name is blocked on this device.');
+    return null;
+  }
+  final r = await state.loadPluginFile(file, choice, sha256: scan.sha256);
+  if (!r.ok) {
+    if (context.mounted) say('Could not load $name: ${r.error}');
+    return null;
+  }
+  return lib.loadedFrom(file.path);
+}
+
+/// A project's plug-in [componentId] waiting for a choice (or Blocked): its file's trust sheet, then the load.
+Future<void> askProjectPluginTrust(BuildContext context, AppState state, String componentId) async {
+  final lib = state.plugins;
+  final where = lib.cache.fileOf(componentId);
+  final file = where == null ? null : await pluginFileAt(where.$1, where.$2);
+  if (file == null || !context.mounted) return;
+  final choice = lib.decide(file.path, (await lib.scanFile(file)).sha256);
+  if (choice == NativeComponentTrust.blocked) {
+    // Asked again: the user chose Trust on a Blocked card. The old choice is forgotten so the sheet asks.
+    lib.trust?.forget('plugin:${file.path}');
+  }
+  if (!context.mounted) return;
+  await askPluginLoad(context, state, file);
+  await state.loadProjectPlugins();  // each of the project's plug-ins' state again (the card follows)
+}
+
 class NativeTrustSheet extends StatelessWidget {
-  const NativeTrustSheet({super.key, required this.name, this.scan, this.declared = const []});
+  const NativeTrustSheet({super.key, required this.name, this.scan, this.declared = const [], this.isolatedDry = false});
   final String name;
   final ComponentScan? scan;
   final List<CapabilityDeclaration> declared;
+
+  /// The audio buffer is over 512 frames: an Isolated choice would play dry, and the sheet says so.
+  final bool isolatedDry;
 
   bool get blocked => scan?.blocked ?? false;
 
@@ -131,6 +195,15 @@ class NativeTrustSheet extends StatelessWidget {
               const Icon(Icons.history, size: 15, color: Neon.yellow),
               const SizedBox(width: 6),
               const Expanded(child: Text(CapabilityText.graceLine, style: TextStyle(color: Neon.yellow, fontSize: 12))),
+            ]),
+          ),
+        if (isolatedDry && !blocked)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(key: const ValueKey('trust-isolated-dry'), crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Icon(Icons.warning_amber_rounded, size: 15, color: Neon.yellow),
+              const SizedBox(width: 6),
+              const Expanded(child: Text(CapabilityText.isolatedDry, style: TextStyle(color: Neon.yellow, fontSize: 12))),
             ]),
           ),
         const Text(CapabilityText.sheetHeading, style: TextStyle(fontWeight: FontWeight.w600)),

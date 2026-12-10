@@ -1,4 +1,4 @@
-// The effect browser that "+ FX", "Instrument…", "+ on a wire" and a rack's empty slot open: category tabs, search, favourites, recents.
+// The effect browser that "+ FX", "Instrument…", "+ on a wire" and a rack's empty slot open: category tabs, search, favourites, recents, plug-ins.
 import 'package:flutter/material.dart';
 
 import '../../model/app_state.dart';
@@ -6,11 +6,13 @@ import '../../model/chain_templates.dart';
 import '../../model/device_names.dart';
 import '../../model/effect_recents.dart';
 import '../../model/files_catalog.dart';
+import '../../model/plugin_library.dart';
 import '../../model/racks.dart';
 import '../devices/effects/effect_catalog.dart';
 import '../devices/kit/device_style.dart' show AutoStaccBadge;
 import '../frame/sections.dart';
 import '../glass.dart';
+import '../native_trust_sheet.dart';
 import '../theme.dart';
 import '../tokens.dart';
 import 'asset_actions.dart';
@@ -38,7 +40,10 @@ Future<AssetDrag?> showAssetPicker(BuildContext context, AppState state, {requir
 /// category and My effects (each only when it has something). A purpose chip lists that purpose's chain templates
 /// ([ChainTemplates]) first, then only its devices. A search ranks an exact name or tag first ("EQ": Plume on top;
 /// [DeviceNames.rank]), groups and rows alike. Each built-in shows its icon, name and one-line description ([EffectCatalog]) and a
-/// star. A project C++ effect that isn't built or trusted yet is still listed, with a badge saying so.
+/// star. A project C++ effect that isn't built or trusted yet is still listed, with a badge saying so. Installed
+/// CLAP and VST3 plug-ins ([PluginLibrary]) look like the built-ins: instruments with the instruments, effects in
+/// Plug-ins (and in a category tab their VST3 sub category names); picking one asks for its trust choice the first
+/// time and loads its file ([askPluginLoad]).
 class AssetPickerSheet extends StatefulWidget {
   const AssetPickerSheet({super.key, required this.state, required this.kinds, required this.title,
     this.instruments = true, this.effects = true, this.rackChild = false});
@@ -64,6 +69,9 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
     state.refreshNativeCatalog().then((_) {
       if (mounted) setState(() {});
     });
+    state.plugins.refresh().then((_) {
+      if (mounted) setState(() {});
+    }, onError: (Object _) {});
     state.filesFavourites.load().then((_) {
       if (mounted) setState(() {});
     });
@@ -74,8 +82,18 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
 
   String get _q => _query.trim().toLowerCase();
 
-  /// How well the search finds [a] (lower first; null: not at all), within the chosen purpose.
-  int? _rank(FileAsset a) {
+  /// How well the search finds [row] (a [FileAsset] or a [PluginEntry]; lower first; null: not at all), within the
+  /// chosen purpose (a plug-in has none).
+  int? _rank(Object row) {
+    if (row is PluginEntry) {
+      if (_purpose != null) return null;
+      final q = _q;
+      if (q.isEmpty) return 0;
+      final name = row.name.toLowerCase();
+      return name == q ? 0 : name.contains(q) ? 2 : row.description.toLowerCase().contains(q) ||
+          row.categories.any((c) => c.toLowerCase().contains(q)) ? 3 : null;
+    }
+    final a = row as FileAsset;
     final p = _purpose;
     if (p != null && !(a.native != null && DeviceNames.purposesOf(a.native!.id).contains(p))) return null;
     final q = _q;
@@ -86,7 +104,7 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
   }
 
   /// [list]'s matches, best first (a stable sort: equal ranks keep their order).
-  List<FileAsset> _ranked(List<FileAsset> list) {
+  List<Object> _ranked(List<Object> list) {
     final ranked = [for (final (i, a) in list.indexed) if (_rank(a) case final r?) (r, i, a)];
     if (_q.isNotEmpty) ranked.sort((x, y) => x.$1 != y.$1 ? x.$1.compareTo(y.$1) : x.$2.compareTo(y.$2));
     return [for (final (_, _, a) in ranked) a];
@@ -113,29 +131,57 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
             if (a.drag != null && !a.isInstrument && (!widget.rackChild || canGoInRack(a.native!))) a,
       ];
 
-  List<(String, List<FileAsset>)> _groups() {
+  /// The installed plug-ins this sheet may list (none in a rack's slot, which holds built-ins only).
+  List<PluginEntry> get _plugins => widget.rackChild || !widget.kinds.contains(AssetKind.nativeEffect)
+      ? const []
+      : pluginRows(state.plugins.entries, instruments: widget.instruments, effects: widget.effects);
+
+  bool _pluginFavourite(PluginEntry p) => state.filesFavourites.keys.contains(p.key);
+
+  void _setPluginFavourite(PluginEntry p, bool on) {
+    final f = state.filesFavourites;
+    if (on && f.keys.length >= FilesFavourites.maxKeys) return;
+    setState(() => on ? f.keys.add(p.key) : f.keys.remove(p.key));
+    f.save().catchError((_) {});
+  }
+
+  List<(String, List<Object>)> _groups() {
     final k = widget.kinds;
     final modules = state.moduleAssets;
     final native = k.contains(AssetKind.nativeEffect);
     final builtins = _builtinEffects;
+    final plugins = _plugins;
+    final pluginEffects = [for (final p in plugins) if (p.instrument != true) p];
     final tab = _tab;
     if (tab != null) {
-      return [(tab.label, _ranked([for (final a in builtins) if (_category(a) == tab) a]))];
+      return [(tab.label, _ranked([
+        for (final a in builtins) if (_category(a) == tab) a,
+        for (final p in pluginEffects) if (pluginCategory(p) == tab) p,
+      ]))];
     }
-    final byId = {for (final a in builtins) a.native!.id: a};
+    final byId = <String, Object>{
+      for (final p in plugins) ?p.componentId: p,
+      for (final a in builtins) a.native!.id: a,
+    };
     final browsing = _q.isEmpty;
-    final groups = <(String, List<FileAsset>)>[
-      if (browsing) ('Favourites', [for (final a in builtins) if (state.isFavourite(a)) a]),
+    final groups = <(String, List<Object>)>[
+      if (browsing) ('Favourites', [
+        for (final a in builtins) if (state.isFavourite(a)) a,
+        for (final p in plugins) if (_pluginFavourite(p)) p,
+      ]),
       if (browsing) ('Recently used', [for (final id in state.effectRecents.ids) ?byId[id]]),
       // Instruments first, as REAPER puts the instrument first in a track's FX chain.
       if (widget.instruments) ('Instruments', [
         if (native) ...state.builtinAssets.where((a) => a.drag != null && a.isInstrument),
         if (native) ...state.cppAssets.where((a) => a.drag != null && a.isInstrument),
+        for (final p in plugins) if (p.instrument == true) p,
       ]),
       for (final c in EffectCategory.values) (c.label, [for (final a in builtins) if (_category(a) == c) a]),
       if (widget.effects && !widget.rackChild) ('My effects', [
         if (native) ...state.cppAssets.where((a) => a.drag != null && !a.isInstrument),
       ]),
+      // Installed plug-ins: the effects, and the files not loaded yet (either kind).
+      ('Plug-ins', pluginEffects),
       if (k.contains(AssetKind.pattern) && !widget.rackChild)
         ('Patterns', modules),
       // Packs: the app has no packs yet, so there is no group.
@@ -143,7 +189,7 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
     final shown = [for (final (name, list) in groups) if (_ranked(list) case final l when l.isNotEmpty) (name, l)];
     // A search puts the group holding the best match first (the rest keep their order).
     if (_q.isNotEmpty) {
-      int best((String, List<FileAsset>) g) => _rank(g.$2.first) ?? 99;
+      int best((String, List<Object>) g) => _rank(g.$2.first) ?? 99;
       final order = [for (final (i, g) in shown.indexed) (best(g), i, g)]
         ..sort((x, y) => x.$1 != y.$1 ? x.$1.compareTo(y.$1) : x.$2.compareTo(y.$2));
       return [for (final (_, _, g) in order) g];
@@ -157,6 +203,34 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
   void _pick(FileAsset a) {
     if (a.builtin && a.native != null && !a.isInstrument) state.effectRecents.use(a.native!.id);
     Navigator.of(context).pop(a.drag);
+  }
+
+  bool _loadingPlugin = false;
+
+  /// A plug-in row: its file's trust choice (asked the first time) and load, then the plug-in it names, or for a
+  /// file row the first one this picker takes (an effect, else an instrument where the picker lists those); the
+  /// file's other plug-ins are listed by name from then on.
+  Future<void> _pickPlugin(PluginEntry p) async {
+    if (_loadingPlugin) return;
+    _loadingPlugin = true;
+    try {
+      final held = await askPluginLoad(context, state, p.file);
+      if (held == null || !mounted) return;
+      final chosen = held.where((c) => c.id == p.componentId).firstOrNull ??
+          (widget.effects ? held.where((c) => !c.instrument).firstOrNull : null) ??
+          (widget.instruments ? held.where((c) => c.instrument).firstOrNull : null);
+      if (chosen == null) {
+        setState(() {});
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(
+            '${p.name} holds no ${widget.effects ? 'effect' : 'instrument'}.')));
+        return;
+      }
+      if (!chosen.instrument) state.effectRecents.use(chosen.id);
+      Navigator.of(context).pop(AssetDrag(AssetKind.nativeEffect, chosen.id, chosen.name.isEmpty ? chosen.id : chosen.name,
+          instrument: chosen.instrument));
+    } finally {
+      _loadingPlugin = false;
+    }
   }
 
   @override
@@ -228,9 +302,13 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
                               padding: const EdgeInsets.fromLTRB(Space.s, Space.s, Space.s, 2),
                               child: Text(name.toUpperCase(), style: TypeScale.heading()),
                             ),
-                          for (final a in list)
-                            a.builtin && a.native != null && !a.isInstrument ? _effectRow(context, a, actions, name)
-                                : _row(context, a, actions),
+                          for (final row in list)
+                            switch (row) {
+                              PluginEntry p => _pluginRow(p, name),
+                              FileAsset a when a.builtin && a.native != null && !a.isInstrument =>
+                                _effectRow(context, a, actions, name),
+                              _ => _row(context, row as FileAsset, actions),
+                            },
                         ],
                       ],
                     ),
@@ -375,6 +453,48 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
     );
   }
 
+  /// An installed plug-in, drawn as a built-in effect is: its picture, name, one-line description and a star.
+  Widget _pluginRow(PluginEntry p, String group) {
+    final category = pluginCategory(p);
+    final color = category?.color ?? (p.instrument == true ? Neon.blue : Neon.green);
+    final icon = category?.icon ?? (p.instrument == true ? Icons.piano : Icons.extension_outlined);
+    final fav = _pluginFavourite(p);
+    return InkWell(
+      key: ValueKey('fx-browser-$group-${p.key}'),
+      borderRadius: BorderRadius.circular(Radii.s),
+      onTap: () => _pickPlugin(p),
+      child: SizedBox(
+        height: 48,
+        child: Row(children: [
+          const SizedBox(width: Space.s),
+          Container(
+            width: 30, height: 30,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
+                colors: Neon.ramp([color.withValues(alpha: 0.85), color.withValues(alpha: 0.4)]))),
+            child: Icon(icon, size: 17, color: Neon.bg)),
+          const SizedBox(width: Space.s),
+          Expanded(child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: TypeScale.label, fontWeight: FontWeight.w600)),
+              Text(p.description, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 10, color: Neon.dim)),
+            ])),
+          IconButton(
+            key: ValueKey('fx-fav-${p.key}'),
+            tooltip: fav ? 'Remove from favourites' : 'Add to favourites',
+            iconSize: 18,
+            constraints: const BoxConstraints.tightFor(width: 40, height: 44),
+            onPressed: () => _setPluginFavourite(p, !fav),
+            icon: Icon(fav ? Icons.star : Icons.star_border, color: fav ? Neon.yellow : Neon.dim),
+          ),
+        ]),
+      ),
+    );
+  }
+
   Widget _row(BuildContext context, FileAsset a, FilesActions actions) {
     final status = a.type == FileAssetType.cppComponent ? state.cppStatus(a.cpp!) : null;
     final previewing = actions.isPreviewing(a);
@@ -407,4 +527,21 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
       ),
     );
   }
+}
+
+/// The browser tab a plug-in effect reads as, from its VST3 sub categories (moduleinfo.json); null when none fits.
+EffectCategory? pluginCategory(PluginEntry p) {
+  if (p.instrument == true) return null;
+  for (final c in p.categories) {
+    switch (c.toLowerCase()) {
+      case 'dynamics': return EffectCategory.dynamics;
+      case 'eq' || 'filter': return EffectCategory.eqFilter;
+      case 'distortion': return EffectCategory.drive;
+      case 'modulation': return EffectCategory.modulation;
+      case 'reverb' || 'delay' || 'spatial' || 'surround': return EffectCategory.space;
+      case 'pitch shift': return EffectCategory.pitchTime;
+      case 'analyzer' || 'tools' || 'restoration': return EffectCategory.utility;
+    }
+  }
+  return null;
 }
