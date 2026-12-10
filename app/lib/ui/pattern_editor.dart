@@ -518,7 +518,7 @@ class _PatternEditorState extends State<PatternEditor> with TickerProviderStateM
   /// Back to the pattern's start ([AppState.requestRevealStart], the transport's ⏮).
   void _revealStart() => _animateViewTo(leftStep: 0);
 
-  // Following the playhead: the same rule as Arrange ([FollowGate], Settings › Editing).
+  // Following the playhead: the same rule as Arrange ([FollowGate], Settings › Arrange › Following the playhead).
   late final FollowGate _follow = FollowGate(s.settings);
   Object? _selSeen;
 
@@ -626,7 +626,7 @@ class _PatternEditorState extends State<PatternEditor> with TickerProviderStateM
   @override
   void initState() {
     super.initState();
-    // Settings › Editing: the grid, snapping, tool and note length the roll opens with.
+    // Settings › Piano roll › Drawing notes: the grid, snapping, tool and note length the roll opens with.
     final ed = s.settings;
     _res = ed.rollGrid;
     _snap = ed.rollSnap;

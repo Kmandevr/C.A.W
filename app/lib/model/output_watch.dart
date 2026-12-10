@@ -1,4 +1,4 @@
-// Settings › Sound and App's output watches (#244): pause when the output is unplugged, and keep the screen awake while playing or always.
+// Settings › Audio device and App's output watches (#244): pause when the output is unplugged, and keep the screen awake while playing or always.
 import 'dart:async';
 
 import '../platform/output_events.dart';

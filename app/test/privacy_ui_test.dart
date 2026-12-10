@@ -1,5 +1,5 @@
 // Tests the privacy and feedback screens at 360 dp wide (beta readiness plan E2, E3, E5, F): the first-run page,
-// Settings › App › Privacy and feedback › Privacy, My data and the feedback sheet, with goldens of each new screen.
+// Settings › Privacy and updates › Privacy, My data and the feedback sheet, with goldens of each new screen.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -87,7 +87,7 @@ void main() {
     expect(find.text('What is never sent'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('Turning it off'), 200, scrollable: find.byType(Scrollable).first);
     expect(find.text('All of it is public'), findsOneWidget);
-    expect(find.textContaining('Settings › App › Privacy and feedback › Privacy'), findsWidgets);
+    expect(find.textContaining('Settings › Privacy and updates › Privacy'), findsWidgets);
     await tester.tap(find.byKey(const ValueKey('first-run-continue')));
     expect(continued, isTrue);
     expect(tester.takeException(), isNull);
@@ -120,10 +120,12 @@ void main() {
     Telemetry.current = t;
     addTearDown(() => Telemetry.current = null);
     await _pump(tester, SettingsPage(settings: Settings()));
-    // Settings › App › Privacy and feedback › Privacy (#244).
-    await tester.tap(find.text('App'));
+    // Settings › Privacy and updates › Privacy (#244).
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('section-privacy')), 100,
+        scrollable: find.descendant(of: find.byKey(const ValueKey('settings-list')), matching: find.byType(Scrollable)).first);
+    await tester.tap(find.byKey(const ValueKey('section-privacy')));
     await tester.pumpAndSettle();
-    // Below the Performance, Code editor, Keys, About and Updates cards on a phone.
+    // Below the Updates group on a phone.
     await tester.ensureVisible(find.byKey(const ValueKey('action-about.privacy')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('action-about.privacy')));

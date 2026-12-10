@@ -145,7 +145,7 @@ class AppState extends ChangeNotifier implements StressHost {
   /// The app's clock in microseconds (monotonic; tests pass their own).
   int get nowUs => _clockUs();
 
-  /// The output and input latency in force: the platform's figure plus each device's offset (Settings › Sound ›
+  /// The output and input latency in force: the platform's figure plus each device's offset (Settings › Audio device ›
   /// Latency).
   late final LatencyComp latency;
 
@@ -388,7 +388,7 @@ class AppState extends ChangeNotifier implements StressHost {
   /// The sample browser's preview sounds (sample_use.dart): the audio device stays open meanwhile.
   bool samplePreviewing = false;
 
-  /// Settings › Sound's test tone: opens the device if it is closed and plays 440 Hz for [seconds]; returns an error
+  /// Settings › Audio device's test tone: opens the device if it is closed and plays 440 Hz for [seconds]; returns an error
   /// message when the device can't open.
   String? playTestTone({double seconds = 1.5}) {
     final e = engine;

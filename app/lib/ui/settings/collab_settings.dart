@@ -108,7 +108,8 @@ class _CollabSettingsState extends State<CollabSettings> {
                 onPressed: value >= hi ? null : () => _change(set(value + 1))),
           ]),
         );
-    return SettingsCardView(
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+     SettingsCardView(
       card: SettingsCard.collabNetwork,
       rows: [
         onOff('collab.portOpening', 'Open a port on the router',
@@ -121,12 +122,9 @@ class _CollabSettingsState extends State<CollabSettings> {
                 title: 'Find my internet address (STUN)',
                 subtitle: 'C.A.W asks a public STUN server which address your connection comes from. That server sees your '
                     'IP address, nothing else. Default: ask first.'),
-            KitSegmented<StunMode>(
-              key: const ValueKey('collab.stun'),
-              value: s.stun,
-              choices: const [(StunMode.ask, 'Ask first'), (StunMode.on, 'Allow'), (StunMode.off, 'Never')],
-              onChanged: (v) => _change(s.copyWith(stun: v)),
-            ),
+            settingChoiceField<StunMode>(const ValueKey('collab.stun'), 'STUN', s.stun,
+                const [(StunMode.ask, 'Ask first'), (StunMode.on, 'Allow'), (StunMode.off, 'Never')],
+                (v) => _change(s.copyWith(stun: v))),
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text('Server: ${s.stunServers.isEmpty ? 'none' : s.stunServers.first.encode()}',
@@ -138,7 +136,10 @@ class _CollabSettingsState extends State<CollabSettings> {
             'In a session, C.A.W moves to a clearly faster way to the host without a gap.', s.seamlessSwitching,
             d.seamlessSwitching, (v) => s.copyWith(seamlessSwitching: v)),
       ],
-      more: [
+     ),
+     SettingsCardView(
+      card: SettingsCard.collabAdvanced,
+      rows: [
         onOff('collab.fixedPort', 'Fixed port', 'Host on port ${s.port} instead of any free one, for a router rule you set yourself.',
             s.fixedPort, d.fixedPort, (v) => s.copyWith(fixedPort: v)),
         onOff('collab.listed', 'Show the session to people who ask',
@@ -211,6 +212,7 @@ class _CollabSettingsState extends State<CollabSettings> {
           ]),
         ),
       ],
-    );
+     ),
+    ]);
   }
 }

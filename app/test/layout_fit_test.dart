@@ -447,16 +447,17 @@ void main() {
       await _pump(c, SettingsPage(settings: Settings(), initial: sec));
       await _settle(c.tester);
       if (c.size.size.width < 700) {
-        await c.tester.scrollUntilVisible(find.text(sec.title), 200, scrollable: find.byType(Scrollable).first);
+        await c.tester.scrollUntilVisible(find.text(sec.title), 200, scrollable: find.descendant(of: find.byKey(const ValueKey('settings-list')), matching: find.byType(Scrollable)).first);
         await c.tester.tap(find.text(sec.title).first);
         await _settle(c.tester);
       }
-      // Every card's More fold open (#244), so its rarer rows are checked too.
+      // Every folded group opened (2026-12-10), so its rows are checked too.
       for (final card in sec.cards) {
-        final more = find.byKey(ValueKey('more-${card.name}'));
-        if (more.evaluate().isEmpty) continue;
-        await c.tester.ensureVisible(more.first);
-        await c.tester.tap(more.first);
+        if (find.byKey(ValueKey('fold-${card.name}'), skipOffstage: false).evaluate().isNotEmpty) continue;
+        final heading = find.byKey(ValueKey('group-${card.name}'));
+        if (heading.evaluate().isEmpty) continue;
+        await c.tester.ensureVisible(heading.first);
+        await c.tester.tap(heading.first);
         await _settle(c.tester);
       }
       await c.shot('');

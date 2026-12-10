@@ -1,4 +1,4 @@
-// New tracks' defaults (Settings › Editing › New tracks, #244): a new track's name and colour, an audio track's input monitoring, and the instrument Record's new MIDI track plays.
+// New tracks' defaults (Settings › Arrange › New tracks, #244): a new track's name and colour, an audio track's input monitoring, and the instrument Record's new MIDI track plays.
 import 'arrange_fx.dart';
 import 'app_state.dart';
 import 'audio_clips.dart';

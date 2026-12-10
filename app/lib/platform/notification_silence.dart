@@ -1,4 +1,4 @@
-// Settings › Sound › Silence notification sounds while C.A.W is open: C.A.W's own Do Not Disturb rule on Android 10+,
+// Settings › Audio device › Unplugging and interruptions › Silence notification sounds while C.A.W is open: C.A.W's own Do Not Disturb rule on Android 10+,
 // turned on and off with the user's Do Not Disturb access (NotificationSilence.kt) over "caw/notification_silence";
 // others have none (the row hides off Android, and is greyed out below Android 10).
 import 'dart:io';

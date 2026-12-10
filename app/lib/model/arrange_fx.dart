@@ -179,7 +179,7 @@ extension ArrangeFx on AppState {
 
   /// Adds native effect [componentId] to [layer]'s inserts (at [at], or the end). A folder has inserts only while
   /// its bus is on (a reverb bus).
-  /// A new device starts with auto gain as Settings › Sound "Auto gain on new devices" says.
+  /// A new device starts with auto gain as Settings › Audio device "Auto gain on new devices" says.
   ComponentUseDoc? addNativeEffect(LayerDoc layer, String componentId, {int? at}) => componentId.isEmpty
       ? null
       : insertNativeEffect(layer, ComponentUseDoc(componentId)..autoGain = settings.autoGainNewDevices, at: at);

@@ -1,4 +1,4 @@
-// Settings › App › Privacy and feedback › Privacy (beta readiness plan E3; the published policy's name for it):
+// Settings › Privacy and updates › Privacy (beta readiness plan E3; the published policy's name for it):
 // anonymous telemetry on or off, "Show exactly what's sent", My data, the Privacy Policy and Terms (their one place,
 // #244), and the public dashboard. Send feedback lives beside the Privacy row, not here.
 import 'package:flutter/material.dart';

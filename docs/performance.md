@@ -2,7 +2,7 @@
 title: Performance
 summary: How C.A.W is measured for low-end devices, the audit's ranked bottlenecks with evidence, and fixes with before/after numbers; what remains is kept privately.
 covers: [engine/bench/, engine/src/simd_fx.h, engine/src/meters.cpp, engine/src/load_stabilizer.h, engine/src/buffer_tuner.h, app/lib/model/freeze_hint.dart, app/lib/ui/capped_ticker.dart, app/lib/model/poller.dart, app/lib/model/settings.dart, app/lib/ui/motion.dart, app/lib/ui/devices/kit/param_watch.dart, app/lib/ui/devices/kit/repaint.dart, app/test/poller_test.dart, app/test/rebuild_test.dart, app/test/perf_*, app/test/music_video_profile_test.dart]
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 # Performance
@@ -145,7 +145,7 @@ The .caw VM, whose costs the 2026-10-28 engine audit measured (integer conversio
 2. **`Poller`** (`app/lib/model/poller.dart`) replaces the `Ticker`:
    - about 30 reads a second only while playing, plus 1 s after stopping; the meters fall on their own clock after that
    - then no timers, no frames and no FFI calls
-   - nothing at all while the app is in the background, except a 2-second device check while playing behind the app (`background_playback.dart`, 2026-11-12), and Android's foreground service keeps the process from being frozen then; a battery-restricted C.A.W may still be interrupted, so Settings › Sound offers Android's battery page ([app](app.md))
+   - nothing at all while the app is in the background, except a 2-second device check while playing behind the app (`background_playback.dart`, 2026-11-12), and Android's foreground service keeps the process from being frozen then; a battery-restricted C.A.W may still be interrupted, so Settings › Audio device offers Android's battery page ([app](app.md))
    - Tests in `app/test/poller_test.dart` check the rate, the settle, the idle and the background.
 3. **The audio device closes after 30 s stopped and idle.** Play (or resuming a pause) reopens it, as the app already did after returning from the background. **[Assumption]** Reopening takes well under a second on Android; check it on the phone.
 

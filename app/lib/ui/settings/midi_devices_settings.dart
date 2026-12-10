@@ -1,4 +1,4 @@
-// Settings › Sound › MIDI and controllers' device rows: every MIDI device with an activity light and an on/off switch,
+// Settings › MIDI and controllers' device rows: every MIDI device with an activity light and an on/off switch,
 // the in-app Bluetooth scan (Android), MPE and bend range, and the controller mappings made with "Learn MIDI CC".
 import 'dart:async';
 

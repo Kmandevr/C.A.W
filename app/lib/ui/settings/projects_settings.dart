@@ -1,5 +1,5 @@
-// Settings › Projects and export (#244): Saving (autosave, restore points kept), New projects (template, tempo, meter),
-// Export (export_settings.dart) and Storage (what is used, clearing caches).
+// Settings › Projects and export (#244): Saving (autosave, restore points kept), New projects (template, tempo, time
+// signature, names), Export (export_settings.dart) and Storage (what is used, clearing caches).
 import 'dart:io';
 
 import 'package:flutter/material.dart';

@@ -56,10 +56,15 @@ void main() {
     testWidgets('the level, where it listens and the log change the connector\'s settings', (tester) async {
       final c = await pump(tester, FakeWorkspace());
       expect(find.text(lanWarning), findsOneWidget);
-      await tester.tap(find.text('Edits'));
+      // Both are choice fields (2026-12-10): a tap opens the list.
+      await tester.tap(find.byKey(const ValueKey('ai-level')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edits').last);
       await tester.pumpAndSettle();
       expect(c.settings.autoAllow, AutoAllow.edits);
-      await tester.tap(find.text('Local network'));
+      await tester.tap(find.byKey(const ValueKey('ai-listen')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Local network').last);
       await tester.pumpAndSettle();
       expect(c.settings.bind, ConnectorBind.lan);
       await tester.scrollUntilVisible(

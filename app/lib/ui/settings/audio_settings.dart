@@ -1,26 +1,25 @@
-// Settings › Sound (#244): its five cards, Audio devices (output, input, channels, rate), Quality and buffer, Latency
-// and Bluetooth, Recording and metronome (recording_settings.dart) and MIDI and controllers (midi_settings.dart).
+// Settings › Audio device (#244; regrouped 2026-12-10): Output (the device now, the output, the rate beside the buffer
+// size, the test tone), Buffer and latency (with a live gauge of the delay), Listening and safety, and Unplugging and
+// interruptions.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 
 import '../../engine/engine.dart';
 import '../../model/audio_devices.dart';
-import '../../model/audio_record.dart';
 import '../../model/settings.dart';
 import '../theme.dart';
 import '../background_playback_ui.dart';
 import '../silence_notifications_ui.dart';
-import 'audio_input_settings.dart';
 import 'latency_settings.dart';
-import 'midi_settings.dart';
-import 'recording_settings.dart';
+import '../motion.dart';
+import '../tokens.dart';
 import 'settings_deps.dart';
 import 'settings_registry.dart';
 import '../kit/controls.dart';
 import 'settings_widgets.dart';
 
-/// The running device in one line (Settings › Sound's Device now, and the Performance page's Audio section): backend,
+/// The running device in one line (Settings › Audio device's Device now, and the Performance page's Audio section): backend,
 /// device, rate, period × periods and the buffer's ms, the modes granted and a fallback.
 String audioStatusLine(AudioStatus st) =>
     '${st.backend} · ${st.device} · ${(st.sampleRate / 1000).toStringAsFixed(1)} kHz · '
@@ -30,15 +29,15 @@ String audioStatusLine(AudioStatus st) =>
     '${st.exclusive || st.lowLatency ? (st.modesReadBack ? '' : ' (asked)') : ''}'
     '${st.fallback ? ' · the choice did not open, so the default plays' : ''}';
 
-class SoundSettings extends StatefulWidget {
-  const SoundSettings({super.key, required this.deps});
+class AudioDeviceSettings extends StatefulWidget {
+  const AudioDeviceSettings({super.key, required this.deps});
   final SettingsDeps deps;
 
   @override
-  State<SoundSettings> createState() => _SoundSettingsState();
+  State<AudioDeviceSettings> createState() => _AudioDeviceSettingsState();
 }
 
-class _SoundSettingsState extends State<SoundSettings> {
+class _AudioDeviceSettingsState extends State<AudioDeviceSettings> {
   AudioDeviceList? _devices;
   AudioStatus? _status;
   Timer? _poll;
@@ -220,7 +219,7 @@ class _SoundSettingsState extends State<SoundSettings> {
           AudioBuffer.auto => 'Larger while not recording, smallest while recording; the low-latency path',
           AudioBuffer.lowLatency => 'Always the smallest the device allows, on the low-latency path',
           AudioBuffer.battery => 'Always larger and the power-saving path: fewer wake-ups, more delay',
-        } + (s.bufferFrames == 0 ? '' : ' (the size is set above; the mode keeps the path)'),
+        } + (s.bufferFrames == 0 ? '' : ' (the size is set; the mode keeps the path)'),
       );
     final exclusive = settingSwitch(
         'audio.exclusive',
@@ -261,35 +260,27 @@ class _SoundSettingsState extends State<SoundSettings> {
         ),
       );
     final s2 = widget.deps.settings;
-    final rec = AudioRecorder.current;
-    Widget input(Set<String> ids) => rec == null ? AudioInputSettingsOff(only: ids) : AudioInputSettings(recorder: rec, only: ids);
     final tuning = settingEntry('audio.bufferTuning')!;
     final silence = settingEntry('audio.silenceNotifications')!;
+    final latency = widget.deps.state?.latency;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      // Audio devices: the output, the input and its channels, and the rate, together (owner, 2026-11-18).
-      SettingsCardView(card: SettingsCard.devices, rows: [
+      SettingsCardView(card: SettingsCard.output, rows: [
         status,
         output,
-        input(const {'audio.input', 'audio.inputDevice', 'audio.inputChannels'}),
-        rate,
-      ], more: [
-        settingSwitch('audio.pauseOnUnplug', s2.pauseOnUnplug, (v) => s2.update((x) => x.pauseOnUnplug = v),
-            icon: Icons.headset_off_outlined,
-            subtitle: s2.pauseOnUnplug
-                ? 'Playback pauses when headphones or a Bluetooth output disconnect, before the speaker plays'
-                : 'Off: playback carries on through whatever plays next'),
+        // A pair (owner, 2026-12-10): the rate beside the buffer size where they fit.
+        SettingPair(left: rate, right: buffer),
         test,
       ]),
-      SettingsCardView(card: SettingsCard.quality, rows: [
-        quality,
-        buffer,
+      SettingsCardView(card: SettingsCard.buffer, rows: [
+        // A live picture of the delay (owner, 2026-12-10): it follows the page's poll of the device, so it moves only
+        // while the page shows.
+        AudioDelayGauge(
+          bufferMs: st != null && st.running ? st.bufferMs : null,
+          askedMs: s.bufferFrames == 0 ? null : s.bufferFrames * 1000 / _runningRate,
+          outputMs: latency?.outputTotalMs,
+        ),
         mode,
-        settingSwitch('audio.safetyLimiter', s2.safetyLimiter, (v) => s2.update((x) => x.safetyLimiter = v),
-            icon: Icons.hearing_outlined,
-            subtitle: s2.safetyLimiter
-                ? 'On: what plays is kept under -1 dBFS, gently above -4; exports are left as they are'
-                : 'Off: only the master\'s own ceiling (-0.2 dBFS) stands between a loud mix and your ears'),
-      ], more: [
+        LatencySettingsRow(state: widget.deps.state),
         if (settingAvailable(tuning))
           settingSwitch('audio.bufferTuning', s2.bufferTuning, (v) => s2.update((x) => x.bufferTuning = v),
               icon: Icons.tune,
@@ -297,29 +288,105 @@ class _SoundSettingsState extends State<SoundSettings> {
                   ? 'On: while playing, the buffer steps down while it plays steadily and back up after a dropout; '
                       'the size found is kept per kind of output'
                   : 'Off: the buffer stays at the size Buffer mode gives'),
-        settingSwitch('audio.autoGain', s2.autoGainNewDevices, (v) => s2.update((x) => x.autoGainNewDevices = v),
-            icon: Icons.hearing,
-            subtitle: s2.autoGainNewDevices
-                ? 'On: a device you add keeps its output as loud as its input; switch it per device with the ear'
-                : 'Off: devices start without auto gain; switch it per device with the ear in its header'),
+        exclusive,
+      ]),
+      SettingsCardView(card: SettingsCard.listening, rows: [
+        quality,
+        settingSwitch('audio.safetyLimiter', s2.safetyLimiter, (v) => s2.update((x) => x.safetyLimiter = v),
+            icon: Icons.hearing_outlined,
+            subtitle: s2.safetyLimiter
+                ? 'On: what plays is kept under -1 dBFS, gently above -4; exports are left as they are'
+                : 'Off: only the master\'s own ceiling (-0.2 dBFS) stands between a loud mix and your ears'),
         settingSwitch('audio.monoCheck', s2.monoCheck, (v) => s2.update((x) => x.monoCheck = v),
             icon: Icons.call_merge,
             subtitle: s2.monoCheck
                 ? 'On: you hear the mix in mono; exports stay stereo. Off again at the next start'
                 : 'Hear the mix in mono to check what cancels; for listening only'),
-        exclusive,
+      ]),
+      SettingsCardView(card: SettingsCard.interruptions, rows: [
+        settingSwitch('audio.pauseOnUnplug', s2.pauseOnUnplug, (v) => s2.update((x) => x.pauseOnUnplug = v),
+            icon: Icons.headset_off_outlined,
+            subtitle: s2.pauseOnUnplug
+                ? 'Playback pauses when headphones or a Bluetooth output disconnect, before the speaker plays'
+                : 'Off: playback carries on through whatever plays next'),
         BackgroundPlaybackRow(state: widget.deps.state),
         if (settingAvailable(silence)) SilenceNotificationsRow(settings: s2, state: widget.deps.state),
       ]),
-      SettingsCardView(card: SettingsCard.latency, rows: [
-        LatencySettingsRow(state: widget.deps.state),
-        input(const {'audio.latency'}),
-      ], more: [
-        input(const {'audio.latencyOffset'}),
-        midiNoteOffset(s2),
-      ]),
-      RecordingCard(deps: widget.deps, input: input),
-      MidiCard(deps: widget.deps),
     ]);
   }
+}
+
+/// The output's delay as a bar (owner, 2026-12-10: "live pictures"): the buffer's ms (what the device gave, else what
+/// was asked) and the whole output latency, on a 0 to 100 ms scale with the feel of each stretch (under 12 ms plays
+/// like an instrument, over 30 ms is felt). Painted from the values it is given; it polls nothing itself.
+class AudioDelayGauge extends StatelessWidget {
+  const AudioDelayGauge({super.key, this.bufferMs, this.askedMs, this.outputMs});
+  final double? bufferMs, askedMs, outputMs;
+
+  static const scaleMs = 100.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final buffer = bufferMs ?? askedMs;
+    String ms(double v) => '${v.toStringAsFixed(v < 10 ? 1 : 0)} ms';
+    final words = [
+      buffer == null ? 'Buffer: the device chooses (Auto)' : 'Buffer ${ms(buffer)}${bufferMs == null ? ' (asked)' : ''}',
+      if (outputMs != null && outputMs! > 0) 'output in all ${ms(outputMs!)}',
+    ].join(' · ');
+    final feel = switch (outputMs ?? buffer) {
+      null => 'Plays once the device opens',
+      final v when v <= 12 => 'Plays like an instrument',
+      final v when v <= 30 => 'Fine for playing; a little late for drums',
+      _ => 'Late enough to feel: a smaller buffer or a wired output plays sooner',
+    };
+    return Semantics(
+      label: 'Output delay',
+      value: words,
+      child: Padding(
+        key: const ValueKey('audio-delay-gauge'),
+        padding: const EdgeInsets.fromLTRB(Space.s + 20 + Space.m, Space.s, Space.s, Space.s),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          SizedBox(
+            height: 18,
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(end: buffer ?? 0),
+              duration: Motion.move(Motion.standard, Motion.of(context)),
+              builder: (context, b, _) => CustomPaint(painter: _DelayPainter(buffer: b, output: outputMs ?? 0)),
+            ),
+          ),
+          const SizedBox(height: Space.xs),
+          Text(words, style: TypeScale.number(color: Neon.text)),
+          Text(feel, style: const TextStyle(fontSize: TypeScale.label, color: Neon.dim)),
+        ]),
+      ),
+    );
+  }
+}
+
+class _DelayPainter extends CustomPainter {
+  _DelayPainter({required this.buffer, required this.output});
+  final double buffer, output;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    double x(double ms) => (ms / AudioDelayGauge.scaleMs).clamp(0, 1) * size.width;
+    final r = Radius.circular(size.height / 2);
+    final bar = Rect.fromLTWH(0, size.height * 0.25, size.width, size.height * 0.5);
+    canvas.drawRRect(RRect.fromRectAndRadius(bar, r), Paint()..color = Neon.line.withValues(alpha: 0.25));
+    // The feel's stretches, faint, under the values.
+    for (final (from, to, c) in [(0.0, 12.0, Neon.green), (12.0, 30.0, Neon.yellow), (30.0, 100.0, Neon.pink)]) {
+      canvas.drawRect(Rect.fromLTRB(x(from), bar.bottom + 2, x(to), bar.bottom + 4), Paint()..color = c.withValues(alpha: 0.5));
+    }
+    if (output > buffer) {
+      canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(0, bar.top, x(output), bar.bottom), r),
+          Paint()..color = Neon.yellow.withValues(alpha: 0.45));
+    }
+    if (buffer > 0) {
+      canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(0, bar.top, x(buffer), bar.bottom), r),
+          Paint()..color = Neon.green);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DelayPainter old) => old.buffer != buffer || old.output != output;
 }

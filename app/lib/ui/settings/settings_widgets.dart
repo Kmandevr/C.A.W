@@ -1,8 +1,7 @@
-// Settings' building blocks on the control kit: a group's glass card with its More fold (#244), a row that a search can scroll to and flash, and its switch, segmented, choice-field, value-field and action forms (48 dp targets).
+// Settings' building blocks on the control kit: a group's glass card that folds (#244; 2026-12-10), a row that a search can scroll to and flash, and its switch, segmented, choice-field, value-field and action forms (48 dp targets).
 import 'package:flutter/material.dart';
 
 import '../../model/settings.dart';
-import '../glass.dart';
 import '../kit/controls.dart';
 import '../haptics.dart';
 import '../motion.dart';
@@ -13,10 +12,21 @@ import 'settings_registry.dart';
 
 /// The setting a search jumped to: its row scrolls into view and flashes once.
 class SettingsHighlight extends InheritedWidget {
-  const SettingsHighlight({super.key, required this.id, required super.child});
+  const SettingsHighlight({super.key, required this.id, this.flashed, required super.child});
   final String? id;
 
+  /// The ids that have flashed on this visit (the section body's), so a row rebuilt by its group folding and
+  /// opening again doesn't flash twice.
+  final Set<String>? flashed;
+
   static String? of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<SettingsHighlight>()?.id;
+
+  /// Whether [id]'s row should flash now; true once per visit (and every time with no [flashed] to remember it).
+  static bool takeFlash(BuildContext context, String id) {
+    final h = context.getInheritedWidgetOfExactType<SettingsHighlight>();
+    if (h == null || h.id != id) return false;
+    return h.flashed?.add(id) ?? true;
+  }
 
   @override
   bool updateShouldNotify(SettingsHighlight old) => old.id != id;
@@ -41,7 +51,7 @@ class _SettingRowState extends State<SettingRow> with SingleTickerProviderStateM
   void didChangeDependencies() {
     super.didChangeDependencies();
     final id = SettingsHighlight.of(context);
-    if (id == widget.id && _shown != id) {
+    if (id == widget.id && _shown != id && SettingsHighlight.takeFlash(context, id!)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final level = Motion.of(context);
@@ -127,32 +137,41 @@ Widget settingSwitch(String id, bool value, ValueChanged<bool>? onChanged,
 Widget _withBelow(Widget? below, Widget row) =>
     below == null ? row : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [row, below]);
 
-/// A setting with a few choices side by side (the kit's [KitSegmented], 48 dp segments that wrap on a narrow
-/// screen), under its title.
+/// A setting with a few choices (owner, 2026-12-10: "I don't love just clicking buttons for things, drop downs are a
+/// bit better when it has stuff like two to four choices"): the kit's choice field, as wide as its row up to its cap,
+/// its caption the setting's title. Drag it sideways to step through the choices, tap it for the list. Keyed
+/// `choice-<id>`. [below] (a [SettingReveal]) sits under it, inside the row.
 Widget settingChoice<T>(String id, T value, List<(T, String)> choices, ValueChanged<T>? onChanged,
         {String? subtitle, IconData? icon, Widget? below}) =>
-    SettingRow(
-      id: id,
-      child: _withBelow(below, Padding(
-        padding: _rowPad.copyWith(bottom: Space.s),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          KitRow(title: _title(id), subtitle: subtitle ?? _description(id), icon: icon),
-          Padding(
-            padding: EdgeInsets.only(left: icon == null ? 0 : _iconInset),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: KitSegmented<T>(key: ValueKey('choice-$id'), value: value, choices: choices, onChanged: onChanged),
-            ),
-          ),
-        ]),
-      )),
-    );
+    _fieldRow(id, settingChoiceField(ValueKey('choice-$id'), _title(id), value, choices, onChanged),
+        subtitle: subtitle, icon: icon, below: below);
+
+/// A kit choice field over [choices] (drag to step, tap for the list), applied once the gesture ends; a value not among
+/// them shows as a dash. Settings' choices use it instead of a row of buttons (owner, 2026-12-10).
+Widget settingChoiceField<T>(Key key, String label, T? value, List<(T, String)> choices, ValueChanged<T>? onChanged) {
+  final at = choices.indexWhere((c) => c.$1 == value);
+  final missing = at < 0;
+  return KitValueField.choice(
+    key: key,
+    label: label,
+    options: [if (missing) '—', for (final c in choices) c.$2],
+    index: missing ? 0 : at,
+    onChanged: onChanged == null ? null : (_) {},
+    onChangeEnd: onChanged == null
+        ? null
+        : (v) {
+            final i = v.round() - (missing ? 1 : 0);
+            if (i < 0 || i >= choices.length || choices[i].$1 == value) return;
+            onChanged(choices[i].$1);
+          },
+  );
+}
 
 /// A row whose control is a kit value field: the field (its caption the setting's title) beside the icon, the
 /// description under it.
-Widget _fieldRow(String id, Widget field, {String? subtitle, IconData? icon}) => SettingRow(
+Widget _fieldRow(String id, Widget field, {String? subtitle, IconData? icon, Widget? below}) => SettingRow(
       id: id,
-      child: Padding(
+      child: _withBelow(below, Padding(
         padding: _rowPad.copyWith(top: Space.xs, bottom: Space.s),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           if (icon != null) ...[
@@ -168,7 +187,7 @@ Widget _fieldRow(String id, Widget field, {String? subtitle, IconData? icon}) =>
             ]),
           ),
         ]),
-      ),
+      )),
     );
 
 /// A setting with a list of choices (the kit's choice field, owner 2026-12-08: it replaces drop-downs and rows of
@@ -177,30 +196,9 @@ Widget _fieldRow(String id, Widget field, {String? subtitle, IconData? icon}) =>
 /// shows as a dash until another is chosen. The choice is applied once the gesture ends, so a drag across a list of
 /// devices opens only the one it stops on.
 Widget settingDropdown<T>(String id, T? value, List<(T, String)> choices, ValueChanged<T>? onChanged,
-    {String? subtitle, IconData? icon}) {
-  final at = choices.indexWhere((c) => c.$1 == value);
-  final missing = at < 0;
-  final options = [if (missing) '—', for (final c in choices) c.$2];
-  return _fieldRow(
-    id,
-    KitValueField.choice(
-      key: ValueKey('dropdown-$id'),
-      label: _title(id),
-      options: options,
-      index: missing ? 0 : at,
-      onChanged: onChanged == null ? null : (_) {},
-      onChangeEnd: onChanged == null
-          ? null
-          : (v) {
-              final i = v.round() - (missing ? 1 : 0);
-              if (i < 0 || i >= choices.length || choices[i].$1 == value) return;
-              onChanged(choices[i].$1);
-            },
-    ),
-    subtitle: subtitle,
-    icon: icon,
-  );
-}
+        {String? subtitle, IconData? icon}) =>
+    _fieldRow(id, settingChoiceField(ValueKey('dropdown-$id'), _title(id), value, choices, onChanged),
+        subtitle: subtitle, icon: icon);
 
 /// Reads a typed value for a field shown as [show]: the number in it, a percentage back to 0 to 1.
 double? Function(String) _reader(String Function(double) show, double max) => (text) {
@@ -272,6 +270,73 @@ Widget settingSlider(String id, Settings settings,
       icon: icon,
     );
 
+/// A felt amount (owner, 2026-12-10: "some can be sliders"; a volume, a strength, a share): the kit's slider, moved
+/// with [Settings.adjust] while it moves and saved when the gesture ends; a double-tap puts back [reset]. Keyed
+/// `amount-<id>`; its row shows the description under it. Exact numbers take [settingSlider] (a value field).
+Widget settingAmount(String id, Settings settings,
+        {required double value,
+        double min = 0,
+        double max = 1,
+        int? divisions,
+        required String Function(double) show,
+        required void Function(Settings, double) set,
+        double? reset,
+        bool enabled = true,
+        String? subtitle,
+        IconData? icon,
+        String? label,
+        VoidCallback? onEnd}) =>
+    _fieldRow(id, settingAmountField(id, label ?? _title(id), settings,
+            value: value, min: min, max: max, divisions: divisions, show: show, set: set, reset: reset,
+            enabled: enabled, onEnd: onEnd),
+        subtitle: subtitle, icon: icon);
+
+/// [settingAmount]'s slider alone (for a value shown inside another row), keyed `amount-<key>`.
+Widget settingAmountField(String key, String label, Settings settings,
+        {required double value,
+        double min = 0,
+        double max = 1,
+        int? divisions,
+        required String Function(double) show,
+        required void Function(Settings, double) set,
+        double? reset,
+        bool enabled = true,
+        VoidCallback? onEnd}) =>
+    KitSlider(
+      key: ValueKey('amount-$key'),
+      label: label,
+      value: value.clamp(min, max).toDouble(),
+      min: min,
+      max: max,
+      divisions: divisions,
+      format: show,
+      defaultValue: reset,
+      onChanged: enabled ? (v) => settings.adjust((s) => set(s, v)) : null,
+      onChangeEnd: enabled
+          ? (_) {
+              settings.save();
+              onEnd?.call();
+            }
+          : null,
+    );
+
+/// From this width a [SettingPair] sits side by side.
+const double settingPairWidth = 560;
+
+/// Two related small settings in one row where they fit (owner, 2026-12-10: "side-by-side pairs"; the sample rate
+/// with the buffer size, the grid with snapping), one over the other on a narrow page.
+class SettingPair extends StatelessWidget {
+  const SettingPair({super.key, required this.left, required this.right});
+  final Widget left, right;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, box) => box.maxWidth >= settingPairWidth
+            ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(child: left), Expanded(child: right)])
+            : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [left, right]),
+      );
+}
+
 /// [child] when [shown], else nothing, growing and fading in and out through the motion tokens: a control that only
 /// matters for one value of the row above it (the Fixed curve's velocity).
 class SettingReveal extends StatelessWidget {
@@ -329,15 +394,28 @@ Widget settingAction(String id, {String? subtitle, IconData? icon, Color? iconCo
 Widget settingHeading(String text) => Heading(text);
 
 
-/// One group of settings (#244, owner 2026-11-18): a rounded glass card in its section's colour with a small header
-/// (the card's icon and title), its everyday [rows], and a More row that opens the rarer [more] rows in place. A
-/// search result in the fold opens it at once, so the row is there to scroll to and flash. [footer] (a note) sits
-/// under the rows, inside the card.
+/// The settings whose groups' folds are remembered ([Settings.settingsFolds]); a section's page provides it. Without
+/// it (a group built alone) a fold lasts while the group shows.
+class SettingsFoldScope extends InheritedWidget {
+  const SettingsFoldScope({super.key, required this.settings, required super.child});
+  final Settings settings;
+
+  static Settings? of(BuildContext context) => context.getInheritedWidgetOfExactType<SettingsFoldScope>()?.settings;
+
+  @override
+  bool updateShouldNotify(SettingsFoldScope old) => old.settings != settings;
+}
+
+/// One group of settings (#244; owner 2026-12-10: "make things collapsible"): a heading in its section's colour, a
+/// faint line under it, and its rows; the 48 dp heading (the group's icon, its title, and while folded how many settings it holds) folds its
+/// [rows] away and back, through the motion tokens. Folded rows are not built. Whether it is folded is remembered per
+/// group across restarts ([Settings.settingsFolds]); a group marked [SettingsCard.folded] starts folded. A search
+/// result in a folded group opens it for that visit, so the row is there to scroll to and flash (the saved choice
+/// stays). [footer] (a note) sits under the rows, inside the card.
 class SettingsCardView extends StatefulWidget {
-  SettingsCardView({required this.card, required this.rows, this.more = const [], this.footer})
-      : super(key: ValueKey('card-${card.name}'));
+  SettingsCardView({required this.card, required this.rows, this.footer}) : super(key: ValueKey('card-${card.name}'));
   final SettingsCard card;
-  final List<Widget> rows, more;
+  final List<Widget> rows;
   final Widget? footer;
 
   @override
@@ -345,24 +423,28 @@ class SettingsCardView extends StatefulWidget {
 }
 
 class _SettingsCardViewState extends State<SettingsCardView> {
-  bool _open = false;
+  bool? _open;
   String? _seen;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // A search result inside the fold opens it (and keeps it open after).
+    final card = widget.card;
+    _open ??= !(SettingsFoldScope.of(context)?.settingsGroupFolded(card.name, byDefault: card.folded) ?? card.folded);
+    // A search result inside the group opens it.
     final id = SettingsHighlight.of(context);
-    if (id != null && id != _seen) {
-      final e = settingEntry(id);
-      if (e != null && e.card == widget.card && e.more) _open = true;
-    }
+    if (id != null && id != _seen && settingEntry(id)?.card == card) _open = true;
     _seen = id;
   }
 
   void _toggle() {
     Haptics.tap();
-    setState(() => _open = !_open);
+    final open = !(_open ?? true);
+    setState(() => _open = open);
+    final settings = SettingsFoldScope.of(context);
+    if (settings == null) return;
+    settings.settingsFolds[widget.card.name] = !open;
+    settings.save();
   }
 
   @override
@@ -370,71 +452,73 @@ class _SettingsCardViewState extends State<SettingsCardView> {
     final card = widget.card;
     final c = card.section.color;
     final level = Motion.of(context);
-    final more = widget.more;
+    final open = _open ?? true;
+    final count = card.entries.where(settingAvailable).length;
+    // A light group (owner, 2026-12-10: boxed cards per group felt "a bit too sectioned"): a heading that folds, a
+    // faint line under it in the section's colour, and space between groups; no card around the rows.
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: GlassPanel(
-        radius: Radii.l,
-        tint: c,
-        // The rows' ink paints on the card, over its glass.
-        child: Material(type: MaterialType.transparency, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
-            child: Row(children: [
-              Icon(card.icon, size: 15, color: c, shadows: [Shadow(color: c.withValues(alpha: 0.6), blurRadius: 8)]),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(card.title.toUpperCase(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, letterSpacing: 1.3, fontWeight: FontWeight.w700, color: c)),
-              ),
-            ]),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: widget.rows),
-          ),
-          ?widget.footer,
-          if (more.isNotEmpty) ...[
-            AnimatedSize(
-              duration: Motion.move(Motion.panel, level),
-              curve: Curves.easeOutCubic,
-              alignment: Alignment.topCenter,
-              child: AnimatedSwitcher(
-                duration: Motion.fade(Motion.standard, level),
-                child: !_open
-                    ? const SizedBox(width: double.infinity, key: ValueKey('fold-shut'))
-                    : Padding(
-                        key: ValueKey('fold-${card.name}'),
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: more),
-                      ),
-              ),
-            ),
-            InkWell(
-              key: ValueKey('more-${card.name}'),
+      padding: const EdgeInsets.only(top: Space.s, bottom: Space.m),
+      child: Material(type: MaterialType.transparency, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Semantics(
+            button: true,
+            expanded: open,
+            child: InkWell(
+              key: ValueKey('group-${card.name}'),
               onTap: _toggle,
               child: Container(
                 constraints: const BoxConstraints(minHeight: kitTarget),
-                padding: const EdgeInsets.fromLTRB(12, 0, 8, 0),
+                padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
                 child: Row(children: [
+                  Icon(card.icon, size: 15, color: c, shadows: [Shadow(color: c.withValues(alpha: 0.6), blurRadius: 8)]),
+                  const SizedBox(width: 8),
                   Expanded(
-                    child: Text(_open ? 'Less' : 'More (${card.entries.where((e) => e.more && settingAvailable(e)).length})',
-                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.withValues(alpha: 0.9))),
+                    child: Text(card.title.toUpperCase(),
+                        style: TextStyle(fontSize: 11.5, letterSpacing: 1.3, fontWeight: FontWeight.w700, color: c)),
                   ),
+                  // How much is folded away, shown only while folded.
+                  AnimatedSwitcher(
+                    duration: Motion.fade(Motion.standard, level),
+                    child: open || count == 0
+                        ? const SizedBox.shrink()
+                        : Padding(
+                            key: const ValueKey('count'),
+                            padding: const EdgeInsets.only(left: 8),
+                            child: Text(count == 1 ? '1 setting' : '$count settings',
+                                style: TextStyle(fontSize: TypeScale.label, color: Neon.dim)),
+                          ),
+                  ),
+                  const SizedBox(width: 4),
                   AnimatedRotation(
-                    turns: _open ? 0.5 : 0,
+                    turns: open ? 0.5 : 0,
                     duration: Motion.move(Motion.standard, level),
-                    child: Icon(Icons.expand_more, size: 18, color: c),
+                    child: Icon(Icons.expand_more, size: 20, color: c),
                   ),
                 ]),
               ),
             ),
-          ] else
-            const SizedBox(height: 6),
+          ),
+          Container(
+            height: 1,
+            margin: const EdgeInsets.symmetric(horizontal: Space.s),
+            decoration: BoxDecoration(
+                gradient: LinearGradient(colors: [c.withValues(alpha: 0.45), c.withValues(alpha: 0)])),
+          ),
+          AnimatedSize(
+            duration: Motion.move(Motion.panel, level),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: AnimatedSwitcher(
+              duration: Motion.fade(Motion.standard, level),
+              child: !open
+                  ? const SizedBox(width: double.infinity, key: ValueKey('fold-shut'))
+                  : Padding(
+                      key: ValueKey('fold-${card.name}'),
+                      padding: const EdgeInsets.only(top: Space.xs),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [...widget.rows, ?widget.footer]),
+                    ),
+            ),
+          ),
         ])),
-      ),
     );
   }
 }

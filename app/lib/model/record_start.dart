@@ -26,7 +26,7 @@ extension RecordStart on AppState {
     final sel = project.layers.where((l) => l.id == selectedLayerId && !l.isFolder).firstOrNull;
     if (keyboard) {
       if (sel != null && !sel.isAudio) return (layer: sel, audio: false, created: false);
-      // Settings › Editing › New tracks (#244): its instrument (Flagship unless changed), name and colour.
+      // Settings › Arrange › New tracks (#244): its instrument (Flagship unless changed), name and colour.
       final instrument = newMidiTrackInstrument();
       final track = LayerDoc(id: newId('l'), name: newTrackName('MIDI ${project.layers.length + 1}', instrumentId: instrument?.id),
           color: newTrackColor(NewTrackKind.midi), parentId: sel?.parentId,
