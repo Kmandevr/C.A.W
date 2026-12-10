@@ -48,6 +48,10 @@ thread_local std::chrono::steady_clock::time_point tBudgetEnd;
 
 #ifdef _WIN32
 constexpr const char* kHostName = "caw_plugin_host.exe";
+#elif defined(__ANDROID__)
+// Android extracts only lib*.so files from the APK into the native library folder beside libcaw.so, and that folder is
+// the one an app targeting API 29+ may exec from (engine/CMakeLists.txt packs the host under this name).
+constexpr const char* kHostName = "libcaw_plugin_host.so";
 #else
 constexpr const char* kHostName = "caw_plugin_host";
 #endif
@@ -193,8 +197,8 @@ std::string usableHost(ModuleLoadError* code, std::string* error, const char* wh
     std::error_code ec;
     if (hostPath.empty() || !std::filesystem::is_regular_file(utf8Path(hostPath), ec)) {
         *code = ModuleLoadError::IsolationUnavailable;
-        *error = std::string("Isolated native execution is not available: the isolated host program (caw_plugin_host) "
-                             "is missing beside the engine; choose Trusted explicitly or keep the ") + what + " Blocked.";
+        *error = std::string("Isolated native execution is not available: the isolated host program (") + kHostName +
+                 ") is missing beside the engine; choose Trusted explicitly or keep the " + what + " Blocked.";
         return {};
     }
     std::string why;

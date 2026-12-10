@@ -97,6 +97,17 @@ android {
         }
     }
 
+    // The isolated plug-in host (engine/CMakeLists.txt, CAW_ISOLATED_HOST): an executable the engine starts for
+    // Isolated components and plug-ins, packed as lib/<abi>/libcaw_plugin_host.so because only lib*.so files are
+    // extracted into the native library folder, the one place an app may exec from (docs/decisions.md, 2026-12-10).
+    // The engine's CMake build copies it into this folder per build type; the jniLibs merge waits for that build.
+    val pluginHostJniLibs = layout.buildDirectory.dir("caw-plugin-host").get().asFile
+    buildTypes.configureEach {
+        val dir = File(pluginHostJniLibs, name)
+        externalNativeBuild { cmake { arguments += "-DCAW_ANDROID_JNILIBS=${dir.invariantSeparatorsPath}" } }
+        sourceSets.maybeCreate(name).jniLibs.srcDir(dir)
+    }
+
     // The on-device C++ compiler, when CI packaged it (engine/compiler/package-android.sh): the library and its
     // offline data. Without it the app works and says the compiler isn't in this build.
     val compilerPackage = System.getenv("CAW_COMPILER_PACKAGE")
@@ -138,6 +149,12 @@ android {
             signingConfig = signingConfigs.findByName("caw") ?: signingConfigs.getByName("debug")
         }
     }
+}
+
+// A variant's jniLibs merge runs after its engine build, which writes libcaw_plugin_host.so (above) into its folders.
+tasks.configureEach {
+    val variant = Regex("merge(\\w+)JniLibFolders").matchEntire(name)?.groupValues?.get(1) ?: return@configureEach
+    dependsOn(tasks.matching { it.name == "externalNativeBuild$variant" })
 }
 
 kotlin {

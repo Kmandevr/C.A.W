@@ -13,7 +13,7 @@ import 'atomic_file.dart';
 class NativeTrustStore {
   NativeTrustStore(this.file);
 
-  /// App-private JSON: {"authored": {id: [source fingerprint, ...]}, "choices": {id: {fingerprint: "trusted"|"blocked"}},
+  /// App-private JSON: {"authored": {id: [source fingerprint, ...]}, "choices": {id: {fingerprint: "trusted"|"isolated"|"blocked"}},
   /// "scan": 1, "legacy": {id: [library SHA-256, ...]}}. "scan" marks a store written by 1.0.7 or later (the
   /// pre-load scan); "legacy" holds the exact builds the user trusted before it, which load with legacy grace.
   final File file;
@@ -50,8 +50,7 @@ class NativeTrustStore {
         if (id is! String || map is! Map) return;
         _choices[id] = {
           for (final e in map.entries)
-            if (e.key is String && (e.value == 'trusted' || e.value == 'blocked'))
-              e.key as String: e.value == 'trusted' ? NativeComponentTrust.trusted : NativeComponentTrust.blocked,
+            if (e.key is String && _trustNames.containsKey(e.value)) e.key as String: _trustNames[e.value]!,
         };
       });
     } on FormatException {
@@ -60,6 +59,9 @@ class NativeTrustStore {
       // As damaged.
     }
   }
+
+  // The stored names of the choices: each NativeComponentTrust's own name.
+  static final _trustNames = {for (final t in NativeComponentTrust.values) t.name: t};
 
   static final _sha = RegExp(r'^[0-9a-f]{64}$');
   static bool _isSha256(String s) => _sha.hasMatch(s);
@@ -70,7 +72,7 @@ class NativeTrustStore {
       'authored': {for (final e in _authored.entries) e.key: e.value.toList()},
       'choices': {
         for (final e in _choices.entries)
-          e.key: {for (final c in e.value.entries) c.key: c.value == NativeComponentTrust.trusted ? 'trusted' : 'blocked'},
+          e.key: {for (final c in e.value.entries) c.key: c.value.name},
       },
       if (!_needsLegacyMigration) 'scan': _scanFormat,
       if (_legacy.isNotEmpty) 'legacy': {for (final e in _legacy.entries) e.key: e.value.toList()},
@@ -114,7 +116,6 @@ class NativeTrustStore {
   /// The user's answer to the prompt. Trusting someone's sources and then editing them makes the edits the
   /// user's own (markAuthored), so they don't ask again.
   void remember(String componentId, String fingerprint, NativeComponentTrust trust) {
-    if (trust == NativeComponentTrust.isolated) throw ArgumentError('Isolated is not available yet');
     _choices.putIfAbsent(componentId, () => {})[fingerprint] = trust;
     // Only a choice that takes trust away: a Block. Trusting (again) never withholds, or a withhold landing after the
     // reload it triggers would mark the fresh entry withdrawn.

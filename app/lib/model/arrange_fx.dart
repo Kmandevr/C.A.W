@@ -580,13 +580,12 @@ extension ArrangeFx on AppState {
     return layer.clips.length > before;
   }
 
-  /// The user's Trust or Block for a project C++ component waiting for one: remembered for this exact code, then
-  /// the project's components are prepared again (a trusted one builds and starts playing).
-  Future<void> decideNativeTrust(CppComponentDoc component, {required bool trust}) async {
+  /// The user's Isolated, Trusted or Blocked for a project C++ component waiting for one: remembered for this exact
+  /// code, then the project's components are prepared again (an Isolated or Trusted one builds and starts playing).
+  Future<void> decideNativeTrust(CppComponentDoc component, {required NativeComponentTrust trust}) async {
     final manager = nativeComponents;
     if (manager == null) return;
-    manager.trust.remember(component.componentId, NativeTrustStore.sourceFingerprint(component),
-        trust ? NativeComponentTrust.trusted : NativeComponentTrust.blocked);
+    manager.trust.remember(component.componentId, NativeTrustStore.sourceFingerprint(component), trust);
     await manager.trust.save();
     await prepareNativeComponents();
   }

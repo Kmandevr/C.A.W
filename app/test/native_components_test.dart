@@ -196,6 +196,29 @@ void main() {
     expect(manager.exportable(project), {'org.me.delay'});
   });
 
+  test('an Isolated choice loads the component Isolated; changing it to Trusted loads it again', () async {
+    final trusts = <NativeComponentTrust>[];
+    final m = NativeComponentManager(trust: trust, cacheFile: manager.cacheFile, build: manager.build,
+        load: ({required artifactPath, required expectedComponentId, required trust, bool reload = false, String? legacyGraceSha256}) async {
+      trusts.add(trust);
+      return NativeComponentLoadResult(ok: true, componentId: expectedComponentId);
+    });
+    final theirs = component('fuzz', 'int b;');
+    final fp = NativeTrustStore.sourceFingerprint(theirs);
+    final project = ProjectDoc(id: 'p', name: 'P', bpm: 120, cppComponents: [theirs]);
+    trust.remember('org.me.fuzz', fp, NativeComponentTrust.isolated);
+    expect((await m.prepare(project)).loaded, ['org.me.fuzz']);
+    expect(trusts, [NativeComponentTrust.isolated]);
+    expect(m.exportable(project), {'org.me.fuzz'}, reason: 'the engine lends Isolated components to exports (API 58)');
+    await m.prepare(project);
+    expect(trusts, hasLength(1), reason: 'loaded under the trust it has: not again');
+    trust.remember('org.me.fuzz', fp, NativeComponentTrust.trusted);
+    expect(m.exportable(project), isEmpty, reason: 'loaded Isolated, now Trusted: not what the engine has');
+    await m.prepare(project);
+    expect(trusts, [NativeComponentTrust.isolated, NativeComponentTrust.trusted]);
+    expect(m.exportable(project), {'org.me.fuzz'});
+  });
+
   test('an unchanged component reuses its build; an edit rebuilds and reloads', () async {
     final mine = component('delay', 'int a;');
     trust.markAuthored(mine);

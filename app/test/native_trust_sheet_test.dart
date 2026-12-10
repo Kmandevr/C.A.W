@@ -96,16 +96,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(CapabilityText.all['internet']!.why), findsNothing);
 
-    // Isolated is there but can't be chosen yet; Trusted and Blocked can.
-    expect(tester.widget<OutlinedButton>(find.byKey(const ValueKey('trust-isolated'))).onPressed, isNull);
+    // All three can be chosen.
+    expect(tester.widget<OutlinedButton>(find.byKey(const ValueKey('trust-isolated'))).onPressed, isNotNull);
     expect(find.byKey(const ValueKey('trust-trusted')), findsOneWidget);
     expect(find.byKey(const ValueKey('trust-blocked')), findsOneWidget);
     expect(find.byKey(const ValueKey('trust-grace')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Trusted and Blocked return the choice', (tester) async {
-    for (final (key, want) in [('trust-trusted', NativeComponentTrust.trusted), ('trust-blocked', NativeComponentTrust.blocked)]) {
+  testWidgets('Isolated, Trusted and Blocked return the choice', (tester) async {
+    for (final (key, want) in [
+      ('trust-isolated', NativeComponentTrust.isolated),
+      ('trust-trusted', NativeComponentTrust.trusted),
+      ('trust-blocked', NativeComponentTrust.blocked),
+    ]) {
       NativeComponentTrust? picked;
       await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) => TextButton(
         onPressed: () async => picked = await showNativeTrustSheet(context, name: 'X'),
@@ -128,6 +132,8 @@ void main() {
       'findings': [_finding('internet', blocks: true), _finding('start_programs', blocks: true)],
     }));
     expect(find.byKey(const ValueKey('trust-trusted')), findsNothing);
+    // Isolated is scanned as Trusted is, so a blocked scan can't run Isolated either.
+    expect(tester.widget<OutlinedButton>(find.byKey(const ValueKey('trust-isolated'))).onPressed, isNull);
     expect(find.byKey(const ValueKey('trust-blocked')), findsOneWidget);
     expect(find.text('Blocked: it uses Internet and Start programs without declaring them.'), findsOneWidget);
     expect(find.byKey(const ValueKey('trust-row-internet')), findsOneWidget);

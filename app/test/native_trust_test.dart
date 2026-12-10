@@ -61,6 +61,23 @@ void main() {
     expect(again.decide('org.alex.fuzz', fingerprint), isNull);
   });
 
+  test('an Isolated choice is remembered for its exact code and survives a restart', () async {
+    final dir = await Directory.systemTemp.createTemp('caw-trust');
+    addTearDown(() => dir.delete(recursive: true));
+    final store = NativeTrustStore(File('${dir.path}/trust.json'));
+    await store.load();
+    final shared = CppComponentDoc(id: 'b', name: 'Fuzz', componentId: 'org.alex.fuzz', files: {'src/f.cpp': 'int y;'});
+    final fingerprint = NativeTrustStore.sourceFingerprint(shared);
+    var revoked = 0;
+    store.onRevoked = (_) => revoked++;
+    store.remember('org.alex.fuzz', fingerprint, NativeComponentTrust.isolated);
+    expect(revoked, 0, reason: 'Isolated takes no trust away');
+    await store.save();
+    final again = NativeTrustStore(File('${dir.path}/trust.json'));
+    await again.load();
+    expect(again.decide('org.alex.fuzz', fingerprint), NativeComponentTrust.isolated);
+  });
+
   test('a store from before 1.0.7 (no "scan" marker) is migrated once; a new store never grants grace', () async {
     final dir = await Directory.systemTemp.createTemp('caw-trust-legacy');
     addTearDown(() => dir.delete(recursive: true));

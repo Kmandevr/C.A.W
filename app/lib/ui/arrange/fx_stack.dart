@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../engine/component_info.dart';
+import '../../engine/engine.dart' show NativeComponentTrust;
 import '../../model/app_state.dart';
 import '../../model/arrange_fx.dart';
 import '../../model/cpp_workbench.dart';
@@ -613,7 +614,7 @@ class _NativeEffectCard extends StatelessWidget {
       case NativeEffectState.needsTrust:
         return note('Native code from ‘${state.project.name}’', buttons: [
           if (cpp != null) TextButton(onPressed: () => askNativeTrust(context, state, cpp), child: const Text('Trust')),
-          if (cpp != null) TextButton(onPressed: () => state.decideNativeTrust(cpp, trust: false),
+          if (cpp != null) TextButton(onPressed: () => state.decideNativeTrust(cpp, trust: NativeComponentTrust.blocked),
             style: TextButton.styleFrom(foregroundColor: Neon.pink), child: const Text('Block')),
         ]);
       case NativeEffectState.blocked:

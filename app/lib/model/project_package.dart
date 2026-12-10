@@ -506,8 +506,8 @@ extension ProjectPackaging on AppState {
       if (c != null && NativeTrustStore.sourceFingerprint(c) == fingerprint && manager != null) {
         final key = NativeComponentManager.importedLibraryKey(sha);
         final choice = manager.trust.decide(component, key) ?? await askBinaryTrust?.call(binary);
-        if (choice == NativeComponentTrust.trusted) {
-          await manager.adoptImportedBuild(component, fingerprint, file, sha);
+        if (choice == NativeComponentTrust.trusted || choice == NativeComponentTrust.isolated) {
+          await manager.adoptImportedBuild(component, fingerprint, file, sha, choice: choice!);
           result.binaries.add(binary);
           use = true;
         } else if (choice == NativeComponentTrust.blocked) {

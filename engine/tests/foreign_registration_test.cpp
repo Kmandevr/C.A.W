@@ -246,7 +246,9 @@ TEST(foreign_registration_plays_in_a_project_naming_its_id) {
 }
 
 // API 57: the plug-in loader's C API. Without plug-in hosting (CAW_PLUGIN_HOSTING) every call answers that it is
-// unavailable; with it, the trust is checked before the file is read (the loader's own tests: plugin_loader_test.cpp).
+// unavailable; with it, the trust is checked before the file is read (the loader's own tests: plugin_loader_test.cpp),
+// and Isolated is unavailable only in a build without the isolated host (CAW_ISOLATED_HOST, on by default: then a
+// missing file fails as a file, never as "Isolated is not part of this build").
 TEST(plugin_c_api_answers_unavailable_without_hosting_and_checks_the_trust_first) {
     CawEngine* e = caw_engine_create(48000);
     CHECK(e != nullptr);
@@ -262,7 +264,12 @@ TEST(plugin_c_api_answers_unavailable_without_hosting_and_checks_the_trust_first
     const std::string unload = take(caw_engine_unload_plugin(e, "/no/such.clap"));
 #if CAW_PLUGIN_LOADER
     CHECK(blocked.find("\"errorCode\":1") != std::string::npos);
+#if CAW_ISOLATED_HOST
+    CHECK(isolated.find("\"errorCode\":4,") != std::string::npos);  // LoadFailed: the file itself
+    CHECK(isolated.find("could not read the plug-in") != std::string::npos);
+#else
     CHECK(isolated.find("\"errorCode\":2") != std::string::npos);
+#endif
     CHECK(unload.find("\"errorCode\":15") != std::string::npos);
     CHECK_EQ(caw_engine_plugin_idle(e), 0);
 #else

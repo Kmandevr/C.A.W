@@ -67,13 +67,16 @@ void main() {
     expect(listed.where((c) => c.id == 'org.caw.tests.blocked'), isEmpty);
     expect(listed.every((c) => c.builtin), isTrue);
 
+    // Isolated is a real choice (the engine is built with its host, caw_plugin_host, beside it): a missing file
+    // passes the trust gate and fails at the pre-load scan's read, never as "Isolated is not available".
     final isolated = await engine.loadNativeComponent(
       artifactPath: '/not/opened/while/isolated.so',
       expectedComponentId: 'org.caw.tests.isolated',
       trust: NativeComponentTrust.isolated,
     );
     expect(isolated.ok, isFalse);
-    expect(isolated.error, contains('Isolated'), reason: 'Isolated result: ${isolated.error}');
+    expect(isolated.errorCode, isNot(2), reason: 'Isolated must be available: ${isolated.error}');  // IsolationUnavailable
+    expect(isolated.error, contains('could not read the file'), reason: 'Isolated result: ${isolated.error}');
 
     final pending = engine.loadNativeComponent(
       artifactPath: '/not/opened/while/dispose-is-pending.so',
@@ -84,6 +87,32 @@ void main() {
     final afterDisposeRequest = await pending;
     expect(afterDisposeRequest.ok, isFalse);
     expect(afterDisposeRequest.error, contains('blocked'), reason: 'Disposed-engine result: ${afterDisposeRequest.error}');
+  }, skip: skip);
+
+  test('plug-in hosting is in the engine: a plug-in file loads only under an explicit trust, Isolated included', () async {
+    final engine = Engine.create();
+    final blocked = await engine.loadPlugin('/not/opened/while/blocked.clap',
+        format: PluginFormat.clap, trust: NativeComponentTrust.blocked);
+    expect(blocked.ok, isFalse);
+    expect(blocked.errorCode, 1, reason: 'CAW_PLUGIN_ERROR_BLOCKED: ${blocked.error}');
+    for (final format in PluginFormat.values) {
+      for (final trust in [NativeComponentTrust.isolated, NativeComponentTrust.trusted]) {
+        final path = format == PluginFormat.clap ? '/not/there/missing.clap' : '/not/there/missing.vst3';
+        final r = await engine.loadPlugin(path, format: format, trust: trust);
+        expect(r.ok, isFalse);
+        expect(r.plugins, isEmpty);
+        // Not "built without plug-in hosting" (12) nor "Isolated unavailable" (2): the file itself fails (4).
+        expect(r.errorCode, 4, reason: '${format.name} ${trust.name}: ${r.error}');
+        expect(r.error, contains('could not read the plug-in'));
+      }
+    }
+    expect(await engine.pluginIdle(), 0, reason: 'no plug-ins loaded: nothing changed (-1 would be no hosting)');
+    final unloaded = await engine.unloadPlugin('/not/there/missing.clap');
+    expect(unloaded['ok'], isFalse);
+    expect(unloaded['errorCode'], 15, reason: 'CAW_PLUGIN_ERROR_NOT_LOADED: $unloaded');
+    final scan = await engine.scanPlugin('/not/there/missing.clap', format: PluginFormat.clap);
+    expect(scan.ok, isFalse);
+    engine.dispose();
   }, skip: skip);
 
   test('a project cannot use a native component before an explicit trust load', () async {

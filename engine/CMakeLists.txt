@@ -12,9 +12,9 @@ option(CAW_TOOLS "Build the caw CLI and the tests" ON)
 option(CAW_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(CAW_TSAN "Build with ThreadSanitizer (Clang; the mix pool's stress test, engine.yml)" OFF)
 option(CAW_CLAP "Build the CLAP export tests: example plug-ins and a test host (fetches the CLAP headers)" OFF)
-option(CAW_PLUGIN_HOSTING "Build the host-side CLAP and VST3 adapters (src/hosting/) and the plug-in loader that wires them into caw_core and the C API (fetches the CLAP headers; the VST3 half needs CAW_VST3) and, with CAW_CLAP or CAW_VST3, their tests" OFF)
+option(CAW_PLUGIN_HOSTING "Build the host-side CLAP and VST3 adapters (src/hosting/) and the plug-in loader that wires them into caw_core and the C API (fetches the CLAP and VST3 interface headers, both MIT) and, with CAW_CLAP or CAW_VST3, their tests; on in the app (owner, 2026-12-10: what is built is usable)" ON)
 option(CAW_VST3 "Build the VST3 export tests: example plug-ins and a test host (fetches the VST3 interface headers)" OFF)
-option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host) and the loader's Isolated trust level that runs C.A.W components in it, and with CAW_PLUGIN_HOSTING CLAP and VST3 plug-ins too (off in release builds)" OFF)
+option(CAW_ISOLATED_HOST "Build the isolated plug-in host (caw_plugin_host, beside libcaw) and the loader's Isolated trust level that runs C.A.W components in it, and with CAW_PLUGIN_HOSTING CLAP and VST3 plug-ins too; on in the app (owner, 2026-12-10)" ON)
 get_filename_component(CAW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
 # Public source-level C++ SDK. Internal engine headers stay private to engine targets.
@@ -254,6 +254,22 @@ if(CAW_ISOLATED_HOST)
   target_include_directories(caw_plugin_host PRIVATE src)
   target_compile_options(caw_plugin_host PRIVATE ${CAW_FLAGS})
   target_link_libraries(caw_plugin_host PRIVATE caw_core)
+  if(ANDROID)
+    # Android packs and extracts only lib*.so from an APK's lib/<abi>/ into the app's native library folder, the one
+    # place an app targeting API 29+ may exec a file from (docs/decisions.md, 2026-12-10). The host is named
+    # libcaw_plugin_host.so there (isolated_module.cpp) and copied into CAW_ANDROID_JNILIBS/<abi>/, a jniLibs folder
+    # the app's Gradle build adds (app/android/app/build.gradle.kts).
+    set_target_properties(caw_plugin_host PROPERTIES OUTPUT_NAME caw_plugin_host_exe)
+    if(CAW_ANDROID_JNILIBS)
+      # An output of its own (not a post-build step), so a copy deleted by a clean comes back without a relink.
+      set(_caw_host_packed "${CAW_ANDROID_JNILIBS}/${ANDROID_ABI}/libcaw_plugin_host.so")
+      add_custom_command(OUTPUT "${_caw_host_packed}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CAW_ANDROID_JNILIBS}/${ANDROID_ABI}"
+        COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:caw_plugin_host>" "${_caw_host_packed}"
+        DEPENDS caw_plugin_host VERBATIM)
+      add_custom_target(caw_plugin_host_packed ALL DEPENDS "${_caw_host_packed}")
+    endif()
+  endif()
 endif()
 target_sources(caw_core PRIVATE src/component_profile.cpp src/component_bench.cpp)  # the plug-in benchmark (#197)
 target_sources(caw_core PRIVATE src/sample_pack.cpp)  # the sample-pack maker (#164)
@@ -353,6 +369,13 @@ else()
   target_include_directories(caw_engine PRIVATE src)
 endif()
 target_link_libraries(caw_engine PRIVATE caw_core)
+if(CAW_ISOLATED_HOST)
+  # Building the app's library builds the host its Isolated trust level starts (the app builds only caw_engine).
+  add_dependencies(caw_engine caw_plugin_host)
+  if(TARGET caw_plugin_host_packed)
+    add_dependencies(caw_engine caw_plugin_host_packed)
+  endif()
+endif()
 # API 48: the MIDI-out sender, one platform file each (WinMM and its thread; Android's JNI for MidiOutput.kt; none).
 if(WIN32)
   set(CAW_MIDI_OUT platform/midi_out_windows.cpp)
@@ -782,16 +805,15 @@ if(CAW_PLUGIN_HOSTING)
   elseif(CAW_TOOLS)
     message(STATUS "CAW_PLUGIN_HOSTING without CAW_CLAP: the adapter builds, its tests need CAW_CLAP=ON")
   endif()
-  # The VST3 half (docs/engine.md, "CLAP and VST3 plug-in hosting"): only with the VST3 interface headers, which
-  # CAW_VST3 fetches (cmake/CAWVst3.cmake: pluginterfaces alone, MIT). Its tests load the .vst3 bundles CAW_VST3 builds.
-  if(CAW_VST3)
-    include(cmake/CAWVst3.cmake)
-    caw_fetch_vst3()
-    target_sources(caw_plugin_hosting PRIVATE src/hosting/vst3_plugin.cpp src/hosting/vst3_processor.cpp
-      src/hosting/vst3_host_objects.cpp src/hosting/vst3_iids.cpp)
-    target_link_libraries(caw_plugin_hosting PRIVATE caw_vst3_sdk)
-    target_compile_definitions(caw_plugin_hosting PUBLIC CAW_PLUGIN_HOSTING_VST3=1)
-    if(CAW_TOOLS)
+  # The VST3 half (docs/engine.md, "CLAP and VST3 plug-in hosting"), always with the CLAP one: the VST3 interface
+  # headers (cmake/CAWVst3.cmake: pluginterfaces alone, MIT). Its tests load the .vst3 bundles CAW_VST3 builds.
+  include(cmake/CAWVst3.cmake)
+  caw_fetch_vst3()
+  target_sources(caw_plugin_hosting PRIVATE src/hosting/vst3_plugin.cpp src/hosting/vst3_processor.cpp
+    src/hosting/vst3_host_objects.cpp src/hosting/vst3_iids.cpp)
+  target_link_libraries(caw_plugin_hosting PRIVATE caw_vst3_sdk)
+  target_compile_definitions(caw_plugin_hosting PUBLIC CAW_PLUGIN_HOSTING_VST3=1)
+  if(CAW_VST3 AND CAW_TOOLS)
       # A raw VST3 module (pluginterfaces alone): a separate controller over IConnectionPoint, IMidiMapping, a
       # process that turns flush-to-zero on, and switches for a failing entry and a missing factory.
       add_library(caw_vst3_hosting_fixture MODULE tests/vst3_hosting_fixture.cpp src/hosting/vst3_iids.cpp)
@@ -823,7 +845,6 @@ if(CAW_PLUGIN_HOSTING)
           RUNTIME_OUTPUT_DIRECTORY_${_upper} "${_caw_fixture_dir}")
       endforeach()
       set(CAW_VST3_HOSTING_TESTS ON)
-    endif()
   endif()
 endif()
 # VST3 export (docs/native-module-sdk.md): the same plug-ins as .vst3 bundles, and a host test.
