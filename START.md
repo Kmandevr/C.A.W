@@ -1,12 +1,12 @@
 # C.A.W start file for chat agents
 
-Generated from `0c075d5ca99b7b74fae7cff58fcca339d14f5e65` on the default branch at 2026-12-10T01:38:18Z by `scripts/agent-context.js`. Don't edit it; edit the files it bundles.
+Generated from `6622490d6f7c715786052398a42dfa694edadf64` on the default branch at 2026-12-10T14:01:47Z by `scripts/agent-context.js`. Don't edit it; edit the files it bundles.
 
 Read this whole file before doing anything else. It replaces separately reading `AGENTS.md`, `CLAUDE.md`, `docs/roadmap.md` and `.claude/rules/*.md`.
 
 ## Before you start: confirm in your first reply
 
-1. The commit this file was generated from (`0c075d5`).
+1. The commit this file was generated from (`6622490`).
 2. The task issue number and your branch (`gpt/<issue>-<short-name>`).
 3. The progress comment's next action, or "new task" if there is none yet.
 4. Which area rules below apply to the files you will touch.
@@ -294,7 +294,7 @@ paths:
 - Android debug APKs are signed with one fixed keystore kept in repository secrets, so each build installs over the last. Never commit a keystore.
 - Start each file with a one-line `#` comment saying what it is for (the repo map reads it).
 - The *Dart tests (N/4)* jobs split the files by `app/test/test_times.json` (`scripts/dart-test-shard.js`); after adding or growing heavy test files, re-measure with a full local `flutter test --file-reporter json:<report>` and `node scripts/dart-test-times.js <report>`.
-- A failed *Dart tests (N/4)* or engine test job names each failing test in its summary and annotations (`scripts/dart-test-summary.js`, `scripts/ctest-summary.js`); for the full output download the job log (`get_job_logs` without content, then the URL) and search for `❌` (Dart) or `FAIL ` (engine). A failure gets one re-run, and only after the test passes locally alone and with its file (known timing-sensitive: the startup reveal, Arrange's focus double tap).
+- A failed *Dart tests (N/4)* or engine test job names each failing test in its summary and annotations (`scripts/dart-test-summary.js`, `scripts/ctest-summary.js`); for the full output download the job log (`get_job_logs` without content, then the URL) and search for `❌` (Dart) or `FAIL ` (engine). A failure gets one re-run, and only after the test passes locally alone and with its file (known timing-sensitive: Arrange's focus double tap; the startup reveal's was real work landing a frame after its last pump, fixed 2026-12-10).
 - `flutter analyze && flutter test` skips the tests when analyze finds anything: check that the tests ran.
 - Before any `apt-get update`, drop the runner's `packages.microsoft.com` source (its mirror has answered 403 and failed the whole job; everything the workflows install is in Ubuntu's archive): `sudo find /etc/apt/sources.list.d -type f -exec grep -l 'packages.microsoft.com' {} + | xargs -r sudo rm -f || true`. The `|| true` matters: steps run under `pipefail`, and `grep -l` exits 1 when no file matches.
 - A change a user would notice adds one `changes/<name>.md` file (`changes/README.md`), never a line in `CHANGELOG.md`. The version pull request (it bumps `app/pubspec.yaml`, `lib/version.dart` and the four version goldens) runs `node scripts/changelog-join.js <version> <date> --summary "<line>"` first, which writes the entry into both CHANGELOG copies and deletes the joined files; the release job then reads that entry (`scripts/changelog-notes.js`).
