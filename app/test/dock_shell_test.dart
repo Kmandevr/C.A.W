@@ -338,48 +338,46 @@ void main() {
     s.dispose();
   }, skip: skip);
 
-  testWidgets('the transport tempo: tap to type it, long-press for the tap pad (#19)', (tester) async {
+  testWidgets('the tempo chip opens Tempo and timing: type the tempo, tap it, T taps (#19)', (tester) async {
     final s = await startState(tester);
     await pumpGolden(tester, Shell(state: s), goldenSizes['phone']!);
     // Tap tempo reads the state's clock; a fake one makes the gaps exact whatever the machine's load.
     var clock = DateTime(2026);
     s.tapClock = () => clock;
     void wait(int ms) => clock = clock.add(Duration(milliseconds: ms));
-    // The T key runs the same tap tempo as the pad: two taps 0.5 s apart are 120 BPM.
+    // The T key runs the same tap tempo as the panel's Tap: two taps 0.5 s apart are 120 BPM.
     await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
     wait(500);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
     await tester.pump();
     expect(s.project.bpm, 120);
-    await tester.tap(find.byKey(const ValueKey('transport-bpm')));
+    await tester.tap(find.byKey(const ValueKey('transport-tempo')));
+    await tester.pumpAndSettle();
+    // On a phone the panel is a bottom sheet, within thumb reach.
+    expect(find.ancestor(of: find.byKey(const ValueKey('tempo-panel')), matching: find.byType(BottomSheet)), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('tempo-bpm')));
+    await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 20));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '128');
-    await tester.tap(find.text('Set'));
+    await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     expect(s.project.bpm, 128);
-    expect(find.text('128 BPM'), findsOneWidget);
-    await tester.longPress(find.byKey(const ValueKey('transport-bpm')));
-    await tester.pumpAndSettle();
-    expect(find.text('Tap tempo'), findsOneWidget);
-    // On a phone the pad is a bottom sheet, within thumb reach.
-    expect(find.ancestor(of: find.byKey(const ValueKey('tap-pad')), matching: find.byType(BottomSheet)), findsOneWidget);
-    // Over two seconds since the T taps, so the pad starts a new measurement: 0.4 s apart is 150 BPM.
+    // Over two seconds since the T taps, so Tap starts a new measurement: 0.4 s apart is 150 BPM.
     wait(2500);
-    await tester.tap(find.byKey(const ValueKey('tap-pad')));
+    await tester.tap(find.byKey(const ValueKey('tempo-tap')));
     wait(400);
-    await tester.tap(find.byKey(const ValueKey('tap-pad')));
+    await tester.tap(find.byKey(const ValueKey('tempo-tap')));
     await tester.pump();
     expect(s.project.bpm, 150);
-    // On a keyboard, T taps on the open pad too (it is outside the key router): 0.75 s apart is 80 BPM.
+    // On a keyboard, T taps in the open panel too (it is outside the key router): 0.75 s apart is 80 BPM.
     wait(2500);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
     wait(750);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
     await tester.pump();
     expect(s.project.bpm, 80);
-    await tester.tap(find.text('Done'));
-    await tester.pumpAndSettle();
-    expect(find.text('Tap tempo'), findsNothing);
+    await tester.pump(const Duration(seconds: 3)); // the tap series ends
+    expect(find.text('80 BPM 4/4'), findsOneWidget, reason: 'the chip follows');
     s.dispose();
   }, skip: skip);
 

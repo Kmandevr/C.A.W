@@ -1,5 +1,5 @@
 // The frame's pieces: the section bar (phone portrait), the rail (landscape, tablet, desktop), the bottom transport
-// (play, stop, record, undo; drag to scrub) and the slim top status row.
+// (play, stop, record, undo; drag to scrub; 48 dp targets) and the slim top status row.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -224,8 +224,11 @@ class SectionRail extends StatelessWidget {
 /// so Play and Record sit under the left thumb.
 List<Widget> handed(bool leftHanded, List<Widget> children) => leftHanded ? children.reversed.toList() : children;
 
-/// Play, stop, record and undo within thumb reach, with Automate and the on-screen keys (which slide up above it).
-/// A sideways drag on it scrubs the playhead (one bar per 48 px).
+/// Play, stop, record and undo within thumb reach (the control kit's transport, owner 2026-12-08: every target
+/// 48 dp). A sideways drag on it scrubs the playhead (one bar per 48 px). Narrower than [wideTransport] (a phone in
+/// portrait): undo, redo, the position, the keys, Stop, Play and Record; Stop when stopped goes back to the start (a
+/// double tap: the project start) and Automate is in Record's long-press menu. Wider (a phone in landscape): undo,
+/// redo, ⏮, Stop, Play, Record and Automate, the position and [extras], and the keys at the end.
 class BottomTransport extends StatefulWidget {
   const BottomTransport({super.key, required this.state, this.midi, this.automation, this.compact = false,
       this.extras = const [], this.inset = EdgeInsets.zero});
@@ -244,6 +247,9 @@ class BottomTransport extends StatefulWidget {
   /// The Automate button's writer (AutomationWriter.current when omitted).
   final AutomationWriter? automation;
 
+  /// From this width the bar has room for ⏮ and Automate (the kit mockup's 600 px).
+  static const double wideTransport = 600;
+
   @override
   State<BottomTransport> createState() => _BottomTransportState();
 }
@@ -255,6 +261,7 @@ class _BottomTransportState extends State<BottomTransport> {
   AppState get s => widget.state;
 
   static const _pxPerBar = 48.0;
+  static const _target = BoxConstraints.tightFor(width: 48, height: 48);
 
   void _start(DragStartDetails _) {
     _scrubFrom = s.playheadStep;
@@ -287,103 +294,110 @@ class _BottomTransportState extends State<BottomTransport> {
     setState(() {});
   }
 
+  Widget _position(LiveMidi? midi) => LiveIsland(child: Center(
+        // A live island (widgets.dart): the position changes about 30 times a second while playing.
+        child: _scrubAt != null
+            ? Text('→ ${(_scrubAt! ~/ s.project.stepsPerBar) + 1}.1', maxLines: 1, softWrap: false,
+                style: Neon.code(size: 13, color: Neon.blue))
+            : ValueListenableBuilder<int>(
+                valueListenable: s.tick,
+                builder: (context, _, _) => Text(midi != null && midi.countInLeft > 0 ? 'Count ${midi.countInLeft}' : _positionText(),
+                    maxLines: 1, softWrap: false, style: Neon.code(size: 13, color: s.meters.playing ? Neon.text : Neon.dim)),
+              ),
+      ));
+
   @override
   Widget build(BuildContext context) {
     final playing = s.transportOn;
-    final p = s.project;
-    final small = BoxConstraints(minWidth: 40, minHeight: 40);
-    final narrow = BoxConstraints(minWidth: 34, minHeight: 40);
     final midi = widget.midi;
     final writer = widget.automation ?? AutomationWriter.current;
-    final bar = GestureDetector(
-      behavior: HitTestBehavior.translucent,
-      onHorizontalDragStart: _start,
-      onHorizontalDragUpdate: _update,
-      onHorizontalDragEnd: _end,
-      child: Container(
-        height: (widget.compact ? 40 : 50) + widget.inset.bottom,
-        padding: EdgeInsets.fromLTRB(6 + widget.inset.left, 0, 6 + widget.inset.right, widget.inset.bottom),
-        decoration: _barDecoration(top: true),
-        child: Row(children: handed(s.settings.leftHanded, [
-          Pressable(child: IconButton(
-            key: const ValueKey('transport-undo'),
-            tooltip: 'Undo (Ctrl+Z)',
-            iconSize: 19,
-            constraints: small,
-            color: Neon.text,
-            icon: const Icon(Icons.undo),
-            onPressed: s.canUndo ? s.undo : null,
-          )),
-          Pressable(child: IconButton(
-            key: const ValueKey('transport-redo'),
-            tooltip: 'Redo (Ctrl+Shift+Z)',
-            iconSize: 19,
-            constraints: small,
-            color: Neon.text,
-            icon: const Icon(Icons.redo),
-            onPressed: s.canRedo ? s.redo : null,
-          )),
-          Expanded(
-            // A live island (widgets.dart): the position changes about 30 times a second while playing.
-            child: SizedBox.expand(child: LiveIsland(child: Center(
-              child: _scrubAt != null
-                  ? Text('→ ${(_scrubAt! ~/ p.stepsPerBar) + 1}.1', style: Neon.code(size: 13, color: Neon.blue))
-                  : ValueListenableBuilder<int>(
-                      valueListenable: s.tick,
-                      builder: (context, _, _) => Text(midi != null && midi.countInLeft > 0 ? 'Count ${midi.countInLeft}' : _position(),
-                          style: Neon.code(size: 13, color: s.meters.playing ? Neon.text : Neon.dim)),
-                    ),
-            ))),
-          ),
-          ...widget.extras,
-          if (writer != null) AutomateButton(writer: writer, state: s, size: 34),
-          if (midi != null) KeysButton(midi: midi, constraints: narrow),
-          BackToStartButton(state: s, iconSize: 21, constraints: narrow),
-          Pressable(child: IconButton(
-            key: const ValueKey('transport-stop'),
-            tooltip: 'Stop (Shift+Space)',
-            iconSize: 21,
-            constraints: small,
-            color: Neon.green,
-            icon: const Icon(Icons.stop),
-            onPressed: (playing || s.paused) && !s.transportFollows ? s.stopPlayback : null, // following: the leader's
-          )),
-          const SizedBox(width: 4),
-          Tooltip(
-            message: playing ? 'Pause (Space)' : s.paused ? 'Resume (Space)' : 'Play (Space)',
-            child: InkResponse(
-              key: const ValueKey('transport-play'),
-              radius: 24,
-              // Following someone's transport (play together), Play is theirs.
-              onTap: s.transportFollows
-                  ? null
-                  : () {
-                      Haptics.tap();
-                      s.togglePlay();
-                    },
-              child: Pressable(circle: true, child: AnimatedOpacity(
-                opacity: s.transportFollows ? 0.4 : 1,
-                duration: Motion.fade(Motion.small, Motion.of(context)),
-                child: AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: playing ? Neon.green : Colors.transparent,
-                  border: Border.all(color: Neon.green, width: 2),
-                  boxShadow: Neon.glow(Neon.green, strength: playing ? 0.6 : 0.2),
-                ),
-                child: Icon(playing ? Icons.pause : Icons.play_arrow, color: playing ? Neon.bg : Neon.green, size: 24),
-              ))),
+    Widget icon(String key, String tip, IconData glyph, VoidCallback? onPressed) => Pressable(child: IconButton(
+          key: ValueKey(key),
+          tooltip: tip,
+          iconSize: 21,
+          constraints: _target,
+          color: Neon.text,
+          icon: Icon(glyph),
+          onPressed: onPressed,
+        ));
+    final undo = icon('transport-undo', 'Undo (Ctrl+Z)', Icons.undo, s.canUndo ? s.undo : null);
+    final redo = icon('transport-redo', 'Redo (Ctrl+Shift+Z)', Icons.redo, s.canRedo ? s.redo : null);
+    final stop = StopButton(state: s, constraints: _target);
+    final play = Tooltip(
+      message: playing ? 'Pause (Space)' : s.paused ? 'Resume (Space)' : 'Play (Space)',
+      child: InkResponse(
+        key: const ValueKey('transport-play'),
+        radius: 24,
+        // Following someone's transport (play together), Play is theirs.
+        onTap: s.transportFollows
+            ? null
+            : () {
+                Haptics.tap();
+                s.togglePlay();
+              },
+        child: SizedBox.square(dimension: 48, child: Center(child: Pressable(circle: true, child: AnimatedOpacity(
+          opacity: s.transportFollows ? 0.4 : 1,
+          duration: Motion.fade(Motion.small, Motion.of(context)),
+          child: AnimatedContainer(
+            duration: Motion.fade(Motion.small, Motion.of(context)),
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: playing ? Neon.green : Colors.transparent,
+              border: Border.all(color: Neon.green, width: 2),
+              boxShadow: Neon.glow(Neon.green, strength: playing ? 0.6 : 0.2),
             ),
+            child: Icon(playing ? Icons.pause : Icons.play_arrow, color: playing ? Neon.bg : Neon.green, size: 24),
           ),
-          const SizedBox(width: 4),
-          // Record plays a USB keyboard or the on-screen keys, and records the armed audio tracks (audio_record.dart).
-          RecordButton(midi: widget.midi, state: s, constraints: small),
-        ])),
+        )))),
       ),
     );
+    final keys = midi == null ? null : KeysButton(midi: midi, constraints: _target);
+    Widget divider() => Container(width: 1, height: 24, color: Neon.line, margin: const EdgeInsets.symmetric(horizontal: 4));
+    Widget scrub(Widget child) => GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onHorizontalDragStart: _start,
+          onHorizontalDragUpdate: _update,
+          onHorizontalDragEnd: _end,
+          child: child,
+        );
+    final bar = scrub(Container(
+      height: kitTargetBar(widget.compact) + widget.inset.bottom,
+      padding: EdgeInsets.fromLTRB(4 + widget.inset.left, 0, 4 + widget.inset.right, widget.inset.bottom),
+      decoration: _barDecoration(top: true),
+      child: LayoutBuilder(builder: (context, box) {
+        final wide = box.maxWidth >= BottomTransport.wideTransport;
+        // Record plays a USB keyboard or the on-screen keys, and records the armed audio tracks (audio_record.dart).
+        final record = RecordButton(midi: midi, state: s, constraints: _target, automation: wide ? null : writer);
+        return Row(children: handed(s.settings.leftHanded, wide
+            ? [
+                undo,
+                redo,
+                divider(),
+                BackToStartButton(state: s, iconSize: 21, constraints: _target),
+                stop,
+                play,
+                record,
+                if (writer != null) AutomateButton(writer: writer, state: s, size: 48),
+                divider(),
+                SizedBox(width: 96, height: 48, child: _position(midi)),
+                ...widget.extras,
+                const Spacer(),
+                ?keys,
+              ]
+            : [
+                undo,
+                redo,
+                Expanded(child: SizedBox(height: 48, child: _position(midi))),
+                ...widget.extras,
+                ?keys,
+                stop,
+                play,
+                record,
+              ]));
+      }),
+    ));
     if (midi == null) return bar;
     return TakeToast(
       midi: midi,
@@ -394,12 +408,81 @@ class _BottomTransportState extends State<BottomTransport> {
     );
   }
 
-  String _position() {
+  String _positionText() {
     final m = s.meters;
     final p = s.project;
     final step = s.playheadStep.floor().clamp(0, p.engineLoopSteps - 1);
     final text = '${step ~/ p.stepsPerBar + 1}.${(step % p.stepsPerBar) ~/ 4 + 1}';
     return m.playing ? text : s.paused ? '$text ‖' : text;
+  }
+}
+
+/// The bottom transport's height above the screen's inset: 48 dp targets with a little room (the kit mockup's
+/// 56 px bar), a little less in a phone's landscape where the height is short.
+double kitTargetBar(bool compact) => compact ? 52 : 56;
+
+/// The transport's Stop (owner, 2026-12-08, the kit mockup: "Stop; again: back to start"): playing or paused, it
+/// stops; stopped, it goes back to the start as ⏮ does (the loop start when a loop is on, a double tap the project
+/// start). Shift+Space stops from the keyboard. Following someone's transport (play together), it is theirs.
+class StopButton extends StatefulWidget {
+  const StopButton({super.key, required this.state, this.constraints});
+  final AppState state;
+  final BoxConstraints? constraints;
+
+  @override
+  State<StopButton> createState() => _StopButtonState();
+}
+
+class _StopButtonState extends State<StopButton> {
+  final _clicks = ClickCounter();
+  bool _pointer = false; // a press by finger or mouse acts on its down; the button's own press is the keyboard's
+  bool _stopped = false; // the last press stopped: the next one goes to the start, not on to the project start
+
+  void _press({required bool twice}) {
+    final s = widget.state;
+    if (s.transportOn || s.paused) {
+      s.stopPlayback();
+      _stopped = true;
+      return;
+    }
+    s.backToStart(projectStart: twice && !_stopped);
+    _stopped = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.state;
+    final live = s.transportOn || s.paused;
+    final follows = s.transportFollows;
+    return Listener(
+      onPointerDown: follows
+          ? null
+          : (e) {
+              _pointer = true;
+              _clicks.down(e, target: this);
+              Haptics.tap();
+              _press(twice: _clicks.twice);
+            },
+      onPointerUp: follows ? null : _clicks.up,
+      child: Pressable(child: IconButton(
+        key: const ValueKey('transport-stop'),
+        tooltip: live ? 'Stop (Shift+Space)' : s.project.loopsRange ? 'Back to the loop start (double tap: the project start)'
+            : 'Back to the start',
+        iconSize: 21,
+        constraints: widget.constraints,
+        color: Neon.green,
+        icon: const Icon(Icons.stop),
+        onPressed: follows
+            ? null
+            : () {
+                if (_pointer) {
+                  _pointer = false;
+                  return;
+                }
+                _press(twice: false);
+              },
+      )),
+    );
   }
 }
 
@@ -446,8 +529,7 @@ class _BackToStartButtonState extends State<BackToStartButton> {
         key: const ValueKey('transport-start'),
         tooltip: tip,
         iconSize: widget.iconSize,
-        visualDensity: VisualDensity.compact,
-        constraints: widget.constraints ?? const BoxConstraints(minWidth: 40, minHeight: 44),
+        constraints: widget.constraints ?? const BoxConstraints(minWidth: 48, minHeight: 48),
         color: Neon.green,
         icon: const Icon(Icons.skip_previous),
         onPressed: () {
@@ -479,36 +561,45 @@ Future<void> pressRecordButton(BuildContext context, AppState state, LiveMidi mi
 /// Records into the armed (else selected) track from a USB keyboard or the on-screen keys, which open when no
 /// keyboard is connected; a long-press sets the metronome and the count-in.
 class RecordButton extends StatelessWidget {
-  const RecordButton({super.key, required this.midi, this.state, this.constraints});
+  const RecordButton({super.key, required this.midi, this.state, this.constraints, this.automation});
   final LiveMidi? midi;
   final AppState? state;
   final BoxConstraints? constraints;
 
+  /// Offered in the long-press menu (a phone's transport has no room for the Automate button).
+  final AutomationWriter? automation;
+
   @override
   Widget build(BuildContext context) {
     final m = midi;
-    Widget button(bool recording) => GestureDetector(
-          onLongPressStart: m == null || state == null ? null : (d) => showRecordOptions(context, state!, m, d.globalPosition),
-          onSecondaryTapUp: m == null || state == null ? null : (d) => showRecordOptions(context, state!, m, d.globalPosition),
-          child: Pressable(glow: Neon.pink, child: IconButton(
-            key: const ValueKey('transport-record'),
-            tooltip: recording
-                ? 'Stop recording'
-                : 'Record into the selected track and the armed audio tracks (${PointerInput.hold}: metronome, count-in)',
-            iconSize: 19,
-            constraints: constraints,
-            color: Neon.pink,
-            isSelected: recording,
-            selectedIcon: const Icon(Icons.stop_circle),
-            icon: const Icon(Icons.fiber_manual_record),
-            onPressed: m == null
-                ? null
-                : () {
-                    Haptics.tap();
-                    if (state == null) return m.toggleRecord();
-                    unawaited(pressRecordButton(context, state!, m));
-                  },
-          )),
+    // The tooltip sits outside the long-press: inside it, its own long-press (a finger's tooltip) would win the
+    // gesture and the menu would never open.
+    Widget button(bool recording) => Tooltip(
+          message: recording
+              ? 'Stop recording'
+              : 'Record into the selected track and the armed audio tracks (${PointerInput.hold}: metronome, count-in)',
+          child: GestureDetector(
+            onLongPressStart: m == null || state == null ? null : (d) => showRecordOptions(context, state!, m, d.globalPosition,
+                automation: automation),
+            onSecondaryTapUp: m == null || state == null ? null : (d) => showRecordOptions(context, state!, m, d.globalPosition,
+                automation: automation),
+            child: Pressable(glow: Neon.pink, child: IconButton(
+              key: const ValueKey('transport-record'),
+              iconSize: 19,
+              constraints: constraints,
+              color: Neon.pink,
+              isSelected: recording,
+              selectedIcon: const Icon(Icons.stop_circle),
+              icon: const Icon(Icons.fiber_manual_record),
+              onPressed: m == null
+                  ? null
+                  : () {
+                      Haptics.tap();
+                      if (state == null) return m.toggleRecord();
+                      unawaited(pressRecordButton(context, state!, m));
+                    },
+            )),
+          ),
         );
     if (m == null) return button(false);
     return ListenableBuilder(listenable: m, builder: (context, _) => button(m.recording));
