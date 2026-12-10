@@ -213,6 +213,13 @@ class PluginTags {
           }
           read(j['user'], user);
           read(j['hidden'], hidden);
+          if (_size() > maxFileBytes) {
+            // The file and the edits made before it was read don't fit together: the file wins.
+            user.clear();
+            hidden.clear();
+            read(j['user'], user);
+            read(j['hidden'], hidden);
+          }
         } catch (_) {
           // An unreadable file starts empty.
         }
@@ -292,9 +299,13 @@ class PluginTags {
     return true;
   }
 
-  /// Moves the tags kept under a file's key before it loaded (its row key, or its moduleinfo.json key) to the keys
-  /// of the plug-ins it turned out to hold, so a tag set before a load stays. [entries]: the library's rows.
+  /// Moves the tags kept under a file's key before it loaded to the keys of the plug-ins it turned out to hold, so a
+  /// tag set before a load stays. [entries]: the library's rows. Its file key ([pluginFileKey]) is its own and moves;
+  /// its moduleinfo.json key ([tagKeyOfFile]) moves only when no row still has it (else another copy of the plug-in,
+  /// or its CLAP version, keeps it) and is copied to a plug-in with no tags yet. A move that would take the file
+  /// over [maxFileBytes] is left for later.
   void adopt(Iterable<PluginEntry> entries) {
+    final current = {for (final e in entries) tagKeyOfPlugin(e)};
     final byFile = <PluginFile, Set<String>>{};
     for (final e in entries) {
       if (e.componentId != null) (byFile[e.file] ??= {}).add(tagKeyOfPlugin(e));
@@ -302,22 +313,40 @@ class PluginTags {
     var changed = false;
     for (final MapEntry(key: f, value: keys) in byFile.entries) {
       for (final old in {pluginFileKey(f.path), tagKeyOfFile(f)}.difference(keys)) {
+        final shared = current.contains(old);
+        if (!user.containsKey(old) && !hidden.containsKey(old)) continue;
+        final before = (Map.of(user), Map.of(hidden));
+        var did = false;
         for (final map in [user, hidden]) {
-          final moved = map.remove(old);
-          if (moved == null) continue;
-          changed = true;
+          final from = map[old];
+          if (from == null) continue;
+          if (!shared) map.remove(old);
           for (final k in keys) {
+            if (shared && map.containsKey(k)) continue;
             final tags = [...?map[k]];
-            for (final t in moved) {
+            for (final t in from) {
               if (tags.length < maxTags && !tags.any((o) => o.toLowerCase() == t.toLowerCase())) tags.add(t);
             }
             if (map.containsKey(k) || map.length < maxKeys) map[k] = tags;
           }
+          did = true;
         }
+        if (did && _size() > maxFileBytes) {
+          user
+            ..clear()
+            ..addAll(before.$1);
+          hidden
+            ..clear()
+            ..addAll(before.$2);
+          did = false;
+        }
+        changed |= did;
       }
     }
     if (changed) _save();
   }
+
+  int _size() => utf8.encode(_text()).length;
 
   /// The pending write, for tests.
   Future<void> get saved => _saving.catchError((_) {});
@@ -329,8 +358,11 @@ class PluginTags {
     final f = file;
     if (f == null) return;
     _saving = _saving.catchError((_) {}).then((_) => load()).then((_) async {
+      final text = _text();
+      // Never a file the read would refuse (the limits above keep it under; this is the last guard).
+      if (utf8.encode(text).length > maxFileBytes) return;
       final tmp = File('${f.path}.tmp');
-      await tmp.writeAsString(_text(), flush: true);
+      await tmp.writeAsString(text, flush: true);
       await tmp.rename(f.path);
     });
     unawaited(_saving.catchError((_) {}));
