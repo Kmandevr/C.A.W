@@ -89,8 +89,11 @@ void main() {
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    // In the settings, and as the ruler's flag at bar 1 (a meter other than 4/4 shows one).
-    expect(find.text('12/4'), findsNWidgets(2));
+    // In the settings (the Tempo and timing row sums it up), and as the ruler's flag at bar 1 (a meter other than 4/4
+    // shows one).
+    expect(find.descendant(of: find.byKey(const ValueKey('project-tempo')), matching: find.textContaining('· 12/4 ·')),
+        findsOneWidget);
+    expect(find.text('12/4'), findsOneWidget);
     expect(find.descendant(of: find.byKey(const ValueKey('arrange-ruler')), matching: find.text('12/4')), findsOneWidget);
     s.dispose();
   }, skip: skip);
