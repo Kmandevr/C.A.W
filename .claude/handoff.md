@@ -1,6 +1,6 @@
 # Handoff
 
-Commit: 6e1cf3a on ccr-bd7ac4df-86w0bh above Main f51bbe9 (#364); hosting PR being opened; Flutter /opt/fl/flutter/bin
+Commit: 2e18f4b on ccr-bd7ac4df-86w0bh above Main 405ad5b (#365); plug-in listing PR; Flutter /opt/fl/flutter/bin
 Branch: ccr-bd7ac4df-86w0bh (the only branch to push, in both repositories; never force-push; recreate it from origin/Main after a merge)
 
 ## Goal
