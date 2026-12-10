@@ -513,7 +513,9 @@ void main() {
       expect(second.reason, allOf(contains('one at a time'), contains('caw_render'), contains('s ago')));
       expect(r.running?.$1, 'caw_render');
       gate!.complete();
-      expect((await first).available, true);
+      final done = await first;
+      expect(done.available, true);
+      expect(done.data['took_seconds'], isA<double>());
       expect(r.running, isNull);
       host.renderBlocked = 'session only';
       expect((await r.render({'length_beats': 1})).reason, 'session only');

@@ -210,9 +210,15 @@ class AppAgentRenderer implements AgentRenderer, AgentMixer, AgentBouncer, Agent
           'you stopped waiting on): one at a time, try again when it ends');
     }
     _busy = tool;
-    _busySince = _clock();
+    final started = _busySince = _clock();
     try {
-      return await f();
+      final out = await f();
+      if (!out.available) return out;
+      // How long the call took in all (renders, re-renders and measuring), so a slow device shows in every answer
+      // (AI tester, 2026-12-10: minutes on the phone for what renders in seconds on a desktop).
+      final took = _clock().difference(started).inMilliseconds / 1000;
+      return RenderOutcome.done({...out.data, 'took_seconds': double.parse(took.toStringAsFixed(1))},
+          addToProject: out.addToProject, action: out.action, actionLabel: out.actionLabel);
     } on ArgumentError catch (e) {
       return RenderOutcome.unavailable('${e.message}');
     } on FileSystemException catch (e) {
