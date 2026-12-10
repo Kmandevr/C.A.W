@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifdef _WIN32
@@ -201,5 +202,18 @@ struct ComponentFile {
     }
 #endif
 };
+
+// Whether Win32 path normalisation (what LoadLibraryExW does to a path without the \\?\ prefix) leaves `path` as
+// it is: no part ends in a dot or a space, which it would drop ("C:\a.\b.dll" would open "C:\a\b.dll", another
+// file). Plain string logic, compiled on every platform (tested there).
+inline bool survivesWin32Normalisation(std::wstring_view path) noexcept {
+    std::size_t start = 0;
+    for (std::size_t i = 0; i <= path.size(); ++i) {
+        if (i < path.size() && path[i] != L'\\' && path[i] != L'/') continue;
+        if (i > start && (path[i - 1] == L'.' || path[i - 1] == L' ')) return false;
+        start = i + 1;
+    }
+    return true;
+}
 
 }  // namespace caw

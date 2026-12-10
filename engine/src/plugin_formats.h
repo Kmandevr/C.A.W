@@ -44,12 +44,14 @@ protected:
 };
 
 // What the scan resolved, for open(): the binary's path, what the system loader opens instead (loadPathOf), the
-// bundle folder (or the file's folder), and an LV2 bundle's model.
+// bundle folder (or the file's folder), an LV2 bundle's model, and the held file's descriptor (Android loads from
+// it: dlopenHeld; -1 on Windows).
 struct OpenRequest {
     std::string binary;
     std::string loadFrom;
     std::string root;
     std::shared_ptr<const lv2::Bundle> lv2;
+    int loadFd = -1;
 };
 
 struct Format {

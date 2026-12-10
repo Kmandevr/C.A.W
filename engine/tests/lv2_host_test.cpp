@@ -382,6 +382,29 @@ TEST(lv2_ttl_refuses_local_name_escapes_that_would_hide_deep_nesting) {
     CHECK(error.empty());
 }
 
+// Re-review S1: serd ends a comment at a carriage return too, so a comment the depth check read to the next line
+// feed must not hide the brackets after a lone `\r` (a deep file with no line feed overflowed serd's stack).
+TEST(lv2_ttl_a_comment_ends_at_a_carriage_return_as_serd_ends_it) {
+    std::string deep = "# c\r<s> <p> ";  // relative IRIs (the file's base): 5 bytes a level, under the file limit
+    constexpr int kDepth = 300000;
+    deep.reserve(deep.size() + kDepth * 5 + 8);
+    for (int i = 0; i < kDepth; ++i) deep += "[<p>";
+    deep += "1";
+    for (int i = 0; i < kDepth; ++i) deep += "]";
+    deep += " .";
+    lv2::Bundle model;
+    std::string error;
+    CHECK(!readMemory({{"manifest.ttl", deep}}, model, error));
+    CHECK(error.find("nests brackets deeper") != std::string::npos);
+    // Carriage-return line ends (alone or before a line feed) still read, a comment on each line.
+    for (const std::string end : {"\r", "\r\n"}) {
+        error.clear();
+        const std::string text = "@prefix ex: <http://e/> . # one" + end + "ex:s ex:p [ ex:q 1 ] . # two" + end;
+        CHECK(readMemory({{"manifest.ttl", text}}, model, error));
+        CHECK(error.empty());
+    }
+}
+
 // Review S4: Windows drops a trailing dot or space and opens a device for CON, NUL, COM1... with any extension.
 TEST(lv2_ttl_refuses_windows_device_names_and_trailing_dots_or_spaces) {
     for (const char* bad : {"a.ttl.", "a.ttl ", "sub./a.ttl", "sub /a.ttl", "CON", "con.ttl", "Nul.so", "aux",

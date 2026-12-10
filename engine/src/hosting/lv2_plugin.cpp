@@ -1,6 +1,8 @@
 // Host-side LV2 (lv2_plugin.h): the opened binary, its descriptors matched to the bundle's Turtle, and the URID map.
 #include "lv2_plugin.h"
 
+#include "dlopen_held.h"
+
 #include <lv2/atom/atom.h>
 #include <lv2/buf-size/buf-size.h>
 #include <lv2/core/lv2.h>
@@ -190,7 +192,7 @@ Lv2Library::~Lv2Library() {
 
 std::shared_ptr<Lv2Library> Lv2Library::open(const std::string& binary, const std::string& loadFrom,
                                               const std::string& bundle, std::shared_ptr<const lv2::Bundle> model,
-                                              std::string& error) {
+                                              std::string& error, int loadFd) {
     if (binary.empty() || bundle.empty() || !model) {
         error = "no binary, bundle or bundle data";
         return {};
@@ -236,7 +238,8 @@ std::shared_ptr<Lv2Library> Lv2Library::open(const std::string& binary, const st
     dlerror();
     const std::u8string absoluteText = absolute.u8string();
     const std::string path(reinterpret_cast<const char*>(absoluteText.data()), absoluteText.size());
-    void* handle = dlopen(loadFrom.empty() ? path.c_str() : loadFrom.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* handle = dlopenHeld(loadFrom.empty() ? path.c_str() : loadFrom.c_str(), loadFrom.empty() ? -1 : loadFd,
+                              RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
         const char* detail = dlerror();
         error = std::string("dlopen failed: ") + (detail ? detail : "unknown error");

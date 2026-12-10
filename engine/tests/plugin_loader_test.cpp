@@ -455,6 +455,21 @@ TEST(plugin_loader_loads_a_vst3_bundle_trusted_and_plays_it) {
 }
 #endif
 
+// Re-review S2: the Windows loader refuses a held file's final path that Win32 normalisation (LoadLibraryExW, without
+// the \\?\ prefix) would turn into another path: a part ending in a dot or a space. The check is plain string logic,
+// tested here on every platform; the Windows-only call to it is not run on Linux.
+TEST(plugin_loader_refuses_a_final_path_that_win32_would_normalise) {
+    CHECK(survivesWin32Normalisation(L"C:\\Plugins\\Gain\\gain.clap"));
+    CHECK(survivesWin32Normalisation(L"\\\\server\\share\\a.b\\gain.dll"));
+    CHECK(survivesWin32Normalisation(L"C:\\.hidden\\x.dll"));
+    CHECK(!survivesWin32Normalisation(L"C:\\Plugins\\C.\\gain.clap"));
+    CHECK(!survivesWin32Normalisation(L"C:\\Plugins\\C \\gain.clap"));
+    CHECK(!survivesWin32Normalisation(L"C:\\Plugins\\gain.clap."));
+    CHECK(!survivesWin32Normalisation(L"C:\\Plugins\\gain.clap "));
+    CHECK(!survivesWin32Normalisation(L"\\\\server\\share.\\gain.dll"));
+    CHECK(!survivesWin32Normalisation(L"C:/Plugins/x../gain.dll"));
+}
+
 #if !defined(_WIN32)
 // Review S3: a bundle file is opened part by part relative to its folder, never through a symbolic link, so a folder
 // swapped for a link after the scan's path checks (which checked the path, then opened it by path) leads nowhere.

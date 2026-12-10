@@ -93,10 +93,11 @@ std::string lv2Unsupported(const lv2::Plugin& plugin);
 class Lv2Library {
 public:
     // `binary` is the scanned binary's path, `loadFrom` what the system loader opens instead (the plug-in loader's
-    // held file), `bundle` the bundle folder (passed to instantiate). Null with `error`.
+    // held file), `bundle` the bundle folder (passed to instantiate), `loadFd` the held file's descriptor (Android
+    // loads from it: dlopenHeld). Null with `error`.
     static std::shared_ptr<Lv2Library> open(const std::string& binary, const std::string& loadFrom,
                                             const std::string& bundle, std::shared_ptr<const lv2::Bundle> model,
-                                            std::string& error);
+                                            std::string& error, int loadFd = -1);
     ~Lv2Library();  // the lib descriptor's cleanup, then the library unloaded (main thread)
     Lv2Library(const Lv2Library&) = delete;
     Lv2Library& operator=(const Lv2Library&) = delete;
