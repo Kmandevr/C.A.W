@@ -50,6 +50,9 @@ struct IsolatedConfig {
     // The SHA-256 (64 lowercase hex digits) of the file the engine scanned: the host refuses to load a file whose own
     // scan gives another (Load). Empty: not checked (tests that start a host directly).
     std::string librarySha256;
+    // Started by an offline render (export, stems: buildingOffline): a plug-in's work a format would hand to another
+    // thread is done at once in its process() (HostedInstance::runOffline), so the render does not depend on timing.
+    bool offline = false;
     double sampleRate = 48000.0;
     uint32_t maxFrames = 512;      // the most frames a process() call carries (the ring's block size)
     // The most frames the component is activated for (Load's latency probe and Prepare): the engine's block, as the
@@ -104,7 +107,7 @@ public:
     // Asks the host to shut down (killing it when it does not), then joins the supervisor. Not while process() runs.
     void stop();
     // Off the audio thread, on a processor not started: a host lists the plug-ins of the plug-in file `config` names
-    // (List: libraryPath, librarySha256, format Clap or Vst3; loadTimeoutMs bounds it), then is shut down. The listing
+    // (List: libraryPath, librarySha256, format Clap, Vst3 or Lv2; loadTimeoutMs bounds it), then is shut down. The listing
     // is checked (decodeList). False (lists empty) when the host could not start or refused the file.
     bool list(const IsolatedConfig& config, std::vector<ListedPlugin>* plugins, std::vector<std::string>* skipped,
               std::string* error);

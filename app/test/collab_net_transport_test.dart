@@ -647,15 +647,17 @@ void main() {
       return watch.elapsed;
     }
 
-    // The admission deadline, well inside the idle limit.
+    // The admission deadline, well inside the idle limit. The handshake deadline only covers TLS, the upgrade and the
+    // join, and the admission or hello deadline replaces it once the device is let in, so it is long: at 800 ms a
+    // loaded CI runner's TLS handshake outran it (Broken pipe in `RawPeer.tls`, PR #376's Dart 4/4, 2026-12-10).
     var rig = await NetRig.start(settings: const NetSettings(
-        handshakeTimeout: Duration(milliseconds: 800), admissionTimeout: Duration(milliseconds: 1000),
+        handshakeTimeout: Duration(seconds: 5), admissionTimeout: Duration(milliseconds: 1000),
         idleTimeout: Duration(seconds: 20), pingInterval: Duration(milliseconds: 100), maxHostInboundBytes: 256 * 1024));
     expect(await pingUntilDropped(rig), lessThan(const Duration(seconds: 3)));
     await rig.net.stop();
     // The idle limit, well inside the admission deadline: before the welcome, pings are not activity.
     rig = await NetRig.start(settings: const NetSettings(
-        handshakeTimeout: Duration(milliseconds: 800), admissionTimeout: Duration(seconds: 20),
+        handshakeTimeout: Duration(seconds: 5), admissionTimeout: Duration(seconds: 20),
         idleTimeout: Duration(milliseconds: 600), pingInterval: Duration(milliseconds: 100), maxHostInboundBytes: 256 * 1024));
     expect(await pingUntilDropped(rig), lessThan(const Duration(seconds: 3)));
     // Until the welcome, the small cap holds: no member-sized message from a device the host core has not admitted.

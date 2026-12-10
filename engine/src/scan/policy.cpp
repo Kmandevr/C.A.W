@@ -20,12 +20,13 @@ const char* kindId(Kind k) noexcept {
         case Kind::Component: return "component";
         case Kind::Clap: return "clap";
         case Kind::Vst3: return "vst3";
+        case Kind::Lv2: return "lv2";
     }
     return "component";
 }
 
 bool kindFromId(std::string_view id, Kind& out) noexcept {
-    for (Kind k : {Kind::Component, Kind::Clap, Kind::Vst3})
+    for (Kind k : {Kind::Component, Kind::Clap, Kind::Vst3, Kind::Lv2})
         if (id == kindId(k)) {
             out = k;
             return true;

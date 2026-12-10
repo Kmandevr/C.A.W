@@ -178,7 +178,7 @@ Grid and view:
 | Switch piano roll / drum grid | G |
 | Zoom in / out / fit the pattern, gliding there (also Ctrl + wheel, at once; Ctrl + Shift + wheel for the row height) | Ctrl+= / Ctrl+- / F |
 | Show velocity lane / extras lanes | Alt+V / Alt+X (Ctrl+1/2/3 always switch areas, owner) |
-| Hear notes on / off | ⋮ menu (no default key) |
+| Hear notes on / off (a tapped-in note plays its own length; a held or dragged one sounds until let go) | ⋮ menu (no default key) |
 
 Generators (buttons; no default keys):
 

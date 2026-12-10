@@ -3,7 +3,7 @@
 
 // The sibling of ClapProcessor, the same boundary the registry puts around a loaded C.A.W component
 // (ComponentProcessor, module_registry.cpp). Not wired: nothing in the registry, the C API or the app creates one
-// yet (docs/engine.md, "CLAP and VST3 plug-in hosting").
+// yet (docs/engine.md, "CLAP, VST3 and LV2 plug-in hosting").
 //
 // The descriptor: id "vst3." and the class id in hex, the class name; role Instrument (sub-category
 // "Instrument"), Analyzer ("Analyzer"), Utility ("Tools"), Effect ("Fx"), else Utility; a stereo audio input when
@@ -53,12 +53,13 @@
 
 #include <caw/module.hpp>
 
+#include "hosted_instance.h"
 #include "process_gate.h"
 #include "vst3_plugin.h"
 
 namespace caw::hosting {
 
-class Vst3Processor final : public ModuleProcessor {
+class Vst3Processor final : public HostedInstance {
 public:
     explicit Vst3Processor(std::unique_ptr<Vst3Plugin> plugin);
     ~Vst3Processor() override;
@@ -78,15 +79,17 @@ public:
     bool saveState(uint8_t* destination, uint32_t capacity, uint32_t& written) const noexcept override;
     bool loadState(const uint8_t* source, uint32_t size, uint32_t version) noexcept override;
 
-    // Main thread: the plug-in's idle work (see the top of this file). True when descriptor().latencyFrames changed.
-    bool idle() noexcept;
     // Main thread: descriptor().latencyFrames set from the latency the adapter last read (no call into the
     // plug-in). True when it changed.
-    bool refreshLatency() noexcept;
+    bool refreshLatency() noexcept override;
     // Main thread: a restart the plug-in asked for, done (see the top of this file). True when one was.
-    bool serviceRestart() noexcept;
+    bool serviceRestart() noexcept override;
     // Main thread: why the last restart left the instance out of the chain (cleared); empty when it did not.
-    std::string takeRestartProblem();
+    std::string takeRestartProblem() override;
+    // HostedInstance: the plug-in's own idle work, the latency it holds, and whether it asked for more.
+    void pluginIdle() noexcept override;
+    uint32_t currentLatency() const noexcept override;
+    bool askedForMore() noexcept override;
 
     Vst3Plugin& plugin() noexcept { return *plugin_; }
     uint64_t droppedNotes() const noexcept { return droppedNotes_.load(std::memory_order_relaxed); }
