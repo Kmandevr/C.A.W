@@ -1,4 +1,4 @@
-// The Swing controls at 360x800 (lib/ui/swing_control.dart): the song's slider in the project settings (a drag is one
+// The Swing controls at 360x800 (lib/ui/swing_control.dart): the song's slider in Tempo and timing (a drag is one
 // undo step, the grid a step of its own), and the part sheet the track, clip and piano-roll menus open, with its
 // "Match" reset giving the part back to what it follows.
 import 'dart:convert';
@@ -7,7 +7,7 @@ import 'package:caw/model/app_state.dart';
 import 'package:caw/model/project.dart';
 import 'package:caw/model/settings.dart';
 import 'package:caw/model/swing.dart';
-import 'package:caw/ui/arranger_screen/project_settings.dart';
+import 'package:caw/ui/frame/tempo_panel.dart';
 import 'package:caw/ui/swing_control.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,7 +17,7 @@ ProjectDoc _song() => ProjectDoc(id: 'p', name: 'Song', bpm: 120, modules: [], l
     ]);
 
 void main() {
-  testWidgets('the song\'s swing slider sets the swing; a drag is one undo step', (tester) async {
+  testWidgets('the song\'s swing slider (in Tempo and timing) sets the swing; a drag is one undo step', (tester) async {
     final s = AppState(settings: Settings());
     s.project = _song();
     s.starting = false; // as after a project opens
@@ -25,7 +25,7 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(
-        child: ListenableBuilder(listenable: s, builder: (_, _) => ProjectSettingsSheet(state: s))))));
+        child: ListenableBuilder(listenable: s, builder: (_, _) => TempoPanel(state: s))))));
     final slider = find.descendant(of: find.byKey(const ValueKey('project-swing')), matching: find.byType(Slider));
     expect(slider, findsOneWidget);
     expect(tester.getSize(slider).width, greaterThan(150));  // room to drag on a phone
