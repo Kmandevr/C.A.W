@@ -12,6 +12,7 @@ import '../../model/files_catalog.dart';
 import '../../model/plugin_library.dart';
 import '../../model/racks.dart';
 import '../adaptive_sheet.dart' show sheetBelowWidth;
+import '../arrange/long_press_menu.dart' show MenuAction, MenuLayout, showLongPressMenu;
 import '../crow.dart';
 import '../devices/effects/effect_catalog.dart';
 import '../devices/kit/device_style.dart' show AutoStaccBadge;
@@ -28,14 +29,17 @@ import 'asset_views.dart' show assetColor;
 /// Opens the browser listing [kinds] of assets (instruments: built-in, the project's C++ ones and installed plug-ins;
 /// effects: built-in, the project's C++ ones and installed plug-ins) and returns the one picked, or null when closed.
 /// [instruments] and [effects] leave either group out; [rackChild] lists only what a rack's slot can hold (built-in
-/// effects, no racks). [subtitle] says where the pick goes ("Adds to Bass").
+/// effects, no racks). [subtitle] says where the pick goes ("Adds to Bass"). [instrumentsFirst] lists the instruments
+/// before the effects (the pick is for a track with nothing to play it yet); otherwise effects come first.
 ///
 /// On a phone (narrower than [sheetBelowWidth]) it is a glass sheet four fifths of the screen tall; wider, a panel in
 /// the middle of the window with the filters in a rail on its left, the search taking the keyboard as it opens.
 Future<AssetDrag?> showAssetPicker(BuildContext context, AppState state, {required Set<AssetKind> kinds,
-    String title = 'Add FX', String? subtitle, bool instruments = true, bool effects = true, bool rackChild = false}) {
+    String title = 'Add FX', String? subtitle, bool instruments = true, bool effects = true, bool rackChild = false,
+    bool instrumentsFirst = false}) {
   Widget sheet(bool wide) => AssetPickerSheet(state: state, kinds: kinds, title: title, subtitle: subtitle,
-      instruments: instruments && !rackChild, effects: effects, rackChild: rackChild, wide: wide);
+      instruments: instruments && !rackChild, effects: effects, rackChild: rackChild, wide: wide,
+      instrumentsFirst: instrumentsFirst);
   if (MediaQuery.sizeOf(context).width < sheetBelowWidth) {
     return showGlassSheet<AssetDrag>(
       context: context,
@@ -114,6 +118,25 @@ class _Purpose extends _Filter {
   int get hashCode => purpose.hashCode;
 }
 
+/// How the browser orders its rows (owner, 2026-12-10: "Effects first, with filters and sorting"), kept between
+/// openings ([EffectRecents.sort]).
+enum FxSort {
+  /// Favourites and Recently used, then the groups in the context's order; a search ranks the best match first.
+  suggested('Suggested', 'Suggested', Icons.auto_awesome_outlined),
+
+  /// One list by name.
+  name('Name A–Z', 'A–Z', Icons.sort_by_alpha),
+
+  /// A group per kind (plug-in effects under the kind their VST3 category names), each by name.
+  kind('Kind', 'Kind', Icons.category_outlined);
+
+  const FxSort(this.label, this.short, this.icon);
+  final String label, short;
+  final IconData icon;
+
+  static FxSort byName(String? name) => values.where((v) => v.name == name).firstOrNull ?? suggested;
+}
+
 /// A line of the list: a group's heading, a chain template, or a device (a [FileAsset] or a [PluginEntry]) in a group.
 sealed class _Line {
   const _Line();
@@ -138,8 +161,9 @@ class _DeviceLine extends _Line {
 /// The browser's body: the title (and where the pick goes), a close button, the search, the filter row (All, Plug-ins,
 /// the kinds of effect that have something to list, then the purposes: "For guitar"...) and the list.
 ///
-/// On All with no search: Favourites and Recently used first, then Instruments, the built-ins by kind, My effects
-/// and Plug-ins (each only when it has something). A purpose lists its chain templates ([ChainTemplates]) first, then
+/// Sorted Suggested, on All with no search: Favourites and Recently used first, then the built-ins by kind, My effects,
+/// Plug-ins and Instruments (Instruments first with [instrumentsFirst]), each only when it has something; Name A–Z and
+/// Kind are the other sorts ([FxSort]). A purpose lists its chain templates ([ChainTemplates]) first, then
 /// its devices. A search ranks an exact name or tag first ("EQ": Plume on top; [DeviceNames.rank]), groups and rows
 /// alike. Every device is the same row: a picture in its kind's colour, its name, a line saying what it is, and a
 /// star. A project C++ device that isn't built or trusted yet says so in that line. Installed CLAP and VST3 plug-ins
@@ -151,7 +175,8 @@ class _DeviceLine extends _Line {
 /// the highlighted row (with none, the best match) and Escape closes it.
 class AssetPickerSheet extends StatefulWidget {
   const AssetPickerSheet({super.key, required this.state, required this.kinds, required this.title, this.subtitle,
-    this.instruments = true, this.effects = true, this.rackChild = false, this.wide = false});
+    this.instruments = true, this.effects = true, this.rackChild = false, this.wide = false,
+    this.instrumentsFirst = false});
   final AppState state;
   final Set<AssetKind> kinds;
   final String title;
@@ -160,6 +185,9 @@ class AssetPickerSheet extends StatefulWidget {
 
   /// The panel's layout: the filters in a rail beside the list, and the search focused as it opens.
   final bool wide;
+
+  /// Instruments before the effects: the pick is for a track that has nothing to play it yet.
+  final bool instrumentsFirst;
 
   @override
   State<AssetPickerSheet> createState() => _AssetPickerSheetState();
@@ -171,6 +199,7 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
   final _scroll = ScrollController();
   final _activeKey = GlobalKey(debugLabel: 'fx browser active row');
   _Filter _filter = const _All();
+  FxSort get _sort => FxSort.byName(state.effectRecents.sort);
 
   /// The highlighted row's index among the pickable lines (keyboard); null: none.
   int? _active;
@@ -223,7 +252,12 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
     if (p != null && !(a.native != null && DeviceNames.purposesOf(a.native!.id).contains(p))) return null;
     final q = _q;
     if (q.isEmpty) return 0;
-    if (a.builtin && a.native != null) return EffectCatalog.describe(a.native!).rank(q, a.name);
+    if (a.builtin && a.native != null) {
+      // Its own name or common name exactly beats another device's tag ("reverb": Roost before the convolver).
+      final n = DeviceNames.of(a.native!.id);
+      if (n != null && (n.name.toLowerCase() == q || n.plain.toLowerCase() == q)) return -1;
+      return EffectCatalog.describe(a.native!).rank(q, a.name);
+    }
     return a.name.toLowerCase().contains(q) || a.type.label.toLowerCase().contains(q) ||
         (a.native?.id.toLowerCase().contains(q) ?? false) ? 3 : null;
   }
@@ -295,25 +329,60 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
     ];
   }
 
+  String _nameOf(Object row) => (row is PluginEntry ? row.name : _title(row as FileAsset).$1).toLowerCase();
+
+  /// [list] by name (case aside).
+  List<Object> _byName(List<Object> list) => [...list]..sort((a, b) => _nameOf(a).compareTo(_nameOf(b)));
+
   List<(String, List<Object>)> _groups(List<FileAsset> builtins, List<PluginEntry> plugins) {
     final native = widget.kinds.contains(AssetKind.nativeEffect);
     final pluginEffects = [for (final p in plugins) if (p.instrument != true) p];
+    final sort = _sort;
+    // Suggested keeps the search's ranking; the other sorts go by name.
+    List<Object> order(List<Object> l) => sort == FxSort.suggested ? _ranked(l) : _byName(_ranked(l));
     switch (_filter) {
       case _Kind(:final category):
-        return [(category.label, _ranked([
+        return [(category.label, order([
           for (final a in builtins) if (_category(a) == category) a,
           for (final p in pluginEffects) if (pluginCategory(p) == category) p,
         ]))];
       case _Plugins():
-        return [('Plug-ins', _ranked(plugins))];
+        return [('Plug-ins', order(plugins))];
       case _All() || _Purpose():
         break;
     }
+    final instruments = <Object>[
+      if (widget.instruments) ...[
+        if (native) ...state.builtinAssets.where((a) => a.drag != null && a.isInstrument),
+        if (native) ...state.cppAssets.where((a) => a.drag != null && a.isInstrument),
+        for (final p in plugins) if (p.instrument == true) p,
+      ],
+    ];
+    final myEffects = <Object>[
+      if (widget.effects && !widget.rackChild && native) ...state.cppAssets.where((a) => a.drag != null && !a.isInstrument),
+    ];
+    if (sort == FxSort.name) {
+      final all = _byName(_ranked([...instruments, ...builtins, ...myEffects, ...plugins.where((p) => p.instrument != true)]));
+      return [if (all.isNotEmpty) ('A–Z', all)];
+    }
+    // Kind: plug-in effects join the kind their VST3 category names; the rest stay in Plug-ins.
+    final byKind = sort == FxSort.kind;
+    final effectGroups = <(String, List<Object>)>[
+      for (final c in EffectCategory.values) (c.label, [
+        for (final a in builtins) if (_category(a) == c) a,
+        if (byKind) for (final p in pluginEffects) if (pluginCategory(p) == c) p,
+      ]),
+      ('My effects', myEffects),
+      // Installed plug-ins: the effects, and the files not loaded yet (either kind).
+      ('Plug-ins', [for (final p in pluginEffects) if (!byKind || pluginCategory(p) == null) p]),
+    ];
+    final instrumentGroup = ('Instruments', instruments);
+    final instrumentsFirst = widget.instrumentsFirst || !widget.effects;
     final byId = <String, Object>{
       for (final p in plugins) ?p.componentId: p,
       for (final a in builtins) a.native!.id: a,
     };
-    final browsing = _q.isEmpty;
+    final browsing = _q.isEmpty && !byKind;
     final groups = <(String, List<Object>)>[
       if (browsing) ('Favourites', [
         for (final a in builtins) if (state.isFavourite(a)) a,
@@ -322,26 +391,18 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
         for (final p in plugins) if (_pluginFavourite(p)) p,
       ]),
       if (browsing) ('Recently used', [for (final id in state.effectRecents.ids) ?byId[id]]),
-      // Instruments first, as REAPER puts the instrument first in a track's FX chain.
-      if (widget.instruments) ('Instruments', [
-        if (native) ...state.builtinAssets.where((a) => a.drag != null && a.isInstrument),
-        if (native) ...state.cppAssets.where((a) => a.drag != null && a.isInstrument),
-        for (final p in plugins) if (p.instrument == true) p,
-      ]),
-      for (final c in EffectCategory.values) (c.label, [for (final a in builtins) if (_category(a) == c) a]),
-      if (widget.effects && !widget.rackChild) ('My effects', [
-        if (native) ...state.cppAssets.where((a) => a.drag != null && !a.isInstrument),
-      ]),
-      // Installed plug-ins: the effects, and the files not loaded yet (either kind).
-      ('Plug-ins', pluginEffects),
+      // Effects first (owner, 2026-12-10), unless the track has nothing to play it yet.
+      if (instrumentsFirst) instrumentGroup,
+      ...effectGroups,
+      if (!instrumentsFirst) instrumentGroup,
     ];
-    final shown = [for (final (name, list) in groups) if (_ranked(list) case final l when l.isNotEmpty) (name, l)];
-    // A search puts the group holding the best match first (the rest keep their order).
-    if (_q.isNotEmpty) {
+    final shown = [for (final (name, list) in groups) if (order(list) case final l when l.isNotEmpty) (name, l)];
+    // Suggested: a search puts the group holding the best match first (the rest keep their order).
+    if (_q.isNotEmpty && !byKind) {
       int best((String, List<Object>) g) => _rank(g.$2.first) ?? 99;
-      final order = [for (final (i, g) in shown.indexed) (best(g), i, g)]
+      final sorted = [for (final (i, g) in shown.indexed) (best(g), i, g)]
         ..sort((x, y) => x.$1 != y.$1 ? x.$1.compareTo(y.$1) : x.$2.compareTo(y.$2));
-      return [for (final (_, _, g) in order) g];
+      return [for (final (_, _, g) in sorted) g];
     }
     return shown;
   }
@@ -358,6 +419,33 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
       ],
     ];
   }
+
+  void _setSort(FxSort v) {
+    if (v == _sort) return;
+    setState(() {
+      state.effectRecents.setSort(v.name);
+      _active = null;
+    });
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
+  /// The sort (a kit button showing the one in force; its menu offers the three).
+  Widget _sortButton({bool expand = false}) => Builder(builder: (context) {
+        final sort = _sort;
+        final button = KitButton(
+          key: const ValueKey('fx-browser-sort'),
+          icon: Icons.sort,
+          label: sort.short,
+          onPressed: () async {
+            final box = context.findRenderObject() as RenderBox?;
+            final at = box == null ? Offset.zero : box.localToGlobal(box.size.bottomLeft(Offset.zero));
+            final v = await showLongPressMenu<FxSort>(context, at: at, title: 'Sort', layout: MenuLayout.sheetOrPopover,
+                actions: [for (final s in FxSort.values) MenuAction(s, s.label, s.icon, checked: s == sort)]);
+            if (v != null && mounted) _setSort(v);
+          },
+        );
+        return Semantics(label: 'Sort: ${sort.label}', child: expand ? SizedBox(width: double.infinity, child: button) : button);
+      });
 
   void _setFilter(_Filter f) {
     if (f == _filter) return;
@@ -501,7 +589,10 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
                   Expanded(child: list),
                 ])
               : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  if (filters.length > 1) _strip(filters),
+                  Row(children: [
+                    if (filters.length > 1) Expanded(child: _strip(filters)) else const Spacer(),
+                    Padding(padding: const EdgeInsets.only(left: Space.xs, right: Space.l), child: _sortButton()),
+                  ]),
                   Expanded(child: list),
                 ]);
           // A scope, so a search that loses the keyboard (a click elsewhere) leaves it here and typing still searches.
@@ -604,6 +695,8 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
         key: const ValueKey('fx-browser-tabs'),
         padding: const EdgeInsets.fromLTRB(Space.s, Space.xs, Space.s, Space.l),
         children: [
+          _sortButton(expand: true),
+          _divider(vertical: false),
           for (final (i, f) in filters.indexed) ...[
             if (f is _Purpose && filters[i - 1] is! _Purpose) _divider(vertical: false),
             _tab(f, rail: true),
@@ -743,7 +836,7 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
   /// One row, the same for every device (the kit's menu row with a picture): the [color]ed picture with [icon], the
   /// [name] (wrapping rather than cut) with [badge] beside it, the [line] under it saying what it is (none when the name says it), and [trailing].
   Widget _row({required Key key, required bool active, required VoidCallback onTap, required IconData icon,
-      required Color color, required String name, String? line, Color? lineColor, Widget? badge,
+      required Color color, required String name, String? line, Color? lineColor, Widget? badge, String? tag,
       bool outlined = false, Widget? trailing}) {
     final level = Motion.usabilityOf(context);
     return AnimatedContainer(
@@ -777,6 +870,7 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
                 child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 6, children: [
                     Text(name, style: TextStyle(fontSize: widget.wide ? 13 : TypeScale.body, fontWeight: FontWeight.w600)),
+                    if (tag != null) _TagChip(tag),
                     ?badge,
                   ]),
                   if (line != null) Text(line, style: TextStyle(fontSize: TypeScale.label, color: lineColor ?? Neon.dim)),
@@ -811,8 +905,17 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
         line: [for (final s in t.steps) DeviceNames.name(s.componentId, s.componentId)].join(' → '),
       );
 
+  /// A built-in's own name ("Bittern") and its common name as a tag ("Pipe organ"; owner, 2026-12-10: "the actual
+  /// title shouldn't say bittern- pipe organ, it should just say bittern"); search finds it by every tag.
+  (String, String?) _title(FileAsset a) {
+    final n = a.builtin && a.native != null ? DeviceNames.of(a.native!.id) : null;
+    if (n == null) return (a.name, null);
+    return (n.name, n.plain.toLowerCase() == n.name.toLowerCase() ? null : n.plain);
+  }
+
   /// A built-in device or a project C++ one.
   Widget _assetRow(FileAsset a, String group, bool active) {
+    final (title, tag) = _title(a);
     final fav = state.isFavourite(a);
     final star = a.builtin ? _star(a.native!.id, fav, (on) => setState(() => state.setFavourite(a, on))) : null;
     if (a.builtin && a.native != null && !a.isInstrument) {
@@ -823,7 +926,8 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
         onTap: () => _pick(a),
         icon: e.icon,
         color: e.category.color,
-        name: a.name,
+        name: title,
+        tag: tag,
         line: e.description,
         badge: a.native!.isAutoStacc ? const AutoStaccBadge(small: true) : null,
         trailing: star,
@@ -838,7 +942,8 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
       onTap: () => _pick(a),
       icon: a.isInstrument ? Icons.piano : Icons.memory,
       color: a.builtin ? Neon.blue : assetColor(a.type),
-      name: a.name,
+      name: title,
+      tag: tag,
       line: status == null ? what : '$what · $status',
       lineColor: status == null ? null : Roles.warning,
       trailing: star,
@@ -868,6 +973,19 @@ class _AssetPickerSheetState extends State<AssetPickerSheet> {
       ),
     );
   }
+}
+
+/// A small tag on a row (the kit mockup's .chip-ro): a device's common name.
+class _TagChip extends StatelessWidget {
+  const _TagChip(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        decoration: ShapeDecoration(shape: Corners.shape(Radii.s, extent: 18, side: BorderSide(color: Neon.line))),
+        child: Text(text, style: const TextStyle(fontSize: TypeScale.caption, color: Neon.dim)),
+      );
 }
 
 /// The browser tab a plug-in effect reads as, from its VST3 sub categories (moduleinfo.json); null when none fits.

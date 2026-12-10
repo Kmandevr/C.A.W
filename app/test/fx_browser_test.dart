@@ -3,7 +3,9 @@
 import 'package:caw/engine/engine.dart';
 import 'package:caw/model/app_state.dart';
 import 'package:caw/model/arrange_fx.dart';
+import 'package:caw/model/effect_recents.dart';
 import 'package:caw/model/files_catalog.dart';
+import 'package:caw/model/mixer_fx.dart' show masterLayerOf;
 import 'package:caw/model/plugin_discovery.dart';
 import 'package:caw/model/plugin_library.dart';
 import 'package:caw/model/project.dart';
@@ -120,7 +122,7 @@ void main() {
         expect(find.byKey(const ValueKey('fx-tab-dynamics')), findsNothing, reason: 'no kinds of effect');
         expect(find.byKey(const ValueKey('fx-purpose-guitar')), findsNothing, reason: 'no purposes');
         await search(tester, 'drums');
-        await tester.tap(find.text('Rook · Drums'));
+        await tester.tap(find.text('Rook'));
         await picked(tester);
         expect(layer().instrument?.id, 'org.caw.drums');
       });
@@ -208,6 +210,118 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.text('Add FX'), findsNothing);
+  });
+
+  /// The device rows' ids, top to bottom, among those built.
+  List<String> rowIds(WidgetTester tester) {
+    final rows = find.byWidgetPredicate((w) => w.key is ValueKey<String> &&
+        (w.key! as ValueKey<String>).value.startsWith('fx-browser-') &&
+        RegExp(r'(org\.caw\.|plugin:)').hasMatch((w.key! as ValueKey<String>).value));
+    final els = rows.evaluate().toList()
+      ..sort((a, b) => tester.getTopLeft(find.byWidget(a.widget)).dy.compareTo(tester.getTopLeft(find.byWidget(b.widget)).dy));
+    return [for (final e in els) (e.widget.key! as ValueKey<String>).value.split('-').last];
+  }
+
+  double top(WidgetTester tester, String text) => tester.getTopLeft(find.text(text)).dy;
+
+  group('order and sorting (owner, 2026-12-10: "Effects first, with filters and sorting")', () {
+    testWidgets('"+ FX" on a track that has an instrument lists the effects first', (tester) async {
+      layer().instrument = ComponentUseDoc('org.caw.drums');
+      await pump(tester, _phone);
+      await open(tester, '+ FX');
+      expect(find.text('DYNAMICS'), findsOneWidget);
+      expect(find.text('INSTRUMENTS'), findsNothing, reason: 'below every effect');
+      await tester.scrollUntilVisible(find.text('INSTRUMENTS'), 400, scrollable: find.descendant(
+          of: find.byKey(const ValueKey('fx-browser-list')), matching: find.byType(Scrollable)).first);
+      expect(find.text('INSTRUMENTS'), findsOneWidget);
+    });
+
+    testWidgets('"+ FX" on a track with nothing to play it lists the instruments first', (tester) async {
+      await pump(tester, _phone);
+      await open(tester, '+ FX');
+      expect(find.text('INSTRUMENTS'), findsOneWidget);
+      expect(top(tester, 'INSTRUMENTS'), lessThan(top(tester, 'DYNAMICS')));
+    });
+
+    testWidgets('the master lists effects only', (tester) async {
+      await pumpGolden(tester, Scaffold(body: Builder(builder: (context) => TextButton(
+          onPressed: () => addEffectTo(context, s, masterLayerOf(s.project)), child: const Text('+ FX')))), _phone);
+      await open(tester, '+ FX');
+      expect(find.text('DYNAMICS'), findsOneWidget);
+      expect(find.text('INSTRUMENTS'), findsNothing);
+    });
+
+    Future<void> sortBy(WidgetTester tester, String label) async {
+      await tester.tap(find.byKey(const ValueKey('fx-browser-sort')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey('menu-item-$label')));
+      await tester.pumpAndSettle();
+    }
+
+    for (final (name, size) in [('phone', _phone), ('desktop', _desktop)]) {
+      testWidgets('$name: Name A–Z is one list by name, kept for the next opening', (tester) async {
+        layer().instrument = ComponentUseDoc('org.caw.drums');
+        await install();
+        await pump(tester, size);
+        await open(tester, '+ FX');
+        expect(find.text('Suggested'), findsOneWidget, reason: 'the default');
+        await sortBy(tester, 'Name A–Z');
+        expect(s.effectRecents.sort, 'name');
+        expect(find.text('A–Z'), findsWidgets);
+        expect(find.text('DYNAMICS'), findsNothing, reason: 'no groups');
+        await search(tester, 'acme');
+        expect(rowIds(tester), ['plugin:com.acme.delay', 'plugin:com.acme.synth'], reason: 'by name, either kind');
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        await open(tester, '+ FX');
+        expect(find.byKey(const ValueKey('fx-browser-sort')), findsOneWidget);
+        expect(find.descendant(of: find.byKey(const ValueKey('fx-browser-sort')), matching: find.text('A–Z')),
+            findsOneWidget, reason: 'kept between openings');
+      });
+    }
+
+    testWidgets('Kind groups by kind, by name inside, without Favourites; Suggested puts a favourite first', (tester) async {
+      layer().instrument = ComponentUseDoc('org.caw.drums');
+      s.filesFavourites.keys.add('native:org.caw.reverb');
+      await pump(tester, _desktop);
+      await open(tester, '+ FX');
+      expect(find.text('FAVOURITES'), findsOneWidget);
+      expect(rowIds(tester).first, 'org.caw.reverb');
+      await sortBy(tester, 'Kind');
+      expect(s.effectRecents.sort, 'kind');
+      expect(find.text('FAVOURITES'), findsNothing);
+      expect(find.text('DYNAMICS'), findsOneWidget);
+      final ids = rowIds(tester);
+      final dynamics = [for (final id in ids) if (['org.caw.compressor', 'org.caw.limiter', 'org.caw.gate'].contains(id)) id];
+      String nameOf(String id) => s.builtinAssets.firstWhere((a) => a.native!.id == id).name;
+      expect([for (final id in dynamics) nameOf(id)], [for (final id in dynamics) nameOf(id)]..sort(), reason: 'by name');
+      await sortBy(tester, 'Suggested');
+      expect(find.text('FAVOURITES'), findsOneWidget);
+    });
+  });
+
+  group('common names (owner, 2026-12-10: tags with the common names)', () {
+    for (final (query, id) in [('reverb', 'org.caw.reverb'), ('distortion', 'org.caw.drive'), ('echo', 'org.caw.delay'),
+      ('de-esser', 'org.caw.deesser'), ('compressor', 'org.caw.compressor'), ('autotune', 'org.caw.pitchfix'),
+      ('bitcrusher', 'org.caw.bits'), ('equalizer', 'org.caw.eq')]) {
+      testWidgets('"$query" finds $id first', (tester) async {
+        layer().instrument = ComponentUseDoc('org.caw.drums');
+        await pump(tester, _phone);
+        await open(tester, '+ FX');
+        await search(tester, query);
+        expect(rowIds(tester).first, id);
+      });
+    }
+
+    testWidgets('"808" finds Rook in the instrument picker', (tester) async {
+      await pump(tester, _phone);
+      await open(tester, 'Instrument…');
+      await search(tester, '808');
+      expect(rowIds(tester).first, 'org.caw.drums');
+      expect(find.text('Rook'), findsOneWidget, reason: 'the title is its own name');
+      expect(find.text('Drums'), findsOneWidget, reason: 'its common name is a tag');
+      expect(find.text('Rook · Drums'), findsNothing);
+    });
   });
 
   group('goldens', () {
