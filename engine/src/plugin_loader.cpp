@@ -907,7 +907,7 @@ struct PluginLoader::Impl {
         return {PluginLoadError::None, {}};
     }
 
-    PluginLoadResult loadIsolated(const std::string& path, PluginFormat format);
+    PluginLoadResult loadIsolated(const std::string& path, PluginFormat format, const std::string& expectedSha256);
 };
 
 PluginLoader::PluginLoader(Engine& engine) : impl_(std::make_unique<Impl>(engine)) {}
@@ -929,7 +929,8 @@ bool PluginLoader::isolationAvailable() noexcept {
 #endif
 }
 
-PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format, NativeModuleTrust trust) try {
+PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format, NativeModuleTrust trust,
+                                    const std::string& expectedSha256) try {
     // The trust first: Blocked reads nothing; nothing but Trusted and Isolated is a choice.
     if (trust == NativeModuleTrust::Blocked)
         return fail(PluginLoadError::Blocked, "The plug-in is blocked by the user's trust setting; it was not read.");
@@ -947,11 +948,11 @@ PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format
     std::lock_guard<std::mutex> lock(s.m);
     for (const Impl::Loaded& l : s.loaded)
         if (l.path == path) return fail(PluginLoadError::AlreadyLoaded, "This plug-in file is loaded already.");
-    if (trust == NativeModuleTrust::Isolated) return s.loadIsolated(path, format);
+    if (trust == NativeModuleTrust::Isolated) return s.loadIsolated(path, format, expectedSha256);
 
     PluginLoadResult result;
     HeldScan held;
-    if (!scanHeld(path, format, {}, held, result)) return result;
+    if (!scanHeld(path, format, expectedSha256, held, result)) return result;
     std::shared_ptr<OpenBundle> bundle = held.bundle;
 
     if (!s.thread) s.thread = std::make_shared<PluginThread>();
@@ -1040,14 +1041,15 @@ PluginLoadResult PluginLoader::load(const std::string& path, PluginFormat format
 
 // The Isolated path: scanned here as Trusted is (nothing of the file runs in this process), listed and described by
 // caw_plugin_host, each plug-in registered as an isolated component whose instances run in their own host.
-PluginLoadResult PluginLoader::Impl::loadIsolated(const std::string& path, PluginFormat format) {
+PluginLoadResult PluginLoader::Impl::loadIsolated(const std::string& path, PluginFormat format,
+                                                  const std::string& expectedSha256) {
 #if CAW_ISOLATED_HOST
     PluginLoadResult result;
     {
         // The scan, its verdict and the dependency checks, from held handles that close again here: the host opens
         // the file itself and refuses one whose SHA-256 is not this scan's.
         HeldScan held;
-        if (!scanHeld(path, format, {}, held, result)) return result;
+        if (!scanHeld(path, format, expectedSha256, held, result)) return result;
     }
     auto refuse = [&](PluginLoadError error, std::string message) {
         result.plugins.clear();
@@ -1110,6 +1112,7 @@ PluginLoadResult PluginLoader::Impl::loadIsolated(const std::string& path, Plugi
 #else
     (void)path;
     (void)format;
+    (void)expectedSha256;
     return fail(PluginLoadError::IsolationUnavailable, "Isolated plug-in hosting is not part of this build.");
 #endif
 }

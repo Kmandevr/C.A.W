@@ -308,6 +308,20 @@ TEST(plugin_c_api_isolated_starts_the_host_for_a_real_file) {
     CHECK(loaded.find("org.example.caw-loader.invert") != std::string::npos);
     if (loaded.find("\"ok\":true") == std::string::npos) std::fprintf(stderr, "isolated C API load: %s\n", loaded.c_str());
     CHECK(take(caw_engine_unload_plugin(e, CAW_LOADER_FIXTURE)).find("\"ok\":true") != std::string::npos);
+    // API 59: with the SHA-256 the choice was made for; another one is refused before the host runs anything.
+    const std::string wrong = take(caw_engine_load_plugin_expect(e, CAW_LOADER_FIXTURE, CAW_NATIVE_TRUST_ISOLATED,
+                                                                 CAW_SCAN_CLAP, std::string(64, 'b').c_str()));
+    CHECK(wrong.find("\"ok\":false") != std::string::npos && wrong.find("SHA-256 differs") != std::string::npos);
+    const std::string scan = take(caw_engine_scan_plugin(e, CAW_LOADER_FIXTURE, CAW_SCAN_CLAP));
+    const std::size_t at = scan.find("\"sha256\":\"");
+    CHECK(at != std::string::npos);
+    if (at != std::string::npos) {
+        const std::string sha = scan.substr(at + 10, 64);
+        const std::string right = take(caw_engine_load_plugin_expect(e, CAW_LOADER_FIXTURE, CAW_NATIVE_TRUST_ISOLATED,
+                                                                     CAW_SCAN_CLAP, sha.c_str()));
+        CHECK(right.find("\"ok\":true") != std::string::npos);
+        CHECK(take(caw_engine_unload_plugin(e, CAW_LOADER_FIXTURE)).find("\"ok\":true") != std::string::npos);
+    }
     caw_engine_destroy(e);
 }
 #endif

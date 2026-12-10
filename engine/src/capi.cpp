@@ -216,7 +216,12 @@ char* caw_engine_scan_plugin(CawEngine* e, const char* path, uint32_t flags) try
     return dup(caw::scan::scanErrorJson("the scan failed"));
 }
 
-char* caw_engine_load_plugin(CawEngine* e, const char* path, int32_t trust_level, uint32_t flags) try {
+char* caw_engine_load_plugin(CawEngine* e, const char* path, int32_t trust_level, uint32_t flags) {
+    return caw_engine_load_plugin_expect(e, path, trust_level, flags, nullptr);
+}
+
+char* caw_engine_load_plugin_expect(CawEngine* e, const char* path, int32_t trust_level, uint32_t flags,
+                                    const char* expected_sha256) try {
     const char* const tail = ",\"sha256\":\"\",\"scan_verdict\":\"\",\"plugins\":[],\"skipped\":[]";
     if (!e || !e->engine || !path) return dup(pluginError(CAW_PLUGIN_ERROR_INVALID_ARGUMENT, "missing engine or plug-in path", tail));
     bool vst3 = false;
@@ -231,9 +236,11 @@ char* caw_engine_load_plugin(CawEngine* e, const char* path, int32_t trust_level
     }
 #if CAW_PLUGIN_LOADER
     if (!e->plugins) return dup(pluginError(CAW_PLUGIN_ERROR_UNAVAILABLE, "plug-in hosting is not available", tail));
-    return dup(caw::pluginLoadJson(e->plugins->load(path, vst3 ? caw::PluginFormat::Vst3 : caw::PluginFormat::Clap, trust)));
+    return dup(caw::pluginLoadJson(e->plugins->load(path, vst3 ? caw::PluginFormat::Vst3 : caw::PluginFormat::Clap, trust,
+                                                    expected_sha256 ? std::string(expected_sha256) : std::string())));
 #else
     (void)trust;
+    (void)expected_sha256;
     return dup(pluginError(CAW_PLUGIN_ERROR_UNAVAILABLE, "this engine was built without plug-in hosting", tail));
 #endif
 } catch (const std::bad_alloc&) {
