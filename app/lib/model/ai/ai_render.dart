@@ -170,7 +170,7 @@ String safeFileName(String s) {
 }
 
 /// [AgentRenderer] over the app's song render.
-class AppAgentRenderer implements AgentRenderer, AgentMixer, AgentBouncer {
+class AppAgentRenderer implements AgentRenderer, AgentMixer, AgentBouncer, AgentRenderBusy {
   AppAgentRenderer(this.host, {this.agent = AgentIdentity.local, SongRenderStarter? starter, DateTime Function()? clock})
       : _starter = starter ?? startNativeSongRender,
         _clock = clock ?? DateTime.now;
@@ -182,6 +182,9 @@ class AppAgentRenderer implements AgentRenderer, AgentMixer, AgentBouncer {
   /// The render running now (its tool) and when it started, for the busy answer; null while none runs.
   String? _busy;
   DateTime? _busySince;
+
+  @override
+  (String, int)? get running => _busy == null ? null : (_busy!, _clock().difference(_busySince!).inSeconds);
 
   @override
   Future<RenderOutcome> render(Map<String, Object?> a) => _once('caw_render', () => _render(a, keep: true));
