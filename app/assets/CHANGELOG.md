@@ -3,6 +3,35 @@
 What changed in each C.A.W release, newest first. C.A.W is in open alpha: expect rough edges and unexpected issues.
 Versions keep the `-alpha.N` suffix until the official release.
 
+## 1.1.4-alpha.8 (2026-12-11)
+
+The control kit across the transport, App settings, the effect browser and the project menu; LV2 plug-ins.
+
+### New
+- **Your plug-ins in the effect browser:** installed CLAP and VST3 plug-ins now show up in "+ FX" and "Instrument…" the same way the built-in effects do, and add to a track the same way.
+- **Isolated for C++ components, and plug-in hosting in the app:** the Add sheet's Isolated button now works: the component runs in a separate helper program beside C.A.W, so a crash there can't take C.A.W down (it is not a sandbox). Stereo effects and generators only for now: an instrument chosen as Isolated fails to load and is asked about again next time.
+- **LV2 plug-ins:** on Windows and Linux, LV2 plug-ins installed in the usual folders now show up in the effect and instrument browser next to CLAP and VST3 ones, and load under the same Isolated, Trusted or Blocked choice.
+- **Play together in live sessions:** ask to lead from the Live session sheet, and everyone who accepts hears your Play, Stop and position on their own device, started together on each one's clock.
+- **Plug-ins in exports:** a project's CLAP and VST3 plug-ins now play in WAV exports, loops, freezes and bounces, not only live.
+### Changed
+- **AI helper tools:** an AI can check a narrow EQ move and try ideas while you host live.
+- **A cleaner effect browser:** "+ FX" and "Instrument…" open a browser that fits the rest of the app, with bigger rows and tabs that are easier to tap.
+- **Lighter when nothing plays:** a project with many tracks costs far less while it plays nothing or its tracks have fallen silent, and the engine's background threads wake far less often while stopped. On a test machine, the engine did 60–69 % less work with 16 and 64 silent tracks, and its threads woke about 28 times a second instead of 400. Everything sounds exactly as before.
+- **Heavy songs on a phone's slow cores:** when Android runs the audio on one of the phone's small, slow cores and a song is heavy for it, the engine can now move the mix to helper threads, which should run on the fast cores, when that helps. It measures whether it does, and goes back on its own when it doesn't, when the audio moves to a fast core, or when the song gets light again. One heavy instrument on a track gets this help too. The sound is the same, bit for bit.
+- **Plug-in trust covers a plug-in's own libraries:** your Isolated or Trusted choice for a CLAP, VST3 or LV2 plug-in now also covers the libraries that ship inside it, so a plug-in whose library is swapped asks for your choice again.
+- **Project menu:** tapping the project name opens a short menu in groups instead of one long list: Rename, Branches…, Save a copy (was Duplicate) and Save as template…; All projects… and New project… (Blank or a template); App settings…; then Export… and Live session and AI….
+- **App settings on the new controls:** every setting row is at least 48 dp, numbers are fields you drag sideways, tap to type or double-tap to reset, and lists are fields you drag through or tap for the list.
+- **App settings in twelve sections, with search first and folding groups:** Audio device, Recording, MIDI and controllers, Piano roll, Arrange, Code and keys, Look and feel, Projects and export, Performance, AI, Privacy and updates, and About and help, each a few named groups in the order you think in.
+- **Tempo and timing:** the tempo, tap tempo, time signature and the song's swing are set in one panel, opened from the tempo readout, Arrange's project settings, the track cards and the tempo lane's name.
+### Fixed
+- **AI device reads:** an AI reading a device sees every value it set, including ones equal to the default, so a batch of settings no longer looks like only the first one landed.
+- **AI mix tools while you play:** a track with notes that measures as silent is rendered once more before it is called silent, and a render plays automation you are writing as saved; a track that really is silent is named as muted, soloed out or at fader 0.
+- **AI helper:** a few answers from the AI tools read more truthfully.
+- **Exports with your own C++ components:** a song that uses a component you built or loaded now exports, freezes, bounces and renders for the AI tools as it plays, instead of failing with "not loaded". The component keeps the trust you chose for it. A component you have Blocked is never used by an export, even before playback lets it go.
+- **Plug-ins that restart themselves:** a CLAP or VST3 plug-in that asks to be restarted (a new latency, changed inputs and outputs, or a reload) is now restarted while the song plays, keeping its settings, and its new delay is compensated.
+- **Tapped notes:** a note tapped into the piano roll always plays its own length, also when its first preview is slow to start on a slow phone; before, it could stop at once.
+- **Music video camera:** switching a shot's camera to Auto no longer throws away its keyframes; switching back to Keyframed brings them back, even after saving.
+
 ## 1.1.4-alpha.7 (2026-12-09)
 
 Chat in live sessions, and smoother edits while playing.
