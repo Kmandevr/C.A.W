@@ -54,7 +54,7 @@ jobs:
           echo "NDK=$RUNNER_TEMP/android-ndk-r30" >> "$GITHUB_ENV"
       - name: Restore the LLVM build
         id: llvm-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/llvm-install
           key: llvm-${{ env.LLVM_VERSION }}-${{ matrix.target }}-${{ hashFiles('engine/compiler/build-llvm.sh') }}
@@ -73,7 +73,7 @@ jobs:
         run: engine/compiler/build-llvm.sh ${{ matrix.target }} "$LLVM_SRC" "$RUNNER_TEMP/llvm-install" "$NDK"
       - name: Save the LLVM build
         if: steps.llvm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/llvm-install
           key: ${{ steps.llvm-cache.outputs.cache-primary-key }}
